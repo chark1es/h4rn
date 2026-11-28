@@ -451,6 +451,7 @@ function SharedFromHere({ server }: { server: McpServerView }) {
             <Button
               variant="ghost"
               size="sm"
+              className="q-inline-end"
               onClick={() => void unshareMcpServer(server.name, machine)}
             >
               {t("mcp.sharedFromHere.unshare")}
