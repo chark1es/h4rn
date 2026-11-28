@@ -383,28 +383,32 @@ export function ThreadHeader({
         <h1>
           <TruncatedText>{summary.title}</TruncatedText>
         </h1>
-        <div className="q-prov">
-          <EntityAvatar
-            seed={machineSeed(summary.host)}
-            kind="machine"
-            label={hostName}
-            size={14}
-          />
-          <span>{hostName}</span>
-          <span className="q-sep">/</span>
-          <EntityAvatar
-            seed={harnessSeed(summary.host, summary.harness, summary.agent_id)}
-            kind="harness"
-            label={threadHarnessLabel(summary.harness, summary.agent_id)}
-            size={14}
-          />
-          <HarnessSwitch summary={summary} />
+        <div className="q-prov q-crumbs">
+          <span className="hst">
+            <EntityAvatar
+              seed={machineSeed(summary.host)}
+              kind="machine"
+              label={hostName}
+              size={14}
+            />
+            <TruncatedText>{hostName}</TruncatedText>
+          </span>
+          <span className="hn">
+            <span className="q-sep">/</span>
+            <EntityAvatar
+              seed={harnessSeed(summary.host, summary.harness, summary.agent_id)}
+              kind="harness"
+              label={threadHarnessLabel(summary.harness, summary.agent_id)}
+              size={14}
+            />
+            <HarnessSwitch summary={summary} />
+          </span>
           <span className="opt">
             <span className="q-sep">/</span>
-            <span className="truncate">{summary.model}</span>
+            <TruncatedText>{summary.model}</TruncatedText>
           </span>
           {changedSettings.length > 0 ? (
-            <span className="q-faint" style={{ fontSize: 12 }}>
+            <span className="q-faint chg" style={{ fontSize: 12 }}>
               {changedSettings.join(" · ")}
             </span>
           ) : null}

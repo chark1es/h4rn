@@ -1066,11 +1066,11 @@
   border-bottom: 1px solid var(--line);
   flex: none;
 }
+/* The titles take whatever the header can spare, and keep a readable
+   floor: the state word gives way to its orb before they shrink below it. */
 .q-th-titles {
-  flex: 1;
+  flex: 1 1 120px;
   min-width: 0;
-  /* The breadcrumb drops whole items by the room this column actually has
-     (the right panel and the header actions both take from it). */
   container: q-titles / inline-size;
 }
 .q-th-titles h1 {
@@ -1097,9 +1097,52 @@
 .q-prov .q-sep {
   margin: 0 2px;
 }
-/* The branch gives up space first; the harness name then ellipsizes. */
-.q-prov .br {
-  flex-shrink: 100;
+/* The thread header's breadcrumb uses every pixel the header can spare.
+   Each crumb starts at a short readable width and grows to its full name in
+   order (host, harness, model, branch), so the branch ellipsizes first and
+   the model next while host and harness stay whole. A crumb whose short
+   width no longer fits wraps onto a second line the fixed height hides, so
+   crumbs drop from the end only when even their short form has no room. */
+.q-prov.q-crumbs {
+  flex-wrap: wrap;
+  align-content: flex-start;
+  height: 22px;
+}
+.q-crumbs > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: max-content;
+}
+.q-crumbs > .hst,
+.q-crumbs > .hn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.q-crumbs > .hst {
+  flex: 100000 1 48px;
+}
+.q-crumbs > .hn {
+  flex: 10000 1 80px;
+}
+.q-crumbs > .opt {
+  flex: 100 1 80px;
+}
+.q-crumbs > .chg {
+  flex: 10 1 40px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.q-crumbs > .br {
+  flex: 1 1 96px;
+}
+/* The harness picker is a control, so it leaves outright (rather than
+   wrapping out of sight, where Tab could still reach it) once it and the
+   host's floor no longer fit, and the crumbs after it go with it. */
+@container q-titles (max-width: 134px) {
+  .q-crumbs > :not(.hst) {
+    display: none;
+  }
 }
 .q-prov .br {
   display: inline-flex;
@@ -1132,17 +1175,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@container q-titles (max-width: 420px) {
-  .q-prov .opt {
-    display: none;
-  }
-}
-@container q-titles (max-width: 300px) {
-  .q-prov .opt,
-  .q-prov .br {
-    display: none;
-  }
-}
 .q-th-state {
   display: flex;
   align-items: center;
@@ -1155,8 +1187,8 @@
 /* When the header runs out of room, the state word gives way before the
    actions do; the orb's title still carries the whole label. */
 .q-th-head > .q-th-state {
-  min-width: 0;
-  flex-shrink: 1;
+  min-width: 20px;
+  flex-shrink: 100;
 }
 .q-th-head > .q-th-state > span:last-child {
   overflow: hidden;
