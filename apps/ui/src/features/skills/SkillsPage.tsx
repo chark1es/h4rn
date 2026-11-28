@@ -287,7 +287,7 @@ function SkillRow({
         </div>
       </button>
       <HarnessMatrix skill={skill} isPhone={isPhone} />
-      {isPhone ? null : <ChevronRightIcon className="q-icon s14 q-faint" aria-hidden />}
+      {isPhone ? null : <ChevronRightIcon className="q-icon s14 q-faint q-li-chev" aria-hidden />}
     </div>
   );
 }
