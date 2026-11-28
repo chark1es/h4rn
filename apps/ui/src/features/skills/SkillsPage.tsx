@@ -88,10 +88,7 @@ function SyncBanner() {
   const summary = sync?.message?.trim() || detail;
 
   return (
-    <div
-      className={cn("q-banner", "wrap")}
-      style={{ margin: "0 0 18px" }}
-    >
+    <div className={cn("q-banner", "wrap")} style={{ margin: "0 0 18px" }}>
       {offline ? (
         <span className="ic">
           <WifiOffIcon className="q-icon s14" aria-hidden />
