@@ -23,7 +23,8 @@ const tabsListVariants = cva("group/tabs relative isolate flex min-w-0 shrink-0 
   variants: {
     variant: {
       underline: "h-9 gap-4",
-      segmented: "inline-flex h-7 w-fit rounded-md bg-muted p-0.5 phone:h-9",
+      segmented:
+        "inline-flex h-7 w-fit rounded-md bg-muted p-0.5 phone:h-9 dark:shadow-[inset_0_0_0_1px_var(--line)]",
       bare: "",
     },
   },

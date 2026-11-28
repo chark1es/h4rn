@@ -2171,7 +2171,8 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.dark .q-ask .q-cmd {
+.dark .q-ask .q-cmd,
+.dark .q-ph-sheet-cmd {
   background: var(--bg-sunk);
 }
 .q-ask-f {
@@ -4365,9 +4366,10 @@
   box-shadow: inset 0 0 0 1px var(--line);
   overflow: hidden;
 }
+/* In dark the group's fill is close to a sheet's raised surface, so it keeps
+   the light theme's 1px edge to stay distinct on any surface. */
 .dark .q-ph-group {
   background: var(--fill);
-  box-shadow: none;
 }
 .q-ph-resume {
   margin: 0 16px 22px;
