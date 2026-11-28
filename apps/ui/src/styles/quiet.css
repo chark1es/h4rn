@@ -3905,8 +3905,9 @@
   padding: 6px 0;
   cursor: default;
 }
+/* Centres the 16px box on the 18px label line. */
 .q-pair-scope .q-check {
-  margin-top: 2px;
+  margin-top: 1px;
 }
 /* Skills import: the "manage these folders" choice and greyed rows. */
 .q-skill-manage {
