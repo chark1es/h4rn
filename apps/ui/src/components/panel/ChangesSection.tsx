@@ -195,7 +195,7 @@ export function ChangesSection({
       <div className="q-rp-foot">
         <button
           type="button"
-          className="q-btn ghost"
+          className="q-btn ghost q-inline-start"
           disabled={files.length === 0}
           onClick={() => setConfirm({ kind: "all" })}
         >

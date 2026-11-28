@@ -4929,12 +4929,14 @@
 .q-rp-head > .q-ibtn {
   align-self: center;
 }
+/* The panel's toolbar and footer start on the tabs' and the rows' 16px
+   column; their right edge stays on the header's 12px. */
 .q-rp-bar {
   display: flex;
   align-items: center;
   gap: 6px;
   height: 44px;
-  padding: 0 12px;
+  padding: 0 12px 0 16px;
   border-bottom: 1px solid var(--line);
   flex: none;
 }
@@ -5053,7 +5055,7 @@
   align-items: center;
   gap: 6px;
   height: 44px;
-  padding: 0 12px;
+  padding: 0 12px 0 16px;
   border-top: 1px solid var(--line);
 }
 .q-rp .q-tree {
