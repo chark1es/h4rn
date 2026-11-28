@@ -5058,6 +5058,17 @@
 .q-rp .q-ln .n {
   width: 34px;
 }
+/* On a phone every diff wraps its code inside the card, like the Changes
+   sheet does, with room before the card's right edge. */
+@media (max-width: 639px) {
+  .q-ln .q-cx {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    min-width: 0;
+    flex: 1;
+    padding-right: 12px;
+  }
+}
 .q-rp .q-ln .q-cx,
 .q-ph-diff .q-ln .q-cx {
   white-space: pre-wrap;
