@@ -472,6 +472,12 @@
 .q-side-top .grow {
   flex: 1;
 }
+/* Settings' back chevron centres on the nav icons' column and its title
+   starts on the nav labels' column (a row's 8px inset, 16px icon, 9px gap). */
+.q-set-side .q-side-top {
+  padding-left: 2px;
+  gap: 3px;
+}
 .q-word {
   font-weight: 600;
   font-size: 14px;
