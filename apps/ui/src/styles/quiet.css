@@ -4998,6 +4998,10 @@
 .q-dfile {
   border-top: 1px solid var(--line);
 }
+/* A bare diff (no file header) has only the file's own rule above its code. */
+.q-dfile > .q-hunk:first-child {
+  border-top: 0;
+}
 .q-dfile-h {
   position: sticky;
   top: 0;
