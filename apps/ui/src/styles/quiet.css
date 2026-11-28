@@ -622,10 +622,6 @@
   height: 44px;
   padding: 16px 4px 4px 8px;
 }
-.q-side-banner {
-  margin: 0 8px 8px;
-  flex: none;
-}
 .q-pg + .q-pg {
   margin-top: 12px;
 }
@@ -2902,6 +2898,12 @@
   background: var(--fill);
   font-size: 12px;
   color: var(--fg-2);
+}
+/* A sidebar banner spans the search field's and the rows' 8px inset; it
+   follows the base rule so its margin wins. */
+.q-side-banner {
+  margin: 0 8px 8px;
+  flex: none;
 }
 .q-banner .grow {
   flex: 1;
