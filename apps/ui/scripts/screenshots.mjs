@@ -256,7 +256,9 @@ const SHOTS = [
     name: "pr-list",
     device: "desktop",
     path: "/pulls",
-    wait: "text=Fix flaky auth test",
+    // The sidebar lists a thread with the same title, so wait inside the
+    // loaded PR rows rather than for the text anywhere on the page.
+    wait: ".q-pr-rows >> text=Fix flaky auth test",
     settle: 1200,
   },
   {
@@ -418,7 +420,7 @@ const SHOTS = [
     name: "p-pr-list",
     device: "phone",
     path: "/pulls",
-    wait: "text=Fix flaky auth test",
+    wait: ".q-pr-rows >> text=Fix flaky auth test",
     settle: 1000,
   },
   {
