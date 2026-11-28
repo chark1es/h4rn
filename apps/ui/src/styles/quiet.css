@@ -2171,8 +2171,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.dark .q-ask .q-cmd,
-.dark .q-ph-sheet-cmd {
+.dark .q-ask .q-cmd {
   background: var(--bg-sunk);
 }
 .q-ask-f {
@@ -4622,6 +4621,10 @@
   border-radius: 12px;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+/* A command on a dark sheet sits in a sunk well, like an approval card's. */
+.dark .q-ph-sheet-cmd {
+  background: var(--bg-sunk);
 }
 .q-ph-sheet .q-ph-group,
 [data-slot="drawer-content"] .q-ph-group {
