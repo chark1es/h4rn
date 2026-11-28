@@ -3304,6 +3304,10 @@
   padding-left: 16px;
   border-left: 1px solid var(--line);
 }
+/* The row is flush at both ends, like the banner and sections around it. */
+.q-stat:last-child {
+  padding-right: 0;
+}
 .q-stat .l {
   font-size: 12px;
   color: var(--fg-2);
