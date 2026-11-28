@@ -957,7 +957,11 @@ export function McpPage() {
                         <td className={row.enabled ? "q-muted" : "q-faint"}>{row.delivery}</td>
                         <td>
                           {row.tone === "off" ? (
-                            <span className="q-faint">{row.note}</span>
+                            // An empty icon slot keeps the word on the other statuses' text column.
+                            <span className="q-health">
+                              <span className="size-3.5 shrink-0 self-center" aria-hidden />
+                              <span className="q-faint">{row.note}</span>
+                            </span>
                           ) : (
                             <span
                               className={cn(
