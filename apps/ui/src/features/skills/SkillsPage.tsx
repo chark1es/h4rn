@@ -197,9 +197,13 @@ function HarnessMatrix({ skill, isPhone }: { skill: SkillSummary; isPhone: boole
     skill.installs.map((install) => [install.harness, install]),
   );
   return (
+    // On a phone the toggles wrap under the row and start on its text column
+    // (the 26px icon plus the row's 12px gap).
     <div
       className={cn(
-        isPhone ? "mt-2 grid w-full grid-cols-4 gap-2" : "flex shrink-0 items-start gap-4",
+        isPhone
+          ? "mt-2 flex w-full justify-between gap-2 ps-9.5"
+          : "flex shrink-0 items-start gap-4",
       )}
       style={isPhone ? undefined : { minWidth: 244 }}
     >
