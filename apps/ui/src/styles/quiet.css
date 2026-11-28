@@ -2020,6 +2020,12 @@
   color: var(--fg-3);
   margin-top: -2px;
 }
+/* The 14px glyph centres in a tool row's 16px status slot and the words
+   start on the tool rows' label column (slot plus their 10px gap). */
+.q-live-line > :first-child {
+  flex: none;
+  margin-inline: 1px 3px;
+}
 .q-sub-row {
   display: flex;
   align-items: center;
