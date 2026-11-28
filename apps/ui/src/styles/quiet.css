@@ -2830,6 +2830,11 @@
   font-size: 12px;
   color: var(--fg-3);
 }
+/* A button in a section head hangs over the head's line instead of making
+   it taller, so every heading sits at the same height beside its section. */
+.q-sec-h > .q-btn {
+  margin-block: -4px;
+}
 .q-list {
   border-top: 1px solid var(--line);
 }
