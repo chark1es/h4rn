@@ -880,7 +880,7 @@ export function UsagePage() {
                 </h2>
                 <button
                   type="button"
-                  className="q-btn ghost"
+                  className="q-btn ghost q-inline-end"
                   style={{ height: 24 }}
                   onClick={() => setTableView(!tableView)}
                 >
