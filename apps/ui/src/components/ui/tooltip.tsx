@@ -105,4 +105,37 @@ function TruncatedText({
   );
 }
 
-export { Tip, type TipProps, Tooltip, TooltipContent, TooltipTrigger, TruncatedText };
+/**
+ * A tooltip naming a control only while a narrow toolbar has collapsed its
+ * text label (marked `.q-clabel`) away; with the label on screen it stays shut.
+ */
+function CollapsedLabelTip({ label, children }: { label: string; children: React.ReactElement }) {
+  const ref = React.useRef<HTMLElement | null>(null);
+  // Mounted only while open: the label is already on the page, once.
+  const [open, setOpen] = React.useState(false);
+  return (
+    <Tooltip
+      onOpenChange={(next, details) => {
+        const text = ref.current?.querySelector(".q-clabel");
+        if (next && text && text.getBoundingClientRect().width > 1) {
+          details.cancel();
+          return;
+        }
+        setOpen(next);
+      }}
+    >
+      <TooltipTrigger ref={ref as React.Ref<HTMLButtonElement>} render={children} />
+      {open ? <TooltipContent side="bottom">{label}</TooltipContent> : null}
+    </Tooltip>
+  );
+}
+
+export {
+  CollapsedLabelTip,
+  Tip,
+  type TipProps,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  TruncatedText,
+};
