@@ -103,7 +103,7 @@ function CommandInput({
       data-slot="command-input-wrapper"
       className="flex h-13 shrink-0 items-center gap-2.5 border-b border-border px-4"
     >
-      <SearchIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <CommandInputPrimitive
         className={cn(
           "h-full min-w-0 flex-1 border-0 bg-transparent text-base text-foreground outline-none placeholder:text-fg-3 phone:text-lg",
