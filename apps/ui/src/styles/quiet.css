@@ -3442,13 +3442,19 @@
   color: var(--fg-2);
   margin-top: 3px;
 }
+/* The words set the box's baseline, so a presence cell shares a table row's
+   baseline with the plain cells beside it; the dot or icon centres on them. */
 .q-health {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 5px;
   font-size: 12px;
   color: var(--fg-2);
   white-space: nowrap;
+}
+.q-health > .q-dot,
+.q-health > svg {
+  align-self: center;
 }
 .q-conflict {
   display: flex;
