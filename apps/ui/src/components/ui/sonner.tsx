@@ -169,8 +169,8 @@ function Toaster(props: ToasterProps) {
       offset={{ bottom: "calc(var(--toast-dock, 1.5rem) + 0.75rem)", right: "1rem" }}
       mobileOffset={{
         top: "calc(env(safe-area-inset-top) + 3.25rem)",
-        left: "0.5rem",
-        right: "0.5rem",
+        left: "1rem",
+        right: "1rem",
       }}
       visibleToasts={3}
       duration={4500}
