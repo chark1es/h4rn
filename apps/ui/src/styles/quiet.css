@@ -3457,6 +3457,10 @@
   margin: 12px 0 0;
   align-items: flex-start;
 }
+/* The icon stays on the title's line; the actions centre on the card. */
+.q-conflict > :not(.q-icon, .grow) {
+  align-self: center;
+}
 .q-conflict .t {
   font-weight: 500;
 }
