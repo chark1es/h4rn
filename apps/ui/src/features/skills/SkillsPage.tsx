@@ -16,6 +16,7 @@ import { LibraryErrorBanner } from "@/components/pages/LibraryErrorBanner";
 import { PhoneLargeTitle, PhoneNavButton } from "@/components/shell/PhoneNav";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { TruncatedText } from "@/components/ui/tooltip";
 import type { HarnessKind, SkillConflict, SkillInstallState, SkillSummary } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
 import { useNow } from "@/hooks/use-now";
@@ -282,13 +283,13 @@ function SkillRow({
           ) : null}
         </div>
         <div className="s">{skill.description}</div>
-        <div className="q-faint mt-1 text-xs">
+        <TruncatedText className="q-faint mt-1 text-xs">
           {t("skills.row.installs", {
             installed,
             count: skill.installs.length,
             source: sourceLabel(skill.source),
           })}
-        </div>
+        </TruncatedText>
       </button>
       <HarnessMatrix skill={skill} isPhone={isPhone} />
       {isPhone ? null : <ChevronRightIcon className="q-icon s14 q-faint q-li-chev" aria-hidden />}
