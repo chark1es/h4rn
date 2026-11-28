@@ -2414,13 +2414,15 @@
 .q-send[disabled] {
   cursor: not-allowed;
 }
+/* Runs on the composer's content edges: its text column on the left and its
+   send button's edge on the right. */
 .q-usage-foot {
   display: flex;
   gap: 14px;
   white-space: nowrap;
   font-size: 12px;
   color: var(--fg-3);
-  padding: 0 4px;
+  padding: 0 10px 0 14px;
 }
 .q-usage-foot .grow {
   flex: 1;
@@ -4196,6 +4198,7 @@
     font-size: 12px;
     justify-content: center;
     flex-wrap: wrap;
+    padding: 0 4px;
   }
   .q-dock .q-ph-ask,
   .q-dock .q-composer,
