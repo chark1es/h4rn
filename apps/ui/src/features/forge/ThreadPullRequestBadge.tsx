@@ -183,7 +183,9 @@ export function LinkedPullRequestsMenu({
 
   return (
     <Menu onOpenChange={(open) => open && onOpen?.()}>
-      <Tip label={t("linked.items")}>
+      <Tip
+        label={primary ? `${t("linked.items")} · ${linkedPullLabel(primary)}` : t("linked.items")}
+      >
         <MenuTrigger
           className={cn("q-badge q-pr-badge", primary ? linkedPullTone(primary) : "")}
           aria-label={t("linked.items")}
@@ -193,9 +195,15 @@ export function LinkedPullRequestsMenu({
           ) : (
             <CircleDotIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
           )}
-          <span>
-            {primary ? linkedPullLabel(primary) : primaryIssue ? issueLabel(primaryIssue) : ""}
-          </span>
+          {primary ? (
+            // A narrow thread header swaps the label for the bare number.
+            <>
+              <span className="q-clabel">{linkedPullLabel(primary)}</span>
+              <span className="q-cshort" aria-hidden="true">{`#${primary.number}`}</span>
+            </>
+          ) : (
+            <span>{primaryIssue ? issueLabel(primaryIssue) : ""}</span>
+          )}
           {extra > 0 ? <span className="q-pr-more">+{extra}</span> : null}
         </MenuTrigger>
       </Tip>

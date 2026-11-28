@@ -1067,6 +1067,10 @@
   height: var(--header-height);
   border-bottom: 1px solid var(--line);
   flex: none;
+  /* The thread's identity outranks button labels: as the header narrows the
+     status word, the PR chip's state and the Stop label collapse (in that
+     order) before the breadcrumb starts to ellipsize. */
+  container: q-head / inline-size;
 }
 /* The titles take whatever the header can spare, and keep a readable
    floor: the state word gives way to its orb before they shrink below it. */
@@ -1128,7 +1132,7 @@
   flex: 10000 1 80px;
 }
 .q-crumbs > .opt {
-  flex: 100 1 80px;
+  flex: 100 1 64px;
 }
 .q-crumbs > .chg {
   flex: 10 1 40px;
@@ -1136,7 +1140,7 @@
   text-overflow: ellipsis;
 }
 .q-crumbs > .br {
-  flex: 1 1 96px;
+  flex: 1 1 72px;
 }
 /* The harness picker is a control, so it leaves outright (rather than
    wrapping out of sight, where Tab could still reach it) once it and the
@@ -1200,6 +1204,72 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+/* A collapsed label leaves the layout but stays the control's accessible
+   name; a tooltip shows it on hover or focus instead. */
+@container q-head (max-width: 1100px) {
+  .q-th-head > .q-th-state .q-clabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .q-th-head > .q-th-state {
+    padding-right: 0;
+  }
+}
+/* A short form stands in for a collapsed label; it is hidden until then. */
+.q-cshort {
+  display: none;
+}
+@container q-head (max-width: 1019px) {
+  .q-th-actions .q-pr-badge .q-cshort {
+    display: inline;
+  }
+  .q-th-actions .q-pr-badge .q-clabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+/* With its label gone, Stop is a square icon button like its neighbours. */
+@container q-head (max-width: 979px) {
+  .q-th-actions .q-th-stop .q-clabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .q-th-actions .q-th-stop {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+/* Once every label is gone, a very narrow header tightens its gaps so the
+   breadcrumb keeps the model after the harness. */
+@container q-head (max-width: 640px) {
+  /* The header can't restyle its own 12px gaps from its own query, so the
+     status dot between them pulls each in to 8px. */
+  .q-th-head > .q-th-state {
+    margin-inline: -4px;
+  }
+  .q-th-actions {
+    gap: 4px;
+  }
+  .q-th-actions .q-vsep {
+    margin: 0 4px;
+  }
 }
 .q-vsep {
   width: 1px;

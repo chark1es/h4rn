@@ -39,7 +39,7 @@ import {
   MenuTrigger,
 } from "@/components/ui/menu";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
-import { Tip, TruncatedText } from "@/components/ui/tooltip";
+import { CollapsedLabelTip, Tip, TruncatedText } from "@/components/ui/tooltip";
 import { ThreadPullRequestBadge } from "@/features/forge/ThreadPullRequestBadge";
 import { openGuestShare } from "@/features/guest/guestStore";
 import { useThreadSettings } from "@/features/threads/settings";
@@ -423,22 +423,27 @@ export function ThreadHeader({
         <ThreadForkLine summary={summary} />
       </div>
 
-      <div className={cn("q-th-state", summary.needs_attention && "q-accent")}>
-        <AgentGlyph glyph={glyph} size={14} />
-        <span title={stateLabel}>{stateLabel}</span>
-      </div>
+      <CollapsedLabelTip label={stateLabel}>
+        <div className={cn("q-th-state", summary.needs_attention && "q-accent")}>
+          <AgentGlyph glyph={glyph} size={14} />
+          <span className="q-clabel">{stateLabel}</span>
+        </div>
+      </CollapsedLabelTip>
 
       <div className="q-th-actions">
         <ThreadPullRequestBadge threadId={summary.thread_id} />
         {working && !stale && !unreachable ? (
-          <button
-            type="button"
-            className="q-btn secondary"
-            onClick={() => void interruptThread(summary.thread_id)}
-          >
-            <SquareIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-            {t("header.stop")}
-          </button>
+          <CollapsedLabelTip label={t("header.stop")}>
+            <button
+              type="button"
+              className="q-btn secondary q-th-stop"
+              aria-label={t("header.stop")}
+              onClick={() => void interruptThread(summary.thread_id)}
+            >
+              <SquareIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+              <span className="q-clabel">{t("header.stop")}</span>
+            </button>
+          </CollapsedLabelTip>
         ) : null}
 
         {summary.tab === "done" ? (
