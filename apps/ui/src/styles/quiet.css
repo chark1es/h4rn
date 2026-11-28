@@ -4708,7 +4708,7 @@
 .q-keybar {
   display: flex;
   gap: 6px;
-  padding: 8px;
+  padding: 8px 16px;
   overflow-x: auto;
   border-top: 1px solid var(--line);
   background: var(--bg-side);
