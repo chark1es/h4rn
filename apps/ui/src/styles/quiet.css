@@ -3026,6 +3026,14 @@
   white-space: normal;
   overflow: visible;
 }
+/* One line of text or a 24px action makes a 32px strip, the same as a
+   one-line banner; wrapped text keeps 7px above and below. */
+.q-banner.wrap:where(:not(.err)) {
+  padding-block: 4px;
+}
+.q-banner.wrap:where(:not(.err)) .grow {
+  padding-block: 3px;
+}
 .q-offline-action {
   height: 24px;
   padding: 0 6px;

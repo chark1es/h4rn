@@ -90,7 +90,7 @@ function SyncBanner() {
   return (
     <div
       className={cn("q-banner", "wrap")}
-      style={{ margin: "0 0 18px", height: "auto", minHeight: 34 }}
+      style={{ margin: "0 0 18px" }}
     >
       {offline ? (
         <span className="ic">
