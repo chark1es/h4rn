@@ -1881,7 +1881,7 @@ function PrDetail({
                       seed={userSeed(review.author)}
                       kind="user"
                       label={review.author}
-                      size={16}
+                      size={14}
                     />
                     <span className="grow">{review.author}</span>
                     <span
