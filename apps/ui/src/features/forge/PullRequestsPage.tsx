@@ -520,7 +520,7 @@ export function PullRequestsPage() {
         ) : null}
         <span className="grow" />
         <SegmentedControl
-          className="max-[760px]:order-last max-[760px]:basis-full max-[760px]:overflow-x-auto max-[760px]:[scrollbar-width:none]"
+          className="max-[760px]:order-last max-[760px]:basis-full max-[760px]:overflow-x-auto max-[760px]:[scrollbar-width:none] max-[760px]:[&>[data-slot=segmented-control-item]]:flex-1"
           aria-label={t("filters.label")}
           value={filter}
           onValueChange={(value) => {
