@@ -10,14 +10,23 @@ const MIN_SPIN_MS = 450;
 /** How long "Refreshed" stays before the button returns to rest. */
 const DONE_MS = 1_600;
 
+function clearTimer(timer: { current: number | null }) {
+  if (timer.current !== null) window.clearTimeout(timer.current);
+  timer.current = null;
+}
+
 /**
  * A Refresh button that shows what it is doing.
  *
  * While the work runs the icon spins and the label reads "Refreshing…"; when
- * it settles a check and "Refreshed" stay for a moment. Every label is laid
+ * it succeeds a check and "Refreshed" stay for a moment. Every label is laid
  * out in the same grid cell, so the button keeps the width of the longest one
- * and the row beside it never shifts. A failed refresh returns to rest: the
- * caller shows its own error where the data lives.
+ * and the row beside it never shifts.
+ *
+ * Success has to be reported: `onRefresh` returns `false` (or throws) when the
+ * data was not refreshed, and a caller that only starts work passes `busy`
+ * and `failed` from its own state. A failure returns the button to rest; the
+ * caller shows its error where the data lives.
  */
 export function RefreshButton({
   onRefresh,
@@ -25,24 +34,30 @@ export function RefreshButton({
   variant = "secondary",
   disabled = false,
   busy = false,
+  failed = false,
   className,
 }: {
-  onRefresh: () => Promise<unknown> | unknown;
+  /** Resolve `false` (or throw) when the refresh did not succeed. */
+  onRefresh: () => unknown;
+  /** The resting label; defaults to "Refresh". */
+  label?: string;
+  variant?: "secondary" | "ghost";
+  disabled?: boolean;
   /**
    * The caller's own loading flag, for a refresh that only starts work (bumps
    * a key, kicks an effect). The button keeps spinning until it clears.
    */
   busy?: boolean;
-  /** The resting label; defaults to "Refresh". */
-  label?: string;
-  variant?: "secondary" | "ghost";
-  disabled?: boolean;
+  /** The caller's own error flag, read once `busy` clears. */
+  failed?: boolean;
   className?: string;
 }) {
   const { t } = useTranslation("common");
   const [phase, setPhase] = useState<Phase>("idle");
-  // Bumped when `onRefresh` settles; the effect below waits for `busy` too.
-  const [settled, setSettled] = useState(0);
+  // The attempt whose `onRefresh` has returned, waiting for `busy` to clear.
+  const [settled, setSettled] = useState<{ attempt: number; ok: boolean } | null>(null);
+  const attempt = useRef(0);
+  const running = useRef(false);
   const mounted = useRef(true);
   const timer = useRef<number | null>(null);
 
@@ -55,33 +70,41 @@ export function RefreshButton({
   }, []);
 
   const run = async () => {
-    if (phase === "busy") return;
-    if (timer.current !== null) window.clearTimeout(timer.current);
+    // One attempt at a time: a click while one is in flight does nothing.
+    if (running.current) return;
+    running.current = true;
+    clearTimer(timer);
+    attempt.current += 1;
+    const current = attempt.current;
     setPhase("busy");
     const started = Date.now();
-    let ok = true;
+    let ok: boolean;
     try {
-      await onRefresh();
+      ok = (await onRefresh()) !== false;
     } catch {
       ok = false;
     }
     const wait = MIN_SPIN_MS - (Date.now() - started);
     if (wait > 0) await new Promise((resolve) => window.setTimeout(resolve, wait));
     if (!mounted.current) return;
-    if (!ok) {
-      setPhase("idle");
-      return;
-    }
-    setSettled((count) => count + 1);
+    setSettled({ attempt: current, ok });
   };
 
   useEffect(() => {
-    if (settled === 0 || busy) return;
-    setPhase((current) => (current === "busy" ? "done" : current));
+    if (!settled || busy || settled.attempt !== attempt.current) return;
+    setSettled(null);
+    running.current = false;
+    clearTimer(timer);
+    if (!settled.ok || failed) {
+      setPhase("idle");
+      return;
+    }
+    setPhase("done");
     timer.current = window.setTimeout(() => {
+      timer.current = null;
       if (mounted.current) setPhase("idle");
     }, DONE_MS);
-  }, [settled, busy]);
+  }, [settled, busy, failed]);
 
   const rest = label ?? t("refresh");
   const Icon = phase === "done" ? CheckIcon : RefreshCwIcon;

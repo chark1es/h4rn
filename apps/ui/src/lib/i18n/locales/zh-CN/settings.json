@@ -504,6 +504,7 @@
     },
     "rename": "重命名 {{name}}",
     "saveName": "保存名称",
+    "nameTooLong": "名称太长，请缩短后再保存。",
     "thisDevice": "此设备",
     "neverConnected": "从未连接",
     "confirmSignOut": "要从此设备退出登录吗？",

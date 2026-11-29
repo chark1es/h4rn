@@ -154,7 +154,7 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
     <div className="q-group">
       <div className="q-group-head">
         <h2>Linear</h2>
-        <RefreshButton onRefresh={load} busy={loading} />
+        <RefreshButton onRefresh={load} busy={loading} failed={error !== null} />
       </div>
       <p className="desc">{t("linear.hint")}</p>
       {error ? (

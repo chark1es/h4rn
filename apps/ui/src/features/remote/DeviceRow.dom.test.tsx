@@ -1,0 +1,98 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ConnectDevice } from "@/gen";
+import "@/lib/i18n";
+import { DeviceRow } from "./SettingsRemote";
+
+afterEach(cleanup);
+
+const laptop: ConnectDevice = {
+  id: "dev_1",
+  kind: "desktop",
+  name: "Work laptop",
+  machine_id: null,
+  proof_public_key: "pk",
+  noise_static_public_key: null,
+  platform: "linux",
+  created_at: "2026-11-01T00:00:00Z",
+  last_seen: null,
+  revoked_at: null,
+  scopes: ["view"],
+};
+
+function renderRow(onRename = vi.fn(async () => true)) {
+  render(
+    <table>
+      <tbody>
+        <DeviceRow
+          device={laptop}
+          current={false}
+          now={Date.now()}
+          onRename={onRename}
+          onRevoke={async () => true}
+        />
+      </tbody>
+    </table>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Rename Work laptop" }));
+  return { onRename, input: screen.getByRole("textbox") as HTMLInputElement };
+}
+
+describe("DeviceRow rename", () => {
+  it("keeps a long valid name whole and saves it", async () => {
+    const { onRename, input } = renderRow();
+    const name = "A".repeat(100);
+    fireEvent.change(input, { target: { value: name } });
+    expect(input.value).toBe(name);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+    });
+    expect(onRename).toHaveBeenCalledWith(name);
+  });
+
+  it("says a name over the relay's 120 bytes is too long instead of cutting it", () => {
+    const { onRename, input } = renderRow();
+    // 41 three-byte characters: 41 characters, 123 bytes.
+    fireEvent.change(input, { target: { value: "名".repeat(41) } });
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByRole("alert").textContent).toMatch(/too long/i);
+    const save = screen.getByRole("button", { name: "Save name" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onRename).not.toHaveBeenCalled();
+  });
+
+  it("Escape cancels and puts focus back on Rename", async () => {
+    const { input } = renderRow();
+    fireEvent.change(input, { target: { value: "Something else" } });
+    await act(async () => {
+      fireEvent.keyDown(input, { key: "Escape" });
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename Work laptop" }));
+  });
+
+  it("Revoke asks for confirmation before it revokes", () => {
+    const onRevoke = vi.fn(async () => true);
+    render(
+      <table>
+        <tbody>
+          <DeviceRow
+            device={laptop}
+            current={false}
+            now={Date.now()}
+            onRename={async () => true}
+            onRevoke={onRevoke}
+          />
+        </tbody>
+      </table>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    expect(onRevoke).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog", { hidden: true }).textContent).toMatch(/Work laptop/);
+  });
+});

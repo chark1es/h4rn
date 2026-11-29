@@ -288,11 +288,13 @@ function DeviceCodePanel({ login, busy }: { login: DeviceCodeLogin; busy: Remote
             {t("common:cancel")}
           </button>
         </div>
-        <p className="q-devcode-status" role="status">
+        <p className="q-devcode-status">
           <LoaderIcon className="q-icon s14 q-spin" strokeWidth={1.5} aria-hidden />
-          <span>
-            {busy ? busyText(busy) : t("connect.waiting")}
-            <span className="q-num"> · {t("connect.expiresIn", { time: countdown })}</span>
+          {/* Only the approval state is announced; the countdown ticks every
+              second and would flood a screen reader. */}
+          <span role="status">{busy ? busyText(busy) : t("connect.waiting")}</span>
+          <span className="q-num" aria-hidden>
+            · {t("connect.expiresIn", { time: countdown })}
           </span>
         </p>
       </div>

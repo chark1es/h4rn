@@ -512,6 +512,7 @@
     },
     "rename": "Cambiar el nombre de {{name}}",
     "saveName": "Guardar nombre",
+    "nameTooLong": "Ese nombre es demasiado largo. Acórtalo para guardarlo.",
     "thisDevice": "este dispositivo",
     "neverConnected": "Nunca se ha conectado",
     "confirmSignOut": "¿Cerrar sesión en este dispositivo?",

@@ -2976,6 +2976,20 @@
   max-width: 16rem;
   min-width: 8rem;
 }
+/* The inline field and, when the value is refused, the reason under it. */
+.q-tbl-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+}
+.q-tbl-edit-error {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--danger);
+}
 /* A row's trailing actions: one line, buttons on the column's right edge. */
 .q-tbl-actions {
   display: inline-flex;
@@ -5675,15 +5689,17 @@
     flex-wrap: wrap;
     justify-content: flex-start;
   }
-  /* A lone switch stays on the label's row, at its trailing edge. */
-  .q-field:has(> .ctl > [data-slot="switch"]:only-child) {
+  /* A lone switch stays on the label's row, at its trailing edge. The switch
+     renders a hidden checkbox (switch-input) beside it, so "lone" means the
+     control holds nothing else. */
+  .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"]))) {
     flex-direction: row;
     align-items: center;
   }
-  .q-field:has(> .ctl > [data-slot="switch"]:only-child) .lab {
+  .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"]))) .lab {
     flex: 1;
   }
-  .q-field:has(> .ctl > [data-slot="switch"]:only-child) .ctl {
+  .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"]))) .ctl {
     flex: none;
   }
   .q-field .ctl > .q-input,
@@ -5764,6 +5780,16 @@
 }
 .q-group-head > h2 {
   margin: 0;
+}
+/* A heading with a group of actions wraps on a phone rather than pushing the
+   last action past the screen edge (longer labels in some languages). */
+@media (max-width: 639px) {
+  .q-group-head {
+    flex-wrap: wrap;
+  }
+  .q-group-head > div {
+    flex-wrap: wrap;
+  }
 }
 /* One argument or environment override in the ACP agent form. */
 .q-acp-row {

@@ -508,6 +508,7 @@
     },
     "rename": "Rename {{name}}",
     "saveName": "Save name",
+    "nameTooLong": "That name is too long. Shorten it to save.",
     "thisDevice": "this device",
     "neverConnected": "Never connected",
     "confirmSignOut": "Sign out of this device?",

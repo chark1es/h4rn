@@ -34,11 +34,7 @@ export function NewThreadDefaults() {
             }}
           >
             {MODE_CHOICES.map((choice) => (
-              <SegmentedControlItem
-                key={choice.value}
-                value={choice.value}
-                className="phone:h-8"
-              >
+              <SegmentedControlItem key={choice.value} value={choice.value} className="phone:h-8">
                 {t(`common:permissionModes.${choice.value}`)}
               </SegmentedControlItem>
             ))}

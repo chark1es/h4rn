@@ -544,12 +544,16 @@ async function establish(
 }
 
 /** Reloads the account, machine list and pairings. */
-export async function refresh(): Promise<void> {
-  if (mockFixtures) return;
+/**
+ * Reloads the account, machines and devices from the relay. Resolves whether
+ * that worked; signed out there is nothing to reload, which is not a failure.
+ */
+export async function refresh(): Promise<boolean> {
+  if (mockFixtures) return true;
   const client = await loadConnectClient();
   if (!client) {
     patch({ phase: "signed_out" });
-    return;
+    return true;
   }
   try {
     const [me, machines, linked, pairings] = await Promise.all([
@@ -579,8 +583,10 @@ export async function refresh(): Promise<void> {
       lastSyncAt: Date.now(),
       error: null,
     });
+    return true;
   } catch (error) {
     patch({ error: describe(error) });
+    return false;
   }
 }
 

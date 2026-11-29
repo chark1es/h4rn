@@ -459,7 +459,13 @@ export function LiveHostsForm({ pairing: pairFirst = false }: { pairing?: boolea
               <Health tone="danger">{t("hosts.offline")}</Health>
             )}
             <RefreshButton
-              onRefresh={() => Promise.all([getClient().measureLatency(), refresh()])}
+              onRefresh={async () => {
+                const [latency, relayOk] = await Promise.all([
+                  getClient().measureLatency(),
+                  refresh(),
+                ]);
+                return latency !== null && relayOk;
+              }}
             />
           </div>
         </div>
@@ -487,7 +493,10 @@ function deviceKindLabel(device: ConnectDevice): string {
   return i18n.t("settings:devices.kind.computer");
 }
 
-function DeviceRow({
+/** The relay's limit for a device name, in UTF-8 bytes. */
+const DEVICE_NAME_MAX_BYTES = 120;
+
+export function DeviceRow({
   device,
   current,
   now,
@@ -509,9 +518,13 @@ function DeviceRow({
   const Icon = deviceIcon(device);
 
   const nameInput = useRef<HTMLInputElement>(null);
+  const renameButton = useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = useState(false);
   const trimmed = draft.trim();
-  const canSave = trimmed.length > 0 && trimmed !== device.name && !saving;
+  // The relay stores at most 120 bytes of UTF-8; say so instead of cutting.
+  const tooLong = new TextEncoder().encode(trimmed).length > DEVICE_NAME_MAX_BYTES;
+  const canSave = trimmed.length > 0 && trimmed !== device.name && !tooLong && !saving;
+  const errorId = `device-name-error-${device.id}`;
 
   useEffect(() => {
     setDraft(device.name);
@@ -528,13 +541,16 @@ function DeviceRow({
   const cancel = () => {
     setDraft(device.name);
     setEditing(false);
+    requestAnimationFrame(() => renameButton.current?.focus());
   };
   const save = () => {
     if (!canSave) return;
     setSaving(true);
     void onRename(draft)
       .then((ok) => {
-        if (ok) setEditing(false);
+        if (!ok) return;
+        setEditing(false);
+        requestAnimationFrame(() => renameButton.current?.focus());
       })
       .finally(() => setSaving(false));
   };
@@ -547,25 +563,33 @@ function DeviceRow({
         <span className="q-cell-id">
           <Icon className="q-icon" strokeWidth={1.5} aria-hidden />
           {editing ? (
-            <input
-              className="q-input q-tbl-input"
-              value={draft}
-              aria-label={t("devices.rename", { name: device.name })}
-              maxLength={64}
-              ref={nameInput}
-              disabled={saving}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  save();
-                }
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  cancel();
-                }
-              }}
-            />
+            <span className="q-tbl-edit">
+              <input
+                className="q-input q-tbl-input"
+                value={draft}
+                aria-label={t("devices.rename", { name: device.name })}
+                aria-invalid={tooLong || undefined}
+                aria-describedby={tooLong ? errorId : undefined}
+                ref={nameInput}
+                disabled={saving}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    save();
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    cancel();
+                  }
+                }}
+              />
+              {tooLong ? (
+                <span id={errorId} className="q-tbl-edit-error" role="alert">
+                  {t("devices.nameTooLong")}
+                </span>
+              ) : null}
+            </span>
           ) : (
             <span>
               <span className="font-medium">{device.name}</span>
@@ -605,6 +629,7 @@ function DeviceRow({
               <button
                 type="button"
                 className="q-ibtn"
+                ref={renameButton}
                 aria-label={t("devices.rename", { name: device.name })}
                 onClick={() => setEditing(true)}
               >

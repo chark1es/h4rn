@@ -305,7 +305,8 @@ export function worktreePage(
   };
 }
 
-export async function loadWorktrees(): Promise<void> {
+/** Reloads the rows; resolves whether this machine's rows were refreshed. */
+export async function loadWorktrees(): Promise<boolean> {
   const client = getClient();
   patch({ loading: true, error: null });
   try {
@@ -314,7 +315,7 @@ export async function loadWorktrees(): Promise<void> {
     // These rows are another host's.
     if (getClient() !== client) {
       patch({ loading: false });
-      return;
+      return false;
     }
     if (response.type !== "worktrees") {
       // Rows loaded from another machine must never be shown as this one's.
@@ -324,7 +325,7 @@ export async function loadWorktrees(): Promise<void> {
         source: client,
         ...(state.source === client ? {} : { rows: [] }),
       });
-      return;
+      return false;
     }
     patch({
       rows: response.worktrees,
@@ -333,10 +334,11 @@ export async function loadWorktrees(): Promise<void> {
       error: null,
       source: client,
     });
+    return true;
   } catch (error) {
     if (getClient() !== client) {
       patch({ loading: false });
-      return;
+      return false;
     }
     // A failed first read on a new machine keeps no rows from the old one.
     patch({
@@ -346,6 +348,7 @@ export async function loadWorktrees(): Promise<void> {
       source: client,
       ...(state.source === client ? {} : { rows: [] }),
     });
+    return false;
   }
 }
 

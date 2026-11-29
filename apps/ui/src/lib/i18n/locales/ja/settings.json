@@ -504,6 +504,7 @@
     },
     "rename": "{{name}} の名前を変更",
     "saveName": "名前を保存",
+    "nameTooLong": "名前が長すぎます。短くしてから保存してください。",
     "thisDevice": "このデバイス",
     "neverConnected": "未接続",
     "confirmSignOut": "このデバイスからサインアウトしますか？",
