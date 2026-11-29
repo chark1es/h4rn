@@ -288,6 +288,13 @@ async fn login(
             .is_some_and(|scope| scope.split(' ').any(|item| item == "offline_access")),
         "offline_access must be requested: {authorize_url}"
     );
+    assert_eq!(
+        params
+            .get("scope")
+            .map(|scope| scope.split(' ').filter(|item| *item == "openid").count()),
+        Some(1),
+        "openid must be requested exactly once: {authorize_url}"
+    );
     assert_eq!(params.get("state"), Some(&flow_state));
 
     let code = authorize_headless(

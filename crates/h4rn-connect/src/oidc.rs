@@ -396,11 +396,14 @@ impl OidcRegistry {
             )
             .set_redirect_uri(std::borrow::Cow::Owned(redirect))
             .set_pkce_challenge(challenge)
+            // The OIDC client already puts `openid` first in every
+            // authorization request; adding it again would send it twice.
             .add_scopes(
                 provider
                     .config
                     .requested_scopes()
                     .into_iter()
+                    .filter(|scope| scope != "openid")
                     .map(Scope::new),
             )
             .url();
