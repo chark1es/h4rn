@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandPalette } from "@/components/dialogs/CommandPalette";
-import type { ThreadSummary } from "@/gen";
+import { resetModelStoreForTests } from "@/features/models/modelStore";
+import type { HarnessModelCatalog, ThreadSummary } from "@/gen";
 import type { SwitchHarnessResult } from "@/lib/store/appStore";
 import { suggestionsOf } from "@/test/popups";
 import { HarnessSwitch, HarnessSwitchCommand } from "./HarnessSwitch";
@@ -81,7 +82,7 @@ function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     harness: "claude_code",
     title: "A thread",
     workspace_path: "/w",
-    model: "claude-sonnet-5-5",
+    model: "model-a",
     runtime_mode: "plan",
     reasoning_efforts: [],
     models: [],
@@ -118,6 +119,31 @@ function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
   };
 }
 
+/** Codex as the daemon detected it: its `default` alias, then its models. */
+const CODEX: HarnessModelCatalog = {
+  harness: "codex",
+  status: "ready",
+  models: [
+    {
+      id: "default",
+      display_name: "Default (Model C)",
+      description: null,
+      is_default: true,
+      efforts: [],
+    },
+    { id: "model-c", display_name: "Model C", description: null, is_default: false, efforts: [] },
+  ],
+  source: { kind: "harness" },
+  fetched_at: "2026-11-28T00:00:00.000Z",
+  error: null,
+  refreshing: false,
+  revision: 1,
+};
+
+beforeEach(() => {
+  resetModelStoreForTests({ catalogs: { codex: CODEX }, loaded: true });
+});
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -141,12 +167,8 @@ describe("HarnessSwitch", () => {
     expect(screen.queryByRole("option", { name: "Claude Code" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Switch" }));
 
-    expect(mock.switchThreadHarness).toHaveBeenCalledWith(
-      "th_1",
-      "codex",
-      expect.stringContaining("gpt"),
-      null,
-    );
+    // The target starts on its own default: no model is named for it.
+    expect(mock.switchThreadHarness).toHaveBeenCalledWith("th_1", "codex", "default", null);
     await waitFor(() =>
       expect(mock.pushToast).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -167,21 +189,22 @@ describe("HarnessSwitch", () => {
     expect(dialog.textContent).not.toContain("summary");
   });
 
-  it("defaults to the model the host's live catalogue reports", () => {
-    mock.state.threads = {
-      th_codex: summary({
-        thread_id: "th_codex",
-        harness: "codex",
-        host: "host_1",
-        model: "gpt-5.4",
-        models: ["gpt-5.4", "gpt-5.4-mini"],
-        last_activity: "2026-02-01T00:00:00Z",
-      }),
-    };
+  it("starts the target on its own default and offers what it detected", async () => {
     render(<HarnessSwitch summary={summary()} />);
     fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
     const input = screen.getByLabelText("Model for the new harness") as HTMLInputElement;
-    expect(input.value).toBe("gpt-5.4");
+    expect(input.value).toBe("default");
+    const options = await suggestionsOf(input);
+    expect(options[0]).toContain("Default (Model C)");
+    expect(options[1]).toContain("Model C");
+  });
+
+  it("leaves the model empty when nothing is detected for the target", () => {
+    resetModelStoreForTests({ catalogs: {}, loaded: true });
+    render(<HarnessSwitch summary={summary()} />);
+    fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
+    const input = screen.getByLabelText("Model for the new harness") as HTMLInputElement;
+    expect(input.value).toBe("");
   });
 
   it("lists an ACP target's own models, never a sibling agent's", async () => {

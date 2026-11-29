@@ -15,9 +15,11 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import type { HarnessKind, HostId, SubagentIsolation, ThreadSummary } from "@/gen";
+import { modelSuggestions } from "@/features/models/ModelField";
+import { preferredModel } from "@/features/models/modelChoice";
+import { modelsFor, useHarnessModels } from "@/features/models/modelStore";
+import type { HarnessKind, HarnessModel, HostId, SubagentIsolation, ThreadSummary } from "@/gen";
 import { HARNESS_LABELS, HARNESS_SLUGS } from "@/lib/entities";
-import { HARNESS_MODELS } from "@/lib/models";
 import { useApp } from "@/lib/store/appStore";
 import { localOnlyHostOptions } from "@/lib/thread-hosts";
 
@@ -29,15 +31,17 @@ const HARNESSES: HarnessKind[] = ["claude_code", "codex", "opencode", "antigravi
  * The model a delegated child starts with.
  *
  * A child inherits its parent's model only while it keeps the parent's
- * harness: an ACP thread's model (`default`, or an id only that configured
- * agent knows) means nothing to Claude Code, so a fallback starts on that
- * harness's own default.
+ * harness: an ACP thread's model (an id only that configured agent knows)
+ * means nothing to Claude Code, so a child on another harness starts on that
+ * harness's own default as it listed it (its `default` alias), never a model
+ * h4rn names.
  */
 export function delegateModel(
   parent: { harness: HarnessKind; model: string },
   harness: HarnessKind,
+  detected: readonly HarnessModel[] = modelsFor(harness),
 ): string {
-  return parent.harness === harness ? parent.model : HARNESS_MODELS[harness].default;
+  return parent.harness === harness ? parent.model : preferredModel(detected);
 }
 
 function parseCount(value: string): number | null {
@@ -69,6 +73,7 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
   const [model, setModel] = useState(() =>
     delegateModel(thread, thread.harness === "acp" ? "claude_code" : thread.harness),
   );
+  const detected = useHarnessModels(harness);
   const [isolation, setIsolation] = useState<SubagentIsolation>("worktree");
   const [maxTurns, setMaxTurns] = useState("");
   const [maxMinutes, setMaxMinutes] = useState("");
@@ -211,7 +216,7 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
                   // A model belongs to one harness; switching starts from the
                   // new harness's own default rather than sending its CLI an id
                   // it never issued.
-                  setModel(HARNESS_MODELS[next].default);
+                  setModel(delegateModel(thread, next));
                 }}
               />
             </div>
@@ -223,7 +228,10 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
                 id="delegate-model"
                 value={model}
                 onValueChange={setModel}
-                suggestions={HARNESS_MODELS[harness].models}
+                suggestions={modelSuggestions(
+                  detected.map((candidate) => candidate.id),
+                  detected,
+                )}
                 showLabel={t("common:showSuggestions")}
                 mono
               />

@@ -29,8 +29,8 @@ import { cn } from "@/lib/utils";
 import {
   addProxyProfile,
   applyProxyOverrides,
+  loadProxyModels,
   loadProxyProfiles,
-  proxyDefaultModel,
   selectProxyProfile,
   setHarnessOverride,
   testProxyProfile,
@@ -512,9 +512,7 @@ function HarnessRow({ profile, harness }: { profile: ProxyProfile; harness: Harn
   const host = useHostName();
   const override = profile.harnesses.find((candidate) => candidate.harness === harness);
   const enabled = override?.enabled ?? false;
-  const catalog = useProxy((state) => state.catalogs[profile.id])?.models ?? [];
   const saving = useProxy((state) => state.overridesSaving[`${profile.id}:${harness}`] ?? false);
-  const defaultModel = override?.default_model ?? proxyDefaultModel(harness) ?? "";
   return (
     <>
       <div className="q-field q-harness">
@@ -527,24 +525,7 @@ function HarnessRow({ profile, harness }: { profile: ProxyProfile; harness: Harn
             checked={enabled}
             aria-label={t("proxy.harness.routeLabel", { harness: HARNESS_LABELS[harness] })}
             disabled={saving}
-            onCheckedChange={() =>
-              void setHarnessOverride(
-                profile.id,
-                harness,
-                !enabled,
-                !enabled ? (override?.default_model ?? catalog[0]?.id ?? null) : null,
-              )
-            }
-          />
-          <ChipSelect
-            label={t("proxy.harness.defaultModel", { harness: HARNESS_LABELS[harness] })}
-            disabled={!enabled}
-            value={defaultModel}
-            options={[
-              { value: "", label: t("proxy.harness.profileDefault") },
-              ...catalog.map((model) => ({ value: model.id, label: model.id })),
-            ]}
-            onChange={(value) => void setHarnessOverride(profile.id, harness, true, value || null)}
+            onCheckedChange={() => void setHarnessOverride(profile.id, harness, !enabled)}
           />
           <span className="q-mono q-faint q-cfgpath" title={override?.config_path}>
             {override?.config_path}
@@ -830,6 +811,18 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
                 ? t("proxy.models.fromAliases", { count: models.length })
                 : t("proxy.models.fromResponses", { count: models.length })}
           </span>
+          <button
+            type="button"
+            className="q-btn ghost"
+            style={{ height: 24, padding: "0 6px", marginLeft: 6, fontSize: 12, fontWeight: 400 }}
+            disabled={catalogLoading}
+            onClick={() => void loadProxyModels(profile.id, { refresh: true })}
+            title={t("proxy.models.refreshTitle", { profile: profile.name })}
+            aria-label={t("proxy.models.refreshAria")}
+          >
+            <RefreshCwIcon className="q-icon s12" strokeWidth={1.5} aria-hidden />
+            {t("common:refresh")}
+          </button>
         </h2>
         <ModelTable models={models} />
       </div>

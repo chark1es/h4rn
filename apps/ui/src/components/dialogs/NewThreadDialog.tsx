@@ -3,7 +3,6 @@ import type * as React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ChipSelect } from "@/components/common/ChipSelect";
-import { SuggestInput } from "@/components/ui/autocomplete";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -28,35 +27,26 @@ import {
   useHarnesses,
   useHarnessVersions,
 } from "@/features/harnesses/harnessStore";
-import { useThreadModels } from "@/features/harnesses/use-thread-models";
+import { ModelField } from "@/features/models/ModelField";
+import { useModelChoice } from "@/features/models/modelChoice";
+import { detectedModel, useHarnessModels } from "@/features/models/modelStore";
 import { useProjects } from "@/features/projects/store";
-import {
-  proxyDefaultModel,
-  proxyModelsFor,
-  proxyOverrideFor,
-  useProxy,
-  useProxyCatalog,
-} from "@/features/proxy/proxyStore";
+import { useProxy, useProxyCatalog } from "@/features/proxy/proxyStore";
 import { useThreadSettings } from "@/features/threads/settings";
 import type { HarnessKind, HostId, RuntimeMode } from "@/gen";
 import { DEFAULT_NEW_THREAD_WORKSPACE, drafts } from "@/lib/drafts";
 import { HARNESS_LABELS, HARNESS_SLUGS, threadHarnessLabel } from "@/lib/entities";
-import { detectedHarnesses, HARNESS_MODELS } from "@/lib/models";
+import { detectedHarnesses, HARNESS_THINKING } from "@/lib/models";
 import { NewThreadDraftSession, type NewThreadDraftSnapshot } from "@/lib/newThreadDraft";
 import { closeNewThread, createThread, useApp } from "@/lib/store/appStore";
 import { defaultThreadHostId, localOnlyHostOptions } from "@/lib/thread-hosts";
 import {
   effortLabel,
   newThreadFastSupported,
-  newThreadModel,
   threadEffortChoices,
   threadModeChoices,
 } from "@/lib/threadControls";
 import { cn } from "@/lib/utils";
-
-const DEFAULT_MODELS = Object.fromEntries(
-  Object.entries(HARNESS_MODELS).map(([harness, info]) => [harness, info.default]),
-) as Record<HarnessKind, string>;
 
 const HARNESSES: HarnessKind[] = ["claude_code", "codex", "opencode", "antigravity"];
 
@@ -146,7 +136,16 @@ export function NewThreadDialog() {
   const [boundHost, setBoundHost] = useState<HostId | "">("");
   const [harness, setHarness] = useState<HarnessKind>("claude_code");
   const [agentId, setAgentId] = useState<string | null>(null);
-  const [model, setModel] = useState(DEFAULT_MODELS.claude_code);
+  // The model starts on the harness's own default (its `default` alias: no
+  // model is passed) and follows the detected list until the person picks
+  // one. A new open, host, harness or agent starts over; h4rn never names a
+  // model itself.
+  const { model, pick: setModel } = useModelChoice(
+    harness,
+    harness === "acp" ? agentId : null,
+    `${open ? "open" : "closed"}|${boundHost}|${harness}|${agentId ?? ""}`,
+  );
+  const detected = useHarnessModels(harness, harness === "acp" ? agentId : null);
   const [workspace, setWorkspace] = useState(DEFAULT_NEW_THREAD_WORKSPACE);
   const threadSettings = useThreadSettings();
   const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>(threadSettings.defaultPermissionMode);
@@ -228,10 +227,6 @@ export function NewThreadDialog() {
           detectedHarnesses(HARNESSES, installed, first.harnesses)[0] ?? "claude_code";
         setHarness(nextHarness);
         setAgentId(null);
-        setModel(
-          proxyDefaultModel(nextHarness) ??
-            newThreadModel(nextHarness, first.host_id, threadValues),
-        );
       } else if (
         // A host the user picked stays only while it is still a valid choice;
         // when it is gone (another daemon, or the host went offline) fall back
@@ -244,17 +239,7 @@ export function NewThreadDialog() {
       }
     }
     setStarting(false);
-  }, [
-    open,
-    onlineHosts,
-    localHostId,
-    installed,
-    preset,
-    draftSession,
-    showDraft,
-    hostEligible,
-    threadValues,
-  ]);
+  }, [open, onlineHosts, localHostId, installed, preset, draftSession, showDraft, hostEligible]);
 
   // "New thread in <project>" starts in that project's folder.
   useEffect(() => {
@@ -272,42 +257,12 @@ export function NewThreadDialog() {
     showDraft(session.commitWorkspace(preset.workspace));
   }, [open, preset, hosts, draftSession, showDraft]);
 
-  // The live catalogue can arrive after the dialog opens; adopt its default
-  // only while the user has not chosen a model of their own. The static (or,
-  // once a thread reported one on this host, the live) default counts as
-  // unchosen; anything else is a value the person typed and is left alone.
-  // This is the field's one source of truth, so a stale static default can
-  // never be what Start sends.
-  const proxyActive = proxyOverrideFor(harness);
-  const proxyModels = proxyModelsFor(harness);
-  const proxyProfileId = proxyActive?.profile.id ?? null;
-  const proxyDefault = proxyDefaultModel(harness);
-  const harnessDefault = newThreadModel(harness, boundHost, threadValues);
-  const nativeModels = useThreadModels(
-    boundHost,
-    harness,
-    open && connection === "online" && !proxyActive,
-  );
-  const defaultModel =
-    proxyDefault ??
-    (nativeModels && !nativeModels.includes(harnessDefault) ? "default" : harnessDefault);
-  useEffect(() => {
-    if (!open) return;
-    setModel((current) =>
-      current === DEFAULT_MODELS[harness] ||
-      ((proxyProfileId !== null || nativeModels !== null) && current === harnessDefault)
-        ? defaultModel
-        : current,
-    );
-  }, [open, harness, harnessDefault, defaultModel, proxyProfileId, nativeModels]);
-
   const selectedHost = boundHost ? hosts[boundHost] : undefined;
   const harnessChoices = detectedHarnesses(HARNESSES, installed, selectedHost?.harnesses);
   const selectedAgent = agentId ? agents.find((agent) => agent.id === agentId) : undefined;
   const probe = agentId ? probes[agentId] : undefined;
   const probeError = agentId ? probeErrors[agentId] : undefined;
   const probing = agentId ? probingAgents[agentId] === true : false;
-  const modelInfo = HARNESS_MODELS[harness];
   // Built-in harnesses and configured agents share one picker. A value is a
   // harness kind, or `acp:<instance>` for a local command.
   const harnessValue = harness === "acp" && agentId ? `acp:${agentId}` : harness;
@@ -329,10 +284,7 @@ export function NewThreadDialog() {
     if (!firstChoice) return;
     setHarness(firstChoice);
     setAgentId(null);
-    setModel(
-      proxyDefaultModel(firstChoice) ?? newThreadModel(firstChoice, boundHost, threadValues),
-    );
-  }, [open, harnessMissing, agentGone, firstChoice, boundHost, threadValues]);
+  }, [open, harnessMissing, agentGone, firstChoice]);
 
   // The model list comes from the agent's own handshake. Probe once when the
   // picker selects it; the daemon starts the command once and stops it. A
@@ -369,7 +321,10 @@ export function NewThreadDialog() {
   }, [open, threadSettings.defaultPermissionMode]);
   // Effort and fast belong to one harness: switching harnesses keeps a value
   // the new one offers and otherwise returns to its default.
-  const effortKey = threadEffortChoices(harness).join(",");
+  // The levels come from the chosen model as the harness listed it.
+  const modelEfforts = detectedModel(detected, model.trim())?.efforts;
+  const efforts = threadEffortChoices(harness, undefined, modelEfforts);
+  const effortKey = efforts.join(",");
   useEffect(() => {
     const offered = effortKey.split(",").filter(Boolean);
     setReasoningEffort((current) =>
@@ -377,7 +332,6 @@ export function NewThreadDialog() {
     );
     setFast(false);
   }, [effortKey]);
-  const efforts = threadEffortChoices(harness);
   // Fast belongs to the chosen model: the threads on this host are the only
   // per-model answers this device has, so an unknown model shows no row.
   const fastAvailable = newThreadFastSupported(harness, boundHost, model, threadValues);
@@ -429,17 +383,6 @@ export function NewThreadDialog() {
     }
   }, [gitProject]);
   const offline = connection !== "online";
-  const modelChoices = [
-    ...new Set([
-      ...(harness === "acp"
-        ? agentModels
-        : proxyActive
-          ? [defaultModel, ...proxyModels.map((candidate) => candidate.id)]
-          : nativeModels
-            ? ["default", ...nativeModels]
-            : modelInfo.models),
-    ]),
-  ];
   const attachments = useAttachmentDrafts("new-thread", {
     enabled: !offline && Boolean(boundHost),
     disabledReason: offline ? t("newThread.reconnectToAttach") : t("newThread.pickHostFirst"),
@@ -466,6 +409,7 @@ export function NewThreadDialog() {
     const session = draftSession();
     const draft = session.submission(workspace);
     if (!draft || !hostEligible(draft.host)) return;
+    if (!model.trim()) return;
     if (!draft.text.trim() && attachments.attachments.length === 0) return;
     // The folder on screen is the one the request runs in, but the visible
     // text stays where it is: Start never swaps the box for another slot.
@@ -478,7 +422,7 @@ export function NewThreadDialog() {
       // A fixed directory replaces the thread workspace: the thread row and
       // Files/Changes must name where the agent really runs.
       workspacePath: fixedWorkspace ?? draft.workspace,
-      model,
+      model: model.trim(),
       prompt: draft.text.trim(),
       attachments: attachments.attachments,
       runtimeMode,
@@ -546,10 +490,6 @@ export function NewThreadDialog() {
                   if (nextHarness && harness !== "acp" && hostChanged) {
                     setHarness(nextHarness);
                     setAgentId(null);
-                    setModel(
-                      proxyDefaultModel(nextHarness) ??
-                        newThreadModel(nextHarness, value, threadValues),
-                    );
                   }
                 }}
               />
@@ -576,55 +516,41 @@ export function NewThreadDialog() {
                     const id = next.slice(4);
                     setHarness("acp");
                     setAgentId(id);
-                    setModel("default");
                     return;
                   }
-                  const kind = next as HarnessKind;
-                  setHarness(kind);
+                  setHarness(next as HarnessKind);
                   setAgentId(null);
-                  setModel(
-                    proxyDefaultModel(kind) ?? newThreadModel(kind, boundHost, threadValues),
-                  );
                 }}
               />
             </Field>
 
             <Field htmlFor="new-thread-model" label={t("fields.model")} className="sm:col-span-2">
-              <SuggestInput
+              <ModelField
                 id="new-thread-model"
+                harness={harness}
+                agentId={harness === "acp" ? agentId : null}
+                name={
+                  harness === "acp"
+                    ? (selectedAgent?.name ?? t("newThread.agent.theAgent"))
+                    : HARNESS_LABELS[harness]
+                }
                 value={model}
-                onValueChange={setModel}
-                suggestions={modelChoices}
-                showLabel={t("common:showSuggestions")}
-                mono
+                onChange={setModel}
+                // A probe from this device can name models the stored list
+                // does not have yet.
+                extra={harness === "acp" ? agentModels : []}
               />
-              {harness === "acp" ? (
+              {harness === "acp" && (probing || probe?.error || probeError) ? (
                 <FieldNote>
                   {probing
                     ? t("newThread.agent.readingModels")
-                    : probe?.error
-                      ? probe.error
-                      : probeError
-                        ? t("newThread.agent.probeFailed", { error: probeError })
-                        : agentModels.length > 0
-                          ? t("newThread.agent.models", {
-                              count: agentModels.length,
-                              agent: selectedAgent?.name ?? t("newThread.agent.theAgent"),
-                            })
-                          : selectedAgent && !selectedAgent.installed
-                            ? t("newThread.agent.notInstalled")
-                            : t("newThread.agent.noModels")}
+                    : (probe?.error ?? t("newThread.agent.probeFailed", { error: probeError }))}
                 </FieldNote>
-              ) : modelInfo.thinking && efforts.length === 0 && harness in THINKING_KEYS ? (
+              ) : harness !== "acp" &&
+                HARNESS_THINKING[harness] &&
+                efforts.length === 0 &&
+                harness in THINKING_KEYS ? (
                 <FieldNote>{t(THINKING_KEYS[harness as keyof typeof THINKING_KEYS])}</FieldNote>
-              ) : null}
-              {proxyActive ? (
-                <FieldNote>
-                  {t("newThread.proxyModels", {
-                    count: proxyModels.length,
-                    profile: proxyActive.profile.name,
-                  })}
-                </FieldNote>
               ) : null}
             </Field>
 
@@ -871,6 +797,7 @@ export function NewThreadDialog() {
               !hostEligible(boundHost) ||
               starting ||
               Boolean(attachments.blockedReason) ||
+              !model.trim() ||
               (!prompt.trim() && attachments.attachments.length === 0)
             }
             onPointerDown={() => {
@@ -892,9 +819,11 @@ export function NewThreadDialog() {
                 ? t("newThread.reconnectToStart")
                 : !boundHost || !hostEligible(boundHost)
                   ? t("newThread.noHostAvailable")
-                  : !prompt.trim() && attachments.attachments.length === 0
-                    ? t("newThread.describeFirst")
-                    : undefined)
+                  : !model.trim()
+                    ? t("common:models.chooseFirst")
+                    : !prompt.trim() && attachments.attachments.length === 0
+                      ? t("newThread.describeFirst")
+                      : undefined)
             }
           >
             {starting ? <PlusIcon aria-hidden /> : <ArrowRightIcon aria-hidden />}

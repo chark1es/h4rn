@@ -17,12 +17,13 @@ import {
   loadHarnessVersions,
   useHarnesses,
 } from "@/features/harnesses/harnessStore";
+import { preferredModel } from "@/features/models/modelChoice";
+import { modelsFor } from "@/features/models/modelStore";
 import { useProjects } from "@/features/projects/store";
 import type { HarnessKind, ScheduleDraft, ScheduleRun, ScheduleTask, ScheduleTaskId } from "@/gen";
 import { onScheduleFrame } from "@/lib/client/frames";
 import { HARNESS_LABELS, harnessLabel } from "@/lib/entities";
 import { i18n } from "@/lib/i18n";
-import { HARNESS_MODELS } from "@/lib/models";
 import { openThread, pushToast, useApp } from "@/lib/store/appStore";
 import { MODE_CHOICES } from "@/lib/threadControls";
 import {
@@ -536,7 +537,8 @@ function ScheduleEditor({
                 patch({
                   harness: "acp",
                   agent_id: agent,
-                  model: HARNESS_MODELS.acp.default,
+                  // The agent's own default (its `default` alias), as listed.
+                  model: preferredModel(modelsFor("acp", agent)),
                 });
                 return;
               }
@@ -544,7 +546,9 @@ function ScheduleEditor({
               patch({
                 harness,
                 agent_id: null,
-                model: HARNESS_MODELS[harness].default,
+                // The harness's own default as it listed it; empty until the
+                // list is known, and the form asks for a model.
+                model: preferredModel(modelsFor(harness)),
               });
             }}
           />

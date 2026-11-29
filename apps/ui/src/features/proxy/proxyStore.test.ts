@@ -11,7 +11,7 @@ vi.mock("@/lib/store/appStore", () => ({
 
 import {
   getProxyState,
-  proxyDefaultModel,
+  loadProxyModels,
   proxyModelsFor,
   proxyOverrideFor,
   resetProxyStoreForTests,
@@ -67,7 +67,6 @@ describe("proxy harness overrides", () => {
             {
               harness: "codex",
               enabled: false,
-              default_model: null,
               verified: false,
               note: null,
               config_path: "",
@@ -81,7 +80,6 @@ describe("proxy harness overrides", () => {
             {
               harness: "codex",
               enabled: true,
-              default_model: "gpt-5",
               verified: true,
               note: null,
               config_path: "",
@@ -93,7 +91,6 @@ describe("proxy harness overrides", () => {
     });
     const active = proxyOverrideFor("codex");
     expect(active?.profile.id).toBe("proxy_b");
-    expect(active?.override.default_model).toBe("gpt-5");
     expect(proxyOverrideFor("claude_code")).toBeNull();
   });
 
@@ -106,7 +103,6 @@ describe("proxy harness overrides", () => {
             {
               harness: "claude_code",
               enabled: true,
-              default_model: null,
               verified: true,
               note: null,
               config_path: "",
@@ -126,40 +122,6 @@ describe("proxy harness overrides", () => {
     expect(proxyModelsFor("codex")).toEqual([]);
   });
 
-  it("prefers the explicit default, then the first catalogue model", () => {
-    resetProxyStoreForTests({
-      profiles: [
-        profile({
-          id: "proxy_a",
-          harnesses: [
-            {
-              harness: "claude_code",
-              enabled: true,
-              default_model: null,
-              verified: true,
-              note: null,
-              config_path: "",
-              preview: [],
-            },
-            {
-              harness: "opencode",
-              enabled: true,
-              default_model: "chosen",
-              verified: true,
-              note: null,
-              config_path: "",
-              preview: [],
-            },
-          ],
-        }),
-      ],
-      catalogs: { proxy_a: catalog("proxy_a", [model("first"), model("second")]) },
-    });
-    expect(proxyDefaultModel("claude_code")).toBe("first");
-    expect(proxyDefaultModel("opencode")).toBe("chosen");
-    expect(proxyDefaultModel("codex")).toBeNull();
-  });
-
   it("has no models before the catalogue arrives", () => {
     resetProxyStoreForTests({
       profiles: [
@@ -169,7 +131,6 @@ describe("proxy harness overrides", () => {
             {
               harness: "codex",
               enabled: true,
-              default_model: "gpt-5",
               verified: true,
               note: null,
               config_path: "",
@@ -180,7 +141,6 @@ describe("proxy harness overrides", () => {
       ],
     });
     expect(proxyModelsFor("codex")).toEqual([]);
-    expect(proxyDefaultModel("codex")).toBe("gpt-5");
   });
 });
 
@@ -195,7 +155,6 @@ describe("proxy harness override toggles", () => {
             {
               harness: "claude_code",
               enabled: false,
-              default_model: null,
               verified: true,
               note: null,
               config_path: "",
@@ -214,7 +173,6 @@ describe("proxy harness override toggles", () => {
         {
           harness: "claude_code",
           enabled: true,
-          default_model: "claude-sonnet-5-5",
           verified: true,
           note: "Routed",
           config_path: "",
@@ -224,7 +182,7 @@ describe("proxy harness override toggles", () => {
     });
     request.mockResolvedValue({ type: "proxy_profile", profile: saved });
 
-    const call = setHarnessOverride("proxy_a", "claude_code", true, "claude-sonnet-5-5");
+    const call = setHarnessOverride("proxy_a", "claude_code", true);
     // Optimistic: the switch is already on before the round trip finishes.
     expect(getProxyState().profiles[0]?.harnesses[0]?.enabled).toBe(true);
     await call;
@@ -234,8 +192,9 @@ describe("proxy harness override toggles", () => {
       profile_id: "proxy_a",
       harness: "claude_code",
       enabled: true,
-      default_model: "claude-sonnet-5-5",
     });
+    // The toggle carries no model: h4rn never picks one for the harness.
+    expect(request.mock.calls[0]?.[0]).not.toHaveProperty("default_model");
     expect(getProxyState().profiles[0]?.harnesses[0]?.note).toBe("Routed");
     expect(getProxyState().overridesSaving["proxy_a:claude_code"]).toBe(false);
     expect(getProxyState().saveError).toBeNull();
@@ -244,12 +203,33 @@ describe("proxy harness override toggles", () => {
   it("rolls the toggle back when the daemon rejects the write", async () => {
     request.mockRejectedValue(new Error("no credential store"));
 
-    const call = setHarnessOverride("proxy_a", "claude_code", true, "claude-sonnet-5-5");
+    const call = setHarnessOverride("proxy_a", "claude_code", true);
     expect(getProxyState().profiles[0]?.harnesses[0]?.enabled).toBe(true);
     await call;
 
     expect(getProxyState().profiles[0]?.harnesses[0]?.enabled).toBe(false);
     expect(getProxyState().saveError?.message).toContain("no credential store");
     expect(getProxyState().overridesSaving["proxy_a:claude_code"]).toBe(false);
+  });
+});
+
+describe("proxy model catalogues", () => {
+  beforeEach(() => {
+    request.mockReset();
+    resetProxyStoreForTests({ profiles: [profile()] });
+  });
+
+  it("reads the cached catalogue, and re-reads the proxy only on refresh", async () => {
+    request.mockResolvedValue({
+      type: "proxy_models",
+      catalog: catalog("proxy_a", [model("m1")]),
+    });
+    await loadProxyModels("proxy_a");
+    await loadProxyModels("proxy_a", { refresh: true });
+    expect(request.mock.calls.map((call) => call[0])).toEqual([
+      { type: "list_proxy_models", profile_id: "proxy_a", refresh: false },
+      { type: "list_proxy_models", profile_id: "proxy_a", refresh: true },
+    ]);
+    expect(getProxyState().catalogs.proxy_a?.models.map((entry) => entry.id)).toEqual(["m1"]);
   });
 });

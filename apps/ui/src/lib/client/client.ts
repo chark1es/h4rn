@@ -17,6 +17,7 @@ import {
 } from "./errors";
 import {
   emitHarnessFrame,
+  emitHarnessModelsFrame,
   emitImportFrame,
   emitProxyFrame,
   emitScheduleFrame,
@@ -1079,6 +1080,13 @@ export class H4rnClient {
     // reconnecting view re-reads the versions instead of replaying it.
     if (frame.kind === "harness_event") {
       emitHarnessFrame(frame.event);
+      return;
+    }
+
+    // A harness's model list changed. A reconnecting view re-reads every
+    // list instead of replaying these.
+    if (frame.kind === "harness_models_event") {
+      emitHarnessModelsFrame(frame.catalog);
       return;
     }
 

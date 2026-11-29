@@ -125,12 +125,20 @@ export function selectProxyProfile(profileId: ProxyProfileId): void {
   void loadProxyLimits(profileId);
 }
 
-export async function loadProxyModels(profileId: ProxyProfileId): Promise<void> {
+/**
+ * Reads one profile's model catalogue. The daemon answers from its persisted
+ * copy; `refresh` asks it to read the proxy again.
+ */
+export async function loadProxyModels(
+  profileId: ProxyProfileId,
+  options: { refresh?: boolean } = {},
+): Promise<void> {
   patch({ catalogLoading: true, catalogError: null });
   try {
     const response = await getClient().request({
       type: "list_proxy_models",
       profile_id: profileId,
+      refresh: options.refresh ?? false,
     });
     if (response.type !== "proxy_models") return;
     patch({
@@ -220,6 +228,9 @@ export async function testProxyProfile(profileId: ProxyProfileId): Promise<void>
       profile_id: profileId,
     });
     if (response.type !== "proxy_tested") return;
+    // A probe is the moment someone checks the proxy; read its models fresh
+    // rather than showing the catalogue from before.
+    void loadProxyModels(profileId, { refresh: true });
     patch({
       reports: { ...state.reports, [profileId]: response.report },
       profiles: state.profiles.map((profile) =>
@@ -243,7 +254,6 @@ export async function setHarnessOverride(
   profileId: ProxyProfileId,
   harness: HarnessKind,
   enabled: boolean,
-  defaultModel: string | null,
 ): Promise<void> {
   const profile = state.profiles.find((candidate) => candidate.id === profileId);
   if (!profile) return;
@@ -253,7 +263,6 @@ export async function setHarnessOverride(
   const optimistic: ProxyHarnessOverride = {
     harness,
     enabled,
-    default_model: defaultModel,
     verified: existing?.verified ?? false,
     note: existing?.note ?? null,
     config_path: existing?.config_path ?? "",
@@ -281,7 +290,6 @@ export async function setHarnessOverride(
       profile_id: profileId,
       harness,
       enabled,
-      default_model: defaultModel,
     });
     if (response.type === "proxy_profile") {
       patch({
@@ -346,18 +354,11 @@ export function proxyOverrideFor(harness: HarnessKind): {
   return null;
 }
 
-/** Models offered by the enabled profile for a harness, plus its default. */
+/** Models offered by the enabled profile for a harness. */
 export function proxyModelsFor(harness: HarnessKind): ProxyModel[] {
   const active = proxyOverrideFor(harness);
   if (!active) return [];
   return state.catalogs[active.profile.id]?.models ?? [];
-}
-
-/** The active override's default model, else the first catalogue entry. */
-export function proxyDefaultModel(harness: HarnessKind): string | null {
-  const active = proxyOverrideFor(harness);
-  if (!active) return null;
-  return active.override.default_model ?? state.catalogs[active.profile.id]?.models[0]?.id ?? null;
 }
 
 /**

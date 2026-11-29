@@ -1,0 +1,203 @@
+import { RotateCwIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
+
+import { SuggestInput, type Suggestion } from "@/components/ui/autocomplete";
+import { useProxy } from "@/features/proxy/proxyStore";
+import type { HarnessKind, HarnessModel } from "@/gen";
+import { cn } from "@/lib/utils";
+
+import { catalogKey, refreshModels, useHarnessModels, useModels } from "./modelStore";
+
+/**
+ * The alias every native list starts with: a thread on it passes no model,
+ * so the harness runs on its own configuration.
+ */
+export const DEFAULT_MODEL = "default";
+
+/** The label a model shows: its listed name, else its id. */
+export function modelLabel(id: string, models: readonly HarnessModel[]): string {
+  return models.find((model) => model.id === id)?.display_name ?? id;
+}
+
+/**
+ * Suggestions for a model field: each id with the name the harness gave it,
+ * so `default` reads "Default (Opus 5.5)" and a concrete model shows its name
+ * beside its id.
+ */
+export function modelSuggestions(
+  ids: readonly string[],
+  models: readonly HarnessModel[],
+): Suggestion[] {
+  return ids.map((id) => {
+    const model = models.find((candidate) => candidate.id === id);
+    const label = model?.display_name ?? undefined;
+    return label && label !== id ? { value: id, label } : id;
+  });
+}
+
+/**
+ * A model field fed by the daemon's detected list for one harness (or one
+ * configured ACP agent). Any text is accepted: a custom alias or a model the
+ * CLI does not advertise is legitimate. The form owns the value (see
+ * `useModelChoice`, which starts on the harness's own default).
+ */
+export function ModelField({
+  id,
+  harness,
+  agentId = null,
+  name,
+  value,
+  onChange,
+  extra = [],
+  ariaLabel,
+  className,
+}: {
+  id?: string;
+  harness: HarnessKind;
+  agentId?: string | null;
+  /** The harness or agent as people know it, for the status line. */
+  name: string;
+  value: string;
+  onChange: (model: string) => void;
+  /** More ids to offer after the detected ones (a live session's catalogue). */
+  extra?: readonly string[];
+  ariaLabel?: string;
+  className?: string;
+}) {
+  const { t } = useTranslation("common");
+  const models = useHarnessModels(harness, agentId);
+  const ids = [...new Set([...models.map((model) => model.id), ...extra])];
+  return (
+    <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
+      <SuggestInput
+        id={id}
+        aria-label={ariaLabel}
+        value={value}
+        onValueChange={onChange}
+        suggestions={modelSuggestions(ids, models)}
+        showLabel={t("showSuggestions")}
+        placeholder={t("models.choose")}
+        mono
+      />
+      <ModelStatus harness={harness} agentId={agentId} name={name} value={value} />
+    </div>
+  );
+}
+
+/** What a model list's status line says, and whether a refresh is running. */
+export type ModelStatusLine = {
+  line: { text: string; tone: "muted" | "error" } | null;
+  /** "Routed through <profile>." for a proxy-routed harness. */
+  routed: string | null;
+  busy: boolean;
+};
+
+/**
+ * The status of one detected list in words: detecting, not installed, failed
+ * (with or without the last list kept), empty, what `default` means for
+ * `value`, or how many models there are.
+ */
+export function useModelStatus(
+  harness: HarnessKind,
+  agentId: string | null,
+  name: string,
+  value?: string,
+): ModelStatusLine {
+  const { t } = useTranslation("common");
+  const catalog = useModels((state) => state.catalogs[catalogKey(harness, agentId)]);
+  const listFailed = useModels(
+    (state) => state.error !== null && !state.catalogs[catalogKey(harness, agentId)],
+  );
+  const profileId = catalog?.source.kind === "proxy" ? catalog.source.profile_id : null;
+  const profileName = useProxy((state) =>
+    profileId ? state.profiles.find((profile) => profile.id === profileId)?.name : undefined,
+  );
+  const count = catalog?.models.length ?? 0;
+
+  let line: ModelStatusLine["line"] = null;
+  if (listFailed) {
+    line = { text: `${t("models.listFailed")} ${t("models.typeHint")}`, tone: "error" };
+  } else if (!catalog || catalog.status === "detecting") {
+    line = count === 0 ? { text: t("models.detecting", { harness: name }), tone: "muted" } : null;
+  } else if (catalog.status === "unavailable") {
+    line = { text: t("models.unavailable", { harness: name }), tone: "muted" };
+  } else if (catalog.status === "error") {
+    const error = catalog.error ?? t("unknown");
+    line =
+      count === 0
+        ? {
+            text: `${t("models.failed", { harness: name, error })} ${t("models.typeHint")}`,
+            tone: "error",
+          }
+        : { text: t("models.failedKept", { error }), tone: "error" };
+  } else if (count === 0) {
+    line = {
+      text: `${t("models.none", { harness: name })} ${t("models.typeHint")}`,
+      tone: "muted",
+    };
+  } else if (value?.trim() === DEFAULT_MODEL) {
+    line = { text: t("models.defaultFollows", { harness: name }), tone: "muted" };
+  } else {
+    line = { text: t("models.count", { count, harness: name }), tone: "muted" };
+  }
+  return {
+    line,
+    routed: profileId ? t("models.routed", { profile: profileName ?? "CLIProxyAPI" }) : null,
+    busy: catalog?.refreshing ?? false,
+  };
+}
+
+/**
+ * One quiet line under a model field: what detection is doing or why it
+ * failed, what `default` means, and a Refresh control. Refresh is never
+ * disabled: the daemon runs one detection per harness however often it is
+ * asked, and a click also re-reads a list whose event was missed.
+ */
+export function ModelStatus({
+  harness,
+  agentId = null,
+  name,
+  value,
+  className,
+}: {
+  harness: HarnessKind;
+  agentId?: string | null;
+  name: string;
+  value?: string;
+  className?: string;
+}) {
+  const { t } = useTranslation("common");
+  const { line, routed, busy } = useModelStatus(harness, agentId, name, value);
+
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-start gap-2 text-xs leading-4 text-muted-foreground",
+        className,
+      )}
+    >
+      <span className="min-w-0 flex-1">
+        {line ? (
+          <span
+            role={line.tone === "error" ? "alert" : "status"}
+            className={line.tone === "error" ? "text-destructive" : undefined}
+          >
+            {line.text}
+          </span>
+        ) : null}
+        {routed ? <span className="block">{routed}</span> : null}
+      </span>
+      <button
+        type="button"
+        onClick={() => void refreshModels(harness)}
+        title={busy ? t("models.refreshing") : t("models.refreshTitle", { harness: name })}
+        aria-label={t("models.refreshAria", { harness: name })}
+        aria-busy={busy}
+        className="hit-area relative -my-0.5 inline-flex h-5 shrink-0 items-center gap-1 rounded-md px-1 text-xs text-fg-2 transition-colors duration-micro hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
+        <RotateCwIcon className={cn("size-3", busy && "motion-safe:animate-spin")} aria-hidden />
+        {busy ? t("models.refreshing") : t("models.refresh")}
+      </button>
+    </div>
+  );
+}

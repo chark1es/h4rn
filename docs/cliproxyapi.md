@@ -21,8 +21,9 @@ research behind it, including route inventories and source citations, is in
    `.../v1` or `.../v1beta`; h4rn normalises it for probes and per-harness recipes.
 4. Call `TestProxyProfile` to see capabilities and diagnostics. Nothing is inferred from a version
    string: each boolean records that a probe succeeded.
-5. Enable routing per harness with `SetProxyHarnessOverride { profile_id, harness, enabled,
-   default_model }`. `ListProxyModels` supplies the picker.
+5. Enable routing per harness with `SetProxyHarnessOverride { profile_id, harness, enabled }`.
+   A routed harness's model picker lists the profile's catalogue (`ListHarnessModels`); the
+   catalogue is cached on disk, served from cache, and re-read with `refresh: true`.
 
 ### Where the data lives
 
@@ -46,8 +47,8 @@ credential store is available, and a broken keychain does not brick a headless h
 | `UpdateProxyProfile { profile_id, patch }` | `ProxyProfile { profile }` |
 | `RemoveProxyProfile { profile_id }` | `Ack` |
 | `TestProxyProfile { profile_id }` | `ProxyTested { report }` |
-| `ListProxyModels { profile_id }` | `ProxyModels { catalog }` |
-| `SetProxyHarnessOverride { profile_id, harness, enabled, default_model }` | `ProxyProfile { profile }` |
+| `ListProxyModels { profile_id, refresh }` | `ProxyModels { catalog }` |
+| `SetProxyHarnessOverride { profile_id, harness, enabled }` | `ProxyProfile { profile }` |
 | `ListProxyLimits { profile_id }` | `ProxyLimits { limits }` |
 | `PickProxyFailover { profile_id, current_model, policy }` | `ProxyFailover { choice }` |
 
@@ -118,7 +119,8 @@ Notes:
 
 - The model the child asks for is the proxy catalogue id; a `provider/model` prefix is added only
   for OpenCode's generated config and stripped from the upstream id.
-- `default_model` on the toggle is used when the thread's model is empty or literally `default`.
+- There is no toggle default model. A thread whose model is literally `default` sets no model
+  variable, so the harness uses its own configuration; a blank model is rejected.
 - The profile's default flag wins when its toggle is on; otherwise the first profile (in creation
   order) with that harness enabled is used, so different harnesses can route through different
   proxies.

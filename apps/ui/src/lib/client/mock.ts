@@ -23,6 +23,8 @@ import type {
   Event,
   FsTurnChanges,
   HarnessKind,
+  HarnessModel,
+  HarnessModelCatalog,
   HarnessUpdateEvent,
   HarnessVersionInfo,
   HostSummary,
@@ -569,7 +571,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas",
       harness: "claude_code",
       title: "Fix flaky auth test",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "working",
       state: "awaiting_approval",
       branch: "h4rn/fix-flaky-auth",
@@ -582,7 +584,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "orion",
       harness: "codex",
       title: "Ship relay retry with backoff",
-      model: "gpt-5.1-codex",
+      model: "mock-codex-a",
       tab: "working",
       state: "running_tool",
       branch: "h4rn/relay-backoff",
@@ -595,7 +597,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas-wsl",
       harness: "opencode",
       title: "Audit dependency tree",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "working",
       state: "queued",
       workspace: "/home/you/code/web",
@@ -607,7 +609,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "orion",
       harness: "codex",
       title: "Migrate session store to Redis",
-      model: "gpt-5.1-codex",
+      model: "mock-codex-a",
       tab: "working",
       state: "rate_limited",
       workspace: "/home/you/code/h4rn",
@@ -621,7 +623,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "buildbox",
       harness: "codex",
       title: "Parse WSL distro hosts",
-      model: "gpt-5.1-codex-mini",
+      model: "mock-codex-b",
       tab: "working",
       state: "unreachable",
       workspace: "/home/you/code/h4rn",
@@ -633,7 +635,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "orion",
       harness: "antigravity",
       title: "Draft pairing screen copy",
-      model: "gemini-3-pro",
+      model: "mock-gemini-a",
       tab: "working",
       state: "thinking",
       workspace: "/home/you/code/h4rn",
@@ -645,7 +647,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "orion",
       harness: "opencode",
       title: "Update PR template",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "done",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -658,7 +660,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas",
       harness: "claude_code",
       title: "Bump xterm to 5.5 and fix resize",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "done",
       state: "done",
       workspace: "/home/you/code/desktop",
@@ -671,7 +673,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas",
       harness: "claude_code",
       title: "Index usage events by harness",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "done",
       state: "rate_limited",
       workspace: "/home/you/code/h4rn",
@@ -684,7 +686,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas",
       harness: "claude_code",
       title: "Add DPoP proof to device pairing",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -696,7 +698,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "orion",
       harness: "codex",
       title: "Rename harness instance ids",
-      model: "gpt-5.1-codex",
+      model: "mock-codex-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -708,7 +710,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas",
       harness: "claude_code",
       title: "Write CLIProxyAPI probe tests",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -720,7 +722,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "orion",
       harness: "antigravity",
       title: "Fix terminal paste on Android",
-      model: "gemini-3-pro",
+      model: "mock-gemini-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -732,7 +734,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas-wsl",
       harness: "opencode",
       title: "Document OrbitID device grant",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -744,7 +746,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas",
       harness: "codex",
       title: "Stream backpressure for relay",
-      model: "gpt-5.1-codex",
+      model: "mock-codex-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn-connect",
@@ -756,7 +758,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas",
       harness: "claude_code",
       title: "Golden tests for blobatar seeds",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -768,7 +770,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "orion",
       harness: "codex",
       title: "Retry pairing on expired QR",
-      model: "gpt-5.1-codex",
+      model: "mock-codex-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -780,7 +782,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas",
       harness: "claude_code",
       title: "Split connection store from UI state",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -792,7 +794,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas",
       harness: "claude_code",
       title: "Guard tool output against ANSI",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -804,7 +806,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas-wsl",
       harness: "opencode",
       title: "Normalize WSL distro labels",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -816,7 +818,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "orion",
       harness: "codex",
       title: "Cache device keys per host",
-      model: "gpt-5.1-codex",
+      model: "mock-codex-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -828,7 +830,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas",
       harness: "claude_code",
       title: "Preserve scroll on tab switch",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -840,7 +842,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas-wsl",
       harness: "codex",
       title: "Trim pairing QR payload",
-      model: "gpt-5.1-codex",
+      model: "mock-codex-a",
       tab: "settled",
       state: "done",
       workspace: "/home/you/code/h4rn",
@@ -852,7 +854,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "atlas",
       harness: "claude_code",
       title: "Pin the Tauri sidecar build",
-      model: "gpt-5.1-codex",
+      model: "mock-codex-a",
       tab: "working",
       state: "idle",
       workspace: "/home/you/code/desktop",
@@ -865,7 +867,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       host: "buildbox",
       harness: "claude_code",
       title: "Re-run the Windows installer check",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       tab: "working",
       state: "idle",
       workspace: "/home/you/code/desktop",
@@ -1523,7 +1525,7 @@ function buildSubagents(scenario: string): Map<string, SubagentView> {
       task: "Bisect the auth fixture change on CI",
       harness: "codex",
       host: "atlas",
-      model: "gpt-5.1-codex",
+      model: "mock-codex-a",
       isolation: "worktree",
       branch: "h4rn/fix-flaky-auth-bisect",
       state: "awaiting_approval",
@@ -1545,7 +1547,7 @@ function buildSubagents(scenario: string): Map<string, SubagentView> {
       task: "Trace the flaky retry timer in the web suite",
       harness: "opencode",
       host: "atlas-wsl",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       state: "running",
       depth: 1,
       created_at: iso(-4 * 60_000),
@@ -1565,7 +1567,7 @@ function buildSubagents(scenario: string): Map<string, SubagentView> {
       task: "Shrink the retry fixture so the timer cannot drift",
       harness: "opencode",
       host: "atlas-wsl",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       state: "starting",
       depth: 2,
       created_at: iso(-40_000),
@@ -1584,7 +1586,7 @@ function buildSubagents(scenario: string): Map<string, SubagentView> {
       task: "Audit the session store for double writes",
       harness: "claude_code",
       host: "atlas",
-      model: "claude-sonnet-5-5",
+      model: "mock-claude-a",
       state: "completed",
       depth: 1,
       created_at: iso(-19 * 60_000),
@@ -1620,11 +1622,11 @@ function buildSubagents(scenario: string): Map<string, SubagentView> {
   return map;
 }
 
-/** An in-browser daemon used by `?mock=1` for development and screenshots. */
+/** Placeholder models the demo proxy serves; h4rn names no real model. */
 const MOCK_PROXY_MODELS: ProxyModel[] = [
   {
-    id: "claude-sonnet-5-5",
-    display_name: "Claude Sonnet 5.5",
+    id: "mock-claude-a",
+    display_name: "Mock Claude A",
     shape: "claude",
     source: "claude",
     alias_of: null,
@@ -1634,8 +1636,8 @@ const MOCK_PROXY_MODELS: ProxyModel[] = [
     fork_enriched: true,
   },
   {
-    id: "claude-opus-5-5",
-    display_name: "Claude Opus 5.5",
+    id: "mock-claude-b",
+    display_name: "Mock Claude B",
     shape: "claude",
     source: "claude",
     alias_of: null,
@@ -1645,8 +1647,8 @@ const MOCK_PROXY_MODELS: ProxyModel[] = [
     fork_enriched: true,
   },
   {
-    id: "gpt-5.1-codex",
-    display_name: "GPT-5.1 Codex",
+    id: "mock-codex-a",
+    display_name: "Mock Codex A",
     shape: "open_ai",
     source: "open_ai",
     alias_of: null,
@@ -1660,15 +1662,15 @@ const MOCK_PROXY_MODELS: ProxyModel[] = [
     display_name: "Fast",
     shape: "open_ai",
     source: "alias",
-    alias_of: "claude-haiku-5-5",
+    alias_of: "mock-claude-c",
     owned_by: null,
     context_length: 200_000n,
     max_output_tokens: 16_000n,
     fork_enriched: false,
   },
   {
-    id: "gemini-3-pro",
-    display_name: "Gemini 3 Pro",
+    id: "mock-gemini-a",
+    display_name: "Mock Gemini A",
     shape: "gemini",
     source: "gemini",
     alias_of: null,
@@ -1700,18 +1702,17 @@ const MOCK_HARNESS_PATHS: Record<HarnessKind, string> = {
 function mockHarnessRow(
   harness: HarnessKind,
   enabled: boolean,
-  defaultModel: string | null,
   verified: boolean,
   note: string | null,
   baseUrl = "http://127.0.0.1:8317",
 ): ProxyHarnessOverride {
-  const model = defaultModel ?? "claude-sonnet-5-5";
+  // The thread's model is only known when a session starts, so the preview
+  // leaves out every model-bearing line, as the daemon does.
   const preview: ProxyEnvLine[] =
     harness === "claude_code"
       ? [
           { name: "ANTHROPIC_BASE_URL", value: baseUrl },
           { name: "ANTHROPIC_AUTH_TOKEN", value: null },
-          { name: "ANTHROPIC_MODEL", value: model },
         ]
       : harness === "codex"
         ? [
@@ -1730,7 +1731,6 @@ function mockHarnessRow(
   return {
     harness,
     enabled,
-    default_model: defaultModel,
     verified,
     note,
     config_path: MOCK_HARNESS_PATHS[harness],
@@ -1747,10 +1747,10 @@ function mockProxyProfile(): ProxyProfile {
     has_management_key: true,
     has_api_key: true,
     harnesses: [
-      mockHarnessRow("claude_code", true, "claude-sonnet-5-5", true, null),
-      mockHarnessRow("codex", false, null, true, null),
-      mockHarnessRow("opencode", false, null, true, null),
-      mockHarnessRow("antigravity", false, null, false, "Unverified in this repository"),
+      mockHarnessRow("claude_code", true, true, null),
+      mockHarnessRow("codex", false, true, null),
+      mockHarnessRow("opencode", false, true, null),
+      mockHarnessRow("antigravity", false, false, "Unverified in this repository"),
     ],
     capabilities: {
       reachable: true,
@@ -1902,6 +1902,42 @@ function scaleTotals(totals: UsageTotals, ratio: number): UsageTotals {
   };
 }
 
+/**
+ * Placeholder native model lists, as each harness CLI would report them: the
+ * `default` alias first (the only one marked), then concrete models.
+ */
+const MOCK_HARNESS_MODELS: Record<Exclude<HarnessKind, "acp">, HarnessModel[]> = {
+  claude_code: [
+    mockModel("default", "Default (recommended)", true, ["low", "medium", "high", "max"]),
+    mockModel("mock-claude-a", "Mock Claude A", false, ["low", "medium", "high", "max"]),
+    mockModel("mock-claude-b", "Mock Claude B", false, ["low", "medium", "high", "max"]),
+  ],
+  codex: [
+    mockModel("default", "Default (Mock Codex A)", true, ["low", "medium", "high"]),
+    mockModel("mock-codex-a", "Mock Codex A", false, ["low", "medium", "high"]),
+    mockModel("mock-codex-b", "Mock Codex B", false, ["low", "medium"]),
+  ],
+  opencode: [
+    mockModel("default", "Default", true, []),
+    mockModel("mock/model-a", null, false, []),
+    mockModel("mock/model-b", null, false, []),
+  ],
+  antigravity: [
+    mockModel("default", "Default (Mock Gemini A)", true, []),
+    mockModel("mock-gemini-a", "Mock Gemini A", false, []),
+  ],
+};
+
+function mockModel(
+  id: string,
+  displayName: string | null,
+  isDefault: boolean,
+  efforts: string[],
+): HarnessModel {
+  return { id, display_name: displayName, description: null, is_default: isDefault, efforts };
+}
+
+/** An in-browser daemon used by `?mock=1` for development and screenshots. */
 class MockDaemon {
   private readonly threads: Map<string, MockThread>;
   private readonly hosts: HostSummary[];
@@ -2044,7 +2080,7 @@ class MockDaemon {
           harness: "claude_code",
           account: "atlas",
           provider: "anthropic",
-          model: "claude-sonnet-5-5",
+          model: "mock-claude-a",
           reset_at: iso(3 * 24 * 60 * 60_000),
           message: "Weekly budget is 78% consumed.",
           consumed: 78,
@@ -2057,7 +2093,7 @@ class MockDaemon {
           harness: "antigravity",
           account: "orion",
           provider: "google",
-          model: "gemini-3-pro",
+          model: "mock-gemini-a",
           reset_at: iso(11 * 60 * 60_000),
           message: "Daily budget is 23% consumed.",
           consumed: 23,
@@ -2079,7 +2115,7 @@ class MockDaemon {
             prompt: this.resumePolicy.prompt,
             mode_ceiling: null,
             failover: {
-              model: "claude-sonnet-5-5",
+              model: "mock-claude-a",
               account: "anthropic-work.json",
               account_label: "anthropic-work",
               reason: "Same family, warmer credential",
@@ -2880,7 +2916,14 @@ class MockDaemon {
           task,
           harness: request.request.harness ?? parent?.summary.harness ?? "claude_code",
           host: request.request.host ?? parent?.summary.host ?? this.hosts[0]?.host_id ?? "atlas",
-          model: request.request.model ?? parent?.summary.model ?? "claude-sonnet-5-5",
+          // As the daemon: only an absent or blank model inherits, and only
+          // on the parent's harness; another harness runs its own default.
+          model:
+            request.request.model?.trim() ||
+            (parent &&
+            (request.request.harness ?? parent.summary.harness) === parent.summary.harness
+              ? parent.summary.model
+              : "default"),
           isolation: request.request.isolation,
           workspace_path: parent?.summary.workspace_path ?? "/home/you/code/h4rn",
           context: request.request.context,
@@ -3149,7 +3192,7 @@ class MockDaemon {
       }
       case "list_failover_options": {
         const thread = this.threads.get(body.thread_id);
-        const current = thread?.summary.model ?? "claude-sonnet-5-5";
+        const current = thread?.summary.model ?? "";
         const family = current.split("-")[0] ?? "";
         const options = MOCK_PROXY_MODELS.filter((model) => model.id !== current)
           .sort((a, b) => Number(!a.id.startsWith(family)) - Number(!b.id.startsWith(family)))
@@ -3179,7 +3222,7 @@ class MockDaemon {
         if (thread) {
           thread.summary = {
             ...thread.summary,
-            model: body.model ?? "claude-opus-5-5",
+            model: body.model ?? thread.summary.model,
             resume_at: null,
             rewind: "handoff",
             file_rewind: false,
@@ -3230,18 +3273,28 @@ class MockDaemon {
         this.ok(frame.id, { type: "directories", listing });
         return;
       }
-      case "list_harness_models":
+      case "list_harness_models": {
+        const catalogs = this.harnessModelCatalogs(body.harness);
         this.ok(frame.id, {
           type: "harness_models",
-          models: {
-            claude_code: ["opus", "sonnet", "haiku"],
-            codex: ["gpt-5.1-codex"],
-            opencode: ["anthropic/claude-sonnet-5-5"],
-            acp: [],
-            antigravity: ["gemini-4-argon-medium"],
-          }[body.harness],
+          catalogs: catalogs.map((catalog) =>
+            body.refresh ? { ...catalog, refreshing: true } : catalog,
+          ),
+          models:
+            body.harness && body.harness !== "acp"
+              ? (catalogs[0]?.models.map((model) => model.id) ?? [])
+              : [],
         });
+        if (body.refresh) {
+          // A refresh settles as an event a moment later, like the daemon's.
+          this.later(600, () => {
+            for (const catalog of this.harnessModelCatalogs(body.harness)) {
+              this.sendHarnessModels(catalog);
+            }
+          });
+        }
         return;
+      }
       case "list_harness_versions":
         this.ok(frame.id, { type: "harness_versions", harnesses: this.harnessVersions });
         return;
@@ -3419,7 +3472,6 @@ class MockDaemon {
         const override = mockHarnessRow(
           body.harness,
           body.enabled,
-          body.default_model,
           existing?.verified ?? false,
           existing?.note ?? null,
           current.base_url,
@@ -3483,7 +3535,7 @@ class MockDaemon {
                   cooldowns: [
                     {
                       scope: "model",
-                      model_key: "gpt-5.1-codex",
+                      model_key: "mock-codex-a",
                       reason: "429 rate limit",
                       retry_at: iso(8 * 60_000),
                       remaining_seconds: 480n,
@@ -3506,7 +3558,7 @@ class MockDaemon {
         this.ok(frame.id, {
           type: "proxy_failover",
           choice: {
-            model: body.current_model.includes("claude") ? "claude-sonnet-5-5" : "gpt-5.1-codex",
+            model: body.current_model.includes("claude") ? "mock-claude-a" : "mock-codex-a",
             account: "anthropic-work.json",
             account_label: "anthropic-work",
             reason: "Same family, lowest cooldown backoff",
@@ -4080,7 +4132,7 @@ class MockDaemon {
       mode_ceiling: null,
       failover: this.resumePolicy.failover
         ? {
-            model: "claude-sonnet-5-5",
+            model: "mock-claude-a",
             account: "anthropic-work.json",
             account_label: "anthropic-work",
             reason: "Same family, warmer credential",
@@ -4756,6 +4808,62 @@ class MockDaemon {
     const seq = this.seq + 1;
     this.seq = seq;
     this.sendEvent(seq, event);
+  }
+
+  /**
+   * The catalogues the daemon would report: each harness's native list, a
+   * proxy-routed harness's profile catalogue (no alias), and one list per
+   * configured agent.
+   */
+  private harnessModelCatalogs(only: HarnessKind | null): HarnessModelCatalog[] {
+    const revision = Date.now() * 1000;
+    const catalogs: HarnessModelCatalog[] = [];
+    for (const harness of Object.keys(MOCK_HARNESS_MODELS) as Exclude<HarnessKind, "acp">[]) {
+      if (only && only !== harness) continue;
+      const routed = this.proxyProfiles.find((profile) =>
+        profile.harnesses.some((override) => override.harness === harness && override.enabled),
+      );
+      catalogs.push({
+        harness,
+        status: "ready",
+        models: routed
+          ? MOCK_PROXY_MODELS.map((model) =>
+              mockModel(model.id, model.display_name ?? null, false, []),
+            )
+          : MOCK_HARNESS_MODELS[harness],
+        source: routed ? { kind: "proxy", profile_id: routed.id } : { kind: "harness" },
+        fetched_at: iso(),
+        error: null,
+        refreshing: false,
+        revision,
+      });
+    }
+    if (!only || only === "acp") {
+      for (const agent of this.acpAgents) {
+        catalogs.push({
+          harness: "acp",
+          agent_id: agent.id,
+          status: agent.installed ? "ready" : "unavailable",
+          models: agent.installed
+            ? [
+                mockModel("default", "Default", true, []),
+                ...agent.models.map((model) => mockModel(model.id, model.name, false, [])),
+              ]
+            : [],
+          source: { kind: "harness" },
+          fetched_at: agent.installed ? iso() : null,
+          error: null,
+          refreshing: false,
+          revision,
+        });
+      }
+    }
+    return catalogs;
+  }
+
+  private sendHarnessModels(catalog: HarnessModelCatalog): void {
+    if (this.disposed) return;
+    this.handlers.onMessage(wire({ kind: "harness_models_event", catalog }));
   }
 
   private sendHarness(event: HarnessUpdateEvent): void {
