@@ -2985,6 +2985,14 @@
   min-width: 0;
   padding: 4px 0;
 }
+.q-tbl-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.q-tbl-edit-row > .q-tbl-input {
+  flex: 1 1 12rem;
+}
 .q-tbl-edit-error {
   font-size: 12px;
   line-height: 16px;
@@ -7017,6 +7025,10 @@
     justify-content: flex-end;
     align-self: center;
   }
+}
+/* Settings tables turn into cards a little earlier than fields stack: their
+   columns need more room (Spanish headers pass a 38rem area). */
+@container (max-width: 40rem) {
   .q-form .q-tbl,
   .q-form .q-tbl tbody {
     display: block;

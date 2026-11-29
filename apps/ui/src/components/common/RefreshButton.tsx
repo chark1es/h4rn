@@ -60,12 +60,15 @@ export function RefreshButton({
   const running = useRef(false);
   const mounted = useRef(true);
   const timer = useRef<number | null>(null);
+  // The minimum-spin wait; cleared on unmount with the "Refreshed" timer.
+  const spin = useRef<number | null>(null);
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      if (timer.current !== null) window.clearTimeout(timer.current);
+      clearTimer(timer);
+      clearTimer(spin);
     };
   }, []);
 
@@ -85,7 +88,14 @@ export function RefreshButton({
       ok = false;
     }
     const wait = MIN_SPIN_MS - (Date.now() - started);
-    if (wait > 0) await new Promise((resolve) => window.setTimeout(resolve, wait));
+    if (wait > 0) {
+      await new Promise<void>((resolve) => {
+        spin.current = window.setTimeout(() => {
+          spin.current = null;
+          resolve();
+        }, wait);
+      });
+    }
     if (!mounted.current) return;
     setSettled({ attempt: current, ok });
   };

@@ -553,15 +553,19 @@ export function DeviceRow({
     setSaving(true);
     void onRename(draft)
       .then((ok) => {
-        if (!ok) return;
+        if (!ok) {
+          requestAnimationFrame(() => nameInput.current?.focus());
+          return;
+        }
         setEditing(false);
         requestAnimationFrame(() => renameButton.current?.focus());
       })
       .finally(() => setSaving(false));
   };
 
-  // Editing swaps the name for a field and the row's actions for Cancel and
-  // Save, in the same cells: the row keeps its height and its columns.
+  // Editing puts the field, Cancel and Save together in the name cell, the
+  // first column, so they stay on screen however wide the table gets; the
+  // row's own actions step aside until the edit ends.
   return (
     <tr className={current || editing ? undefined : "hov"} data-editing={editing || undefined}>
       <td>
@@ -569,26 +573,41 @@ export function DeviceRow({
           <Icon className="q-icon" strokeWidth={1.5} aria-hidden />
           {editing ? (
             <span className="q-tbl-edit">
-              <input
-                className="q-input q-tbl-input"
-                value={draft}
-                aria-label={t("devices.rename", { name: device.name })}
-                aria-invalid={tooLong || undefined}
-                aria-describedby={tooLong ? errorId : undefined}
-                ref={nameInput}
-                disabled={saving}
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    save();
-                  }
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    cancel();
-                  }
-                }}
-              />
+              <span className="q-tbl-edit-row">
+                <input
+                  className="q-input q-tbl-input"
+                  value={draft}
+                  aria-label={t("devices.rename", { name: device.name })}
+                  aria-invalid={tooLong || undefined}
+                  aria-describedby={tooLong ? errorId : undefined}
+                  aria-busy={saving || undefined}
+                  readOnly={saving}
+                  ref={nameInput}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      save();
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      cancel();
+                    }
+                  }}
+                />
+                <button type="button" className="q-btn ghost" disabled={saving} onClick={cancel}>
+                  {t("common:cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="q-btn primary"
+                  aria-label={t("devices.saveName")}
+                  disabled={!canSave}
+                  onClick={save}
+                >
+                  {saving ? t("common:saving") : t("common:save")}
+                </button>
+              </span>
               {tooLong ? (
                 <span id={errorId} className="q-tbl-edit-error" role="alert">
                   {t("devices.nameTooLong")}
@@ -614,22 +633,7 @@ export function DeviceRow({
       </td>
       <td className="r pr-0">
         <span className="q-tbl-actions">
-          {editing ? (
-            <>
-              <button type="button" className="q-btn ghost" disabled={saving} onClick={cancel}>
-                {t("common:cancel")}
-              </button>
-              <button
-                type="button"
-                className="q-btn primary"
-                aria-label={t("devices.saveName")}
-                disabled={!canSave}
-                onClick={save}
-              >
-                {saving ? t("common:saving") : t("common:save")}
-              </button>
-            </>
-          ) : (
+          {editing ? null : (
             <>
               <button
                 type="button"

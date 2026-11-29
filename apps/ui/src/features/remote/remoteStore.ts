@@ -702,15 +702,20 @@ export async function signInWithDeviceCode(provider: string): Promise<DeviceCode
 async function pollLogin(login: DeviceCodeLogin, intervalSecs: number): Promise<void> {
   let interval = Math.max(1, intervalSecs);
   const connectUrl = remoteStore.getState().connectUrl;
+  // Cancel, a new code or a sign-out replaces `login`; this grant then stops,
+  // so a late approval of a cancelled code cannot sign this device in.
+  const current = () => remoteStore.getState().login?.grantId === login.grantId;
   while (Date.now() < login.expiresAt) {
     await delay(interval * 1_000);
+    if (!current()) return;
     let result: Awaited<ReturnType<typeof pollDeviceGrant>>;
     try {
       result = await pollDeviceGrant(connectUrl, login.grantId);
     } catch (error) {
-      patch({ phase: "error", busy: null, error: describe(error) });
+      if (current()) patch({ phase: "error", busy: null, error: describe(error) });
       return;
     }
+    if (!current()) return;
     switch (result.status) {
       case "approved":
         if (result.tokens && result.user && result.device) {
@@ -740,6 +745,7 @@ async function pollLogin(login: DeviceCodeLogin, intervalSecs: number): Promise<
         break;
     }
   }
+  if (!current()) return;
   patch({
     phase: "signed_out",
     login: null,

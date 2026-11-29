@@ -106,9 +106,12 @@ describe("DeviceRow rename", () => {
     rerender(row(laptop, onRename));
     await act(async () => {
       finish(false);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
     });
     const input = screen.getByRole("textbox") as HTMLInputElement;
     expect(input.value).toBe("Home laptop");
+    // Focus stays in the field, so Esc still cancels.
+    expect(document.activeElement).toBe(input);
   });
 
   it("Revoke asks for confirmation before it revokes", () => {
