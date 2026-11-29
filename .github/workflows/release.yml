@@ -27,6 +27,7 @@ jobs:
   prepare:
     name: Prepare release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
       release_id: ${{ steps.release.outputs.release_id }}
@@ -68,8 +69,12 @@ jobs:
           id="$(gh release view "$GITHUB_REF_NAME" --json databaseId --jq .databaseId)"
           echo "release_id=$id" >> "$GITHUB_OUTPUT"
 
+  # One job per platform and architecture. macOS used to build one universal
+  # bundle, compiling the daemon sidecar and the app twice in a row; the two
+  # architectures now build side by side and ship a DMG and an updater bundle
+  # each. Every job signs and notarises its own bundle.
   desktop:
-    name: Desktop (${{ matrix.os }})
+    name: Desktop (${{ matrix.target }})
     needs: prepare
     strategy:
       fail-fast: false
@@ -77,14 +82,16 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            display: Windows
           - os: macos-latest
-            target: universal-apple-darwin
-            display: macOS
+            target: aarch64-apple-darwin
+          # Cross-compiled on the arm64 runner (no emulation), as the x86_64
+          # half of the universal build always was.
+          - os: macos-latest
+            target: x86_64-apple-darwin
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            display: Linux
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -92,7 +99,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          components: clippy,rustfmt
+          target: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri
@@ -104,21 +111,16 @@ jobs:
           python-version: "3.12"
       - run: bun install --frozen-lockfile
       - name: Install Linux bundle dependencies
-        if: matrix.os == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - name: Add macOS Rust targets
-        if: matrix.target == 'universal-apple-darwin'
-        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      # The sidecar is compiled here, not taken from the daemon job: the
+      # standalone daemon has the updater key compiled in, the bundled one
+      # does not (the app updates it with the bundle).
       - name: Build the h4rnd sidecar
-        run: |
-          if [[ "${RUNNER_OS}" == "macOS" ]]; then
-            cargo build --release --locked -p h4rn-daemon --target x86_64-apple-darwin
-            cargo build --release --locked -p h4rn-daemon --target aarch64-apple-darwin
-          fi
-          bash packaging/scripts/stage-sidecar.sh "${{ matrix.target }}"
+        run: bash packaging/scripts/stage-sidecar.sh "${{ matrix.target }}"
         shell: bash
       - name: Generate the release Tauri config
         shell: bash
@@ -159,18 +161,18 @@ jobs:
             delim="H4RN_EOF_${RANDOM}${RANDOM}"
             { printf '%s<<%s\n' "${name}" "${delim}"; printf '%s\n' "${value}"; printf '%s\n' "${delim}"; } >> "${GITHUB_ENV}"
           done
+      # Uploads the bundles and their `.sig` files to the draft release. It no
+      # longer writes `latest.json`: two jobs rewriting it at once can drop a
+      # platform, so the publish job writes it once from every signature.
       - name: Build and upload the desktop bundles
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
           releaseId: ${{ needs.prepare.outputs.release_id }}
-          includeUpdaterJson: ${{ env.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          includeUpdaterJson: false
           args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
-
   daemon:
     name: Daemon (${{ matrix.target }})
     needs: prepare
@@ -186,11 +188,10 @@ jobs:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-musl
             musl: true
-          - os: macos-latest
-            target: universal-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     env:
       # The updater key is compiled in so `h4rnd update` can verify a release;
       # an empty secret leaves the daemon unable to self-update, which is the
@@ -208,14 +209,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross musl-tools
       - name: Add Rust target
-        if: matrix.target != 'universal-apple-darwin'
         run: rustup target add ${{ matrix.target }}
-      - name: Build macOS universal daemon
-        if: matrix.target == 'universal-apple-darwin'
-        run: |
-          rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo build --release --locked -p h4rn-daemon --target x86_64-apple-darwin
-          cargo build --release --locked -p h4rn-daemon --target aarch64-apple-darwin
       - name: Build daemon archive
         shell: bash
         env:
@@ -231,10 +225,76 @@ jobs:
           path: dist/daemon/*
           if-no-files-found: error
 
+  # The two halves of the universal macOS daemon, built side by side instead of
+  # one after the other. Both run on the arm64 runner; x86_64 is a cross-compile.
+  daemon-macos-arch:
+    name: Daemon (${{ matrix.target }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      H4RN_UPDATER_PUBKEY: ${{ secrets.H4RN_UPDATER_PUBKEY }}
+      H4RN_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p h4rn-daemon --target ${{ matrix.target }}
+      # Not `daemon-*`: publish attaches only the universal archive.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: h4rnd-bin-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/h4rnd
+          if-no-files-found: error
+          retention-days: 1
+
+  # `h4rnd update` on a Mac downloads `h4rnd-v<version>-universal-apple-darwin.tar.gz`
+  # (update.rs asset_target), so the archive keeps that name and its contents:
+  # the same build-daemon-archives.sh lipos the two binaries and adds README.txt
+  # and the launchd plist exactly as before.
+  daemon-macos:
+    name: Daemon (universal-apple-darwin)
+    needs: [prepare, daemon-macos-arch]
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: h4rnd-bin-aarch64-apple-darwin
+          path: target/aarch64-apple-darwin/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: h4rnd-bin-x86_64-apple-darwin
+          path: target/x86_64-apple-darwin/release
+      - name: Build the universal daemon archive
+        env:
+          H4RN_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          # Artifacts do not keep the executable bit.
+          chmod +x target/aarch64-apple-darwin/release/h4rnd target/x86_64-apple-darwin/release/h4rnd
+          bash packaging/scripts/build-daemon-archives.sh universal-apple-darwin dist/daemon
+          tar -xzOf dist/daemon/h4rnd-v"${H4RN_VERSION}"-universal-apple-darwin.tar.gz \
+            "h4rnd-v${H4RN_VERSION}-universal-apple-darwin/h4rnd" >"${RUNNER_TEMP}/h4rnd"
+          lipo -verify_arch arm64 x86_64 "${RUNNER_TEMP}/h4rnd"
+          lipo -info "${RUNNER_TEMP}/h4rnd"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daemon-universal-apple-darwin
+          path: dist/daemon/*
+          if-no-files-found: error
+
   android:
     name: Android release
     needs: prepare
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     env:
       PLAY_STORE_JSON_KEY: ${{ secrets.PLAY_STORE_JSON_KEY }}
     steps:
@@ -311,6 +371,7 @@ jobs:
     name: iOS
     needs: prepare
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -440,11 +501,13 @@ jobs:
 
   publish:
     name: Publish release assets
-    needs: [prepare, desktop, daemon, android, ios, connect-image]
+    needs: [prepare, desktop, daemon, daemon-macos-arch, daemon-macos, android, ios, connect-image]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       # Download only the release payloads by name: docker/build-push-action
@@ -462,10 +525,20 @@ jobs:
       - name: Download desktop assets from the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release download "$GITHUB_REF_NAME" --dir dist --clobber
+        run: |
+          gh release download "$GITHUB_REF_NAME" --dir dist --clobber
+          # Written again below; a re-run must not checksum or keep the
+          # previous attempt's copies.
+          rm -f dist/latest.json dist/SHA256SUMS dist/SHA256SUMS.sig dist/packaging-manifests.tar.gz
+      # The updater manifest, written once from every platform's signature.
+      - name: Generate the updater manifest
+        if: env.TAURI_SIGNING_PRIVATE_KEY != ''
+        run: |
+          bash packaging/scripts/generate-latest-json.sh \
+            --version "${VERSION}" --dist dist \
+            --base-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}" \
+            --out dist/latest.json
       - name: Generate package manifests
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           bash packaging/scripts/update-manifests.sh \
             --version "${VERSION}" --dist dist --out packaging-out
@@ -479,6 +552,7 @@ jobs:
             | sort -z \
             | xargs -0 sha256sum >"$RUNNER_TEMP/sums.txt"
           mv "$RUNNER_TEMP/sums.txt" SHA256SUMS
+          cat SHA256SUMS
       - uses: oven-sh/setup-bun@v2
         if: env.TAURI_SIGNING_PRIVATE_KEY != ''
         with:
