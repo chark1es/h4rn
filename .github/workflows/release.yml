@@ -22,6 +22,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  IMAGE: ghcr.io/${{ github.repository_owner }}/h4rn-connect
 
 # Rust caches: GitHub lets a tag restore only its own caches and the default
 # branch's, so every release used to compile from nothing. release-cache.yml
@@ -502,41 +503,108 @@ jobs:
           bundle install
           bundle exec fastlane beta
 
+  # Each architecture builds natively on its own runner (the arm64 half used
+  # to run under QEMU and took over an hour) and pushes its image by digest
+  # only; connect-image-merge then tags the multi-arch index. Layer caches are
+  # per architecture and written only from main (ci.yml's docker job for
+  # amd64, release-cache.yml for arm64), so a tag on a commit main already
+  # built reuses its layers.
   connect-image:
-    name: Relay image (amd64 + arm64)
+    name: Relay image (${{ matrix.arch }})
     needs: prepare
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Labels only; the tags go on the merged index.
       - uses: docker/metadata-action@v5
         id: meta
         with:
-          images: ghcr.io/${{ github.repository_owner }}/h4rn-connect
+          images: ${{ env.IMAGE }}
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=connect-${{ matrix.arch }}
+      - name: Export the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  connect-image-merge:
+    name: Relay image (amd64 + arm64)
+    needs: [prepare, connect-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digests-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The same tags the single multi-platform job pushed: the version,
+      # `latest` and `sha-<commit>`.
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
           tags: |
             type=raw,value=${{ needs.prepare.outputs.version }}
             type=raw,value=latest
             type=sha
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Create the multi-arch manifest
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          mapfile -t tags < <(jq -r '.tags[]' <<<"${DOCKER_METADATA_OUTPUT_JSON}")
+          args=()
+          for tag in "${tags[@]}"; do args+=(-t "${tag}"); done
+          sources=()
+          for digest in *; do sources+=("${IMAGE}@sha256:${digest}"); done
+          [[ "${#sources[@]}" -eq 2 ]] || { echo "expected two digests, found ${#sources[@]}" >&2; exit 1; }
+          docker buildx imagetools create "${args[@]}" "${sources[@]}"
+      - name: Inspect the image
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"
 
   publish:
     name: Publish release assets
-    needs: [prepare, desktop, daemon, daemon-macos-arch, daemon-macos, android, ios, connect-image]
+    needs: [prepare, desktop, daemon, daemon-macos-arch, daemon-macos, android, ios, connect-image, connect-image-merge]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
