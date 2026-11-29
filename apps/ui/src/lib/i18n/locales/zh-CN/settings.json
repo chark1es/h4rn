@@ -849,7 +849,9 @@
       "keepsId": "保留原始 ID",
       "reading": "正在读取…",
       "fromResponses_other": "{{count}} 个，来自响应",
-      "fromAliases_other": "{{count}} 个，来自响应和别名"
+      "fromAliases_other": "{{count}} 个，来自响应和别名",
+      "refreshTitle": "重新读取 {{profile}} 的模型",
+      "refreshAria": "刷新模型"
     },
     "add": {
       "button": "添加配置",
@@ -867,8 +869,6 @@
       "routed": "已路由",
       "own": "自有凭据",
       "routeLabel": "通过 CLIProxyAPI 路由 {{harness}}",
-      "defaultModel": "{{harness}} 的默认模型",
-      "profileDefault": "配置默认值",
       "preview": "{{harness}} 设置预览",
       "storedOn": "保存在 {{host}}"
     },

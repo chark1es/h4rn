@@ -51,6 +51,8 @@ struct StoredAgent {
 pub struct AcpAgentService {
     path: PathBuf,
     agents: Mutex<Vec<StoredAgent>>,
+    /// Fires after every saved change (an edit, or a probe's new result).
+    changes: tokio::sync::broadcast::Sender<()>,
 }
 
 fn invalid(message: impl Into<String>, hint: impl Into<String>) -> ProtoError {
@@ -107,6 +109,7 @@ impl AcpAgentService {
         Ok(Self {
             path,
             agents: Mutex::new(agents),
+            changes: tokio::sync::broadcast::channel(16).0,
         })
     }
 
@@ -145,6 +148,7 @@ impl AcpAgentService {
         save(&self.path, &next)?;
         let added = view(next.last().expect("the agent was just pushed"));
         *agents = next;
+        let _ = self.changes.send(());
         Ok(added)
     }
 
@@ -174,6 +178,7 @@ impl AcpAgentService {
         save(&self.path, &next)?;
         let updated = view(&next[index]);
         *agents = next;
+        let _ = self.changes.send(());
         Ok(updated)
     }
 
@@ -187,6 +192,7 @@ impl AcpAgentService {
         }
         save(&self.path, &next)?;
         *agents = next;
+        let _ = self.changes.send(());
         Ok(())
     }
 
@@ -235,8 +241,38 @@ impl AcpAgentService {
             tracing::warn!(error = %error.message, "could not persist an ACP agent's probe result");
         } else {
             *agents = next;
+            let _ = self.changes.send(());
         }
         Ok(probe)
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::harness_models::AgentModelSource for AcpAgentService {
+    fn agents(&self) -> Vec<crate::harness_models::AgentSnapshot> {
+        // Copied out first: resolving each command searches PATH, which must
+        // not hold up an edit or a probe waiting on the agent list.
+        let stored = lock(&self.agents).clone();
+        stored.iter().map(model_snapshot).collect()
+    }
+
+    fn agent(&self, id: &str) -> Option<crate::harness_models::AgentSnapshot> {
+        let stored = lock(&self.agents)
+            .iter()
+            .find(|agent| agent.spec.id == id)
+            .cloned()?;
+        Some(model_snapshot(&stored))
+    }
+
+    async fn probe(&self, id: &str) -> Result<(), String> {
+        match AcpAgentService::probe(self, id).await {
+            Ok(probe) => probe.error.map_or(Ok(()), Err),
+            Err(error) => Err(error.message),
+        }
+    }
+
+    fn subscribe(&self) -> tokio::sync::broadcast::Receiver<()> {
+        self.changes.subscribe()
     }
 }
 
@@ -513,6 +549,17 @@ fn superseded(id: &str) -> ProtoError {
         format!("ACP agent `{id}` changed while its probe was running"),
         "Run Check again; the models from the old command were discarded.",
     )
+}
+
+/// What the model service needs of one stored agent. Resolves its command on
+/// PATH, so it is called without the agent list's lock.
+fn model_snapshot(agent: &StoredAgent) -> crate::harness_models::AgentSnapshot {
+    crate::harness_models::AgentSnapshot {
+        id: agent.spec.id.clone(),
+        installed: resolve_acp_command(&agent.spec.command).is_some(),
+        models: agent.models.clone(),
+        fingerprint: spec_fingerprint(&agent.spec),
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

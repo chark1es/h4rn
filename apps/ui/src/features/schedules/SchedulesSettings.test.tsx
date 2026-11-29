@@ -3,7 +3,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ResponseBody, ScheduleRun, ScheduleTask } from "@/gen";
+import { resetModelStoreForTests } from "@/features/models/modelStore";
+import type { HarnessModelCatalog, ResponseBody, ScheduleRun, ScheduleTask } from "@/gen";
 import { H4rnRequestError, protoError } from "@/lib/client/errors";
 import { getState, store } from "@/lib/store/appStore";
 
@@ -161,6 +162,44 @@ describe("scheduled tasks settings", () => {
     expect(screen.getByText("Give the task a name.")).toBeTruthy();
     expect(screen.getByText("Write the prompt to send.")).toBeTruthy();
     expect(requests).not.toContain("create_schedule");
+  });
+
+  it("starts a new task on the harness's detected default and follows the list", async () => {
+    const claude = (models: string[], revision: number): HarnessModelCatalog => ({
+      harness: "claude_code",
+      status: "ready",
+      models: models.map((id) => ({
+        id,
+        display_name: null,
+        description: null,
+        is_default: id === "default",
+        efforts: [],
+      })),
+      source: { kind: "harness" },
+      fetched_at: "2026-11-28T00:00:00.000Z",
+      error: null,
+      refreshing: false,
+      revision,
+    });
+    resetModelStoreForTests({ catalogs: {}, loaded: true });
+    setSchedulesRequesterForTests((request) =>
+      request.type === "list_schedules"
+        ? ok({ type: "schedules", tasks: [] })
+        : ok({ type: "ack" }),
+    );
+    render(<SchedulesSettings />);
+
+    await screen.findByText(/No scheduled tasks yet/);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    });
+    const field = () => screen.getByLabelText("Model") as HTMLInputElement;
+    expect(field().value).toBe("");
+    // The list arrives after the editor opened: the untouched field follows it.
+    act(() => {
+      resetModelStoreForTests({ catalogs: { claude_code: claude(["default", "m"], 1) } });
+    });
+    expect(field().value).toBe("default");
   });
 
   it("defaults a new task to the daemon's time zone, not this device's", async () => {

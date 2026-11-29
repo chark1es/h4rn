@@ -16,6 +16,7 @@ pub(super) mod alerts;
 pub(super) mod forge;
 pub(super) mod git_actions;
 pub(super) mod guest;
+pub(super) mod harness_models;
 pub(super) mod harness_versions;
 pub(super) mod import;
 pub(super) mod mcp;
@@ -87,6 +88,7 @@ declare_services! {
     Subagents => subagents,
     Usage => usage,
     HarnessVersions => harness_versions,
+    HarnessModels => harness_models,
     AcpAgents => acp_agents,
     Worktrees => worktrees,
     Projects => projects,

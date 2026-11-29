@@ -10,6 +10,7 @@ import {
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ChipSelect } from "@/components/common/ChipSelect";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Switch } from "@/components/ui/switch";
@@ -29,8 +30,8 @@ import { cn } from "@/lib/utils";
 import {
   addProxyProfile,
   applyProxyOverrides,
+  loadProxyModels,
   loadProxyProfiles,
-  proxyDefaultModel,
   selectProxyProfile,
   setHarnessOverride,
   testProxyProfile,
@@ -511,9 +512,7 @@ function HarnessRow({ profile, harness }: { profile: ProxyProfile; harness: Harn
   const host = useHostName();
   const override = profile.harnesses.find((candidate) => candidate.harness === harness);
   const enabled = override?.enabled ?? false;
-  const catalog = useProxy((state) => state.catalogs[profile.id])?.models ?? [];
   const saving = useProxy((state) => state.overridesSaving[`${profile.id}:${harness}`] ?? false);
-  const defaultModel = override?.default_model ?? proxyDefaultModel(harness) ?? "";
   return (
     <>
       <div className="q-field q-harness">
@@ -526,24 +525,7 @@ function HarnessRow({ profile, harness }: { profile: ProxyProfile; harness: Harn
             checked={enabled}
             aria-label={t("proxy.harness.routeLabel", { harness: HARNESS_LABELS[harness] })}
             disabled={saving}
-            onCheckedChange={() =>
-              void setHarnessOverride(
-                profile.id,
-                harness,
-                !enabled,
-                !enabled ? (override?.default_model ?? catalog[0]?.id ?? null) : null,
-              )
-            }
-          />
-          <ChipSelect
-            label={t("proxy.harness.defaultModel", { harness: HARNESS_LABELS[harness] })}
-            disabled={!enabled}
-            value={defaultModel}
-            options={[
-              { value: "", label: t("proxy.harness.profileDefault") },
-              ...catalog.map((model) => ({ value: model.id, label: model.id })),
-            ]}
-            onChange={(value) => void setHarnessOverride(profile.id, harness, true, value || null)}
+            onCheckedChange={() => void setHarnessOverride(profile.id, harness, !enabled)}
           />
           <span className="q-mono q-faint q-cfgpath" title={override?.config_path}>
             {override?.config_path}
@@ -829,6 +811,18 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
                 ? t("proxy.models.fromAliases", { count: models.length })
                 : t("proxy.models.fromResponses", { count: models.length })}
           </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-1.5 font-normal"
+            disabled={catalogLoading}
+            onClick={() => void loadProxyModels(profile.id, { refresh: true })}
+            title={t("proxy.models.refreshTitle", { profile: profile.name })}
+            aria-label={t("proxy.models.refreshAria")}
+          >
+            <RefreshCwIcon className="size-3" strokeWidth={1.5} aria-hidden />
+            {t("common:refresh")}
+          </Button>
         </h2>
         <ModelTable models={models} />
       </div>

@@ -7,7 +7,6 @@ import {
   fastSupported,
   modeLabel,
   newThreadFastSupported,
-  newThreadModel,
   nonDefaultSettings,
   runtimeModeForModeId,
   threadEffortChoices,
@@ -108,6 +107,15 @@ describe("thread controls", () => {
     // A live ACP session's catalogue wins over the static guess.
     expect(threadEffortChoices("acp", ["low", "high"])).toEqual(["low", "high"]);
     expect(threadEffortChoices("codex", ["low", "high"])).toEqual(["low", "high"]);
+  });
+
+  it("offers the chosen model's own effort levels before a session reports any", () => {
+    // The CLI listed this model with its levels (Codex `supportedReasoningEfforts`).
+    expect(threadEffortChoices("codex", [], ["low", "medium"])).toEqual(["low", "medium"]);
+    // A live session still wins over the detected list.
+    expect(threadEffortChoices("codex", ["high"], ["low", "medium"])).toEqual(["high"]);
+    // Levels for a harness without a thread-level effort control.
+    expect(threadEffortChoices("opencode", [], ["low"])).toEqual(["low"]);
   });
 
   it("offers fast mode only on Codex", () => {
@@ -214,41 +222,30 @@ describe("thread controls", () => {
     expect(models).toContain("proxy/model");
   });
 
-  it("offers the live session's model catalogue before the static list", () => {
-    // Codex publishes `model/list` at session start; the picker must offer
-    // those ids, not the adapter's static table.
-    const models = threadModelChoices("codex", "gpt-a", [], [], ["gpt-a", "gpt-b", "gpt-c"]);
-    expect(models).toEqual(["gpt-a", "gpt-b", "gpt-c"]);
-    expect(models).not.toContain("gpt-5.1-codex");
+  it("offers the live session's model catalogue before the detected list", () => {
+    // Codex publishes `model/list` at session start; the picker offers those ids.
+    const models = threadModelChoices(
+      "codex",
+      "model-a",
+      [],
+      [],
+      ["model-a", "model-b"],
+      ["default", "model-c"],
+    );
+    expect(models).toEqual(["model-a", "model-b"]);
 
-    // Before the first session there is no catalogue, so the static list (and
-    // a configured proxy's models) still fills the picker.
-    const fallback = threadModelChoices("codex", "gpt-5.1-codex", [], ["proxy/model"]);
-    expect(fallback).toContain("gpt-5.1-codex-mini");
-    expect(fallback).toContain("proxy/model");
-  });
-
-  it("starts a new Codex thread on the model the host's CLI really lists", () => {
-    // codex-cli 0.171.0 no longer offers the static default, so a new thread
-    // would be refused if it asked for it once a live catalogue is known.
-    const reported = summary({
-      thread_id: "th_codex",
-      harness: "codex",
-      model: "gpt-6.2-sol",
-      models: ["gpt-6.2-sol", "gpt-6.2-astra"],
-    });
-    expect(newThreadModel("codex", "host_1", [reported])).toBe("gpt-6.2-sol");
-    // The same list from another host says nothing about this one.
-    expect(newThreadModel("codex", "host_2", [reported])).toBe("gpt-5.1-codex");
-    // Before any thread reported a catalogue the static default stands.
-    expect(newThreadModel("codex", "host_1", [])).toBe("gpt-5.1-codex");
-    // Other harnesses keep their static default; their live lists are not a
-    // per-host catalogue the dialog can read.
-    expect(
-      newThreadModel("claude_code", "host_1", [
-        summary({ harness: "claude_code", models: ["claude-opus-5-5"] }),
-      ]),
-    ).toBe("claude-sonnet-5-5");
+    // Before the first session the harness's detected list (and a configured
+    // proxy's models) fills the picker; h4rn adds no model of its own.
+    const detected = threadModelChoices(
+      "codex",
+      "default",
+      [],
+      ["proxy/model"],
+      [],
+      ["default", "model-c"],
+    );
+    expect(detected).toEqual(["default", "model-c", "proxy/model"]);
+    expect(threadModelChoices("codex", "", [], [])).toEqual([]);
   });
 });
 

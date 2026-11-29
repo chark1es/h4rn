@@ -9,7 +9,7 @@
 
 import type { HarnessKind, HostId, RuntimeMode, ThreadSummary } from "@/gen";
 import { i18n } from "@/lib/i18n";
-import { HARNESS_MODELS } from "@/lib/models";
+import { HARNESS_THINKING } from "@/lib/models";
 
 type ModeEntry = {
   /** h4rn's permission mode; its label is `common:permissionModes.<value>`. */
@@ -99,16 +99,26 @@ export function threadModeChoices(
   );
 }
 
-/** The reasoning efforts a harness exposes, or an empty list. */
+/**
+ * The reasoning efforts a thread on `harness` can ask for, or an empty list.
+ *
+ * `modelEfforts` are the levels the harness CLI reported for the chosen model
+ * when it listed its models (Claude Code's `supportedEffortLevels`, Codex's
+ * `supportedReasoningEfforts`).
+ */
 export function threadEffortChoices(
   harness: HarnessKind,
   advertised?: readonly string[],
+  modelEfforts?: readonly string[],
 ): string[] {
   // A live session's catalogue is the truth: a configured ACP agent names its
   // effort option at session start, and Codex may narrow the list per model.
   if (advertised && advertised.length > 0) return [...advertised];
+  // Before a session, the model's own levels from the detected list.
+  if (modelEfforts && modelEfforts.length > 0) return [...modelEfforts];
+  // A model the CLI said nothing about keeps the harness's control.
   if (harness === "claude_code" || harness === "codex") {
-    return HARNESS_MODELS[harness].thinking?.levels ?? [];
+    return HARNESS_THINKING[harness]?.levels ?? [];
   }
   // OpenCode model variants and Antigravity's model-encoded thinking level are
   // not a thread-level effort control.
@@ -206,11 +216,11 @@ export function nonDefaultSettings(summary: ThreadSummary, defaultMode: RuntimeM
 
 /**
  * The choices the model picker offers: the live session's catalogue, the
- * harness's static list before the first session, and proxy models.
+ * models the harness itself listed before the first session, and proxy models.
  *
  * A live session is the truth: Codex publishes `model/list` at session start
- * and a configured ACP agent names its own models. Only when no session has
- * reported a catalogue yet does the static list stand in.
+ * and a configured ACP agent names its own models. Before that, the daemon's
+ * detected list for the harness stands in. h4rn never adds a model of its own.
  */
 export function threadModelChoices(
   harness: HarnessKind,
@@ -218,38 +228,13 @@ export function threadModelChoices(
   agentModels: readonly string[],
   proxyModels: readonly string[],
   sessionModels: readonly string[] = [],
+  detectedModels: readonly string[] = [],
 ): string[] {
   const known =
     sessionModels.length > 0
       ? [...sessionModels, ...proxyModels]
       : harness === "acp"
-        ? agentModels
-        : [...(HARNESS_MODELS[harness]?.models ?? []), ...proxyModels];
+        ? [...detectedModels, ...agentModels]
+        : [...detectedModels, ...proxyModels];
   return [...new Set([current, ...known])].filter((model) => model.length > 0);
-}
-
-/**
- * The model a new thread should start on for `harness` on `host`.
- *
- * The static table is only a guess: an installed Codex CLI can drop the model
- * it names (`gpt-5.1-codex` is absent from codex-cli 0.171.0's `model/list`),
- * and the daemon refuses a model the live catalogue does not offer. Once a
- * thread on that host has reported Codex's own list, its first entry is the
- * default; the static default stands only before any catalogue is known.
- */
-export function newThreadModel(
-  harness: HarnessKind,
-  host: HostId | "",
-  threads: readonly ThreadSummary[],
-): string {
-  if (harness === "codex" && host !== "") {
-    const reported = threads
-      .filter(
-        (thread) => thread.harness === harness && thread.host === host && thread.models.length > 0,
-      )
-      .sort((left, right) => right.last_activity.localeCompare(left.last_activity))[0];
-    const first = reported?.models[0];
-    if (first) return first;
-  }
-  return HARNESS_MODELS[harness].default;
 }

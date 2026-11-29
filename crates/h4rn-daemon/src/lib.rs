@@ -35,6 +35,7 @@ pub mod fs;
 pub mod git_actions;
 pub mod guest;
 pub mod handoff;
+pub mod harness_models;
 pub mod harness_versions;
 pub mod harnesses;
 pub mod hosts;

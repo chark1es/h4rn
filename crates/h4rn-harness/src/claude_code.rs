@@ -192,40 +192,8 @@ impl Harness for ClaudeCodeHarness {
     async fn list_models(
         &self,
         install: &HarnessInstall,
-        cwd: &std::path::Path,
-    ) -> Result<Vec<String>, std::io::Error> {
-        let mut command = cli_command(&install.path);
-        command.current_dir(cwd).args([
-            "-p",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--strict-mcp-config",
-        ]);
-        for key in SCRUBBED_ENV {
-            command.env_remove(key);
-        }
-        let mut probe = crate::model_probe::ModelProbe::spawn(command)?;
-        probe
-            .send(serde_json::json!({
-                "type": "control_request", "request_id": "models",
-                "request": { "subtype": "initialize" }
-            }))
-            .await?;
-        let frame = probe
-            .receive(|frame| {
-                frame["type"] == "control_response" && frame["response"]["request_id"] == "models"
-            })
-            .await?;
-        let models = &frame["response"]["response"]["models"];
-        if !models.is_array() {
-            return Err(std::io::Error::other(
-                "Claude Code did not return a model catalog",
-            ));
-        }
-        Ok(crate::model_probe::model_ids(models, "value"))
+    ) -> Result<Vec<h4rn_protocol::HarnessModel>, HarnessError> {
+        crate::models::probe_claude(&install.path, SCRUBBED_ENV).await
     }
 
     async fn start_session(

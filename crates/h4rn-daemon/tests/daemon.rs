@@ -386,6 +386,7 @@ impl Client {
                 | ServerFrame::ProxyEvent { .. }
                 | ServerFrame::UsageEvent { .. }
                 | ServerFrame::HarnessEvent { .. }
+                | ServerFrame::HarnessModelsEvent { .. }
                 | ServerFrame::ScheduleEvent { .. }
                 | ServerFrame::ImportEvent { .. } => {}
             }
@@ -3085,30 +3086,181 @@ async fn skills_list_returns_the_install_matrix_and_conflicts() {
 }
 
 #[tokio::test]
-async fn model_discovery_is_scoped_to_the_selected_host_and_harness() {
+async fn harness_models_are_served_from_cache_and_pushed_when_detected() {
+    let daemon = boot_isolated().await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+
+    let listed = client
+        .request(ClientRequest::ListHarnessModels {
+            host: None,
+            refresh: false,
+            harness: None,
+            agent_id: None,
+        })
+        .await
+        .expect("list models");
+    let ResponseBody::HarnessModels { catalogs, models } = listed else {
+        panic!("unexpected response: {listed:?}");
+    };
+    assert!(models.is_empty(), "no single harness was asked for");
+    assert_eq!(catalogs.len(), 1);
+    assert_eq!(catalogs[0].harness, HarnessKind::ClaudeCode);
+
+    // The detected list arrives as an event even if the reply was early.
+    let ready = tokio::time::timeout(EVENT_TIMEOUT, async {
+        if catalogs[0].status == h4rn_protocol::HarnessModelStatus::Ready {
+            return catalogs[0].clone();
+        }
+        loop {
+            if let ServerFrame::HarnessModelsEvent { catalog } = client.read_frame().await
+                && catalog.status == h4rn_protocol::HarnessModelStatus::Ready
+            {
+                return catalog;
+            }
+        }
+    })
+    .await
+    .expect("models detected");
+    let ids: Vec<&str> = ready.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["default", "fake-model"]);
+    assert!(ready.models[0].is_default);
+    assert_eq!(ready.source, h4rn_protocol::HarnessModelSource::Harness);
+
+    // A cached read afterwards answers Ready straight away.
+    let again = client
+        .request(ClientRequest::ListHarnessModels {
+            host: None,
+            refresh: false,
+            harness: Some(HarnessKind::ClaudeCode),
+            agent_id: None,
+        })
+        .await
+        .expect("list again");
+    let ResponseBody::HarnessModels { catalogs, .. } = again else {
+        panic!("unexpected response: {again:?}");
+    };
+    assert_eq!(catalogs[0].status, h4rn_protocol::HarnessModelStatus::Ready);
+    assert_eq!(catalogs[0].models.len(), 2);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_1_2_client_reads_one_harness_on_this_host_as_a_flat_list() {
     let daemon = boot_isolated().await;
     let host = host_id_for(&daemon).await;
     let mut client = Client::connect(&daemon).await;
     client.hello().await;
+    client
+        .request(ClientRequest::ListHarnessModels {
+            host: None,
+            refresh: false,
+            harness: None,
+            agent_id: None,
+        })
+        .await
+        .expect("start detection");
+    // Wait for detection so the flat list has something to carry.
+    tokio::time::timeout(EVENT_TIMEOUT, async {
+        loop {
+            if let ServerFrame::HarnessModelsEvent { catalog } = client.read_frame().await
+                && catalog.status == h4rn_protocol::HarnessModelStatus::Ready
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("models detected");
 
     let response = client
         .request(ClientRequest::ListHarnessModels {
-            host: host.clone(),
-            harness: HarnessKind::ClaudeCode,
+            host: Some(host.clone()),
+            refresh: false,
+            harness: Some(HarnessKind::ClaudeCode),
+            agent_id: None,
         })
         .await
-        .expect("list models for registered harness");
-    assert!(matches!(response, ResponseBody::HarnessModels { models } if models.is_empty()));
+        .expect("list one harness");
+    let ResponseBody::HarnessModels { catalogs, models } = response else {
+        panic!("unexpected response: {response:?}");
+    };
+    assert_eq!(catalogs.len(), 1);
+    assert_eq!(models, ["default", "fake-model"]);
 
-    for (host, harness) in [
-        (host, HarnessKind::Codex),
-        (HostId::new("other-host"), HarnessKind::ClaudeCode),
-    ] {
+    // A harness this build does not run has no list (it is not an error).
+    let response = client
+        .request(ClientRequest::ListHarnessModels {
+            host: Some(host),
+            refresh: false,
+            harness: Some(HarnessKind::Codex),
+            agent_id: None,
+        })
+        .await
+        .expect("an unregistered harness lists nothing");
+    assert!(matches!(
+        response,
+        ResponseBody::HarnessModels { catalogs, models } if catalogs.is_empty() && models.is_empty()
+    ));
+
+    // Another host's lists live on its own daemon.
+    let error = client
+        .request(ClientRequest::ListHarnessModels {
+            host: Some(HostId::new("other-host")),
+            refresh: false,
+            harness: Some(HarnessKind::ClaudeCode),
+            agent_id: None,
+        })
+        .await
+        .expect_err("another host is not served here");
+    assert_eq!(error.code, h4rn_protocol::ProtoErrorCode::NotFound);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_thread_without_a_chosen_model_is_refused() {
+    let daemon = boot().await;
+    let host = host_id_for(&daemon).await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+
+    let create = |model: &str| ClientRequest::CreateThread {
+        host: host.clone(),
+        harness: HarnessKind::ClaudeCode,
+        agent_id: None,
+        workspace_path: "/tmp/h4rn-workspace".into(),
+        model: model.into(),
+        prompt: "no model".into(),
+        attachments: Vec::new(),
+        runtime_mode: h4rn_protocol::RuntimeMode::ApprovalRequired,
+        reasoning_effort: None,
+        fast: false,
+        worktree: None,
+    };
+    for model in ["", "   ", "\t\n"] {
         let error = client
-            .request(ClientRequest::ListHarnessModels { host, harness })
+            .request(create(model))
             .await
-            .expect_err("catalog is unavailable outside the installed host and harness");
-        assert_eq!(error.code, h4rn_protocol::ProtoErrorCode::NotFound);
+            .expect_err("a thread needs a chosen model");
+        assert_eq!(
+            error.code,
+            h4rn_protocol::ProtoErrorCode::InvalidRequest,
+            "{model:?}"
+        );
+        assert_eq!(error.message, "Choose a model", "{model:?}");
+    }
+
+    // Every harness lists its own `default` alias as a real choice (it
+    // passes no model), so it is accepted; ids are stored trimmed.
+    for (sent, stored) in [("  default ", "default"), (" fake-model\n", "fake-model")] {
+        let created = client
+            .request(create(sent))
+            .await
+            .expect("a chosen model starts the thread");
+        let ResponseBody::ThreadCreated { summary, .. } = created else {
+            panic!("unexpected response: {created:?}");
+        };
+        assert_eq!(summary.model, stored);
     }
     daemon.stop().await;
 }
@@ -3781,7 +3933,6 @@ async fn a_scheduled_resume_records_the_proxy_failover_choice() {
             profile_id: profile.id.clone(),
             harness: HarnessKind::ClaudeCode,
             enabled: true,
-            default_model: None,
         })
         .await
         .expect("enable proxy for Claude Code");
@@ -4052,7 +4203,6 @@ async fn limited_thread_on_a_proxy(
             profile_id: profile.id.clone(),
             harness: HarnessKind::ClaudeCode,
             enabled: true,
-            default_model: None,
         })
         .await
         .expect("enable proxy for Claude Code");
@@ -4439,7 +4589,6 @@ async fn applying_proxy_overrides_drops_the_sessions_of_routed_harnesses() {
             profile_id: profile.id.clone(),
             harness: HarnessKind::ClaudeCode,
             enabled: true,
-            default_model: None,
         })
         .await
         .expect("enable proxy for Claude Code");

@@ -1,4 +1,5 @@
 import type {
+  HarnessModelCatalog,
   HarnessUpdateEvent,
   ImportEvent,
   ProxyEvent,
@@ -80,4 +81,19 @@ export function onImportFrame(listener: ImportListener): () => void {
 
 export function emitImportFrame(event: ImportEvent): void {
   for (const listener of importListeners) listener(event);
+}
+
+type HarnessModelsListener = (catalog: HarnessModelCatalog) => void;
+
+const harnessModelsListeners = new Set<HarnessModelsListener>();
+
+export function onHarnessModelsFrame(listener: HarnessModelsListener): () => void {
+  harnessModelsListeners.add(listener);
+  return () => {
+    harnessModelsListeners.delete(listener);
+  };
+}
+
+export function emitHarnessModelsFrame(catalog: HarnessModelCatalog): void {
+  for (const listener of harnessModelsListeners) listener(catalog);
 }

@@ -52,5 +52,25 @@
   "acpAgent": "ACP エージェント",
   "choose": "選択…",
   "showSuggestions": "候補を表示",
-  "pixelWidth": "{{width}} ピクセル"
+  "pixelWidth": "{{width}} ピクセル",
+  "models": {
+    "choose": "モデルを選択",
+    "chooseFirst": "先にモデルを選択してください。",
+    "detecting": "{{harness}} のモデルを検出中…",
+    "refresh": "更新",
+    "refreshing": "検出中…",
+    "refreshTitle": "{{harness}} にモデルをもう一度問い合わせる",
+    "refreshAria": "{{harness}} のモデルを更新",
+    "unavailable": "{{harness}} はこのホストにインストールされていません。",
+    "failed": "{{harness}} のモデルを一覧できませんでした: {{error}}",
+    "failedKept": "前回の一覧を表示しています。検出に失敗しました: {{error}}",
+    "none": "{{harness}} はモデルを報告しませんでした。",
+    "listFailed": "このデーモンはモデルを一覧できませんでした。",
+    "typeHint": "モデル ID を直接入力することもできます。",
+    "routed": "{{profile}} 経由でルーティングされます。",
+    "count_other": "{{harness}} のモデル {{count, number}} 件。",
+    "defaultFollows": "デフォルトは {{harness}} の設定に従います。",
+    "typeId": "モデル ID を入力…",
+    "typeIdLabel": "モデル ID"
+  }
 }

@@ -849,7 +849,9 @@
       "keepsId": "元の ID を保持",
       "reading": "読み込み中…",
       "fromResponses_other": "レスポンスから {{count}} 件",
-      "fromAliases_other": "レスポンス + エイリアスから {{count}} 件"
+      "fromAliases_other": "レスポンス + エイリアスから {{count}} 件",
+      "refreshTitle": "{{profile}} のモデルをもう一度読み込む",
+      "refreshAria": "モデルを更新"
     },
     "add": {
       "button": "プロファイルを追加",
@@ -867,8 +869,6 @@
       "routed": "ルーティング中",
       "own": "自身の認証情報",
       "routeLabel": "{{harness}} を CLIProxyAPI 経由でルーティング",
-      "defaultModel": "{{harness}} のデフォルトモデル",
-      "profileDefault": "プロファイルのデフォルト",
       "preview": "{{harness}} の設定プレビュー",
       "storedOn": "{{host}} に保存済み"
     },

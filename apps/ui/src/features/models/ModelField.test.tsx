@@ -1,0 +1,113 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { HarnessModelCatalog } from "@/gen";
+
+const { request } = vi.hoisted(() => ({ request: vi.fn() }));
+
+vi.mock("@/lib/store/appStore", () => ({
+  getClient: () => ({ request }),
+  store: { getState: () => ({ connection: { status: "online" } }), subscribe: () => () => {} },
+}));
+
+vi.mock("@/features/proxy/proxyStore", () => ({
+  useProxy: (selector: (value: unknown) => unknown) =>
+    selector({ profiles: [{ id: "proxy_a", name: "Home proxy" }] }),
+}));
+
+import { ModelStatus } from "./ModelField";
+import { applyCatalog, resetModelStoreForTests } from "./modelStore";
+
+function catalog(overrides: Partial<HarnessModelCatalog> = {}): HarnessModelCatalog {
+  return {
+    harness: "codex",
+    status: "ready",
+    models: [
+      {
+        id: "default",
+        display_name: "Default (Model C)",
+        description: null,
+        is_default: true,
+        efforts: [],
+      },
+      { id: "model-c", display_name: "Model C", description: null, is_default: false, efforts: [] },
+    ],
+    source: { kind: "harness" },
+    fetched_at: "2026-11-28T00:00:00.000Z",
+    error: null,
+    refreshing: false,
+    revision: 1,
+    ...overrides,
+  };
+}
+
+function status(value = "model-c") {
+  return render(<ModelStatus harness="codex" name="Codex" value={value} />);
+}
+
+describe("ModelStatus", () => {
+  beforeEach(() => {
+    request.mockReset();
+    request.mockResolvedValue({ type: "harness_models", catalogs: [], models: [] });
+    resetModelStoreForTests({ loaded: true });
+  });
+
+  afterEach(cleanup);
+
+  it("says it is detecting while nothing is known", () => {
+    status();
+    expect(screen.getByRole("status").textContent).toBe("Detecting Codex models…");
+  });
+
+  it("explains what the default alias means once the list is in", () => {
+    act(() => applyCatalog(catalog()));
+    status("default");
+    expect(screen.getByRole("status").textContent).toBe(
+      "Default follows your Codex configuration.",
+    );
+    cleanup();
+    status("model-c");
+    expect(screen.getByRole("status").textContent).toBe("2 models from Codex.");
+  });
+
+  it("shows a failure, and keeps saying the last list is still there", () => {
+    act(() => applyCatalog(catalog({ status: "error", error: "signed out", models: [] })));
+    status();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Couldn't list Codex models: signed out",
+    );
+    expect(screen.getByRole("alert").textContent).toContain("You can still type a model id.");
+    cleanup();
+    act(() => applyCatalog(catalog({ status: "error", error: "signed out", revision: 2 })));
+    status();
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Showing the last list. Detection failed: signed out",
+    );
+  });
+
+  it("names the proxy a routed list comes from", () => {
+    act(() =>
+      applyCatalog(catalog({ source: { kind: "proxy", profile_id: "proxy_a" }, revision: 3 })),
+    );
+    status();
+    expect(screen.getByText("Routed through Home proxy.")).toBeTruthy();
+  });
+
+  it("asks the daemon to detect again, even while a refresh is running", async () => {
+    act(() => applyCatalog(catalog({ refreshing: true })));
+    status();
+    const button = screen.getByRole("button", { name: "Refresh Codex models" });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(request).toHaveBeenCalledWith({
+      type: "list_harness_models",
+      host: null,
+      refresh: true,
+      harness: "codex",
+    });
+  });
+});

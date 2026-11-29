@@ -77,7 +77,7 @@ impl ToolProvider for SubagentProvider {
                         },
                         "model": {
                             "type": "string",
-                            "description": "Model slug for the child; defaults to this thread's model."
+                            "description": "Model slug for the child; omit it to use this thread's model (on this thread's harness; another harness runs its own default). `default` runs the harness's own default model."
                         },
                         "isolation": {
                             "type": "string",

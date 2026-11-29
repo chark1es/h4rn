@@ -875,7 +875,9 @@
       "fromResponses_other": "{{count}} de las respuestas",
       "fromAliases_one": "{{count}} de respuestas + alias",
       "fromAliases_many": "{{count}} de respuestas + alias",
-      "fromAliases_other": "{{count}} de respuestas + alias"
+      "fromAliases_other": "{{count}} de respuestas + alias",
+      "refreshTitle": "Volver a leer los modelos de {{profile}}",
+      "refreshAria": "Actualizar modelos"
     },
     "add": {
       "button": "Añadir perfil",
@@ -893,8 +895,6 @@
       "routed": "Enrutado",
       "own": "Credencial propia",
       "routeLabel": "Enrutar {{harness}} a través de CLIProxyAPI",
-      "defaultModel": "Modelo predeterminado para {{harness}}",
-      "profileDefault": "Predeterminado del perfil",
       "preview": "Vista previa de los ajustes de {{harness}}",
       "storedOn": "guardada en {{host}}"
     },

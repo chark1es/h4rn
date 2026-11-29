@@ -5,6 +5,9 @@ import { Popover } from "@/components/common/Popover";
 import { SuggestInput } from "@/components/ui/autocomplete";
 import { Listbox, ListboxItem } from "@/components/ui/listbox";
 import { useAcpAgents, useHarnesses, useHarnessVersions } from "@/features/harnesses/harnessStore";
+import { modelSuggestions } from "@/features/models/ModelField";
+import { useModelChoice } from "@/features/models/modelChoice";
+import { useHarnessModels } from "@/features/models/modelStore";
 import { proxyModelsFor, useProxyCatalog } from "@/features/proxy/proxyStore";
 import type { DroppedSetting, HarnessKind, RuntimeMode, ThreadSummary } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
@@ -12,7 +15,7 @@ import { harnessLabel, threadHarnessLabel } from "@/lib/entities";
 import { formatList, i18n } from "@/lib/i18n";
 import { pushToast, switchThreadHarness, useApp } from "@/lib/store/appStore";
 import { activeThread } from "@/lib/thread-selection";
-import { modeLabel, newThreadModel, threadModelChoices } from "@/lib/threadControls";
+import { modeLabel, threadModelChoices } from "@/lib/threadControls";
 import { cn } from "@/lib/utils";
 
 type SwitchTarget = {
@@ -36,11 +39,6 @@ function droppedLabel(dropped: DroppedSetting): string {
   }
 }
 
-type AgentCatalogue = {
-  id: string;
-  models: { id: string }[];
-};
-
 /** Models the host's threads on `harness` already reported to this daemon. */
 function reportedModels(
   harness: HarnessKind,
@@ -53,23 +51,6 @@ function reportedModels(
     )
     .sort((left, right) => right.last_activity.localeCompare(left.last_activity))[0];
   return reported?.models ?? [];
-}
-
-/** The model a target starts on: its own first reported model, or the live one. */
-function defaultModelFor(
-  target: SwitchTarget,
-  agents: AgentCatalogue[],
-  host: string,
-  threads: readonly ThreadSummary[],
-): string {
-  if (target.agentId) {
-    const instance = agents.find((candidate) => candidate.id === target.agentId);
-    return instance?.models[0]?.id ?? "default";
-  }
-  // A host's live catalogue is the truth: an installed Codex CLI can drop the
-  // model the static table names, and the daemon refuses a model the agent does
-  // not offer.
-  return newThreadModel(target.harness, host, threads);
 }
 
 /** Everything a switch panel needs from one thread. */
@@ -117,7 +98,6 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
   const threads = useApp((state) => state.threads);
   const threadValues = useMemo(() => Object.values(threads), [threads]);
   const [targetKey, setTargetKey] = useState<string | null>(null);
-  const [modelDraft, setModelDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const initialized = useRef<string | null>(null);
@@ -125,6 +105,20 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
   const targets = useMemo(() => targetsFor(summary, rows, agents), [rows, agents, summary]);
 
   const target = targets.find((candidate) => candidate.key === targetKey) ?? targets[0];
+  // Each target starts on its harness's (or configured agent's) own default
+  // as the daemon detected it, else its first listed model, and follows that
+  // list until the person picks or types one. Empty when nothing is known:
+  // the person types one, and h4rn never guesses. (A configured agent's list
+  // already carries its last probe's models.)
+  const { model: modelDraft, pick: setModelDraft } = useModelChoice(
+    target?.harness ?? summary.harness,
+    target?.agentId ?? null,
+    `${summary.thread_id}|${target?.key ?? ""}`,
+  );
+  const detectedTarget = useHarnessModels(
+    target?.harness ?? summary.harness,
+    target?.agentId ?? null,
+  );
   const agent = target?.agentId
     ? agents.find((candidate) => candidate.id === target.agentId)
     : undefined;
@@ -138,19 +132,19 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
         // A host's reported models belong to whichever agent ran there. An ACP
         // target lists its own agent's models, never a sibling agent's.
         target.agentId ? [] : reportedModels(target.harness, summary.host, threadValues),
+        detectedTarget.map((model) => model.id),
       )
     : [];
 
   // Opening the panel selects the first available target; changing target
-  // picks that agent's default model, never the old harness's model name. The
-  // model stays editable (including empty) while the panel is open.
+  // starts on that target's default model, never the old harness's model
+  // name. The model stays editable (including empty) while the panel is open.
   useEffect(() => {
     if (!target) return;
     if (initialized.current === target.key) return;
     initialized.current = target.key;
     setTargetKey(target.key);
-    setModelDraft(defaultModelFor(target, agents, summary.host, threadValues));
-  }, [target, agents, summary.host, threadValues]);
+  }, [target]);
 
   const submit = async () => {
     if (!target || !modelDraft.trim() || busy) return;
@@ -200,7 +194,6 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
           if (!choice) return;
           initialized.current = choice.key;
           setTargetKey(choice.key);
-          setModelDraft(defaultModelFor(choice, agents, summary.host, threadValues));
           setError(null);
         }}
       >
@@ -223,7 +216,7 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
           aria-label={t("harnessSwitch.modelLabel")}
           value={modelDraft}
           onValueChange={setModelDraft}
-          suggestions={models}
+          suggestions={modelSuggestions(models, detectedTarget)}
           showLabel={t("common:showSuggestions")}
           mono
           className="flex-1"

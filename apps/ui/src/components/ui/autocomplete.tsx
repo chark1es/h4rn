@@ -13,10 +13,23 @@ import { fieldClasses } from "@/components/ui/input";
 import { itemRow, popupSurface } from "@/components/ui/menu";
 import { cn } from "@/lib/utils";
 
+/**
+ * One suggestion. A plain string is its own text; an object can carry a human
+ * label (shown and matched) and a muted detail. Choosing either fills the
+ * field with `value`.
+ */
+type Suggestion =
+  | string
+  | { value: string; label?: string | undefined; detail?: string | undefined };
+
+function suggestionValue(suggestion: Suggestion): string {
+  return typeof suggestion === "string" ? suggestion : suggestion.value;
+}
+
 type SuggestInputProps = {
   value: string;
   onValueChange: (value: string) => void;
-  suggestions: readonly string[];
+  suggestions: readonly Suggestion[];
   /** The field's accessible name, unless a label points at `id`. */
   "aria-label"?: string | undefined;
   /** Names the button that shows every suggestion. */
@@ -49,14 +62,18 @@ function SuggestInput({
   onKeyDown,
   ...aria
 }: SuggestInputProps) {
-  const exact = suggestions.includes(value.trim());
+  const exact = suggestions.some((suggestion) => suggestionValue(suggestion) === value.trim());
   return (
     <AutocompletePrimitive
       value={value}
       onValueChange={(next) => onValueChange(next)}
-      filter={(item, query) =>
-        exact || !query ? true : item.label.toLowerCase().includes(query.trim().toLowerCase())
-      }
+      filter={(item, query) => {
+        if (exact || !query) return true;
+        const needle = query.trim().toLowerCase();
+        return [item.label, ...(item.keywords ?? [])].some((text) =>
+          text.toLowerCase().includes(needle),
+        );
+      }}
       disabled={disabled ?? false}
     >
       <div className={cn("relative min-w-0", className)}>
@@ -89,21 +106,48 @@ function SuggestInput({
         className={cn(popupSurface, "min-w-(--anchor-width)")}
       >
         <AutocompleteList>
-          {suggestions.map((suggestion) => (
-            <AutocompleteItem
-              key={suggestion}
-              value={suggestion}
-              // Text starts where the field's own text does (popup border and
-              // padding plus this row's).
-              className={cn(itemRow, "px-1.5 phone:px-2", mono && "font-mono")}
-            >
-              <span className="min-w-0 flex-1 truncate">{suggestion}</span>
-            </AutocompleteItem>
-          ))}
+          {suggestions.map((suggestion) => {
+            if (typeof suggestion === "string") {
+              return (
+                <AutocompleteItem
+                  key={suggestion}
+                  value={suggestion}
+                  // Text starts where the field's own text does (popup border
+                  // and padding plus this row's).
+                  className={cn(itemRow, "px-1.5 phone:px-2", mono && "font-mono")}
+                >
+                  <span className="min-w-0 flex-1 truncate">{suggestion}</span>
+                </AutocompleteItem>
+              );
+            }
+            const { value: id, label, detail } = suggestion;
+            const named = label !== undefined && label !== id;
+            return (
+              <AutocompleteItem
+                key={id}
+                value={id}
+                // The field gets the id; the name is matched too.
+                label={id}
+                keywords={[label, detail].filter((text): text is string => Boolean(text))}
+                className={cn(itemRow, "px-1.5 phone:px-2")}
+              >
+                <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                  <span className={cn("truncate", !named && mono && "font-mono")}>
+                    {named ? label : id}
+                  </span>
+                  {named || detail ? (
+                    <span className="ms-auto min-w-0 shrink truncate text-xs text-muted-foreground">
+                      {detail ?? <span className="font-mono">{id}</span>}
+                    </span>
+                  ) : null}
+                </span>
+              </AutocompleteItem>
+            );
+          })}
         </AutocompleteList>
       </AutocompleteContent>
     </AutocompletePrimitive>
   );
 }
 
-export { SuggestInput };
+export { SuggestInput, type Suggestion };

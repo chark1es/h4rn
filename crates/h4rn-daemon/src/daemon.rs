@@ -764,6 +764,20 @@ impl DaemonBuilder {
             Arc::clone(&manager) as Arc<dyn crate::harness_versions::TurnBusy>,
         ));
 
+        let harness_models = Arc::new(crate::harness_models::HarnessModelService::new(
+            Arc::clone(&catalog),
+            Some(Arc::clone(&proxy)),
+            Some(Arc::clone(&acp_agents) as Arc<dyn crate::harness_models::AgentModelSource>),
+            Some(
+                self.config
+                    .data_dir
+                    .join(crate::harness_models::MODELS_FILE),
+            ),
+        ));
+        manager.set_reported_efforts(
+            Arc::clone(&harness_models) as Arc<dyn crate::threads::ReportedEfforts>
+        );
+
         let relay_dialer = Arc::new(crate::remote::RelayDialer::new());
         let alert_settings = Arc::new(crate::alerts::AgentAlertSettingsStore::open(
             &self.config.data_dir,
@@ -784,6 +798,7 @@ impl DaemonBuilder {
             _data_lock: data_lock,
             acp_agents,
             harness_versions,
+            harness_models,
             projects,
             import,
             manager,
@@ -855,6 +870,7 @@ pub struct Daemon {
     proxy: Arc<h4rn_proxy::ProxyService>,
     meter: Arc<h4rn_meter::MeterHub>,
     harness_versions: Arc<crate::harness_versions::HarnessVersionService>,
+    harness_models: Arc<crate::harness_models::HarnessModelService>,
     acp_agents: Arc<crate::acp_agents::AcpAgentService>,
     projects: Arc<crate::projects::ProjectService>,
     import: Arc<crate::import::ImportService>,
@@ -944,6 +960,11 @@ fn outside_serving_socket(listeners: &[(SocketAddr, server::ListenerKind)]) -> O
 }
 
 impl Daemon {
+    /// Harness model detection and cache (tests and diagnostics).
+    pub fn harness_models(&self) -> Arc<crate::harness_models::HarnessModelService> {
+        Arc::clone(&self.harness_models)
+    }
+
     /// Bound configuration.
     pub fn config(&self) -> &Config {
         &self.config
@@ -1140,6 +1161,7 @@ impl Daemon {
             proxy: Arc::clone(&self.proxy),
             meter: Arc::clone(&self.meter),
             harness_versions: Arc::clone(&self.harness_versions),
+            harness_models: Arc::clone(&self.harness_models),
             acp_agents: Arc::clone(&self.acp_agents),
             projects: Arc::clone(&self.projects),
             import: Arc::clone(&self.import),
@@ -1780,7 +1802,12 @@ async fn watch_direct_pairing(
 /// adapter lands; this function deliberately contains no fake adapter.
 pub async fn serve(config: Config) -> anyhow::Result<()> {
     let daemon = DaemonBuilder::new(config).build().await?;
+    let models = daemon.harness_models();
     let bound = daemon.bind().await?;
+    // Detect every harness's models as soon as the daemon is up, so the
+    // first picker opens on a fresh list. Reads are answered from the cache
+    // meanwhile.
+    models.start();
     tracing::info!(addr = %bound.local_addr(), "h4rnd ready");
     bound.serve(crate::supervisor::shutdown_signal()).await
 }

@@ -127,14 +127,50 @@ impl AntigravityHarness {
     }
 }
 
-// The ACP transport owns background tasks, so dropping its handle alone
-// doesn't stop the child if model discovery is cancelled or times out.
-struct AcpModelProbe(AcpClient);
+/// Kills the probe's agent when the probe ends for any reason (finished,
+/// failed, timed out or cancelled): the ACP transport owns background tasks,
+/// so dropping its handle alone does not stop the child.
+struct ProbeClient(AcpClient);
 
-impl Drop for AcpModelProbe {
+impl Drop for ProbeClient {
     fn drop(&mut self) {
         self.0.kill();
     }
+}
+
+/// Opens one throwaway ACP session to read the account's models.
+///
+/// Side effects, checked against `agy`: `agy acp` has no option to skip
+/// persisting a session (`agy acp --help` offers none), so the probe closes
+/// the session it opened with `session/close` when the agent advertises it.
+/// The process is killed as soon as the probe ends.
+async fn probe_models(
+    install: HarnessInstall,
+) -> Result<Vec<h4rn_protocol::HarnessModel>, HarnessError> {
+    let dir = crate::models::probe_dir();
+    let client = ProbeClient(
+        AcpClient::spawn(acp_config(&install, &dir, &Default::default()))
+            .map_err(|error| map_acp_error(error, HarnessKind::Antigravity))?,
+    );
+    let session = async {
+        client.0.initialize().await?;
+        client.0.new_session(&dir, &[]).await
+    }
+    .await
+    .map_err(|error| {
+        // The agent's stderr (redacted, a line or two) says why it failed.
+        crate::models::with_stderr(
+            map_acp_error(error, HarnessKind::Antigravity),
+            &client.0.stderr_tail(),
+        )
+    })?;
+    if client.0.capabilities().close_session {
+        let _ = client.0.close_session(&session.session_id).await;
+    }
+    Ok(crate::models::acp_models(
+        &session.models,
+        session.current_model_id.as_deref(),
+    ))
 }
 
 #[async_trait]
@@ -150,29 +186,13 @@ impl Harness for AntigravityHarness {
     async fn list_models(
         &self,
         install: &HarnessInstall,
-        cwd: &std::path::Path,
-    ) -> Result<Vec<String>, std::io::Error> {
-        let probe = AcpModelProbe(
-            AcpClient::spawn(acp_config(install, cwd, &Default::default()))
-                .map_err(|_| std::io::Error::other("Antigravity model probe failed to start"))?,
-        );
-        let client = &probe.0;
-        let info = client
-            .initialize()
-            .await
-            .map_err(|_| std::io::Error::other("Antigravity model probe failed to initialize"))?;
-        let session = client
-            .new_session(cwd, &[])
-            .await
-            .map_err(|_| std::io::Error::other("Antigravity did not return session metadata"))?;
-        if info.capabilities.close_session {
-            let _ = client.close_session(&session.session_id).await;
-        }
-        Ok(session
-            .models
-            .into_iter()
-            .map(|model| model.model_id)
-            .collect())
+    ) -> Result<Vec<h4rn_protocol::HarnessModel>, HarnessError> {
+        crate::models::with_deadline(
+            HarnessKind::Antigravity,
+            crate::models::SLOW_PROBE_TIMEOUT,
+            probe_models(install.clone()),
+        )
+        .await
     }
 
     async fn start_session(

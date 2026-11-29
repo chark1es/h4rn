@@ -37,7 +37,7 @@ fn service() -> (tempfile::TempDir, ProxyService, ProxyProfileId) {
 fn enable_all(service: &ProxyService, id: &ProxyProfileId) {
     for kind in harness_kinds() {
         service
-            .set_harness_override(id, kind, true, None)
+            .set_harness_override(id, kind, true)
             .expect("toggle");
     }
 }
@@ -162,7 +162,7 @@ fn a_profile_without_the_toggle_is_not_applied() {
             .is_none()
     );
     service
-        .set_harness_override(&id, HarnessKind::ClaudeCode, true, None)
+        .set_harness_override(&id, HarnessKind::ClaudeCode, true)
         .expect("toggle");
     assert!(
         service
@@ -170,7 +170,7 @@ fn a_profile_without_the_toggle_is_not_applied() {
             .is_some()
     );
     service
-        .set_harness_override(&id, HarnessKind::ClaudeCode, false, None)
+        .set_harness_override(&id, HarnessKind::ClaudeCode, false)
         .expect("untoggle");
     assert!(
         service
@@ -180,24 +180,35 @@ fn a_profile_without_the_toggle_is_not_applied() {
 }
 
 #[test]
-fn the_toggle_default_model_wins_over_an_unset_thread_model() {
+fn the_thread_model_is_never_replaced() {
     let (_dir, service, id) = service();
     service
-        .set_harness_override(
-            &id,
-            HarnessKind::ClaudeCode,
-            true,
-            Some("claude-sonnet-5".into()),
-        )
+        .set_harness_override(&id, HarnessKind::ClaudeCode, true)
         .expect("toggle");
     let applied = service
-        .override_for(HarnessKind::ClaudeCode, "default")
+        .override_for(HarnessKind::ClaudeCode, MODEL)
         .expect("override");
-    assert_eq!(applied.model, "claude-sonnet-5");
-    assert_eq!(
-        applied.env.get("ANTHROPIC_MODEL").map(String::as_str),
-        Some("claude-sonnet-5")
-    );
+    assert_eq!(applied.model, MODEL);
+    // Nothing is substituted for a missing model; the daemon refuses such a
+    // thread before a session starts.
+    let applied = service
+        .override_for(HarnessKind::ClaudeCode, "")
+        .expect("override");
+    assert_eq!(applied.model, "");
+    assert!(!applied.env.contains_key("ANTHROPIC_MODEL"));
+    // The toggle reports no default model at all.
+    let profile = serde_json::to_value(service.profile(&id).expect("profile")).expect("json");
+    assert!(profile["harnesses"][0].get("default_model").is_none());
+}
+
+#[test]
+fn routed_profile_follows_the_toggle() {
+    let (_dir, service, id) = service();
+    assert_eq!(service.routed_profile(HarnessKind::Codex), None);
+    service
+        .set_harness_override(&id, HarnessKind::Codex, true)
+        .expect("toggle");
+    assert_eq!(service.routed_profile(HarnessKind::Codex), Some(id));
 }
 
 #[test]
@@ -259,4 +270,22 @@ fn caches_are_invalidated_by_profile_changes() {
             .capabilities
             .is_none()
     );
+}
+
+#[test]
+fn a_default_or_blank_model_routes_without_a_model() {
+    let (_dir, service, id) = service();
+    enable_all(&service, &id);
+    for kind in harness_kinds() {
+        for model in ["default", "", "  "] {
+            let applied = service.override_for(kind, model).expect("override");
+            assert!(
+                applied.names_no_model(),
+                "{kind:?} with {model:?} names no model"
+            );
+            assert_eq!(applied.profile_name, "local");
+        }
+        let applied = service.override_for(kind, MODEL).expect("override");
+        assert!(!applied.names_no_model(), "{kind:?}");
+    }
 }

@@ -46,6 +46,7 @@ import type { GitPushResult } from "./GitPushResult";
 import type { GitThreadStatus } from "./GitThreadStatus";
 import type { GuestSettings } from "./GuestSettings";
 import type { GuestSharing } from "./GuestSharing";
+import type { HarnessModelCatalog } from "./HarnessModelCatalog";
 import type { HarnessVersionInfo } from "./HarnessVersionInfo";
 import type { HostId } from "./HostId";
 import type { HostSummary } from "./HostSummary";
@@ -897,6 +898,12 @@ settings: GuestSettings, } | { "type": "subscribed",
  */
 replay_through: number, } | { "type": "harness_models", 
 /**
- * Model IDs accepted by the harness at launch.
+ * One catalogue per requested harness or agent.
+ */
+catalogs: Array<HarnessModelCatalog>, 
+/**
+ * The ids of the one requested built-in harness's cached list, for
+ * h4rn 1.2.0 clients that read only this flat list. Empty when no
+ * single harness was requested.
  */
 models: Array<string>, } | { "type": "ack" };

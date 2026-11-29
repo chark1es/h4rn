@@ -101,6 +101,10 @@
     "planInProgress": "（进行中）",
     "switched": "已从 {{from}} 切换到 {{to}}",
     "retryable": "可以在输入框中重试此回合。",
+    "errors": {
+      "routedWithoutModel": "此 harness 现在通过 {{profile}} 路由；请选择它的一个模型。",
+      "routedWithoutModelHint": "在对话的模型选择器中选择一个模型，然后重新发送。"
+    },
     "failed": "该回合失败，之后的内容都没有运行。",
     "interrupted": "该回合被中断，之后的内容都没有运行。",
     "paused": "内容暂停于 {{time}} · 重新连接后会补上",

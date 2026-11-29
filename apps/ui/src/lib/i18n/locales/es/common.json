@@ -52,5 +52,27 @@
   "acpAgent": "Agente ACP",
   "choose": "Elegir…",
   "showSuggestions": "Mostrar sugerencias",
-  "pixelWidth": "{{width}} px"
+  "pixelWidth": "{{width}} px",
+  "models": {
+    "choose": "Elige un modelo",
+    "chooseFirst": "Elige un modelo primero.",
+    "detecting": "Detectando modelos de {{harness}}…",
+    "refresh": "Actualizar",
+    "refreshing": "Detectando…",
+    "refreshTitle": "Volver a pedir a {{harness}} sus modelos",
+    "refreshAria": "Actualizar modelos de {{harness}}",
+    "unavailable": "{{harness}} no está instalado en este host.",
+    "failed": "No se pudieron listar los modelos de {{harness}}: {{error}}",
+    "failedKept": "Se muestra la última lista. La detección falló: {{error}}",
+    "none": "{{harness}} no informó ningún modelo.",
+    "listFailed": "Este daemon no pudo listar los modelos.",
+    "typeHint": "Aún puedes escribir el id de un modelo.",
+    "routed": "Enrutado a través de {{profile}}.",
+    "count_one": "{{count, number}} modelo de {{harness}}.",
+    "count_many": "{{count, number}} modelos de {{harness}}.",
+    "count_other": "{{count, number}} modelos de {{harness}}.",
+    "defaultFollows": "Predeterminado sigue la configuración de {{harness}}.",
+    "typeId": "Escribir el id de un modelo…",
+    "typeIdLabel": "Id del modelo"
+  }
 }

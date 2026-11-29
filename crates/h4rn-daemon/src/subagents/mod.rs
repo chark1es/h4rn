@@ -142,6 +142,7 @@ impl From<ManagerError> for SubagentError {
             ManagerError::Conflict(message) => Self::Conflict(message),
             ManagerError::Refused { message, .. } => Self::Conflict(message),
             ManagerError::InvalidRequest(message) => Self::Invalid(message),
+            ManagerError::ModelRequired => Self::Invalid("Choose a model".into()),
             ManagerError::Unsupported(message) => Self::Unsupported(message),
             ManagerError::NotImplemented(message) => Self::Unsupported(message),
             ManagerError::Internal(message) => Self::Internal(message),
@@ -685,7 +686,7 @@ impl Inner {
             )));
         }
         let host = request.host.unwrap_or(parent.host.clone());
-        let model = request.model.unwrap_or(parent.model.clone());
+        let model = child_model(request.model, &parent.model, harness == parent.harness);
         let prompt = compose_prompt(&task, &request.context, &parent.workspace_path)?;
         let budget = resolve_budget(&request.budget, &self.options.default_budget);
 
@@ -1482,9 +1483,45 @@ fn short_id(id: &str) -> String {
         .collect()
 }
 
+/// The model a child runs.
+///
+/// Exactly the model the caller named, as for a thread: `default` is the
+/// harness's own default (it runs without a model flag, on the person's
+/// configuration), not the parent's model. An absent or blank model inherits
+/// the parent's only on the parent's harness; a model id from one harness means
+/// nothing to another, so a child on a different harness runs its default.
+fn child_model(requested: Option<String>, parent: &str, same_harness: bool) -> String {
+    requested
+        .map(|model| model.trim().to_owned())
+        .filter(|model| !model.is_empty())
+        .unwrap_or_else(|| {
+            if same_harness {
+                parent.to_owned()
+            } else {
+                "default".to_owned()
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_inherits_only_an_absent_or_blank_model() {
+        assert_eq!(child_model(None, "opus", true), "opus");
+        assert_eq!(child_model(Some("  ".into()), "opus", true), "opus");
+        assert_eq!(child_model(Some(" haiku ".into()), "opus", true), "haiku");
+        // `default` is the harness's own default, as for a thread.
+        assert_eq!(child_model(Some("default".into()), "opus", true), "default");
+    }
+
+    #[test]
+    fn a_child_on_another_harness_runs_its_default_not_the_parents_model() {
+        assert_eq!(child_model(None, "opus", false), "default");
+        assert_eq!(child_model(Some(" ".into()), "opus", false), "default");
+        assert_eq!(child_model(Some("gpt-x".into()), "opus", false), "gpt-x");
+    }
 
     #[test]
     fn budgets_fill_from_defaults_and_reject_zero() {

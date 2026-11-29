@@ -248,7 +248,9 @@ pub struct SpawnSubagentRequest {
     /// Host to run on; only the local host is supported today.
     #[serde(default)]
     pub host: Option<HostId>,
-    /// Model slug; defaults to the parent's model.
+    /// Model slug. Absent or blank uses the parent's model on the parent's
+    /// harness, and the harness's own default on another harness; `default` is
+    /// the harness's own default, as for a thread.
     #[serde(default)]
     pub model: Option<String>,
     /// Shared workspace or isolated worktree.

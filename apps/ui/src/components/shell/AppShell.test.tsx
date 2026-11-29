@@ -46,7 +46,6 @@ vi.mock("@/features/projects/store", () => ({
 }));
 
 vi.mock("@/features/proxy/proxyStore", () => ({
-  proxyDefaultModel: () => null,
   proxyModelsFor: () => [],
   proxyOverrideFor: () => null,
   useProxy: () => undefined,
@@ -76,6 +75,8 @@ vi.mock("@/features/mcp/store", () => ({
   ensureMcpEvents: () => undefined,
 }));
 
+import { resetModelStoreForTests } from "@/features/models/modelStore";
+import type { HarnessModelCatalog } from "@/gen";
 import {
   draftStorageKey,
   drafts,
@@ -86,6 +87,27 @@ import {
 import { setLocalePreference } from "@/lib/i18n";
 import { NewThreadDraftSession } from "@/lib/newThreadDraft";
 import { InboxDetailEmpty } from "./AppShell";
+
+/** Claude Code as the daemon detected it: its `default` alias, then a model. */
+const CLAUDE: HarnessModelCatalog = {
+  harness: "claude_code",
+  status: "ready",
+  models: [
+    {
+      id: "default",
+      display_name: "Default (recommended)",
+      description: null,
+      is_default: true,
+      efforts: [],
+    },
+    { id: "model-a", display_name: "Model A", description: null, is_default: false, efforts: [] },
+  ],
+  source: { kind: "harness" },
+  fetched_at: "2026-11-28T00:00:00.000Z",
+  error: null,
+  refreshing: false,
+  revision: 1,
+};
 
 function taskBox(): HTMLTextAreaElement {
   return screen.getByLabelText("Describe the task") as HTMLTextAreaElement;
@@ -106,6 +128,7 @@ describe("inbox start composer drafts", () => {
     mock.state.connection.status = "online";
     mock.state.ui.newThreadOpen = false;
     mock.state.projects = [];
+    resetModelStoreForTests({ catalogs: { claude_code: CLAUDE }, loaded: true });
   });
 
   afterEach(() => {
@@ -125,6 +148,31 @@ describe("inbox start composer drafts", () => {
     await waitFor(() => expect(taskBox().disabled).toBe(false));
     expect(taskBox().value).toBe("remember this prompt");
     expect(readNewThreadDraft("host_ui", "~/code")).toBe("remember this prompt");
+  });
+
+  it("starts on the harness's own default from the detected list", async () => {
+    render(<InboxDetailEmpty />);
+    await waitFor(() => expect(taskBox().disabled).toBe(false));
+    expect(screen.getByRole("button", { name: "Model" }).textContent).toContain(
+      "Default (recommended)",
+    );
+
+    fireEvent.change(taskBox(), { target: { value: "start me" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start thread" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalled());
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({ model: "default" });
+  });
+
+  it("keeps Start disabled until a model is known or typed", async () => {
+    resetModelStoreForTests({ catalogs: {}, loaded: true });
+    render(<InboxDetailEmpty />);
+    await waitFor(() => expect(taskBox().disabled).toBe(false));
+    fireEvent.change(taskBox(), { target: { value: "start me" } });
+
+    const start = screen.getByRole("button", { name: "Start thread" }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe("Choose a model first.");
+    expect(screen.getByRole("button", { name: "Model" }).textContent).toContain("Choose a model");
   });
 
   it("clears only the draft that was started", async () => {

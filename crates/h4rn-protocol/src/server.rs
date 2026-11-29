@@ -71,6 +71,14 @@ pub enum ServerFrame {
         /// One output line or the final result.
         event: crate::HarnessUpdateEvent,
     },
+    /// One harness's model list changed, outside the durable log.
+    ///
+    /// A reconnecting client re-reads every list with
+    /// [`crate::ClientRequest::ListHarnessModels`].
+    HarnessModelsEvent {
+        /// The harness's new catalogue.
+        catalog: crate::HarnessModelCatalog,
+    },
     /// An ephemeral scheduled-task change, outside the durable thread log.
     ///
     /// A reconnecting client re-reads the list with
@@ -950,9 +958,15 @@ pub enum ResponseBody {
         #[ts(type = "number")]
         replay_through: u64,
     },
-    /// Selectable model IDs reported by the requested harness.
+    /// Cached model lists, one per harness (and one per configured ACP
+    /// agent), in stable order.
     HarnessModels {
-        /// Model IDs accepted by the harness at launch.
+        /// One catalogue per requested harness or agent.
+        catalogs: Vec<crate::HarnessModelCatalog>,
+        /// The ids of the one requested built-in harness's cached list, for
+        /// h4rn 1.2.0 clients that read only this flat list. Empty when no
+        /// single harness was requested.
+        #[serde(default)]
         models: Vec<String>,
     },
     /// A request with no payload completed successfully.

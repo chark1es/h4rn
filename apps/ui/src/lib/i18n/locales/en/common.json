@@ -52,5 +52,26 @@
   "acpAgent": "ACP agent",
   "choose": "Choose…",
   "showSuggestions": "Show suggestions",
-  "pixelWidth": "{{width}} px"
+  "pixelWidth": "{{width}} px",
+  "models": {
+    "choose": "Choose a model",
+    "chooseFirst": "Choose a model first.",
+    "detecting": "Detecting {{harness}} models…",
+    "refresh": "Refresh",
+    "refreshing": "Detecting…",
+    "refreshTitle": "Ask {{harness}} for its models again",
+    "refreshAria": "Refresh {{harness}} models",
+    "unavailable": "{{harness}} isn't installed on this host.",
+    "failed": "Couldn't list {{harness}} models: {{error}}",
+    "failedKept": "Showing the last list. Detection failed: {{error}}",
+    "none": "{{harness}} reported no models.",
+    "listFailed": "This daemon couldn't list models.",
+    "typeHint": "You can still type a model id.",
+    "routed": "Routed through {{profile}}.",
+    "count_one": "{{count, number}} model from {{harness}}.",
+    "count_other": "{{count, number}} models from {{harness}}.",
+    "defaultFollows": "Default follows your {{harness}} configuration.",
+    "typeId": "Type a model id…",
+    "typeIdLabel": "Model id"
+  }
 }
