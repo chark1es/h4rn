@@ -125,10 +125,10 @@ function MachineRows({
   const { t } = useTranslation(["settings", "common"]);
   return (
     <div className="q-group">
-      <h2>
-        {t("hosts.machines")} <span className="grow" />
+      <div className="q-group-head">
+        <h2>{t("hosts.machines")}</h2>
         <RefreshButton onRefresh={refresh} />
-      </h2>
+      </div>
       <table className="q-tbl">
         <thead>
           <tr>
@@ -889,13 +889,7 @@ function PairDeviceGroup({ onClose }: { onClose: () => void }) {
           </div>
         </div>
         {pairing ? (
-          <div
-            style={{
-              display: "flex",
-              gap: 28,
-              padding: "18px 0 4px",
-            }}
-          >
+          <div className="q-pair-panel">
             <div className="q-qr">
               <QrCode
                 value={pairing.qr}
