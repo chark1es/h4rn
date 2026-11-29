@@ -146,6 +146,14 @@ When a management key is available, aliases are merged from `oauth.model-alias`,
 `openai-compatibility[].models` and `api-keys.<provider>[].models`. The management config is read
 only for ids and display names; its secret values are never copied into the catalogue.
 
+The three model reads run concurrently, and so do the management-config reads. The last catalogue
+per profile is kept in `proxy-models.json` next to the profile store and served from memory, so a
+picker never waits on the network: `ListProxyModels` answers from that copy and re-reads the proxy
+only with `refresh: true` (Settings' Refresh, and after Probe). Two readers of one profile share a
+single read. Editing or removing a profile drops its copy, and a read that overlapped the edit is
+retried against the new settings instead of being cached. The catalogue has no default entry: a
+routed harness's picker starts on its first model (see [models.md](models.md)).
+
 ## Credential health and failover
 
 CPA has no server-side per-key rate limiting. The durable signal is per-credential **cooldowns**,
