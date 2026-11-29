@@ -10,6 +10,7 @@ import {
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ChipSelect } from "@/components/common/ChipSelect";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Switch } from "@/components/ui/switch";
@@ -811,18 +812,18 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
                 ? t("proxy.models.fromAliases", { count: models.length })
                 : t("proxy.models.fromResponses", { count: models.length })}
           </span>
-          <button
-            type="button"
-            className="q-btn ghost"
-            style={{ height: 24, padding: "0 6px", marginLeft: 6, fontSize: 12, fontWeight: 400 }}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-1.5 font-normal"
             disabled={catalogLoading}
             onClick={() => void loadProxyModels(profile.id, { refresh: true })}
             title={t("proxy.models.refreshTitle", { profile: profile.name })}
             aria-label={t("proxy.models.refreshAria")}
           >
-            <RefreshCwIcon className="q-icon s12" strokeWidth={1.5} aria-hidden />
+            <RefreshCwIcon className="size-3" strokeWidth={1.5} aria-hidden />
             {t("common:refresh")}
-          </button>
+          </Button>
         </h2>
         <ModelTable models={models} />
       </div>
