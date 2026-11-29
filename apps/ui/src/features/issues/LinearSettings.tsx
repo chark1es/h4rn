@@ -192,8 +192,10 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
                     <span style={{ fontWeight: 500 }}>{account.name}</span>
                   </span>
                 </td>
-                <td className="q-muted">{account.email ?? t("forges.notReported")}</td>
-                <td className="q-muted">
+                <td data-label={t("linear.table.account")} className="q-muted">
+                  {account.email ?? t("forges.notReported")}
+                </td>
+                <td data-label={t("linear.table.connected")} className="q-muted">
                   {formatRelativeTime(account.created_at, Date.now(), {
                     numeric: "auto",
                     style: "short",

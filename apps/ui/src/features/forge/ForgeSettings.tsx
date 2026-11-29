@@ -95,13 +95,13 @@ function AccountsTable({
                   </span>
                 </span>
               </td>
-              <td>
+              <td data-label={t("forges.table.host")}>
                 <span className="q-mono q-muted" style={{ fontSize: 12 }}>
                   {account.base_url}
                 </span>
                 <span className="q-faint"> · {forgeLabel(account.forge)}</span>
               </td>
-              <td>
+              <td data-label={t("forges.table.scopes")}>
                 {account.scopes.length === 0 ? (
                   <span className="q-faint">{t("forges.notReported")}</span>
                 ) : broad.length > 0 ? (
@@ -117,7 +117,7 @@ function AccountsTable({
                   </span>
                 )}
               </td>
-              <td className="q-muted">
+              <td data-label={t("forges.table.added")} className="q-muted">
                 {formatRelativeTime(account.created_at, Date.now(), {
                   numeric: "auto",
                   style: "short",

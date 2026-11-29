@@ -254,7 +254,7 @@ function ModelTable({ models }: { models: ProxyModel[] }) {
                 </span>
               ) : null}
             </td>
-            <td className="q-faint">
+            <td data-label={t("proxy.models.mapsTo")} className="q-faint">
               {model.alias_of ? (
                 <>
                   <span className="q-mono">{model.alias_of}</span> · {t("proxy.models.keepsId")}
@@ -263,7 +263,7 @@ function ModelTable({ models }: { models: ProxyModel[] }) {
                 "—"
               )}
             </td>
-            <td className="r num">
+            <td data-label={t("proxy.models.context")} className="r num">
               {model.context_length != null ? formatContext(Number(model.context_length)) : "—"}
             </td>
           </tr>
@@ -871,19 +871,22 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
                     className="hov"
                   >
                     <td className="q-mono">{credential.name ?? "—"}</td>
-                    <td>{credential.provider ?? "—"}</td>
-                    <td className={credential.disabled ? "q-danger" : undefined}>
+                    <td data-label={t("proxy.health.provider")}>{credential.provider ?? "—"}</td>
+                    <td
+                      data-label={t("proxy.health.status")}
+                      className={credential.disabled ? "q-danger" : undefined}
+                    >
                       {credential.disabled
                         ? t("proxy.management.disabled")
                         : (credential.status ?? t("proxy.health.ready"))}
                     </td>
-                    <td className="r num">
+                    <td data-label={t("proxy.summary.ok")} className="r num">
                       {credential.success != null ? Number(credential.success) : "—"}
                     </td>
-                    <td className="r num">
+                    <td data-label={t("proxy.health.failed")} className="r num">
                       {credential.failed != null ? Number(credential.failed) : "—"}
                     </td>
-                    <td className="q-faint">
+                    <td data-label={t("proxy.health.cooldown")} className="q-faint">
                       {cooldown ? cooldownText(cooldown.remaining_seconds) : "—"}
                     </td>
                   </tr>

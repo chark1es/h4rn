@@ -157,7 +157,7 @@ function MachineRows({
                     <span className="font-medium">{machine.name}</span>
                   </span>
                 </td>
-                <td className="q-muted">
+                <td data-label={t("hosts.table.hosts")} className="q-muted">
                   {machine.hosts.length === 0
                     ? t("hosts.noHosts")
                     : formatList(
@@ -166,14 +166,14 @@ function MachineRows({
                         "narrow",
                       )}
                 </td>
-                <td className="q-muted">
+                <td data-label={t("hosts.table.connection")} className="q-muted">
                   {active
                     ? pathLabel(connection.transport)
                     : machine.online
                       ? t("hosts.reachable")
                       : "—"}
                 </td>
-                <td>
+                <td data-label={t("hosts.table.presence")}>
                   {online ? (
                     <Health tone="on">{t("hosts.online")}</Health>
                   ) : (
@@ -182,7 +182,7 @@ function MachineRows({
                     </Health>
                   )}
                 </td>
-                <td className="r q-num q-muted">
+                <td data-label={t("hosts.table.latency")} className="r q-num q-muted">
                   {active ? latencyText(connection.latencyMs) : "—"}
                 </td>
                 <td className="r pr-0">
@@ -407,11 +407,13 @@ export function LiveHostsForm({ pairing: pairFirst = false }: { pairing?: boolea
                     <span className="font-medium">{host.name}</span>
                   </span>
                 </td>
-                <td className="q-muted">{host.platform}</td>
-                <td className="q-muted">
+                <td data-label={t("hosts.table.system")} className="q-muted">
+                  {host.platform}
+                </td>
+                <td data-label={t("hosts.table.connection")} className="q-muted">
                   {online ? pathLabel(host.path ?? connection.transport) : "—"}
                 </td>
-                <td>
+                <td data-label={t("hosts.table.presence")}>
                   {online ? (
                     <Health tone="on">{t("hosts.online")}</Health>
                   ) : (
@@ -422,12 +424,12 @@ export function LiveHostsForm({ pairing: pairFirst = false }: { pairing?: boolea
                     </Health>
                   )}
                 </td>
-                <td className="q-muted">
+                <td data-label={t("hosts.table.harnesses")} className="q-muted">
                   {host.harnesses.length === 0
                     ? t("hosts.noneInstalled")
                     : formatList(host.harnesses.map(harnessLabel), "conjunction", "narrow")}
                 </td>
-                <td className="r q-num q-muted">
+                <td data-label={t("hosts.table.latency")} className="r q-num q-muted">
                   {online
                     ? latencyText(host.latency_ms ?? (isActiveHost ? connection.latencyMs : null))
                     : "—"}
@@ -622,9 +624,13 @@ export function DeviceRow({
           )}
         </span>
       </td>
-      <td className="q-muted">{deviceKindLabel(device)}</td>
-      <td className="q-muted">{scopesLabel(device.scopes)}</td>
-      <td>
+      <td data-label={t("devices.table.kind")} className="q-muted">
+        {deviceKindLabel(device)}
+      </td>
+      <td data-label={t("devices.table.scopes")} className="q-muted">
+        {scopesLabel(device.scopes)}
+      </td>
+      <td data-label={t("devices.table.lastSeen")}>
         {device.last_seen ? (
           <Health tone="on">{relativeSeen(device.last_seen, now)}</Health>
         ) : (

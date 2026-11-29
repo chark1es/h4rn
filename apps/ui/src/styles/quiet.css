@@ -5768,8 +5768,24 @@
     display: block;
     width: 100%;
   }
+  /* Headers leave the layout but stay for assistive tech, so each card value
+     keeps its column name. */
   .q-tbl thead {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* Each labelled value shows its column name above it; the "/ ''" keeps
+     screen readers, which already have the header, from reading it twice. */
+  .q-tbl td[data-label]::before {
+    content: attr(data-label) / "";
+    display: block;
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--fg-3);
   }
   .q-tbl tr {
     display: flex;
@@ -7060,7 +7076,19 @@
     width: 100%;
   }
   .q-form .q-tbl thead {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .q-form .q-tbl td[data-label]::before {
+    content: attr(data-label) / "";
+    display: block;
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--fg-3);
   }
   .q-form .q-tbl tr {
     display: flex;
