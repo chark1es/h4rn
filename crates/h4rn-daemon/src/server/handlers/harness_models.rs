@@ -23,6 +23,7 @@ pub(super) async fn handle(
             host,
             refresh,
             harness,
+            agent_id,
         } => {
             // Only this daemon's own harnesses are listed; another host's
             // lists live on its own daemon.
@@ -35,17 +36,17 @@ pub(super) async fn handle(
             // Re-probing a configured ACP agent starts a third-party command,
             // so only a device that may probe agents itself (the admin
             // Settings "Check") refreshes them; anyone else reads the stored
-            // list.
+            // list, and its refreshes are rate-limited per list.
             let probe_agents = crate::remote::authorize_scopes(
                 &conn.state.devices,
                 &conn.origin,
                 &ClientRequest::ProbeAcpAgent { id: String::new() },
             )
             .is_ok();
-            let catalogs = conn
-                .state
-                .harness_models
-                .list(refresh, harness, probe_agents);
+            let catalogs =
+                conn.state
+                    .harness_models
+                    .list(refresh, harness, agent_id.as_deref(), probe_agents);
             // h4rn 1.2.0 asked for one harness and read a flat id list.
             let models = match harness {
                 Some(kind) if kind != h4rn_protocol::HarnessKind::Acp => catalogs

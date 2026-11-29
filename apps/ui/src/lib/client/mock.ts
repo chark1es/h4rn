@@ -3274,7 +3274,9 @@ class MockDaemon {
         return;
       }
       case "list_harness_models": {
-        const catalogs = this.harnessModelCatalogs(body.harness);
+        const asked = (catalog: HarnessModelCatalog) =>
+          !body.agent_id || catalog.agent_id === body.agent_id;
+        const catalogs = this.harnessModelCatalogs(body.harness).filter(asked);
         this.ok(frame.id, {
           type: "harness_models",
           catalogs: catalogs.map((catalog) =>
@@ -3288,7 +3290,7 @@ class MockDaemon {
         if (body.refresh) {
           // A refresh settles as an event a moment later, like the daemon's.
           this.later(600, () => {
-            for (const catalog of this.harnessModelCatalogs(body.harness)) {
+            for (const catalog of this.harnessModelCatalogs(body.harness).filter(asked)) {
               this.sendHarnessModels(catalog);
             }
           });

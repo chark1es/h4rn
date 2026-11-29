@@ -3096,6 +3096,7 @@ async fn harness_models_are_served_from_cache_and_pushed_when_detected() {
             host: None,
             refresh: false,
             harness: None,
+            agent_id: None,
         })
         .await
         .expect("list models");
@@ -3132,6 +3133,7 @@ async fn harness_models_are_served_from_cache_and_pushed_when_detected() {
             host: None,
             refresh: false,
             harness: Some(HarnessKind::ClaudeCode),
+            agent_id: None,
         })
         .await
         .expect("list again");
@@ -3154,6 +3156,7 @@ async fn a_1_2_client_reads_one_harness_on_this_host_as_a_flat_list() {
             host: None,
             refresh: false,
             harness: None,
+            agent_id: None,
         })
         .await
         .expect("start detection");
@@ -3175,6 +3178,7 @@ async fn a_1_2_client_reads_one_harness_on_this_host_as_a_flat_list() {
             host: Some(host.clone()),
             refresh: false,
             harness: Some(HarnessKind::ClaudeCode),
+            agent_id: None,
         })
         .await
         .expect("list one harness");
@@ -3190,6 +3194,7 @@ async fn a_1_2_client_reads_one_harness_on_this_host_as_a_flat_list() {
             host: Some(host),
             refresh: false,
             harness: Some(HarnessKind::Codex),
+            agent_id: None,
         })
         .await
         .expect("an unregistered harness lists nothing");
@@ -3204,6 +3209,7 @@ async fn a_1_2_client_reads_one_harness_on_this_host_as_a_flat_list() {
             host: Some(HostId::new("other-host")),
             refresh: false,
             harness: Some(HarnessKind::ClaudeCode),
+            agent_id: None,
         })
         .await
         .expect_err("another host is not served here");

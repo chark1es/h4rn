@@ -35,7 +35,7 @@ async fn an_unread_harness_answers_detecting_then_the_event_carries_the_list() {
     let service = service_with(harness, None);
     let mut events = service.subscribe();
 
-    let first = service.list(false, None, true);
+    let first = service.list(false, None, None, true);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].status, HarnessModelStatus::Detecting);
     assert!(first[0].models.is_empty());
@@ -58,7 +58,7 @@ async fn concurrent_refreshes_probe_once() {
     let mut events = service.subscribe();
     service.refresh(None, true);
     service.refresh(None, true);
-    service.list(true, Some(HarnessKind::ClaudeCode), true);
+    service.list(true, Some(HarnessKind::ClaudeCode), None, true);
     gate.release();
     next_settled(&mut events).await;
     assert_eq!(models.probes(), 1);
@@ -83,7 +83,7 @@ async fn the_cache_survives_a_restart_and_a_failed_probe_keeps_it() {
     models.fail("signed out");
     let service = service_with(harness, Some(path.clone()));
     let mut events = service.subscribe();
-    let cached = service.list(false, None, true);
+    let cached = service.list(false, None, None, true);
     assert_eq!(cached[0].status, HarnessModelStatus::Ready);
     assert_eq!(cached[0].models.len(), 2);
     assert_eq!(models.probes(), 0, "a cached read never probes");
@@ -191,7 +191,7 @@ async fn a_routed_harness_lists_the_proxy_catalogue() {
         None,
     ));
     let mut events = service.subscribe();
-    let first = service.list(false, None, true);
+    let first = service.list(false, None, None, true);
     assert_eq!(
         first[0].source,
         HarnessModelSource::Proxy {
@@ -212,7 +212,7 @@ async fn every_change_raises_the_revision() {
     let service = service_with(harness, None);
     let mut events = service.subscribe();
 
-    let reply = service.list(false, None, true).remove(0);
+    let reply = service.list(false, None, None, true).remove(0);
     assert!(reply.refreshing);
     gate.release();
     let settled = next_settled(&mut events).await;
@@ -225,7 +225,7 @@ async fn every_change_raises_the_revision() {
 
     // A refresh reply is newer than the last event, and its result newer
     // still, so a client keeping the higher copy never goes backwards.
-    let refreshed = service.list(true, None, true).remove(0);
+    let refreshed = service.list(true, None, None, true).remove(0);
     assert!(refreshed.revision > settled.revision);
     let again = next_settled(&mut events).await;
     assert!(again.revision > refreshed.revision);
@@ -233,9 +233,9 @@ async fn every_change_raises_the_revision() {
 
 #[tokio::test]
 async fn revisions_keep_rising_across_a_restart() {
-    let first = service_with(FakeHarness::new(), None).list(false, None, true)[0].revision;
+    let first = service_with(FakeHarness::new(), None).list(false, None, None, true)[0].revision;
     tokio::time::sleep(Duration::from_millis(2)).await;
-    let second = service_with(FakeHarness::new(), None).list(false, None, true)[0].revision;
+    let second = service_with(FakeHarness::new(), None).list(false, None, None, true)[0].revision;
     assert!(second > first);
 }
 
@@ -290,7 +290,7 @@ async fn a_toggle_flipped_mid_probe_detects_again_from_the_proxy() {
 
     // A native probe starts and is held.
     service.start();
-    let first = service.list(false, None, true).remove(0);
+    let first = service.list(false, None, None, true).remove(0);
     assert_eq!(first.source, HarnessModelSource::Harness);
     assert!(first.refreshing);
 
@@ -311,7 +311,7 @@ async fn a_toggle_flipped_mid_probe_detects_again_from_the_proxy() {
     };
     assert_eq!(settled.models[0].id, "proxied-model");
     assert_eq!(models.probes(), 1, "the native probe ran once");
-    let now = service.list(false, None, true).remove(0);
+    let now = service.list(false, None, None, true).remove(0);
     assert_eq!(now.source, routed);
     assert_eq!(now.status, HarnessModelStatus::Ready);
     assert!(!now.refreshing);
@@ -464,7 +464,7 @@ async fn a_failed_read_that_overlaps_an_edit_reads_the_new_settings() {
     let ready = settled_from(&mut events, &profile.id, HarnessModelStatus::Ready).await;
     assert_eq!(ready.models[0].id, "edited-model");
     assert_eq!(ready.error, None);
-    let now = service.list(false, None, true).remove(0);
+    let now = service.list(false, None, None, true).remove(0);
     assert_eq!(now.status, HarnessModelStatus::Ready);
     assert_eq!(now.error, None);
 }
@@ -497,7 +497,7 @@ async fn another_profiles_error_neither_shows_nor_blocks_a_read() {
     let ready = settled_from(&mut events, &working.id, HarnessModelStatus::Ready).await;
     assert_eq!(ready.models[0].id, "b-model");
     assert_eq!(ready.error, None);
-    let now = service.list(false, None, true).remove(0);
+    let now = service.list(false, None, None, true).remove(0);
     assert_eq!(now.status, HarnessModelStatus::Ready);
     assert_eq!(now.error, None);
 }
@@ -508,7 +508,7 @@ async fn a_lagged_proxy_subscription_rereads_every_harness() {
     let proxy = proxy_in(dir.path());
     let service = routed_service(&proxy);
     let mut events = service.subscribe();
-    service.list(false, None, true);
+    service.list(false, None, None, true);
     next_settled(&mut events).await;
 
     // The toggle flips while nobody follows the proxy; the follower
@@ -668,7 +668,7 @@ async fn each_configured_agent_lists_its_stored_models_after_the_default_alias()
     let service = agent_service(&agents);
 
     // Cached reads never start an agent that already has a list.
-    let lists = service.list(false, Some(HarnessKind::Acp), false);
+    let lists = service.list(false, Some(HarnessKind::Acp), None, false);
     assert_eq!(agents.probes(), 0);
     assert_eq!(lists.len(), 2, "one list per configured agent: {lists:?}");
     let one = &lists[0];
@@ -683,7 +683,7 @@ async fn each_configured_agent_lists_its_stored_models_after_the_default_alias()
     assert!(gone.models.is_empty());
 
     // The built-in harness list leaves the agents out.
-    let builtin = service.list(false, Some(HarnessKind::ClaudeCode), false);
+    let builtin = service.list(false, Some(HarnessKind::ClaudeCode), None, false);
     assert!(builtin.iter().all(|catalog| catalog.agent_id.is_none()));
 }
 
@@ -700,7 +700,7 @@ async fn a_refresh_probes_agents_only_for_a_caller_that_may_run_them() {
     let service = agent_service(&agents);
     let mut events = service.subscribe();
 
-    service.list(true, None, false);
+    service.list(true, None, None, false);
     next_settled(&mut events).await;
     assert_eq!(
         agents.probes(),
@@ -708,7 +708,7 @@ async fn a_refresh_probes_agents_only_for_a_caller_that_may_run_them() {
         "a view-only refresh never starts an agent"
     );
 
-    service.list(true, Some(HarnessKind::Acp), true);
+    service.list(true, Some(HarnessKind::Acp), None, true);
     let settled = next_agent(&mut events, "one").await;
     assert_eq!(agents.probes(), 1);
     assert_eq!(settled.status, HarnessModelStatus::Ready);
@@ -716,21 +716,123 @@ async fn a_refresh_probes_agents_only_for_a_caller_that_may_run_them() {
 }
 
 #[tokio::test]
-async fn startup_probes_every_installed_agent_and_keeps_the_last_list_on_failure() {
+async fn startup_probes_only_agents_with_no_stored_models() {
     let agents = FakeAgents::with(vec![
-        agent("one", true, &["kept"]),
+        agent("stored", true, &["kept"]),
+        agent("fresh", true, &[]),
         agent("missing", false, &[]),
     ]);
-    agents.answer("one", Err("handshake failed".into()));
+    agents.answer("fresh", Err("handshake failed".into()));
     let service = agent_service(&agents);
     let mut events = service.subscribe();
     service.start();
 
-    let failed = next_agent(&mut events, "one").await;
+    let failed = next_agent(&mut events, "fresh").await;
     assert_eq!(failed.status, HarnessModelStatus::Error);
     assert_eq!(failed.error.as_deref(), Some("handshake failed"));
+    let missing = next_agent(&mut events, "missing").await;
+    assert_eq!(missing.status, HarnessModelStatus::Unavailable);
+    assert_eq!(
+        agents.probes(),
+        1,
+        "an agent with a stored list and an uninstalled one are never started"
+    );
+    let stored = service.list(false, Some(HarnessKind::Acp), Some("stored"), false);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].status, HarnessModelStatus::Ready);
+    assert_eq!(stored[0].models[1].id, "kept");
+}
+
+#[tokio::test]
+async fn a_failed_agent_refresh_keeps_the_last_list() {
+    let agents = FakeAgents::with(vec![agent("one", true, &["kept"])]);
+    agents.answer("one", Err("handshake failed".into()));
+    let service = agent_service(&agents);
+    let mut events = service.subscribe();
+    service.list(true, Some(HarnessKind::Acp), Some("one"), true);
+    let failed = next_agent(&mut events, "one").await;
+    assert_eq!(failed.status, HarnessModelStatus::Error);
     assert_eq!(failed.models[1].id, "kept");
-    assert_eq!(agents.probes(), 1, "an uninstalled agent is never started");
+}
+
+#[tokio::test]
+async fn a_plain_read_starts_an_unread_agent_only_for_a_caller_that_may_run_it() {
+    let agents = FakeAgents::with(vec![agent("new", true, &[])]);
+    agents.answer(
+        "new",
+        Ok(vec![AcpAgentModel {
+            id: "m".into(),
+            name: "M".into(),
+        }]),
+    );
+    let service = agent_service(&agents);
+    let mut events = service.subscribe();
+
+    let lists = service.list(false, Some(HarnessKind::Acp), None, false);
+    assert_eq!(lists[0].status, HarnessModelStatus::Detecting);
+    assert_eq!(agents.probes(), 0, "a view-only read never starts an agent");
+
+    service.list(false, Some(HarnessKind::Acp), None, true);
+    let ready = next_agent(&mut events, "new").await;
+    assert_eq!(ready.status, HarnessModelStatus::Ready);
+    assert_eq!(agents.probes(), 1);
+}
+
+#[tokio::test]
+async fn a_missing_agent_command_is_recorded_as_unavailable() {
+    let agents = FakeAgents::with(vec![agent("gone", false, &[])]);
+    let service = agent_service(&agents);
+    let mut events = service.subscribe();
+    service.list(true, Some(HarnessKind::Acp), None, true);
+    let settled = next_agent(&mut events, "gone").await;
+    assert_eq!(settled.status, HarnessModelStatus::Unavailable);
+    assert_eq!(agents.probes(), 0);
+    let state = service.lock();
+    let result = state.agents.get("gone").expect("a recorded result");
+    assert!(result.unavailable);
+    assert_eq!(result.error, None);
+}
+
+#[tokio::test]
+async fn refreshing_one_agent_probes_only_that_agent() {
+    let agents = FakeAgents::with(vec![agent("one", true, &["a"]), agent("two", true, &["b"])]);
+    agents.answer(
+        "one",
+        Ok(vec![AcpAgentModel {
+            id: "a2".into(),
+            name: "A2".into(),
+        }]),
+    );
+    let service = agent_service(&agents);
+    let mut events = service.subscribe();
+    let reply = service.list(true, Some(HarnessKind::Acp), Some("one"), true);
+    assert_eq!(reply.len(), 1, "only the asked agent's list: {reply:?}");
+    assert_eq!(reply[0].agent_id.as_deref(), Some("one"));
+    let ready = next_agent(&mut events, "one").await;
+    assert_eq!(ready.models[1].id, "a2");
+    assert_eq!(agents.probes(), 1, "the other agent was not started");
+}
+
+#[tokio::test]
+async fn a_view_only_refresh_inside_the_interval_does_not_detect_again() {
+    let harness = FakeHarness::new();
+    let models = harness.models();
+    let service = service_with(harness, None);
+    let mut events = service.subscribe();
+
+    service.list(true, None, None, false);
+    next_settled(&mut events).await;
+    assert_eq!(models.probes(), 1);
+
+    let again = service.list(true, None, None, false);
+    assert_eq!(again[0].status, HarnessModelStatus::Ready);
+    assert!(!again[0].refreshing, "answered from the cache");
+    assert_eq!(models.probes(), 1, "a refresh inside the window is skipped");
+
+    // A device that may probe agents is not held to the window.
+    service.list(true, None, None, true);
+    next_settled(&mut events).await;
+    assert_eq!(models.probes(), 2);
 }
 
 #[tokio::test]
@@ -739,9 +841,9 @@ async fn an_edited_agent_is_read_again_unasked() {
     let service = agent_service(&agents);
     let mut events = service.subscribe();
     service.start();
-    // Nothing to answer at startup: the stored list stays, marked failed.
-    next_agent(&mut events, "one").await;
+    // It has a stored list, so startup leaves it alone.
     let probes = agents.probes();
+    assert_eq!(probes, 0);
 
     agents.answer(
         "one",
@@ -806,7 +908,7 @@ async fn a_read_takes_one_snapshot_of_the_configured_agents() {
         agent("three", false, &[]),
     ]);
     let service = agent_service(&agents);
-    let lists = service.list(false, None, false);
+    let lists = service.list(false, None, None, false);
     assert_eq!(lists.len(), 4, "the harness and three agents: {lists:?}");
     assert_eq!(
         agents.listed.load(std::sync::atomic::Ordering::SeqCst),

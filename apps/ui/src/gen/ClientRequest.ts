@@ -1498,7 +1498,12 @@ refresh: boolean,
 /**
  * Limit the reply (and any refresh) to one harness.
  */
-harness: HarnessKind | null, } | { "type": "update_harness", 
+harness: HarnessKind | null, 
+/**
+ * With `harness` omitted or `acp`, limit the reply (and any refresh)
+ * to this one configured ACP agent.
+ */
+agent_id?: string, } | { "type": "update_harness", 
 /**
  * Harness to update.
  */

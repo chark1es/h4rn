@@ -6,8 +6,9 @@ harness's own default.
 
 ## Detection
 
-The daemon asks each installed harness CLI for its models, all at once, as soon as it starts
-serving:
+The daemon asks each installed harness CLI for its models, all at once, every time it starts
+serving. A configured ACP agent is probed at startup only when it has no stored models yet (see
+below):
 
 | Harness | How it lists models | What the `default` entry is labelled with |
 |---|---|---|
@@ -60,8 +61,20 @@ one detection per harness however often it is asked. A failed detection keeps th
 records the error; an uninstalled harness is reported as `unavailable` and dropped from the file.
 
 Each configured ACP agent has its own list (`agent_id`), from the models its last successful probe
-advertised. A refresh re-probes agents only for a device that may probe them, because an agent is a
-third-party command; editing an agent reads it again.
+advertised. An agent is a third-party command (and an ACP session is slow), so the daemon starts one
+only when:
+
+- the daemon starts and the agent has no stored models (one that does keeps its list);
+- the agent is added or edited;
+- a device that may probe agents (Admin scope, or a local client) reads a list the agent has never
+  answered, or refreshes it.
+
+Any other device only reads the stored list; its reads and refreshes never start an agent. An agent
+whose command is missing is recorded as `unavailable` without starting anything. A refresh from one
+agent's picker sends `agent_id` and re-probes only that agent.
+
+A device that may not probe agents is also held to one refresh per list every 5 s; a refresh inside
+that window answers with the current lists without detecting again.
 
 Every catalogue carries a `revision` that rises on every change, so a client keeps the newer of a
 reply and an event. The app reads every list as soon as its connection comes online and after

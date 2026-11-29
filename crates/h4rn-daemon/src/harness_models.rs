@@ -13,9 +13,14 @@
 //!
 //! Each configured ACP agent (the `acp` harness) has a list of its own, from
 //! the models its last successful probe advertised. The agent store keeps
-//! those; this service probes every installed agent at startup and on a
-//! refresh from a device that may probe agents (they are third-party
-//! commands, so a view-only device only reads the stored list).
+//! those. Agents are third-party commands, so this service starts one only
+//! at startup when it has no stored models, when it is added or edited, and
+//! on a refresh from a device that may probe agents; any other device only
+//! reads the stored list.
+//!
+//! A device that may not probe agents (a view-scope device) is held to one
+//! refresh per list every [`REFRESH_INTERVAL`]; a refresh inside that window
+//! answers with the current lists without detecting again.
 //!
 //! Every catalogue carries a `revision` from one daemon-wide counter, bumped
 //! on every change, so a client can tell a stale reply from a newer event.
@@ -23,7 +28,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use h4rn_protocol::{
@@ -43,6 +48,10 @@ pub const MODELS_FILE: &str = "harness-models.json";
 const PROBE_BACKSTOP: Duration = Duration::from_secs(90);
 
 const EVENT_CAPACITY: usize = 64;
+
+/// The shortest gap between two refreshes of one list asked for by a device
+/// that may not probe agents.
+pub const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// One configured ACP agent, as the model service needs it.
 #[derive(Clone, Debug)]
@@ -93,6 +102,8 @@ struct AgentResult {
     fingerprint: String,
     fetched_at: Option<DateTime<Utc>>,
     error: Option<String>,
+    /// The agent's command was missing, so nothing was started.
+    unavailable: bool,
 }
 
 /// One cached list: a built-in harness, or a configured ACP agent.
@@ -134,6 +145,8 @@ struct State {
     agents: HashMap<String, AgentResult>,
     /// Lists with a detection running, and the source each one reads.
     inflight: HashMap<Key, Source>,
+    /// When each list was last refreshed on request.
+    refreshed_at: HashMap<Key, Instant>,
     /// Bumped on every change to any catalogue.
     revision: u64,
 }
@@ -205,11 +218,21 @@ impl HarnessModelService {
         self.events.subscribe()
     }
 
-    /// Starts detection for every registered harness and configured agent,
-    /// and follows proxy and agent changes. Called once when the daemon
-    /// starts serving.
+    /// Starts detection for every registered harness and for each
+    /// configured agent with no stored models, and follows proxy and agent
+    /// changes. Called once when the daemon starts serving.
+    ///
+    /// A harness CLI lists its models read-only and quickly, so it is read
+    /// on every start. An agent is a third-party command (and an ACP session
+    /// is slow), so one that already has a stored list keeps it until a
+    /// refresh from a device that may probe it, or an edit.
     pub fn start(self: &Arc<Self>) {
-        self.refresh(None, true);
+        let targets = self
+            .targets(None, None)
+            .into_iter()
+            .filter(|(_, agent)| agent.as_ref().is_none_or(|agent| agent.models.is_empty()))
+            .collect();
+        self.refresh_targets(targets, true);
         if let Some(proxy) = &self.proxy {
             self.follow_proxy(proxy.subscribe());
         }
@@ -260,22 +283,24 @@ impl HarnessModelService {
     }
 
     /// Every registered harness's list and every configured agent's (or just
-    /// those of `only`), from the cache.
+    /// those of `only`, or just the agent `agent_id`), from the cache.
     ///
-    /// Never waits on a CLI or the network. A list that has never been read
-    /// starts detecting and is reported as such; the result arrives as an
-    /// event. `refresh` re-detects the requested lists first; configured
-    /// agents are re-probed only when `probe_agents` (the caller may run
-    /// them).
+    /// Never waits on a CLI or the network. A harness list that has never
+    /// been read starts detecting and is reported as such; the result
+    /// arrives as an event. `refresh` re-detects the requested lists first.
+    /// A configured agent is started only when `probe_agents` (the caller
+    /// may run it); a caller that may not is also held to one refresh per
+    /// list every [`REFRESH_INTERVAL`].
     pub fn list(
         self: &Arc<Self>,
         refresh: bool,
         only: Option<HarnessKind>,
+        agent_id: Option<&str>,
         probe_agents: bool,
     ) -> Vec<HarnessModelCatalog> {
         // One agent snapshot for the whole call: each one resolves the
         // agents' commands on PATH.
-        let targets = self.targets(only);
+        let targets = self.targets(only, agent_id);
         if refresh {
             self.refresh_targets(targets.clone(), probe_agents);
         } else {
@@ -283,6 +308,7 @@ impl HarnessModelService {
                 let state = self.lock();
                 targets
                     .iter()
+                    .filter(|(key, _)| probe_agents || !matches!(key, Key::Agent(_)))
                     .filter(|(key, agent)| self.never_read(&state, key, agent.as_ref()))
                     .cloned()
                     .collect()
@@ -303,14 +329,32 @@ impl HarnessModelService {
     ///
     /// A list that is already detecting is not probed twice.
     pub fn refresh(self: &Arc<Self>, only: Option<HarnessKind>, probe_agents: bool) {
-        self.refresh_targets(self.targets(only), probe_agents);
+        self.refresh_targets(self.targets(only, None), probe_agents);
     }
 
+    /// Re-detects `targets`. Without `probe_agents`, agents are skipped and
+    /// a list refreshed within [`REFRESH_INTERVAL`] is left alone.
     fn refresh_targets(self: &Arc<Self>, targets: Vec<Target>, probe_agents: bool) {
-        for (key, agent) in targets {
-            if matches!(key, Key::Agent(_)) && !probe_agents {
-                continue;
-            }
+        let now = Instant::now();
+        let due: Vec<Target> = {
+            let mut state = self.lock();
+            targets
+                .into_iter()
+                .filter(|(key, _)| probe_agents || !matches!(key, Key::Agent(_)))
+                .filter(|(key, _)| {
+                    let recent = state
+                        .refreshed_at
+                        .get(key)
+                        .is_some_and(|at| now.duration_since(*at) < REFRESH_INTERVAL);
+                    if recent && !probe_agents {
+                        return false;
+                    }
+                    state.refreshed_at.insert(key.clone(), now);
+                    true
+                })
+                .collect()
+        };
+        for (key, agent) in due {
             self.spawn_detect(key, agent);
         }
     }
@@ -346,8 +390,17 @@ impl HarnessModelService {
     }
 
     /// Every list `only` names, each agent's with one snapshot of its
-    /// configuration.
-    fn targets(&self, only: Option<HarnessKind>) -> Vec<Target> {
+    /// configuration. `agent_id` narrows it to that one agent's list.
+    fn targets(&self, only: Option<HarnessKind>, agent_id: Option<&str>) -> Vec<Target> {
+        if let Some(id) = agent_id
+            && only.is_none_or(|only| only == HarnessKind::Acp)
+        {
+            let key = Key::Agent(id.to_owned());
+            return match self.agent_for(&key) {
+                Some(agent) => vec![(key, Some(agent))],
+                None => Vec::new(),
+            };
+        }
         let mut targets: Vec<Target> = self
             .kinds(only)
             .into_iter()
@@ -403,8 +456,12 @@ impl HarnessModelService {
                     entry.fetched_at.is_none() && entry.error.is_none() && entry.installed.is_none()
                 }),
             },
+            // A missing command recorded earlier says nothing about an
+            // agent that is installed now.
             Key::Agent(_) => agent.is_some_and(|agent| {
-                agent.installed && agent.models.is_empty() && agent_result(state, agent).is_none()
+                agent.installed
+                    && agent.models.is_empty()
+                    && agent_result(state, agent).is_none_or(|result| result.unavailable)
             }),
         }
     }
@@ -538,6 +595,17 @@ impl HarnessModelService {
             return;
         };
         if !installed {
+            // Settled as unavailable (dropping any earlier probe's error)
+            // rather than left looking unread.
+            self.lock().agents.insert(
+                id.to_owned(),
+                AgentResult {
+                    fingerprint: fingerprint.to_owned(),
+                    fetched_at: None,
+                    error: None,
+                    unavailable: true,
+                },
+            );
             return;
         }
         let result = match tokio::time::timeout(PROBE_BACKSTOP, agents.probe(id)).await {
@@ -560,6 +628,7 @@ impl HarnessModelService {
                 fingerprint: fingerprint.to_owned(),
                 fetched_at,
                 error,
+                unavailable: false,
             },
         );
     }
@@ -802,7 +871,8 @@ fn agent_view(state: &State, agent: &AgentSnapshot) -> HarnessModelCatalog {
     let error = result.and_then(|result| result.error.clone());
     // The store keeps the last good probe's models; an empty list counts as
     // read once a probe of this configuration succeeded.
-    let read = !agent.models.is_empty() || result.is_some_and(|result| result.error.is_none());
+    let read = !agent.models.is_empty()
+        || result.is_some_and(|result| result.error.is_none() && !result.unavailable);
     let status = if !agent.installed {
         HarnessModelStatus::Unavailable
     } else if error.is_some() && !(refreshing && !read) {

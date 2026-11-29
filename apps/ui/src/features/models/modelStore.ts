@@ -161,11 +161,11 @@ function armStuckReread(): void {
 
 /**
  * Reads every cached catalogue. With `refresh`, asks the daemon to detect
- * again (one harness, or all); the reply is still the cache, marked
- * `refreshing`, and the results follow as events.
+ * again (one harness, one configured ACP agent, or all); the reply is still
+ * the cache, marked `refreshing`, and the results follow as events.
  */
 export async function loadModels(
-  options: { refresh?: boolean; harness?: HarnessKind; rearm?: boolean } = {},
+  options: { refresh?: boolean; harness?: HarnessKind; agentId?: string; rearm?: boolean } = {},
 ): Promise<void> {
   const from = epoch;
   try {
@@ -174,6 +174,7 @@ export async function loadModels(
       host: null,
       refresh: options.refresh ?? false,
       harness: options.harness ?? null,
+      ...(options.agentId ? { agent_id: options.agentId } : {}),
     });
     if (response.type !== "harness_models") return;
     // A reply to a request sent on an earlier connection is stale.
@@ -207,10 +208,15 @@ export async function loadModels(
 
 /**
  * Manual refresh from a picker. The daemon re-detects in the background; a
- * configured ACP agent is only re-probed for a device that may run it.
+ * configured ACP agent's picker re-probes only that agent, and only for a
+ * device that may run it.
  */
-export function refreshModels(harness?: HarnessKind): Promise<void> {
-  return loadModels({ refresh: true, ...(harness ? { harness } : {}) });
+export function refreshModels(harness?: HarnessKind, agentId?: string | null): Promise<void> {
+  return loadModels({
+    refresh: true,
+    ...(harness ? { harness } : {}),
+    ...(harness === "acp" && agentId ? { agentId } : {}),
+  });
 }
 
 let unsubscribeFrames: (() => void) | null = null;

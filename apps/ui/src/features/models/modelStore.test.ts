@@ -118,6 +118,18 @@ describe("harness model store", () => {
     expect(getModelState().catalogs.claude_code?.refreshing).toBe(true);
   });
 
+  it("refreshes only one configured agent from its picker", async () => {
+    request.mockResolvedValue({ type: "harness_models", catalogs: [] });
+    await refreshModels("acp", "my-agent");
+    expect(request).toHaveBeenCalledWith({
+      type: "list_harness_models",
+      host: null,
+      refresh: true,
+      harness: "acp",
+      agent_id: "my-agent",
+    });
+  });
+
   it("keeps what it has when the daemon cannot answer", async () => {
     resetModelStoreForTests({ catalogs: { claude_code: catalog() } });
     request.mockRejectedValue(new Error("unknown request"));

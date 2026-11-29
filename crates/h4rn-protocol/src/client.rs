@@ -1520,6 +1520,11 @@ pub enum ClientRequest {
         /// Limit the reply (and any refresh) to one harness.
         #[serde(default)]
         harness: Option<HarnessKind>,
+        /// With `harness` omitted or `acp`, limit the reply (and any refresh)
+        /// to this one configured ACP agent.
+        #[serde(default)]
+        #[ts(optional)]
+        agent_id: Option<String>,
     },
     /// Update one harness CLI and stream its output as events.
     ///
@@ -2444,6 +2449,7 @@ mod tests {
                     host: None,
                     refresh: true,
                     harness: None,
+                    agent_id: None,
                 },
                 View,
             ),
@@ -2651,6 +2657,7 @@ mod tests {
                 host: None,
                 refresh: false,
                 harness: None,
+                agent_id: None,
             }
         );
         let request: ClientRequest =
@@ -2675,6 +2682,7 @@ mod tests {
                 host: Some(HostId::new("host_1")),
                 refresh: false,
                 harness: Some(HarnessKind::Codex),
+                agent_id: None,
             }
         );
     }

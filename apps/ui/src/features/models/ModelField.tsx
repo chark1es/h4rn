@@ -189,7 +189,7 @@ export function ModelStatus({
       </span>
       <button
         type="button"
-        onClick={() => void refreshModels(harness)}
+        onClick={() => void refreshModels(harness, agentId)}
         title={busy ? t("models.refreshing") : t("models.refreshTitle", { harness: name })}
         aria-label={t("models.refreshAria", { harness: name })}
         aria-busy={busy}
