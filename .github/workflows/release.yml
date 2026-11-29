@@ -5,19 +5,38 @@ name: Release
 # image, plus checksums and PR-ready winget/Homebrew/AUR manifests.
 #
 # Required secrets and repository variables are listed in docs/release.md.
+#
+# Only a pushed `v*` tag publishes anything. A pull request that changes this
+# file, the relay Dockerfile or packaging/, and a manual run, are dry runs:
+# they build the whole matrix unsigned and stop before every step that pushes,
+# uploads or submits. Every secret below is read through
+# `github.event_name == 'push' && secrets.X || ''`, so a dry run never sees
+# one, whichever branch it runs from, and degrades exactly like a release
+# without that secret (docs/release.md §4).
+#
+# A pre-release tag (`v1.2.1-rc.1`) publishes a GitHub pre-release that is
+# never marked latest, without `latest.json`, and moves no `latest` image tag,
+# so installed desktops and daemons (which follow the latest release) never
+# see it.
 
 on:
   push:
     tags:
       - "v*"
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - deploy/Dockerfile
+      - packaging/**
+  workflow_dispatch:
 
+# A pull request keeps one dry run; a release is never cancelled.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,24 +59,40 @@ jobs:
     name: Prepare release
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
       release_id: ${{ steps.release.outputs.release_id }}
     steps:
       - uses: actions/checkout@v4
       - name: Resolve version
         id: version
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          if [[ "${EVENT}" == "push" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            # A dry run has no tag; build the version the workspace declares.
+            version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          fi
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
-            echo "tag $GITHUB_REF_NAME is not a semver release tag" >&2
+            echo "version ${version} (from ${GITHUB_REF_NAME}) is not semver" >&2
             exit 1
           fi
+          # A semver pre-release (`1.2.1-rc.1`) never becomes the latest
+          # release; build metadata alone (`1.2.1+build`) is not a pre-release.
+          prerelease=false
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]] && prerelease=true
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "version ${version}, prerelease ${prerelease}, publishing $([[ "${EVENT}" == "push" ]] && echo yes || echo 'no (dry run)')"
       - name: Require the signing key when the updater key is configured
         env:
-          H4RN_UPDATER_PUBKEY: ${{ secrets.H4RN_UPDATER_PUBKEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          H4RN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.H4RN_UPDATER_PUBKEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
         run: |
           # The two updater secrets are a pair: without the private key the
           # release has no SHA256SUMS.sig, and every daemon built with the
@@ -69,12 +104,17 @@ jobs:
           fi
       - name: Create draft release
         id: release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            flags=()
+            [[ "${PRERELEASE}" == "true" ]] && flags+=(--prerelease)
             gh release create "$GITHUB_REF_NAME" \
               --draft \
+              "${flags[@]}" \
               --title "h4rn $GITHUB_REF_NAME" \
               --generate-notes
           fi
@@ -104,9 +144,11 @@ jobs:
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
+    permissions:
+      contents: write
     env:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -147,9 +189,9 @@ jobs:
         shell: bash
         env:
           H4RN_UPDATER_ENDPOINT: ${{ vars.H4RN_UPDATER_ENDPOINT }}
-          H4RN_UPDATER_PUBKEY: ${{ secrets.H4RN_UPDATER_PUBKEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          H4RN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.H4RN_UPDATER_PUBKEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          WINDOWS_CERTIFICATE_BASE64: ${{ github.event_name == 'push' && secrets.WINDOWS_CERTIFICATE_BASE64 || '' }}
         run: |
           # Sign on Windows only when a certificate exists. Tauri splits
           # signCommand on spaces and does not honour quotes, so the path is
@@ -162,17 +204,17 @@ jobs:
       - name: Export the platform signing secrets that are set
         shell: bash
         env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ github.event_name == 'push' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ github.event_name == 'push' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_TEAM_ID: ${{ github.event_name == 'push' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_ID: ${{ github.event_name == 'push' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ github.event_name == 'push' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_API_KEY: ${{ github.event_name == 'push' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_ID: ${{ github.event_name == 'push' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ github.event_name == 'push' && secrets.APPLE_API_ISSUER || '' }}
+          WINDOWS_CERTIFICATE_BASE64: ${{ github.event_name == 'push' && secrets.WINDOWS_CERTIFICATE_BASE64 || '' }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
         run: |
           # An empty APPLE_CERTIFICATE (or Windows certificate) still makes
           # tauri try to import it, so only export the ones that hold a value.
@@ -184,7 +226,8 @@ jobs:
           done
       # Uploads the bundles and their `.sig` files to the draft release. It no
       # longer writes `latest.json`: two jobs rewriting it at once can drop a
-      # platform, so the publish job writes it once from every signature.
+      # platform, so the publish job writes it once from every signature. A dry
+      # run has no release id, so the action builds and uploads nothing.
       - name: Build and upload the desktop bundles
         uses: tauri-apps/tauri-action@v0
         env:
@@ -194,6 +237,44 @@ jobs:
           releaseId: ${{ needs.prepare.outputs.release_id }}
           includeUpdaterJson: false
           args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
+      # A dry run keeps the bundles as a workflow artifact instead, named as
+      # tauri-action names release assets, so the publish dry run can render
+      # the manifests and checksums from them.
+      - name: Collect the bundles for the dry run
+        if: github.event_name != 'push'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          bundle="apps/desktop/src-tauri/target/${TARGET}/release/bundle"
+          mkdir -p dist/desktop
+          find "${bundle}" -maxdepth 2 -type f \( \
+            -name '*.dmg' -o -name '*.msi' -o -name '*.msi.sig' \
+            -o -name '*-setup.exe' -o -name '*-setup.exe.sig' \
+            -o -name '*.AppImage' -o -name '*.AppImage.sig' \
+            -o -name '*.deb' -o -name '*.deb.sig' \
+            -o -name '*.rpm' -o -name '*.rpm.sig' \) -exec cp {} dist/desktop/ \;
+          # tauri-action uploads h4rn.app.tar.gz as h4rn_<arch>.app.tar.gz.
+          case "${TARGET}" in
+            aarch64-apple-darwin) arch=aarch64 ;;
+            x86_64-apple-darwin) arch=x64 ;;
+            *) arch="" ;;
+          esac
+          if [[ -n "${arch}" ]]; then
+            app="${bundle}/macos/h4rn.app.tar.gz"
+            [[ -f "${app}" ]] || tar -C "${bundle}/macos" -czf "${app}" h4rn.app
+            cp "${app}" "dist/desktop/h4rn_${arch}.app.tar.gz"
+            [[ -f "${app}.sig" ]] && cp "${app}.sig" "dist/desktop/h4rn_${arch}.app.tar.gz.sig"
+          fi
+          ls -la dist/desktop
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push'
+        with:
+          name: desktop-${{ matrix.target }}
+          path: dist/desktop/*
+          if-no-files-found: error
+          retention-days: 7
+
   daemon:
     name: Daemon (${{ matrix.target }})
     needs: prepare
@@ -218,7 +299,7 @@ jobs:
       # an empty secret leaves the daemon unable to self-update, which is the
       # documented safe default. The repository becomes the GitHub Releases
       # source baked into the binary.
-      H4RN_UPDATER_PUBKEY: ${{ secrets.H4RN_UPDATER_PUBKEY }}
+      H4RN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.H4RN_UPDATER_PUBKEY || '' }}
       H4RN_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
@@ -263,7 +344,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     env:
-      H4RN_UPDATER_PUBKEY: ${{ secrets.H4RN_UPDATER_PUBKEY }}
+      H4RN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.H4RN_UPDATER_PUBKEY || '' }}
       H4RN_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
@@ -326,7 +407,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      PLAY_STORE_JSON_KEY: ${{ secrets.PLAY_STORE_JSON_KEY }}
+      PLAY_STORE_JSON_KEY: ${{ github.event_name == 'push' && secrets.PLAY_STORE_JSON_KEY || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -355,7 +436,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Decode the upload keystore
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_BASE64: ${{ github.event_name == 'push' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
         run: |
           if [[ -n "${ANDROID_KEYSTORE_BASE64}" ]]; then
             echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d >"${RUNNER_TEMP}/h4rn-release.jks"
@@ -370,9 +451,9 @@ jobs:
           echo "H4RN_ANDROID_CONFIG=${RUNNER_TEMP}/android-version.json" >>"$GITHUB_ENV"
       - name: Build the release AAB and APK
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name == 'push' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ github.event_name == 'push' && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.ANDROID_KEY_PASSWORD || '' }}
         run: scripts/mobile-android.sh build-release
       - name: Collect Android artifacts
         run: |
@@ -390,7 +471,7 @@ jobs:
           path: dist/android/*
           if-no-files-found: error
       - name: Upload to the Play internal track
-        if: env.PLAY_STORE_JSON_KEY != ''
+        if: github.event_name == 'push' && env.PLAY_STORE_JSON_KEY != ''
         env:
           H4RN_AAB_PATH: ${{ github.workspace }}/dist/android/app-release.aab
           H4RN_PLAY_TRACK: internal
@@ -420,8 +501,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Detect Apple signing credentials
         env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ github.event_name == 'push' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ github.event_name == 'push' && secrets.APPLE_SIGNING_IDENTITY || '' }}
         run: |
           if [[ -n "${APPLE_CERTIFICATE}" && -n "${APPLE_SIGNING_IDENTITY}" ]]; then
             echo "H4RN_HAS_APPLE_SIGNING=true" >>"$GITHUB_ENV"
@@ -433,7 +514,7 @@ jobs:
         run: bun run --cwd apps/mobile tauri ios init --ci
       - name: Add the Notification Service Extension
         env:
-          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_DEVELOPMENT_TEAM: ${{ github.event_name == 'push' && secrets.APPLE_TEAM_ID || '' }}
         run: scripts/mobile-ios-notifications.sh
       - name: Use the h4rn app icon
         run: scripts/mobile-ios-icons.sh
@@ -442,8 +523,8 @@ jobs:
       - name: Write the App Store Connect API key
         if: env.H4RN_HAS_APPLE_SIGNING == 'true'
         env:
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_KEY: ${{ github.event_name == 'push' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_ID: ${{ github.event_name == 'push' && secrets.APPLE_API_KEY_ID || '' }}
         run: |
           # Tauri expects APPLE_API_KEY to be a path, so materialise the secret
           # before the signed build. TestFlight reads the same file again below.
@@ -455,14 +536,14 @@ jobs:
       - name: Build a signed TestFlight archive
         if: env.H4RN_HAS_APPLE_SIGNING == 'true'
         env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_CERTIFICATE: ${{ github.event_name == 'push' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ github.event_name == 'push' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_TEAM_ID: ${{ github.event_name == 'push' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_ID: ${{ github.event_name == 'push' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ github.event_name == 'push' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_API_KEY_ID: ${{ github.event_name == 'push' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ github.event_name == 'push' && secrets.APPLE_API_ISSUER || '' }}
         run: |
           bun run --cwd apps/mobile tauri ios build --ci \
             --target aarch64-apple-ios \
@@ -482,14 +563,14 @@ jobs:
           path: dist/ios/*
           if-no-files-found: error
       - name: Upload to TestFlight
-        if: env.H4RN_HAS_APPLE_SIGNING == 'true'
+        if: github.event_name == 'push' && env.H4RN_HAS_APPLE_SIGNING == 'true'
         env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ github.event_name == 'push' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ github.event_name == 'push' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ github.event_name == 'push' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_API_KEY: ${{ github.event_name == 'push' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_ID: ${{ github.event_name == 'push' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ github.event_name == 'push' && secrets.APPLE_API_ISSUER || '' }}
           H4RN_IPA_PATH: ${{ github.workspace }}/dist/ios/h4rn-${{ github.run_number }}.ipa
           H4RN_TESTFLIGHT_CHANGELOG: ${{ github.ref_name }}
         working-directory: packaging/fastlane/ios
@@ -508,7 +589,7 @@ jobs:
   # only; connect-image-merge then tags the multi-arch index. Layer caches are
   # per architecture and written only from main (ci.yml's docker job for
   # amd64, release-cache.yml for arm64), so a tag on a commit main already
-  # built reuses its layers.
+  # built reuses its layers. A dry run builds without pushing.
   connect-image:
     name: Relay image (${{ matrix.arch }})
     needs: prepare
@@ -524,10 +605,14 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
+        if: github.event_name == 'push'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -544,15 +629,17 @@ jobs:
           file: deploy/Dockerfile
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          outputs: ${{ github.event_name == 'push' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
           cache-from: type=gha,scope=connect-${{ matrix.arch }}
       - name: Export the digest
+        if: github.event_name == 'push'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p "${RUNNER_TEMP}/digests"
           touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
         with:
           name: digests-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
@@ -562,8 +649,12 @@ jobs:
   connect-image-merge:
     name: Relay image (amd64 + arm64)
     needs: [prepare, connect-image]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -577,7 +668,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       # The same tags the single multi-platform job pushed: the version,
-      # `latest` and `sha-<commit>`.
+      # `latest` and `sha-<commit>`. A pre-release never moves `latest`.
       - uses: docker/metadata-action@v5
         id: meta
         with:
@@ -585,7 +676,7 @@ jobs:
           flavor: latest=false
           tags: |
             type=raw,value=${{ needs.prepare.outputs.version }}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ needs.prepare.outputs.prerelease == 'false' }}
             type=sha
       - name: Create the multi-arch manifest
         working-directory: ${{ runner.temp }}/digests
@@ -605,12 +696,21 @@ jobs:
   publish:
     name: Publish release assets
     needs: [prepare, desktop, daemon, daemon-macos-arch, daemon-macos, android, ios, connect-image, connect-image-merge]
+    # connect-image-merge is skipped in a dry run; everything else must pass.
+    if: >-
+      ${{ !cancelled()
+          && !contains(needs.*.result, 'failure')
+          && !contains(needs.*.result, 'cancelled')
+          && (github.event_name != 'push' || !contains(needs.*.result, 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
     env:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
       VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
       # Download only the release payloads by name: docker/build-push-action
@@ -626,6 +726,7 @@ jobs:
           name: android
           path: dist
       - name: Download desktop assets from the draft release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -633,14 +734,33 @@ jobs:
           # Written again below; a re-run must not checksum or keep the
           # previous attempt's copies.
           rm -f dist/latest.json dist/SHA256SUMS dist/SHA256SUMS.sig dist/packaging-manifests.tar.gz
+      - uses: actions/download-artifact@v4
+        if: github.event_name != 'push'
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
       # The updater manifest, written once from every platform's signature.
+      # A pre-release gets none on the release: the updater endpoint follows
+      # the latest release, which a pre-release never is, and this keeps a
+      # self-hosted mirror of the assets from offering it either. The file is
+      # still generated and kept as a workflow artifact, so an rc tag tests it.
       - name: Generate the updater manifest
         if: env.TAURI_SIGNING_PRIVATE_KEY != ''
         run: |
+          out=dist/latest.json
+          [[ "${PRERELEASE}" == "true" ]] && out="${RUNNER_TEMP}/latest.json"
           bash packaging/scripts/generate-latest-json.sh \
             --version "${VERSION}" --dist dist \
             --base-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}" \
-            --out dist/latest.json
+            --out "${out}"
+          cp "${out}" "${RUNNER_TEMP}/latest.preview.json"
+      - uses: actions/upload-artifact@v4
+        if: env.TAURI_SIGNING_PRIVATE_KEY != ''
+        with:
+          name: updater-manifest
+          path: ${{ runner.temp }}/latest.preview.json
+          if-no-files-found: error
       - name: Generate package manifests
         run: |
           bash packaging/scripts/update-manifests.sh \
@@ -682,11 +802,28 @@ jobs:
           fi
           mv "${sums}.sig" "${GITHUB_WORKSPACE}/dist/SHA256SUMS.sig"
           rm -f "${sums}"
+      # What a release would attach, kept for review instead of uploaded.
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push'
+        with:
+          name: release-dry-run
+          path: |
+            dist/SHA256SUMS
+            dist/packaging-manifests.tar.gz
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload assets and publish
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mapfile -d '' assets < <(find dist -type f ! -name SHA256SUMS -print0)
           gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS --clobber
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            # Never `latest`: the desktop updater endpoint and `h4rnd update`
+            # both resolve the latest release.
+            gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          fi
