@@ -162,6 +162,7 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
         <h2>Linear</h2>
         <RefreshButton
           onRefresh={load}
+          disabled={loading}
           busy={loading || (accounts.length > 0 && teamsLoadedFor !== accounts)}
           failed={error !== null || Object.keys(teamErrors).length > 0}
         />

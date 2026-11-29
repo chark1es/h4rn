@@ -70,19 +70,34 @@ function HarnessRow({ row, reserveAction }: { row: HarnessVersionInfo; reserveAc
             {row.update_available && row.latest ? ` → ${row.latest}` : ""}
           </span>
           {reserveAction ? (
-            <span className="q-harness-action">
-              {canUpdate(row) ? (
-                <button
-                  type="button"
-                  className="q-btn secondary"
-                  disabled={updating}
-                  aria-label={t("harnesses.updateLabel", { harness: HARNESS_LABELS[kind] })}
-                  onClick={() => void updateHarness(kind)}
-                >
-                  {updating ? t("harnesses.updating") : t("harnesses.update")}
-                </button>
-              ) : null}
-            </span>
+            // Every row holds the same button, sized to the longer of its two
+            // labels in this language; rows with nothing to update keep it
+            // invisible, so all versions end on one edge.
+            canUpdate(row) ? (
+              <button
+                type="button"
+                className="q-btn secondary"
+                disabled={updating}
+                aria-label={t("harnesses.updateLabel", { harness: HARNESS_LABELS[kind] })}
+                onClick={() => void updateHarness(kind)}
+              >
+                <span className="q-swap">
+                  <span className="q-swap-i" data-on={!updating || undefined}>
+                    {t("harnesses.update")}
+                  </span>
+                  <span className="q-swap-i" data-on={updating || undefined}>
+                    {t("harnesses.updating")}
+                  </span>
+                </span>
+              </button>
+            ) : (
+              <span className="q-btn secondary q-harness-slot" aria-hidden>
+                <span className="q-swap">
+                  <span className="q-swap-i">{t("harnesses.update")}</span>
+                  <span className="q-swap-i">{t("harnesses.updating")}</span>
+                </span>
+              </span>
+            )
           ) : null}
         </div>
       </div>

@@ -3956,12 +3956,11 @@
 .q-probe .v {
   color: var(--fg);
 }
-/* The Update slot: as wide on every row, empty or not, so versions share an
-   edge. */
-.q-harness-action {
-  display: flex;
-  justify-content: flex-end;
-  min-width: 6rem;
+/* The stand-in for Update on rows with nothing to update: takes the button's
+   space and nothing else, so versions share an edge. */
+.q-harness-slot {
+  visibility: hidden;
+  pointer-events: none;
 }
 /* A row that stays on one line on a phone: label left, short value right. */
 @media (max-width: 639px) {
@@ -6862,7 +6861,7 @@
   font-size: 12px;
   color: var(--fg-3);
 }
-@media (max-width: 639px) {
+@container (max-width: 36rem) {
   .q-devcode {
     flex-direction: column;
     align-items: center;
@@ -6960,4 +6959,100 @@
    are longer than the row, it scrolls sideways inside its own track. */
 .q-field > .ctl > [data-slot="segmented-control"] {
   overflow-x: auto;
+}
+
+/* A narrow settings area (a phone, or a small window with the sidebar open)
+   gets the phone layout, judged by the settings area's own width: a field's
+   control goes under its label, a lone switch or short value stays on the
+   label's line, and table rows become two-line cards, so nothing (a row's
+   Save and Cancel included) ends up past the edge. */
+@container (max-width: 36rem) {
+  .q-form .q-field:has(> .lab + .ctl) {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .q-form .q-field:has(> .lab + .ctl) > .lab {
+    flex: none;
+    min-width: 0;
+    max-width: none;
+  }
+  .q-form .q-field:has(> .lab + .ctl) > .ctl {
+    flex: none;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    align-self: stretch;
+    max-width: none;
+    margin-left: 0;
+  }
+  .q-form .q-field.q-field-inline:has(> .lab + .ctl) {
+    flex-direction: row;
+    align-items: center;
+  }
+  .q-form .q-field.q-field-inline:has(> .lab + .ctl) > .lab {
+    flex: 1 1 auto;
+  }
+  .q-form .q-field.q-field-inline:has(> .lab + .ctl) > .ctl {
+    flex: none;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    align-self: center;
+  }
+  .q-form
+    .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"]))) {
+    flex-direction: row;
+    align-items: center;
+  }
+  .q-form
+    .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"])))
+    > .lab {
+    flex: 1 1 auto;
+  }
+  .q-form
+    .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"])))
+    > .ctl {
+    flex: none;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    align-self: center;
+  }
+  .q-form .q-tbl,
+  .q-form .q-tbl tbody {
+    display: block;
+    width: 100%;
+  }
+  .q-form .q-tbl thead {
+    display: none;
+  }
+  .q-form .q-tbl tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .q-form .q-tbl td {
+    display: block;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    white-space: normal;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--fg-2);
+  }
+  .q-form .q-tbl td:first-child {
+    flex: 1 1 100%;
+    font-size: 14px;
+    color: var(--fg);
+  }
+  .q-form .q-tbl td:last-child:not(:first-child) {
+    margin-left: auto;
+  }
+  .q-form .q-tbl td[colspan] {
+    flex: 1 1 100%;
+  }
 }

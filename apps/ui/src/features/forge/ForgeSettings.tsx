@@ -629,7 +629,7 @@ export function ForgeSettings() {
           <h1>{t("forges.title")}</h1>
           <p className="lead">{t("forges.lead")}</p>
         </div>
-        <RefreshButton onRefresh={load} busy={loading} failed={error !== null} />
+        <RefreshButton onRefresh={load} disabled={loading} busy={loading} failed={error !== null} />
       </div>
 
       {error ? (
