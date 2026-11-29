@@ -30,6 +30,10 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [teamErrors, setTeamErrors] = useState<Record<string, string>>({});
+  // The accounts the team lists were last loaded for. Until they match the
+  // current accounts the team lists are still loading; this is worked out
+  // during render, so Refresh cannot settle before the team requests start.
+  const [teamsLoadedFor, setTeamsLoadedFor] = useState<LinearAccount[] | null>(null);
   const [reload, setReload] = useState(0);
 
   const load = useCallback(() => setReload((value) => value + 1), []);
@@ -62,6 +66,7 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
     if (accounts.length === 0) {
       setTeams({});
       setTeamErrors({});
+      setTeamsLoadedFor(accounts);
       return;
     }
     let cancelled = false;
@@ -79,6 +84,7 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
       if (cancelled) return;
       setTeams(Object.fromEntries(entries));
       setTeamErrors(errors);
+      setTeamsLoadedFor(accounts);
     });
     return () => {
       cancelled = true;
@@ -154,7 +160,11 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
     <div className="q-group">
       <div className="q-group-head">
         <h2>Linear</h2>
-        <RefreshButton onRefresh={load} busy={loading} failed={error !== null} />
+        <RefreshButton
+          onRefresh={load}
+          busy={loading || (accounts.length > 0 && teamsLoadedFor !== accounts)}
+          failed={error !== null || Object.keys(teamErrors).length > 0}
+        />
       </div>
       <p className="desc">{t("linear.hint")}</p>
       {error ? (

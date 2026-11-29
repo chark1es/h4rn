@@ -26,6 +26,39 @@ async function flush(ms = 500) {
   });
 }
 
+/** A caller that only starts work and later reports an error. */
+function FailingCaller() {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return (
+    <>
+      <RefreshButton onRefresh={() => setBusy(true)} busy={busy} failed={failed} />
+      <button
+        type="button"
+        onClick={() => {
+          setFailed(true);
+          setBusy(false);
+        }}
+      >
+        finish with error
+      </button>
+    </>
+  );
+}
+
+/** A caller that only starts work: `busy` flips on, and "finish" turns it off. */
+function StartingCaller() {
+  const [busy, setBusy] = useState(false);
+  return (
+    <>
+      <RefreshButton onRefresh={() => setBusy(true)} busy={busy} />
+      <button type="button" onClick={() => setBusy(false)}>
+        finish
+      </button>
+    </>
+  );
+}
+
 describe("RefreshButton", () => {
   it("spins, then says Refreshed, then rests", async () => {
     render(<RefreshButton onRefresh={async () => true} />);
@@ -60,25 +93,7 @@ describe("RefreshButton", () => {
   });
 
   it("waits for the caller's busy flag and honours its failed flag", async () => {
-    function Harness() {
-      const [busy, setBusy] = useState(false);
-      const [failed, setFailed] = useState(false);
-      return (
-        <>
-          <RefreshButton onRefresh={() => setBusy(true)} busy={busy} failed={failed} />
-          <button
-            type="button"
-            onClick={() => {
-              setFailed(true);
-              setBusy(false);
-            }}
-          >
-            finish with error
-          </button>
-        </>
-      );
-    }
-    render(<Harness />);
+    render(<FailingCaller />);
     const refresh = screen.getAllByRole("button")[0] as HTMLButtonElement;
     fireEvent.click(refresh);
     await flush();
@@ -90,20 +105,8 @@ describe("RefreshButton", () => {
   });
 
   it("ignores clicks while a refresh runs, and an old timer never ends a newer one", async () => {
-    // A caller that only starts work: `busy` flips on and, for the first two
-    // attempts, off again before the minimum spin is over.
-    function Harness() {
-      const [busy, setBusy] = useState(false);
-      return (
-        <>
-          <RefreshButton onRefresh={() => setBusy(true)} busy={busy} />
-          <button type="button" onClick={() => setBusy(false)}>
-            finish
-          </button>
-        </>
-      );
-    }
-    render(<Harness />);
+    // The first two attempts finish before the minimum spin is over.
+    render(<StartingCaller />);
     const refresh = screen.getAllByRole("button")[0] as HTMLButtonElement;
     const finish = screen.getByRole("button", { name: "finish" });
     const state = () => refresh.getAttribute("data-phase");

@@ -26,7 +26,7 @@ export function NewThreadDefaults() {
         </div>
         <div className="ctl">
           <SegmentedControl
-            className="phone:grid phone:h-auto phone:w-full phone:grid-cols-1"
+            className="q-seg-stack"
             aria-label={t("threads.defaultPermissions")}
             value={settings.defaultPermissionMode}
             onValueChange={(value) => {
@@ -34,7 +34,7 @@ export function NewThreadDefaults() {
             }}
           >
             {MODE_CHOICES.map((choice) => (
-              <SegmentedControlItem key={choice.value} value={choice.value} className="phone:h-8">
+              <SegmentedControlItem key={choice.value} value={choice.value}>
                 {t(`common:permissionModes.${choice.value}`)}
               </SegmentedControlItem>
             ))}

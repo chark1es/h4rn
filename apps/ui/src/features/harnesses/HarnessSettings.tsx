@@ -37,19 +37,29 @@ function statusText(row: HarnessVersionInfo): string {
   return i18n.t("settings:harnesses.status.upToDate");
 }
 
-function HarnessRow({ row }: { row: HarnessVersionInfo }) {
+/** Whether h4rn can run this harness's update itself (an Update button). */
+function canUpdate(row: HarnessVersionInfo): boolean {
+  const runnable =
+    row.method.kind === "self_update" || row.method.kind === "npm" || row.method.kind === "bun";
+  return row.update_available && runnable;
+}
+
+/**
+ * One harness: its status, then the version and, when h4rn can run it, Update.
+ * `reserveAction` keeps an empty Update-sized slot on rows without the button,
+ * so every version number ends on the same edge.
+ */
+function HarnessRow({ row, reserveAction }: { row: HarnessVersionInfo; reserveAction: boolean }) {
   const { t } = useTranslation(["settings", "common"]);
   const kind: HarnessKind = row.harness;
   const updating = useHarnesses((state) => state.updating[kind] === true);
   const output = useHarnesses((state) => state.output[kind]);
   const result = useHarnesses((state) => state.results[kind]);
-  const runnable =
-    row.method.kind === "self_update" || row.method.kind === "npm" || row.method.kind === "bun";
   const showOutput = updating || Boolean(output?.length) || result !== undefined;
 
   return (
     <div className="q-harness-row">
-      <div className="q-field">
+      <div className="q-field q-field-inline">
         <div className="lab">
           <div className="t">{HARNESS_LABELS[kind]}</div>
           <div className="s">{statusText(row)}</div>
@@ -59,16 +69,20 @@ function HarnessRow({ row }: { row: HarnessVersionInfo }) {
             {row.installed ?? "—"}
             {row.update_available && row.latest ? ` → ${row.latest}` : ""}
           </span>
-          {row.update_available && runnable ? (
-            <button
-              type="button"
-              className="q-btn secondary"
-              disabled={updating}
-              aria-label={t("harnesses.updateLabel", { harness: HARNESS_LABELS[kind] })}
-              onClick={() => void updateHarness(kind)}
-            >
-              {updating ? t("harnesses.updating") : t("harnesses.update")}
-            </button>
+          {reserveAction ? (
+            <span className="q-harness-action">
+              {canUpdate(row) ? (
+                <button
+                  type="button"
+                  className="q-btn secondary"
+                  disabled={updating}
+                  aria-label={t("harnesses.updateLabel", { harness: HARNESS_LABELS[kind] })}
+                  onClick={() => void updateHarness(kind)}
+                >
+                  {updating ? t("harnesses.updating") : t("harnesses.update")}
+                </button>
+              ) : null}
+            </span>
           ) : null}
         </div>
       </div>
@@ -534,7 +548,9 @@ export function HarnessSettings() {
         ) : error ? (
           <p className="q-muted">{error.message}</p>
         ) : (
-          rows.map((row) => <HarnessRow key={row.harness} row={row} />)
+          rows.map((row) => (
+            <HarnessRow key={row.harness} row={row} reserveAction={rows.some(canUpdate)} />
+          ))
         )}
       </div>
 
