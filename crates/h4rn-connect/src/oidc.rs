@@ -329,7 +329,10 @@ impl OidcRegistry {
             ClientId::new(config.client_id.clone()),
             config.client_secret.clone().map(ClientSecret::new),
         )
-        .set_auth_type(openidconnect::AuthType::RequestBody);
+        .set_auth_type(openidconnect::AuthType::RequestBody)
+        // `requested_scopes` always includes `openid`, the same list the
+        // device grant sends; the library's own copy would request it twice.
+        .disable_openid_scope();
 
         Ok(ProviderRuntime {
             config,
@@ -396,14 +399,11 @@ impl OidcRegistry {
             )
             .set_redirect_uri(std::borrow::Cow::Owned(redirect))
             .set_pkce_challenge(challenge)
-            // The OIDC client already puts `openid` first in every
-            // authorization request; adding it again would send it twice.
             .add_scopes(
                 provider
                     .config
                     .requested_scopes()
                     .into_iter()
-                    .filter(|scope| scope != "openid")
                     .map(Scope::new),
             )
             .url();
@@ -997,6 +997,47 @@ mod tests {
             }
         });
         (base, bodies)
+    }
+
+    #[tokio::test]
+    async fn the_authorize_url_requests_each_scope_once() {
+        let (issuer, _) = mock_idp().await;
+        let config = Config {
+            providers: vec![ProviderConfig {
+                id: "mock".into(),
+                display_name: "Mock".into(),
+                issuer,
+                client_id: "client".into(),
+                client_secret: None,
+                scopes: vec!["profile".into(), "email".into()],
+                redirect_uris: vec!["https://app.example/callback".into()],
+                device_grant: false,
+            }],
+            ..Config::default()
+        };
+        let service = OidcRegistry::new(Arc::new(config)).unwrap();
+        let (url, _) = service
+            .start_login(
+                "mock",
+                "https://app.example/callback",
+                "the-state",
+                "the-nonce",
+            )
+            .await
+            .unwrap();
+        let url = url::Url::parse(&url).unwrap();
+        let scope = url
+            .query_pairs()
+            .find(|(key, _)| key == "scope")
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or_default();
+        let mut scopes: Vec<&str> = scope.split(' ').collect();
+        scopes.sort_unstable();
+        assert_eq!(
+            scopes,
+            ["email", "offline_access", "openid", "profile"],
+            "each scope once, openid included: {url}"
+        );
     }
 
     #[tokio::test]
