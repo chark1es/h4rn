@@ -76,6 +76,41 @@ describe("DeviceRow rename", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename Work laptop" }));
   });
 
+  it("a failed rename keeps the field open with what was typed", async () => {
+    const row = (device: ConnectDevice, onRename: (name: string) => Promise<boolean>) => (
+      <table>
+        <tbody>
+          <DeviceRow
+            device={device}
+            current={false}
+            now={Date.now()}
+            onRename={onRename}
+            onRevoke={async () => true}
+          />
+        </tbody>
+      </table>
+    );
+    let finish: (ok: boolean) => void = () => {};
+    const onRename = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { rerender } = render(row(laptop, onRename));
+    fireEvent.click(screen.getByRole("button", { name: "Rename Work laptop" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Home laptop" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    // The store renames optimistically, then rolls back when the relay refuses.
+    rerender(row({ ...laptop, name: "Home laptop" }, onRename));
+    rerender(row(laptop, onRename));
+    await act(async () => {
+      finish(false);
+    });
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    expect(input.value).toBe("Home laptop");
+  });
+
   it("Revoke asks for confirmation before it revokes", () => {
     const onRevoke = vi.fn(async () => true);
     render(

@@ -526,9 +526,14 @@ export function DeviceRow({
   const canSave = trimmed.length > 0 && trimmed !== device.name && !tooLong && !saving;
   const errorId = `device-name-error-${device.id}`;
 
+  // A new name from elsewhere refreshes the field only while it is closed.
+  // While editing, the store's optimistic rename and its rollback on failure
+  // also change `device.name`; the field must keep what was typed, and Save
+  // decides when it closes.
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   useEffect(() => {
-    setDraft(device.name);
-    setEditing(false);
+    if (!editingRef.current) setDraft(device.name);
   }, [device.name]);
 
   useEffect(() => {

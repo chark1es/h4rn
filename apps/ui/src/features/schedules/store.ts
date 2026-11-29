@@ -120,8 +120,10 @@ function describe(error: unknown): string {
   return proto.hint ? `${proto.message} ${proto.hint}` : proto.message;
 }
 
-/** Loads every task. A failed read keeps the rows already shown. */
-/** Reloads the tasks; resolves whether the list was refreshed. */
+/**
+ * Loads every task. A failed read keeps the rows already shown. Resolves
+ * whether the list was refreshed.
+ */
 export async function loadSchedules(): Promise<boolean> {
   set({ loading: true, error: null });
   try {

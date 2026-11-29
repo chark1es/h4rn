@@ -543,9 +543,8 @@ async function establish(
   await refresh();
 }
 
-/** Reloads the account, machine list and pairings. */
 /**
- * Reloads the account, machines and devices from the relay. Resolves whether
+ * Reloads the account, machine list, devices and pairings from the relay. Resolves whether
  * that worked; signed out there is nothing to reload, which is not a failure.
  */
 export async function refresh(): Promise<boolean> {
