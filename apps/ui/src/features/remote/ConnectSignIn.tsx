@@ -228,12 +228,22 @@ export function ConnectSignIn() {
   );
 }
 
-function useCountdown(expiresAt: number): string {
+/**
+ * "expires in m:ss", ticking every second. Its own component, so the tick
+ * re-renders only this line and not the QR code beside it.
+ */
+function ExpiryCountdown({ expiresAt }: { expiresAt: number }) {
+  const { t } = useTranslation(["settings", "common"]);
   const now = useNow(1_000);
   const remaining = Math.max(0, expiresAt - now);
-  return `${Math.floor(remaining / 60_000)}:${String(
+  const time = `${Math.floor(remaining / 60_000)}:${String(
     Math.floor((remaining % 60_000) / 1_000),
   ).padStart(2, "0")}`;
+  return (
+    <span className="q-num" aria-hidden>
+      · {t("connect.expiresIn", { time })}
+    </span>
+  );
 }
 
 /**
@@ -246,7 +256,6 @@ function DeviceCodePanel({ login, busy }: { login: DeviceCodeLogin; busy: Remote
   const [copied, setCopied] = useState(false);
   const approvalUrl = login.verificationUriComplete ?? login.verificationUri;
   const host = relayHost(login.verificationUri);
-  const countdown = useCountdown(login.expiresAt);
 
   useEffect(() => {
     if (!copied) return;
@@ -293,9 +302,7 @@ function DeviceCodePanel({ login, busy }: { login: DeviceCodeLogin; busy: Remote
           {/* Only the approval state is announced; the countdown ticks every
               second and would flood a screen reader. */}
           <span role="status">{busy ? busyText(busy) : t("connect.waiting")}</span>
-          <span className="q-num" aria-hidden>
-            · {t("connect.expiresIn", { time: countdown })}
-          </span>
+          <ExpiryCountdown expiresAt={login.expiresAt} />
         </p>
       </div>
     </div>

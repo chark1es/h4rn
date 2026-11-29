@@ -4,6 +4,7 @@ import { Trans, useTranslation } from "react-i18next";
 
 import { ChipSelect } from "@/components/common/ChipSelect";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { RefreshButton } from "@/components/common/RefreshButton";
 import { type ForgeAccounts, ForgeApi, forgeLabel } from "@/features/forge/store";
 import type {
   ForgeAccount,
@@ -628,10 +629,7 @@ export function ForgeSettings() {
           <h1>{t("forges.title")}</h1>
           <p className="lead">{t("forges.lead")}</p>
         </div>
-        <button type="button" className="q-btn secondary" onClick={load} disabled={loading}>
-          <RefreshCwIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-          {t("common:refresh")}
-        </button>
+        <RefreshButton onRefresh={load} busy={loading} failed={error !== null} />
       </div>
 
       {error ? (

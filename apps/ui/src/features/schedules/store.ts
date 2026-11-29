@@ -121,17 +121,20 @@ function describe(error: unknown): string {
 }
 
 /** Loads every task. A failed read keeps the rows already shown. */
-export async function loadSchedules(): Promise<void> {
+/** Reloads the tasks; resolves whether the list was refreshed. */
+export async function loadSchedules(): Promise<boolean> {
   set({ loading: true, error: null });
   try {
     const response = await send({ type: "list_schedules" });
     if (response.type !== "schedules") {
       set({ loading: false });
-      return;
+      return false;
     }
     set({ tasks: response.tasks, loaded: true, loading: false, error: null });
+    return true;
   } catch (error) {
     set({ loading: false, loaded: true, error: toProtoError(error) });
+    return false;
   }
 }
 

@@ -6753,7 +6753,7 @@
    keeps a readable measure however wide the page gets. */
 .q-field:has(> .lab + .ctl) {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 20rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 20rem);
   column-gap: 24px;
 }
 .q-field:has(> .lab + .ctl) > .lab {
@@ -6783,8 +6783,15 @@
   }
   .q-field:has(> .lab + .ctl > [data-slot="segmented-control"]) > .ctl,
   .q-field.q-field-auto:has(> .lab + .ctl) > .ctl {
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
     margin-left: auto;
+  }
+  /* Buttons wrap inside the row rather than past the page edge. */
+  .q-field.q-field-auto:has(> .lab + .ctl) > .ctl {
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 }
 /* A field with no control (an explanation row) reads across the label
@@ -6873,7 +6880,7 @@
    settings area's own width, not the window's: a narrow window with the
    sidebar open needs it as much as a phone. One column keeps arrow-key order
    the same as the order on screen. */
-@container (max-width: 34rem) {
+@container (max-width: 42rem) {
   .q-field .q-seg-stack {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -6924,5 +6931,33 @@
   }
   .q-field:has(> .lab + .ctl) > .ctl {
     justify-content: flex-start;
+    align-self: stretch;
   }
+}
+
+/* In a settings page, a label-wrapped text area: name, hint, then a box as
+   tall as its rows. */
+.q-form label.q-field-block > .t {
+  display: block;
+  font-weight: 500;
+}
+.q-form label.q-field-block > .s {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.q-form label.q-field-block > textarea.q-input {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 8px;
+  padding: 6px 10px;
+  line-height: 18px;
+  resize: vertical;
+}
+/* A segmented control never pushes past its row: in a language whose labels
+   are longer than the row, it scrolls sideways inside its own track. */
+.q-field > .ctl > [data-slot="segmented-control"] {
+  overflow-x: auto;
 }

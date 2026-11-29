@@ -112,7 +112,10 @@ export async function loadHarnessVersions(): Promise<boolean> {
   patch({ loading: true, error: null });
   try {
     const response = await getClient().request({ type: "list_harness_versions" });
-    if (response.type !== "harness_versions") return false;
+    if (response.type !== "harness_versions") {
+      patch({ loading: false });
+      return false;
+    }
     patch({ rows: response.harnesses, loaded: true, loading: false, error: null });
     return true;
   } catch (error) {
