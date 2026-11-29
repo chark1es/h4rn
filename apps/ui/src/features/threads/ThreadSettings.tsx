@@ -26,7 +26,7 @@ export function NewThreadDefaults() {
         </div>
         <div className="ctl">
           <SegmentedControl
-            className="phone:grid phone:h-auto phone:w-full phone:grid-cols-2"
+            className="phone:grid phone:h-auto phone:w-full phone:grid-cols-1"
             aria-label={t("threads.defaultPermissions")}
             value={settings.defaultPermissionMode}
             onValueChange={(value) => {

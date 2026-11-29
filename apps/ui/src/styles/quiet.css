@@ -6743,10 +6743,27 @@
   justify-content: flex-end;
   row-gap: 4px;
 }
-/* A segmented control is as wide as its options; its column grows to fit
-   rather than letting the last option spill past the page edge. */
-.q-field:has(> .lab + .ctl > [data-slot="segmented-control"]) {
-  grid-template-columns: minmax(0, 1fr) auto;
+/* A segmented control, or a row marked .q-field-auto (two buttons side by
+   side), is as wide as its contents. It sits beside the label when both fit
+   and wraps to its own line, still trailing, when they don't, so the label
+   never collapses and the last option never spills past the page edge. */
+@media (min-width: 640px) {
+  .q-field:has(> .lab + .ctl > [data-slot="segmented-control"]),
+  .q-field.q-field-auto:has(> .lab + .ctl) {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 24px;
+    row-gap: 8px;
+  }
+  .q-field:has(> .lab + .ctl > [data-slot="segmented-control"]) > .lab,
+  .q-field.q-field-auto:has(> .lab + .ctl) > .lab {
+    flex: 1 1 16rem;
+  }
+  .q-field:has(> .lab + .ctl > [data-slot="segmented-control"]) > .ctl,
+  .q-field.q-field-auto:has(> .lab + .ctl) > .ctl {
+    flex: 0 0 auto;
+    margin-left: auto;
+  }
 }
 /* A field with no control (an explanation row) reads across the label
    column instead of stopping at the label's flex basis. */
@@ -6762,11 +6779,6 @@
   font-size: 12px;
   line-height: 18px;
   color: var(--fg-2);
-}
-/* A row whose controls need more than the 20rem column, such as two
-   buttons side by side: the column grows to fit them, still trailing. */
-.q-field.q-field-auto:has(> .lab + .ctl) {
-  grid-template-columns: minmax(0, 1fr) auto;
 }
 /* Device-code sign-in: the QR a phone scans beside the code to type, its
    actions and what the app is waiting for, all on one left edge. */
