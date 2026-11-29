@@ -757,3 +757,39 @@ async fn an_edited_agent_is_read_again_unasked() {
     assert_eq!(ready.error, None, "the old configuration's error is gone");
     assert_eq!(agents.probes(), probes + 1);
 }
+
+fn model(id: &str, is_default: bool, efforts: &[&str]) -> HarnessModel {
+    HarnessModel {
+        id: id.into(),
+        display_name: None,
+        description: None,
+        is_default,
+        efforts: efforts.iter().map(|effort| (*effort).into()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn reported_efforts_read_the_named_model_or_the_default_alias() {
+    let harness = FakeHarness::new();
+    harness.models().set(vec![
+        model("default", true, &["low", "turbo"]),
+        model("big", false, &["low", "ultra"]),
+        model("plain", false, &[]),
+    ]);
+    let service = service_with(harness, None);
+    let mut events = service.subscribe();
+    service.refresh(None, true);
+    next_settled(&mut events).await;
+
+    let kind = HarnessKind::ClaudeCode;
+    assert_eq!(service.reported_efforts(kind, "big"), ["low", "ultra"]);
+    assert_eq!(service.reported_efforts(kind, "default"), ["low", "turbo"]);
+    assert_eq!(service.reported_efforts(kind, ""), ["low", "turbo"]);
+    assert!(service.reported_efforts(kind, "plain").is_empty());
+    assert!(service.reported_efforts(kind, "unknown").is_empty());
+    assert!(
+        service
+            .reported_efforts(HarnessKind::Codex, "big")
+            .is_empty()
+    );
+}

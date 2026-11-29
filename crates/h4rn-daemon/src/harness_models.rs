@@ -298,6 +298,27 @@ impl HarnessModelService {
         }
     }
 
+    /// The reasoning-effort levels the cached list reports for `model` on
+    /// `kind` (a placeholder for the harness default reads the `default`
+    /// alias, which carries the levels of the model it resolves to). Empty
+    /// when the list does not name the model or reports no levels.
+    pub fn reported_efforts(&self, kind: HarnessKind, model: &str) -> Vec<String> {
+        let state = self.lock();
+        let view = self.harness_view(&state, kind);
+        let default = h4rn_harness::models::is_default_placeholder(model);
+        view.models
+            .into_iter()
+            .find(|entry| {
+                if default {
+                    entry.is_default
+                } else {
+                    entry.id == model.trim()
+                }
+            })
+            .map(|entry| entry.efforts)
+            .unwrap_or_default()
+    }
+
     fn kinds(&self, only: Option<HarnessKind>) -> Vec<HarnessKind> {
         let available = self.catalog.available();
         all_harness_kinds()
@@ -713,6 +734,12 @@ impl HarnessModelService {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl crate::threads::ReportedEfforts for HarnessModelService {
+    fn reported_efforts(&self, harness: HarnessKind, model: &str) -> Vec<String> {
+        HarnessModelService::reported_efforts(self, harness, model)
     }
 }
 

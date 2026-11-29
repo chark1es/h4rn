@@ -774,6 +774,9 @@ impl DaemonBuilder {
                     .join(crate::harness_models::MODELS_FILE),
             ),
         ));
+        manager.set_reported_efforts(
+            Arc::clone(&harness_models) as Arc<dyn crate::threads::ReportedEfforts>
+        );
 
         let relay_dialer = Arc::new(crate::remote::RelayDialer::new());
         let alert_settings = Arc::new(crate::alerts::AgentAlertSettingsStore::open(
