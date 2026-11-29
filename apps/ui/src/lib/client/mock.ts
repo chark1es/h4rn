@@ -65,6 +65,7 @@ import type {
   SubagentView,
   TerminalExit,
   TerminalInfo,
+  TextGenerationSettings,
   ThreadSummary,
   ToolCall,
   TrackedWorktree,
@@ -1921,6 +1922,17 @@ class MockDaemon {
   private skillInventory: SkillInventory;
   /** Settings → Labs → Rewind files with Edit from here, off by default. */
   private rewindFilesEnabled = false;
+  private guestLinksEnabled = false;
+  private textGenerationSettings: TextGenerationSettings = {
+    title: { mode: "off", harness: null, generator_id: null, model: null },
+    source_control: {
+      mode: "off",
+      harness: null,
+      generator_id: null,
+      model: null,
+      instructions: null,
+    },
+  };
   private skillConflicts: SkillConflict[];
   private skillPreview: SkillImportPreview | null = null;
   /** Registered projects and the fake folder tree the add-project browser walks. */
@@ -2433,6 +2445,39 @@ class MockDaemon {
         );
         return;
       }
+      case "list_text_generators":
+        this.ok(frame.id, { type: "text_generators", generators: [] });
+        return;
+      case "get_text_generation_settings":
+        this.ok(frame.id, {
+          type: "text_generation_settings",
+          settings: this.textGenerationSettings,
+        });
+        return;
+      case "set_text_generation_settings":
+        this.textGenerationSettings = {
+          title: body.settings.title,
+          source_control:
+            body.settings.source_control ?? this.textGenerationSettings.source_control,
+        };
+        this.ok(frame.id, {
+          type: "text_generation_settings",
+          settings: this.textGenerationSettings,
+        });
+        return;
+      case "get_guest_settings":
+        this.ok(frame.id, {
+          type: "guest_settings",
+          settings: { enabled: this.guestLinksEnabled },
+        });
+        return;
+      case "set_guest_settings":
+        this.guestLinksEnabled = body.enabled === true;
+        this.ok(frame.id, {
+          type: "guest_settings",
+          settings: { enabled: this.guestLinksEnabled },
+        });
+        return;
       case "get_rewind_settings":
         this.ok(frame.id, {
           type: "rewind_settings",

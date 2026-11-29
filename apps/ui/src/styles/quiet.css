@@ -2969,6 +2969,20 @@
 .q-tbl tr.hov:hover td {
   background: var(--hover);
 }
+/* A table cell's inline field: as tall as the row's buttons and as wide as
+   the name it replaces could be, so editing does not move the columns. */
+.q-tbl-input {
+  width: 100%;
+  max-width: 16rem;
+  min-width: 8rem;
+}
+/* A row's trailing actions: one line, buttons on the column's right edge. */
+.q-tbl-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
 .q-cell-id {
   display: flex;
   align-items: center;
@@ -3778,9 +3792,8 @@
   justify-content: space-between;
 }
 
-/* Settings: every page shares one centred column, so titles sit at one x.
-   Label/control pages cap their content at the form width inside it; pages
-   built around tables (.wide) use the whole column. */
+/* Settings: every page shares one centred column, so titles sit at one x
+   and every page, form or table, uses the same width. */
 .q-form {
   max-width: var(--container-settings);
   margin: 0 auto;
@@ -3831,6 +3844,7 @@
   font-size: 12px;
   color: var(--fg-2);
   margin: 0 0 10px;
+  max-width: 48rem;
 }
 .q-field {
   display: flex;
@@ -5589,6 +5603,18 @@
 .q-spin {
   animation: q-spin 1s linear infinite;
 }
+/* Labels that swap in place: each sits in the same cell, so the box keeps
+   the widest one's width and only the visible label changes. */
+.q-swap {
+  display: inline-grid;
+}
+.q-swap-i {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+.q-swap-i[data-on] {
+  visibility: visible;
+}
 @keyframes q-spin {
   to {
     transform: rotate(360deg);
@@ -6673,8 +6699,10 @@
   --row-tools-w: 24px;
 }
 
-/* One label column and one control column: every control starts at the same
-   x and fills the column; read-only values sit in it too. */
+/* One label column and one control column. Inputs and selects fill the
+   control column, so they start at one x; switches, values and buttons sit at
+   its trailing edge, so every row ends on the page's right edge. The label
+   keeps a readable measure however wide the page gets. */
 .q-field:has(> .lab + .ctl) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 20rem;
@@ -6682,10 +6710,122 @@
 }
 .q-field:has(> .lab + .ctl) > .lab {
   min-width: 0;
+  max-width: 36rem;
 }
 .q-field:has(> .lab + .ctl) > .ctl {
   flex-wrap: wrap;
+  justify-content: flex-end;
   row-gap: 4px;
+}
+/* A segmented control is as wide as its options; its column grows to fit
+   rather than letting the last option spill past the page edge. */
+.q-field:has(> .lab + .ctl > [data-slot="segmented-control"]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+/* A field with no control (an explanation row) reads across the label
+   column instead of stopping at the label's flex basis. */
+.q-field > .lab:only-child {
+  flex: 1 1 auto;
+  max-width: 36rem;
+}
+/* What a section's switches mean once they are off: one quiet line under
+   the last row, the same in every section. */
+.q-field-note {
+  margin: 8px 0 0;
+  max-width: 36rem;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-2);
+}
+/* A row whose controls need more than the 20rem column, such as two
+   buttons side by side: the column grows to fit them, still trailing. */
+.q-field.q-field-auto:has(> .lab + .ctl) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+/* Device-code sign-in: the QR a phone scans beside the code to type, its
+   actions and what the app is waiting for, all on one left edge. */
+.q-devcode {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.q-devcode .q-qr {
+  width: auto;
+  height: auto;
+  padding: 8px;
+}
+.q-devcode .q-qr svg {
+  display: block;
+}
+.q-devcode-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.q-devcode-label {
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.q-devcode-body > .q-code-big {
+  margin: 2px 0 4px;
+  font-size: 28px;
+  line-height: 36px;
+}
+.q-devcode-hint {
+  margin: 0 0 14px;
+  max-width: 44ch;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.q-devcode-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.q-devcode-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+@media (max-width: 639px) {
+  .q-devcode {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+  .q-devcode-body {
+    align-items: center;
+  }
+  .q-devcode-actions {
+    justify-content: center;
+  }
+}
+/* Save and Reset close their section: a status note on the left, the buttons
+   at the trailing edge, under the last field's rule. */
+.q-savebar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+}
+.q-savebar > .note {
+  flex: 1 1 0;
+  min-width: 8rem;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.q-savebar > .note.err {
+  color: var(--danger);
 }
 .q-field > .ctl > .q-input,
 .q-field > .ctl > input:not([type="checkbox"], [type="radio"]),
@@ -6699,5 +6839,11 @@
 @media (max-width: 639px) {
   .q-field:has(> .lab + .ctl) {
     display: flex;
+  }
+  .q-field:has(> .lab + .ctl) > .lab {
+    max-width: none;
+  }
+  .q-field:has(> .lab + .ctl) > .ctl {
+    justify-content: flex-start;
   }
 }

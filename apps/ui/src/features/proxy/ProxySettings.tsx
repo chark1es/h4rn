@@ -491,7 +491,6 @@ function SecretField({
               <KeyRoundIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
               {hasKey ? t("proxy.storedOn", { host }) : t("proxy.noKeyStored")}
             </span>
-            <span className="flex-1" />
             <button type="button" className="q-btn secondary" onClick={() => setEditing(true)}>
               {t("proxy.replace")}
             </button>

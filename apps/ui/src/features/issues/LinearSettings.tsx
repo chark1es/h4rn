@@ -1,8 +1,9 @@
-import { KeyRoundIcon, RefreshCwIcon } from "lucide-react";
+import { KeyRoundIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ChipSelect } from "@/components/common/ChipSelect";
+import { RefreshButton } from "@/components/common/RefreshButton";
 import { useProjects } from "@/features/projects/store";
 import type { LinearAccount, LinearProjectTeam, LinearTeam } from "@/gen";
 import { formatRelativeTime } from "@/lib/i18n";
@@ -151,12 +152,9 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
 
   return (
     <div className="q-group">
-      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-        <h2 style={{ flex: 1 }}>Linear</h2>
-        <button type="button" className="q-btn ghost" onClick={load} disabled={loading}>
-          <RefreshCwIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-          {t("common:refresh")}
-        </button>
+      <div className="q-group-head">
+        <h2>Linear</h2>
+        <RefreshButton onRefresh={load} busy={loading} />
       </div>
       <p className="desc">{t("linear.hint")}</p>
       {error ? (

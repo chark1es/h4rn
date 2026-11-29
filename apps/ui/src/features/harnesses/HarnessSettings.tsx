@@ -2,6 +2,7 @@ import { PencilIcon, PlusIcon, RefreshCwIcon, Trash2Icon, UnplugIcon } from "luc
 import { useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ChipSelect } from "@/components/common/ChipSelect";
+import { RefreshButton } from "@/components/common/RefreshButton";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { AcpAgent, HarnessKind, HarnessVersionInfo } from "@/gen";
 import { HARNESS_LABELS } from "@/lib/entities";
@@ -58,7 +59,6 @@ function HarnessRow({ row }: { row: HarnessVersionInfo }) {
             {row.installed ?? "—"}
             {row.update_available && row.latest ? ` → ${row.latest}` : ""}
           </span>
-          <span className="flex-1" />
           {row.update_available && runnable ? (
             <button
               type="button"
@@ -523,15 +523,11 @@ export function HarnessSettings() {
       <div className="q-group">
         <div className="q-group-head">
           <h2>{t("harnesses.cliVersions")}</h2>
-          <button
-            type="button"
-            className="q-btn secondary"
+          <RefreshButton
+            label={t("harnesses.checkAgain")}
             disabled={loading || connection !== "online"}
-            onClick={() => void loadHarnessVersions()}
-          >
-            <RefreshCwIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-            {t("harnesses.checkAgain")}
-          </button>
+            onRefresh={loadHarnessVersions}
+          />
         </div>
         {!loaded ? (
           <div className="q-skel h-30" />

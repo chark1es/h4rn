@@ -1,8 +1,8 @@
-import { RefreshCwIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { RefreshButton } from "@/components/common/RefreshButton";
 import type { TrackedWorktree } from "@/gen";
 import { tildePath } from "@/lib/format";
 import { useApp } from "@/lib/store/appStore";
@@ -230,37 +230,39 @@ export function WorktreeSettings() {
             />
           </div>
         </div>
-        <div className="q-field">
-          <div className="lab" />
-          <div className="ctl" style={{ justifyContent: "flex-start", gap: 8 }}>
-            <button
-              type="button"
-              className="q-btn secondary"
-              disabled={
-                !online || !settingsCurrent || settingsLoading || settingsSaving || !settingsDirty
-              }
-              onClick={() =>
-                void saveWorktreeSettings(
-                  {
-                    location: location.trim() === "" ? null : location.trim(),
-                    branch_prefix: prefix,
-                  },
-                  settingsSource ?? undefined,
-                )
-              }
-            >
-              {settingsSaving ? t("common:saving") : t("common:save")}
-            </button>
-            {settingsError ? (
-              <span className="q-field-error" role="alert">
-                {settingsError.message}
-                {settingsError.hint ? ` ${settingsError.hint}` : ""}
-              </span>
-            ) : null}
-            {!settingsError && settings !== null && !settingsDirty ? (
-              <span className="q-muted text-xs">{t("worktrees.saved")}</span>
-            ) : null}
-          </div>
+        <div className="q-savebar">
+          {settingsError ? (
+            <span className="note err" role="alert">
+              {settingsError.message}
+              {settingsError.hint ? ` ${settingsError.hint}` : ""}
+            </span>
+          ) : (
+            <span className="note" role="status">
+              {settingsDirty
+                ? t("common:unsavedChanges")
+                : settings !== null
+                  ? t("worktrees.saved")
+                  : ""}
+            </span>
+          )}
+          <button
+            type="button"
+            className="q-btn primary"
+            disabled={
+              !online || !settingsCurrent || settingsLoading || settingsSaving || !settingsDirty
+            }
+            onClick={() =>
+              void saveWorktreeSettings(
+                {
+                  location: location.trim() === "" ? null : location.trim(),
+                  branch_prefix: prefix,
+                },
+                settingsSource ?? undefined,
+              )
+            }
+          >
+            {settingsSaving ? t("common:saving") : t("common:save")}
+          </button>
         </div>
       </div>
 
@@ -279,15 +281,11 @@ export function WorktreeSettings() {
         <div className="q-group-head">
           <h2>{t("worktrees.settled")}</h2>
           <div className="flex gap-2">
-            <button
-              type="button"
-              className="q-btn ghost"
+            <RefreshButton
+              variant="ghost"
               disabled={loading || !online || !current}
-              onClick={() => void loadWorktrees()}
-            >
-              <RefreshCwIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-              {t("common:refresh")}
-            </button>
+              onRefresh={loadWorktrees}
+            />
             <button
               type="button"
               className="q-btn secondary"

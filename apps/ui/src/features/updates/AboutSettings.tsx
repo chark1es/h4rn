@@ -72,7 +72,6 @@ export function AboutSettings() {
         </div>
         <div className="ctl">
           <span className="q-mono q-muted">{version ?? "—"}</span>
-          <span className="flex-1" />
           <button
             type="button"
             className="q-btn secondary"

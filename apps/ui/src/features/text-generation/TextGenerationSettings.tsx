@@ -594,7 +594,17 @@ function TitleDraftForm({ saved }: { saved: TextGenerationSettings }) {
         </>
       ) : null}
 
-      <div className="flex gap-2 justify-end">
+      <div className="q-savebar">
+        {saveError ? (
+          <span className="note err" role="alert">
+            {saveError.message}
+            {saveError.hint ? ` ${saveError.hint}` : ""}
+          </span>
+        ) : (
+          <span className="note" role="status">
+            {changed ? t("common:unsavedChanges") : ""}
+          </span>
+        )}
         <button
           type="button"
           className="q-btn ghost"
@@ -625,12 +635,6 @@ function TitleDraftForm({ saved }: { saved: TextGenerationSettings }) {
           {saving ? t("common:saving") : t("common:save")}
         </button>
       </div>
-      {saveError ? (
-        <p className="q-danger text-xs mt-2" role="alert">
-          {saveError.message}
-          {saveError.hint ? ` ${saveError.hint}` : ""}
-        </p>
-      ) : null}
     </div>
   );
 }
@@ -655,25 +659,31 @@ export function ThreadSettings({ children }: { children?: ReactNode }) {
       <h1>{t("threads.title")}</h1>
       <p className="lead">{t("threads.lead")}</p>
       {children}
-      <h2>{t("threads.titles")}</h2>
       {settings ? (
         <TitleDraftForm saved={settings} />
-      ) : loading ? (
-        <div className="q-skel h-30" />
-      ) : error ? (
-        <div className="q-empty">
-          <p className="m-0">{error.message}</p>
-          <p className="q-faint" style={{ margin: "4px 0 12px" }}>
-            {error.hint ?? t("textGeneration.retryOnline")}
-          </p>
-          <button type="button" className="q-btn secondary" onClick={() => void loadTitleModel()}>
-            {t("common:tryAgain")}
-          </button>
-        </div>
       ) : (
-        <p className="q-faint" style={{ fontSize: 12 }}>
-          {t("threads.connectForTitles")}
-        </p>
+        <div className="q-group">
+          <h2>{t("textGeneration.titleModel")}</h2>
+          {loading ? (
+            <div className="q-skel h-30" />
+          ) : error ? (
+            <div className="q-empty">
+              <p className="m-0">{error.message}</p>
+              <p className="q-faint" style={{ margin: "4px 0 12px" }}>
+                {error.hint ?? t("textGeneration.retryOnline")}
+              </p>
+              <button
+                type="button"
+                className="q-btn secondary"
+                onClick={() => void loadTitleModel()}
+              >
+                {t("common:tryAgain")}
+              </button>
+            </div>
+          ) : (
+            <p className="desc">{t("threads.connectForTitles")}</p>
+          )}
+        </div>
       )}
     </div>
   );
