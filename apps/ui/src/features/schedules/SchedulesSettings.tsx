@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChipSelect } from "@/components/common/ChipSelect";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { RefreshButton } from "@/components/common/RefreshButton";
 import { SuggestInput } from "@/components/ui/autocomplete";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -836,14 +837,7 @@ export function SchedulesSettings() {
           <p className="lead">{t("schedules.lead")}</p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          <button
-            type="button"
-            className="q-btn ghost"
-            disabled={loading || !online}
-            onClick={() => void loadSchedules()}
-          >
-            {t("common:refresh")}
-          </button>
+          <RefreshButton variant="ghost" disabled={loading || !online} onRefresh={loadSchedules} />
           <button
             type="button"
             className="q-btn primary"

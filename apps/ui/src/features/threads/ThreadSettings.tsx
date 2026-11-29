@@ -26,6 +26,7 @@ export function NewThreadDefaults() {
         </div>
         <div className="ctl">
           <SegmentedControl
+            className="q-seg-stack"
             aria-label={t("threads.defaultPermissions")}
             value={settings.defaultPermissionMode}
             onValueChange={(value) => {
@@ -40,7 +41,7 @@ export function NewThreadDefaults() {
           </SegmentedControl>
         </div>
       </div>
-      <p className="s q-muted">{t("threads.planNote")}</p>
+      <p className="q-field-note">{t("threads.planNote")}</p>
     </div>
   );
 }

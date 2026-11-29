@@ -107,14 +107,20 @@ export function ensureHarnessEvents(): void {
   unsubscribeFrames = onHarnessFrame(applyHarnessEvent);
 }
 
-export async function loadHarnessVersions(): Promise<void> {
+/** Reloads the versions; resolves whether the list was refreshed. */
+export async function loadHarnessVersions(): Promise<boolean> {
   patch({ loading: true, error: null });
   try {
     const response = await getClient().request({ type: "list_harness_versions" });
-    if (response.type !== "harness_versions") return;
+    if (response.type !== "harness_versions") {
+      patch({ loading: false });
+      return false;
+    }
     patch({ rows: response.harnesses, loaded: true, loading: false, error: null });
+    return true;
   } catch (error) {
     patch({ loaded: true, loading: false, error: toProtoError(error) });
+    return false;
   }
 }
 

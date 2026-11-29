@@ -141,124 +141,118 @@ export function SourceControlSettings() {
       ) : null}
 
       {draft ? (
-        <>
-          <div className="q-group">
-            <h2>{t("sourceControl.messages")}</h2>
-            <p className="desc">{sourceControlSummary(draft)}</p>
+        <div className="q-group">
+          <h2>{t("sourceControl.messages")}</h2>
+          <p className="desc">{sourceControlSummary(draft)}</p>
+          <div className="q-field">
+            <div className="lab">
+              <div className="t">{t("sourceControl.whoWrites")}</div>
+              <div className="s">{t("sourceControl.whoWritesHint")}</div>
+            </div>
+            <div className="ctl">
+              <ModePicker value={draft.mode} onChange={chooseMode} />
+            </div>
+          </div>
+
+          {draft.mode === "coding_agent" ? (
             <div className="q-field">
               <div className="lab">
-                <div className="t">{t("sourceControl.whoWrites")}</div>
-                <div className="s">{t("sourceControl.whoWritesHint")}</div>
+                <div className="t">{t("sourceControl.modes.coding_agent")}</div>
+                <div className="s">{t("sourceControl.codingAgentHint")}</div>
+                {agents.length === 0 ? (
+                  <div className="s q-faint">{t("sourceControl.noClaudeCode")}</div>
+                ) : null}
               </div>
               <div className="ctl">
-                <ModePicker value={draft.mode} onChange={chooseMode} />
+                <ChipSelect<AgentChoice>
+                  label={t("sourceControl.codingAgentLabel")}
+                  value={draft.harness ?? FOLLOW_THREAD}
+                  options={[
+                    {
+                      value: FOLLOW_THREAD,
+                      label: t("sourceControl.followThread"),
+                      hint: t("sourceControl.followThreadHint"),
+                    },
+                    ...agents.map((agent) => ({
+                      value: agent.harness,
+                      label: HARNESS_LABELS[agent.harness],
+                      hint: agent.installed,
+                    })),
+                  ]}
+                  onChange={(choice) =>
+                    patch({ harness: choice === FOLLOW_THREAD ? null : choice })
+                  }
+                />
               </div>
             </div>
+          ) : null}
 
-            {draft.mode === "coding_agent" ? (
+          {draft.mode === "text_generator" ? (
+            <>
               <div className="q-field">
                 <div className="lab">
-                  <div className="t">{t("sourceControl.modes.coding_agent")}</div>
-                  <div className="s">{t("sourceControl.codingAgentHint")}</div>
-                  {agents.length === 0 ? (
-                    <div className="s q-faint">{t("sourceControl.noClaudeCode")}</div>
-                  ) : null}
+                  <div className="t">{t("sourceControl.modes.text_generator")}</div>
+                  <div className="s">{t("sourceControl.generatorHint")}</div>
                 </div>
                 <div className="ctl">
-                  <ChipSelect<AgentChoice>
-                    label={t("sourceControl.codingAgentLabel")}
-                    value={draft.harness ?? FOLLOW_THREAD}
-                    options={[
-                      {
-                        value: FOLLOW_THREAD,
-                        label: t("sourceControl.followThread"),
-                        hint: t("sourceControl.followThreadHint"),
-                      },
-                      ...agents.map((agent) => ({
-                        value: agent.harness,
-                        label: HARNESS_LABELS[agent.harness],
-                        hint: agent.installed,
-                      })),
-                    ]}
-                    onChange={(choice) =>
-                      patch({ harness: choice === FOLLOW_THREAD ? null : choice })
-                    }
+                  <ChipSelect
+                    label={t("sourceControl.modes.text_generator")}
+                    value={draft.generator_id ?? ""}
+                    options={generators.map((candidate) => ({
+                      value: candidate.id,
+                      label: candidate.name,
+                      hint: candidate.model,
+                    }))}
+                    onChange={(generatorId) => patch({ generator_id: generatorId })}
                   />
                 </div>
               </div>
-            ) : null}
-
-            {draft.mode === "text_generator" ? (
-              <>
-                <div className="q-field">
-                  <div className="lab">
-                    <div className="t">{t("sourceControl.modes.text_generator")}</div>
-                    <div className="s">{t("sourceControl.generatorHint")}</div>
-                  </div>
-                  <div className="ctl">
-                    <ChipSelect
-                      label={t("sourceControl.modes.text_generator")}
-                      value={draft.generator_id ?? ""}
-                      options={generators.map((candidate) => ({
-                        value: candidate.id,
-                        label: candidate.name,
-                        hint: candidate.model,
-                      }))}
-                      onChange={(generatorId) => patch({ generator_id: generatorId })}
-                    />
-                  </div>
+              <div className="q-field">
+                <div className="lab">
+                  <div className="t">{t("sourceControl.model")}</div>
+                  <div className="s">{t("sourceControl.modelHint")}</div>
                 </div>
-                <div className="q-field">
-                  <div className="lab">
-                    <div className="t">{t("sourceControl.model")}</div>
-                    <div className="s">{t("sourceControl.modelHint")}</div>
-                  </div>
-                  <div className="ctl">
-                    <input
-                      className="q-input q-mono"
-                      aria-label={t("sourceControl.modelLabel")}
-                      placeholder={generator?.model ?? t("sourceControl.modelPlaceholder")}
-                      value={draft.model ?? ""}
-                      onChange={(event) => patch({ model: event.target.value || null })}
-                    />
-                  </div>
+                <div className="ctl">
+                  <input
+                    className="q-input q-mono"
+                    aria-label={t("sourceControl.modelLabel")}
+                    placeholder={generator?.model ?? t("sourceControl.modelPlaceholder")}
+                    value={draft.model ?? ""}
+                    onChange={(event) => patch({ model: event.target.value || null })}
+                  />
                 </div>
-                {generators.length === 0 ? (
-                  <p className="q-faint">{t("sourceControl.noGenerator")}</p>
-                ) : null}
-              </>
-            ) : null}
-
-            {draft.mode !== "off" ? (
-              <label className="q-field q-field-block">
-                <span className="t">{t("sourceControl.instructions")}</span>
-                <span className="s">{t("sourceControl.instructionsHint")}</span>
-                <textarea
-                  className="q-input"
-                  rows={3}
-                  maxLength={2000}
-                  value={draft.instructions ?? ""}
-                  aria-label={t("sourceControl.instructionsLabel")}
-                  placeholder={t("sourceControl.instructionsPlaceholder")}
-                  onChange={(event) => patch({ instructions: event.target.value || null })}
-                />
-              </label>
-            ) : null}
-          </div>
-
-          {saveError ? (
-            <div className="q-banner err" role="alert">
-              {saveError.message}
-            </div>
+              </div>
+              {generators.length === 0 ? (
+                <p className="q-faint">{t("sourceControl.noGenerator")}</p>
+              ) : null}
+            </>
           ) : null}
 
-          {settings ? (
-            <p className="q-faint" style={{ fontSize: 12 }}>
-              {sourceControlSummary(draft ?? settings.source_control)}
-            </p>
+          {draft.mode !== "off" ? (
+            <label className="q-field q-field-block">
+              <span className="t">{t("sourceControl.instructions")}</span>
+              <span className="s">{t("sourceControl.instructionsHint")}</span>
+              <textarea
+                className="q-input"
+                rows={3}
+                maxLength={2000}
+                value={draft.instructions ?? ""}
+                aria-label={t("sourceControl.instructionsLabel")}
+                placeholder={t("sourceControl.instructionsPlaceholder")}
+                onChange={(event) => patch({ instructions: event.target.value || null })}
+              />
+            </label>
           ) : null}
-
-          <div className="flex gap-2 justify-end">
+          <div className="q-savebar">
+            {saveError ? (
+              <span className="note err" role="alert">
+                {saveError.message}
+              </span>
+            ) : (
+              <span className="note" role="status">
+                {changed ? t("common:unsavedChanges") : ""}
+              </span>
+            )}
             <button
               type="button"
               className="q-btn ghost"
@@ -276,7 +270,7 @@ export function SourceControlSettings() {
               {saving ? t("common:saving") : t("common:save")}
             </button>
           </div>
-        </>
+        </div>
       ) : null}
       <LinearSettings />
     </div>

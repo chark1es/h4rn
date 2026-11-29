@@ -2969,6 +2969,42 @@
 .q-tbl tr.hov:hover td {
   background: var(--hover);
 }
+/* A table cell's inline field: as tall as the row's buttons and as wide as
+   the name it replaces could be, so editing does not move the columns. */
+.q-tbl-input {
+  width: 100%;
+  max-width: 16rem;
+  min-width: 8rem;
+}
+/* The inline field and, when the value is refused, the reason under it. */
+.q-tbl-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+}
+.q-tbl-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.q-tbl-edit-row > .q-tbl-input {
+  flex: 1 1 12rem;
+}
+.q-tbl-edit-error {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--danger);
+}
+/* A row's trailing actions: one line, buttons on the column's right edge. */
+.q-tbl-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
 .q-cell-id {
   display: flex;
   align-items: center;
@@ -3778,9 +3814,8 @@
   justify-content: space-between;
 }
 
-/* Settings: every page shares one centred column, so titles sit at one x.
-   Label/control pages cap their content at the form width inside it; pages
-   built around tables (.wide) use the whole column. */
+/* Settings: every page shares one centred column, so titles sit at one x
+   and every page, form or table, uses the same width. */
 .q-form {
   max-width: var(--container-settings);
   margin: 0 auto;
@@ -3831,6 +3866,7 @@
   font-size: 12px;
   color: var(--fg-2);
   margin: 0 0 10px;
+  max-width: 48rem;
 }
 .q-field {
   display: flex;
@@ -3928,6 +3964,27 @@
 .q-probe .v {
   color: var(--fg);
 }
+/* The stand-in for Update on rows with nothing to update: takes the button's
+   space and nothing else, so versions share an edge. */
+.q-harness-slot {
+  visibility: hidden;
+  pointer-events: none;
+}
+/* A row that stays on one line on a phone: label left, short value right. */
+@media (max-width: 639px) {
+  .q-field.q-field-inline:has(> .lab + .ctl) {
+    flex-direction: row;
+    align-items: center;
+  }
+  .q-field.q-field-inline:has(> .lab + .ctl) > .lab {
+    flex: 1 1 auto;
+  }
+  .q-field.q-field-inline:has(> .lab + .ctl) > .ctl {
+    flex: none;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+  }
+}
 .q-harness .ctl {
   gap: 12px;
 }
@@ -3984,11 +4041,18 @@
   box-shadow: inset 0 0 0 1px var(--line);
   flex: none;
 }
+/* Relay pairing: the QR beside the code, scopes and actions; stacked in a
+   narrow settings area (see the 36rem container block). */
+.q-pair-panel {
+  display: flex;
+  gap: 28px;
+  padding: 18px 0 4px;
+}
 /* The second column starts on the settings control column (20rem from the
    right edge, like .q-field's). */
 .q-pair-scopes {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 20rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 20rem);
   gap: 0 24px;
 }
 .q-pair-scope {
@@ -5589,6 +5653,18 @@
 .q-spin {
   animation: q-spin 1s linear infinite;
 }
+/* Labels that swap in place: each sits in the same cell, so the box keeps
+   the widest one's width and only the visible label changes. */
+.q-swap {
+  display: inline-grid;
+}
+.q-swap-i {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+.q-swap-i[data-on] {
+  visibility: visible;
+}
 @keyframes q-spin {
   to {
     transform: rotate(360deg);
@@ -5649,15 +5725,17 @@
     flex-wrap: wrap;
     justify-content: flex-start;
   }
-  /* A lone switch stays on the label's row, at its trailing edge. */
-  .q-field:has(> .ctl > [data-slot="switch"]:only-child) {
+  /* A lone switch stays on the label's row, at its trailing edge. The switch
+     renders a hidden checkbox (switch-input) beside it, so "lone" means the
+     control holds nothing else. */
+  .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"]))) {
     flex-direction: row;
     align-items: center;
   }
-  .q-field:has(> .ctl > [data-slot="switch"]:only-child) .lab {
+  .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"]))) .lab {
     flex: 1;
   }
-  .q-field:has(> .ctl > [data-slot="switch"]:only-child) .ctl {
+  .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"]))) .ctl {
     flex: none;
   }
   .q-field .ctl > .q-input,
@@ -5690,8 +5768,24 @@
     display: block;
     width: 100%;
   }
+  /* Headers leave the layout but stay for assistive tech, so each card value
+     keeps its column name. */
   .q-tbl thead {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* Each labelled value shows its column name above it; the "/ ''" keeps
+     screen readers, which already have the header, from reading it twice. */
+  .q-tbl td[data-label]::before {
+    content: attr(data-label) / "";
+    display: block;
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--fg-3);
   }
   .q-tbl tr {
     display: flex;
@@ -5738,6 +5832,16 @@
 }
 .q-group-head > h2 {
   margin: 0;
+}
+/* A heading with a group of actions wraps on a phone rather than pushing the
+   last action past the screen edge (longer labels in some languages). */
+@media (max-width: 639px) {
+  .q-group-head {
+    flex-wrap: wrap;
+  }
+  .q-group-head > div {
+    flex-wrap: wrap;
+  }
 }
 /* One argument or environment override in the ACP agent form. */
 .q-acp-row {
@@ -6673,19 +6777,171 @@
   --row-tools-w: 24px;
 }
 
-/* One label column and one control column: every control starts at the same
-   x and fills the column; read-only values sit in it too. */
+/* One label column and one control column. Inputs and selects fill the
+   control column, so they start at one x; switches, values and buttons sit at
+   its trailing edge, so every row ends on the page's right edge. The label
+   keeps a readable measure however wide the page gets. */
 .q-field:has(> .lab + .ctl) {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 20rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 20rem);
   column-gap: 24px;
 }
 .q-field:has(> .lab + .ctl) > .lab {
   min-width: 0;
+  max-width: 36rem;
 }
 .q-field:has(> .lab + .ctl) > .ctl {
   flex-wrap: wrap;
+  justify-content: flex-end;
   row-gap: 4px;
+}
+/* A segmented control, or a row marked .q-field-auto (two buttons side by
+   side), is as wide as its contents. It sits beside the label when both fit
+   and wraps to its own line, still trailing, when they don't, so the label
+   never collapses and the last option never spills past the page edge. */
+@media (min-width: 640px) {
+  .q-field:has(> .lab + .ctl > [data-slot="segmented-control"]),
+  .q-field.q-field-auto:has(> .lab + .ctl) {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 24px;
+    row-gap: 8px;
+  }
+  .q-field:has(> .lab + .ctl > [data-slot="segmented-control"]) > .lab,
+  .q-field.q-field-auto:has(> .lab + .ctl) > .lab {
+    flex: 1 1 16rem;
+  }
+  .q-field:has(> .lab + .ctl > [data-slot="segmented-control"]) > .ctl,
+  .q-field.q-field-auto:has(> .lab + .ctl) > .ctl {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    margin-left: auto;
+  }
+  /* Buttons wrap inside the row rather than past the page edge. */
+  .q-field.q-field-auto:has(> .lab + .ctl) > .ctl {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}
+/* A field with no control (an explanation row) reads across the label
+   column instead of stopping at the label's flex basis. */
+.q-field > .lab:only-child {
+  flex: 1 1 auto;
+  max-width: 36rem;
+}
+/* What a section's switches mean once they are off: one quiet line under
+   the last row, the same in every section. */
+.q-field-note {
+  margin: 8px 0 0;
+  max-width: 36rem;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-2);
+}
+/* Device-code sign-in: the QR a phone scans beside the code to type, its
+   actions and what the app is waiting for, all on one left edge. */
+.q-devcode {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.q-devcode .q-qr {
+  width: auto;
+  height: auto;
+  padding: 8px;
+}
+.q-devcode .q-qr svg {
+  display: block;
+}
+.q-devcode-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.q-devcode-label {
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.q-devcode-body > .q-code-big {
+  margin: 2px 0 4px;
+  font-size: 28px;
+  line-height: 36px;
+}
+.q-devcode-hint {
+  margin: 0 0 14px;
+  max-width: 44ch;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.q-devcode-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.q-devcode-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+@container (max-width: 36rem) {
+  .q-devcode {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+  .q-devcode-body {
+    align-items: center;
+  }
+  .q-devcode-actions {
+    justify-content: center;
+  }
+}
+/* A segmented control with many or long options (.q-seg-stack) becomes a
+   one-column list when the page is too narrow for it in a row, judged by the
+   settings area's own width, not the window's: a narrow window with the
+   sidebar open needs it as much as a phone. One column keeps arrow-key order
+   the same as the order on screen. */
+@container (max-width: 42rem) {
+  .q-field .q-seg-stack {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    height: auto;
+  }
+  .q-field .q-seg-stack > [data-slot="segmented-control-item"] {
+    height: 32px;
+  }
+  .q-field:has(> .lab + .ctl > .q-seg-stack) > .ctl {
+    flex: 1 1 100%;
+  }
+}
+/* Save and Reset close their section: a status note on the left, the buttons
+   at the trailing edge, under the last field's rule. */
+.q-savebar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+}
+.q-savebar > .note {
+  flex: 1 1 0;
+  min-width: 8rem;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.q-savebar > .note.err {
+  color: var(--danger);
 }
 .q-field > .ctl > .q-input,
 .q-field > .ctl > input:not([type="checkbox"], [type="radio"]),
@@ -6699,5 +6955,169 @@
 @media (max-width: 639px) {
   .q-field:has(> .lab + .ctl) {
     display: flex;
+  }
+  .q-field:has(> .lab + .ctl) > .lab {
+    max-width: none;
+  }
+  .q-field:has(> .lab + .ctl) > .ctl {
+    justify-content: flex-start;
+    align-self: stretch;
+  }
+}
+
+/* In a settings page, a label-wrapped text area: name, hint, then a box as
+   tall as its rows. */
+.q-form label.q-field-block > .t {
+  display: block;
+  font-weight: 500;
+}
+.q-form label.q-field-block > .s {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.q-form label.q-field-block > textarea.q-input {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 8px;
+  padding: 6px 10px;
+  line-height: 18px;
+  resize: vertical;
+}
+/* A segmented control never pushes past its row: in a language whose labels
+   are longer than the row, it scrolls sideways inside its own track. */
+.q-field > .ctl > [data-slot="segmented-control"] {
+  overflow-x: auto;
+}
+
+/* A narrow settings area (a phone, or a small window with the sidebar open)
+   gets the phone layout, judged by the settings area's own width: a field's
+   control goes under its label, a lone switch or short value stays on the
+   label's line, and table rows become two-line cards, so nothing (a row's
+   Save and Cancel included) ends up past the edge. */
+@container (max-width: 36rem) {
+  .q-form-head {
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 20px;
+  }
+  .q-form-head > :first-child {
+    flex: 1 1 100%;
+  }
+  .q-form-head > :first-child .lead {
+    margin-bottom: 4px;
+  }
+  .q-pair-scopes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .q-pair-panel {
+    flex-direction: column;
+    gap: 16px;
+  }
+  .q-form .q-field:has(> .lab + .ctl) {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .q-form .q-field:has(> .lab + .ctl) > .lab {
+    flex: none;
+    min-width: 0;
+    max-width: none;
+  }
+  .q-form .q-field:has(> .lab + .ctl) > .ctl {
+    flex: none;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    align-self: stretch;
+    max-width: none;
+    margin-left: 0;
+  }
+  .q-form .q-field.q-field-inline:has(> .lab + .ctl) {
+    flex-direction: row;
+    align-items: center;
+  }
+  .q-form .q-field.q-field-inline:has(> .lab + .ctl) > .lab {
+    flex: 1 1 auto;
+  }
+  .q-form .q-field.q-field-inline:has(> .lab + .ctl) > .ctl {
+    flex: none;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    align-self: center;
+  }
+  .q-form
+    .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"]))) {
+    flex-direction: row;
+    align-items: center;
+  }
+  .q-form
+    .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"])))
+    > .lab {
+    flex: 1 1 auto;
+  }
+  .q-form
+    .q-field:has(> .ctl > [data-slot="switch"]):not(:has(> .ctl > :not([data-slot^="switch"])))
+    > .ctl {
+    flex: none;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    align-self: center;
+  }
+}
+/* Settings tables turn into cards a little earlier than fields stack: their
+   columns need more room (Spanish headers pass a 38rem area). */
+@container (max-width: 40rem) {
+  .q-form .q-tbl,
+  .q-form .q-tbl tbody {
+    display: block;
+    width: 100%;
+  }
+  .q-form .q-tbl thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .q-form .q-tbl td[data-label]::before {
+    content: attr(data-label) / "";
+    display: block;
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--fg-3);
+  }
+  .q-form .q-tbl tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .q-form .q-tbl td {
+    display: block;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    white-space: normal;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--fg-2);
+  }
+  .q-form .q-tbl td:first-child {
+    flex: 1 1 100%;
+    font-size: 14px;
+    color: var(--fg);
+  }
+  .q-form .q-tbl td:last-child:not(:first-child) {
+    margin-left: auto;
+  }
+  .q-form .q-tbl td[colspan] {
+    flex: 1 1 100%;
   }
 }

@@ -16,6 +16,7 @@ import { Trans, useTranslation } from "react-i18next";
 import { EntityAvatar } from "@/components/agent/EntityAvatar";
 import { ChipSelect } from "@/components/common/ChipSelect";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { RefreshButton } from "@/components/common/RefreshButton";
 import type {
   ConnectDevice,
   HostSummary,
@@ -124,13 +125,10 @@ function MachineRows({
   const { t } = useTranslation(["settings", "common"]);
   return (
     <div className="q-group">
-      <h2>
-        {t("hosts.machines")} <span className="grow" />
-        <button type="button" className="q-btn secondary" onClick={() => void refresh()}>
-          <RefreshCwIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-          {t("common:refresh")}
-        </button>
-      </h2>
+      <div className="q-group-head">
+        <h2>{t("hosts.machines")}</h2>
+        <RefreshButton onRefresh={refresh} />
+      </div>
       <table className="q-tbl">
         <thead>
           <tr>
@@ -159,7 +157,7 @@ function MachineRows({
                     <span className="font-medium">{machine.name}</span>
                   </span>
                 </td>
-                <td className="q-muted">
+                <td data-label={t("hosts.table.hosts")} className="q-muted">
                   {machine.hosts.length === 0
                     ? t("hosts.noHosts")
                     : formatList(
@@ -168,14 +166,14 @@ function MachineRows({
                         "narrow",
                       )}
                 </td>
-                <td className="q-muted">
+                <td data-label={t("hosts.table.connection")} className="q-muted">
                   {active
                     ? pathLabel(connection.transport)
                     : machine.online
                       ? t("hosts.reachable")
                       : "—"}
                 </td>
-                <td>
+                <td data-label={t("hosts.table.presence")}>
                   {online ? (
                     <Health tone="on">{t("hosts.online")}</Health>
                   ) : (
@@ -184,7 +182,7 @@ function MachineRows({
                     </Health>
                   )}
                 </td>
-                <td className="r q-num q-muted">
+                <td data-label={t("hosts.table.latency")} className="r q-num q-muted">
                   {active ? latencyText(connection.latencyMs) : "—"}
                 </td>
                 <td className="r pr-0">
@@ -319,7 +317,6 @@ export function LiveHostsForm({ pairing: pairFirst = false }: { pairing?: boolea
               </div>
             </div>
             <div className="ctl">
-              <span className="flex-1" />
               <UseThisMachineButton verb={connection.status === "online" ? "disconnect" : "use"} />
             </div>
           </div>
@@ -410,11 +407,13 @@ export function LiveHostsForm({ pairing: pairFirst = false }: { pairing?: boolea
                     <span className="font-medium">{host.name}</span>
                   </span>
                 </td>
-                <td className="q-muted">{host.platform}</td>
-                <td className="q-muted">
+                <td data-label={t("hosts.table.system")} className="q-muted">
+                  {host.platform}
+                </td>
+                <td data-label={t("hosts.table.connection")} className="q-muted">
                   {online ? pathLabel(host.path ?? connection.transport) : "—"}
                 </td>
-                <td>
+                <td data-label={t("hosts.table.presence")}>
                   {online ? (
                     <Health tone="on">{t("hosts.online")}</Health>
                   ) : (
@@ -425,12 +424,12 @@ export function LiveHostsForm({ pairing: pairFirst = false }: { pairing?: boolea
                     </Health>
                   )}
                 </td>
-                <td className="q-muted">
+                <td data-label={t("hosts.table.harnesses")} className="q-muted">
                   {host.harnesses.length === 0
                     ? t("hosts.noneInstalled")
                     : formatList(host.harnesses.map(harnessLabel), "conjunction", "narrow")}
                 </td>
-                <td className="r q-num q-muted">
+                <td data-label={t("hosts.table.latency")} className="r q-num q-muted">
                   {online
                     ? latencyText(host.latency_ms ?? (isActiveHost ? connection.latencyMs : null))
                     : "—"}
@@ -461,11 +460,15 @@ export function LiveHostsForm({ pairing: pairFirst = false }: { pairing?: boolea
             ) : (
               <Health tone="danger">{t("hosts.offline")}</Health>
             )}
-            <span className="flex-1" />
-            <button type="button" className="q-btn secondary" onClick={() => void refresh()}>
-              <RefreshCwIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-              {t("common:refresh")}
-            </button>
+            <RefreshButton
+              onRefresh={async () => {
+                const [latency, relayOk] = await Promise.all([
+                  getClient().measureLatency(),
+                  refresh(),
+                ]);
+                return latency !== null && relayOk;
+              }}
+            />
           </div>
         </div>
       </div>
@@ -492,7 +495,10 @@ function deviceKindLabel(device: ConnectDevice): string {
   return i18n.t("settings:devices.kind.computer");
 }
 
-function DeviceRow({
+/** The relay's limit for a device name, in UTF-8 bytes. */
+const DEVICE_NAME_MAX_BYTES = 120;
+
+export function DeviceRow({
   device,
   current,
   now,
@@ -514,48 +520,101 @@ function DeviceRow({
   const Icon = deviceIcon(device);
 
   const nameInput = useRef<HTMLInputElement>(null);
+  const renameButton = useRef<HTMLButtonElement>(null);
+  const [saving, setSaving] = useState(false);
+  const trimmed = draft.trim();
+  // The relay stores at most 120 bytes of UTF-8; say so instead of cutting.
+  const tooLong = new TextEncoder().encode(trimmed).length > DEVICE_NAME_MAX_BYTES;
+  const canSave = trimmed.length > 0 && trimmed !== device.name && !tooLong && !saving;
+  const errorId = `device-name-error-${device.id}`;
 
+  // A new name from elsewhere refreshes the field only while it is closed.
+  // While editing, the store's optimistic rename and its rollback on failure
+  // also change `device.name`; the field must keep what was typed, and Save
+  // decides when it closes.
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   useEffect(() => {
-    setDraft(device.name);
-    setEditing(false);
+    if (!editingRef.current) setDraft(device.name);
   }, [device.name]);
 
   useEffect(() => {
-    if (editing) nameInput.current?.focus();
+    if (editing) {
+      nameInput.current?.focus();
+      nameInput.current?.select();
+    }
   }, [editing]);
 
+  const cancel = () => {
+    setDraft(device.name);
+    setEditing(false);
+    requestAnimationFrame(() => renameButton.current?.focus());
+  };
+  const save = () => {
+    if (!canSave) return;
+    setSaving(true);
+    void onRename(draft)
+      .then((ok) => {
+        if (!ok) {
+          requestAnimationFrame(() => nameInput.current?.focus());
+          return;
+        }
+        setEditing(false);
+        requestAnimationFrame(() => renameButton.current?.focus());
+      })
+      .finally(() => setSaving(false));
+  };
+
+  // Editing puts the field, Cancel and Save together in the name cell, the
+  // first column, so they stay on screen however wide the table gets; the
+  // row's own actions step aside until the edit ends.
   return (
-    <tr className={current ? undefined : "hov"}>
+    <tr className={current || editing ? undefined : "hov"} data-editing={editing || undefined}>
       <td>
         <span className="q-cell-id">
           <Icon className="q-icon" strokeWidth={1.5} aria-hidden />
           {editing ? (
-            <span className="inline-flex gap-1.5 items-center">
-              <input
-                className="q-input"
-                value={draft}
-                aria-label={t("devices.rename", { name: device.name })}
-                style={{ height: 26, maxWidth: 180 }}
-                ref={nameInput}
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    void onRename(draft).then((ok) => ok && setEditing(false));
-                  }
-                  if (event.key === "Escape") setEditing(false);
-                }}
-              />
-              <button
-                type="button"
-                className="q-ibtn"
-                aria-label={t("devices.saveName")}
-                onClick={() => void onRename(draft).then((ok) => ok && setEditing(false))}
-              >
-                <CheckIcon className="q-icon s14" strokeWidth={2} aria-hidden />
-              </button>
-              <button type="button" className="q-btn ghost" onClick={() => setEditing(false)}>
-                {t("common:cancel")}
-              </button>
+            <span className="q-tbl-edit">
+              <span className="q-tbl-edit-row">
+                <input
+                  className="q-input q-tbl-input"
+                  value={draft}
+                  aria-label={t("devices.rename", { name: device.name })}
+                  aria-invalid={tooLong || undefined}
+                  aria-describedby={tooLong ? errorId : undefined}
+                  aria-busy={saving || undefined}
+                  readOnly={saving}
+                  ref={nameInput}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      save();
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      cancel();
+                    }
+                  }}
+                />
+                <button type="button" className="q-btn ghost" disabled={saving} onClick={cancel}>
+                  {t("common:cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="q-btn primary"
+                  aria-label={t("devices.saveName")}
+                  disabled={!canSave}
+                  onClick={save}
+                >
+                  {saving ? t("common:saving") : t("common:save")}
+                </button>
+              </span>
+              {tooLong ? (
+                <span id={errorId} className="q-tbl-edit-error" role="alert">
+                  {t("devices.nameTooLong")}
+                </span>
+              ) : null}
             </span>
           ) : (
             <span>
@@ -565,9 +624,13 @@ function DeviceRow({
           )}
         </span>
       </td>
-      <td className="q-muted">{deviceKindLabel(device)}</td>
-      <td className="q-muted">{scopesLabel(device.scopes)}</td>
-      <td>
+      <td data-label={t("devices.table.kind")} className="q-muted">
+        {deviceKindLabel(device)}
+      </td>
+      <td data-label={t("devices.table.scopes")} className="q-muted">
+        {scopesLabel(device.scopes)}
+      </td>
+      <td data-label={t("devices.table.lastSeen")}>
         {device.last_seen ? (
           <Health tone="on">{relativeSeen(device.last_seen, now)}</Health>
         ) : (
@@ -575,29 +638,32 @@ function DeviceRow({
         )}
       </td>
       <td className="r pr-0">
-        {editing ? null : (
-          <span className="inline-flex gap-1 items-center">
-            <button
-              type="button"
-              className="q-ibtn"
-              aria-label={t("devices.rename", { name: device.name })}
-              onClick={() => setEditing(true)}
-            >
-              <PencilIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-            </button>
-            <button
-              type="button"
-              className="q-btn danger"
-              disabled={busy}
-              onClick={(event) => {
-                restoreFocus.current = rememberNeighbours(event.currentTarget);
-                setConfirming(true);
-              }}
-            >
-              {current ? t("devices.signOut") : t("common:revoke")}
-            </button>
-          </span>
-        )}
+        <span className="q-tbl-actions">
+          {editing ? null : (
+            <>
+              <button
+                type="button"
+                className="q-ibtn"
+                ref={renameButton}
+                aria-label={t("devices.rename", { name: device.name })}
+                onClick={() => setEditing(true)}
+              >
+                <PencilIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+              </button>
+              <button
+                type="button"
+                className="q-btn danger"
+                disabled={busy}
+                onClick={(event) => {
+                  restoreFocus.current = rememberNeighbours(event.currentTarget);
+                  setConfirming(true);
+                }}
+              >
+                {current ? t("devices.signOut") : t("common:revoke")}
+              </button>
+            </>
+          )}
+        </span>
         <ConfirmDialog
           open={confirming}
           title={
@@ -829,13 +895,7 @@ function PairDeviceGroup({ onClose }: { onClose: () => void }) {
           </div>
         </div>
         {pairing ? (
-          <div
-            style={{
-              display: "flex",
-              gap: 28,
-              padding: "18px 0 4px",
-            }}
-          >
+          <div className="q-pair-panel">
             <div className="q-qr">
               <QrCode
                 value={pairing.qr}
@@ -1033,12 +1093,7 @@ export function LiveAccountForm() {
                 ) : (
                   <>
                     <Health tone="danger">{t("hosts.offline")}</Health>
-                    {active ? (
-                      <>
-                        <span className="flex-1" />
-                        <UseThisMachineButton />
-                      </>
-                    ) : null}
+                    {active ? <UseThisMachineButton /> : null}
                   </>
                 )}
               </div>
@@ -1071,7 +1126,6 @@ export function LiveAccountForm() {
                     })}
                   </span>
                 )}
-                <span className="flex-1" />
                 <button
                   type="button"
                   className="q-btn secondary"
@@ -1097,7 +1151,6 @@ export function LiveAccountForm() {
                 <div className="s">{user.email ?? user.id}</div>
               </div>
               <div className="ctl">
-                <span className="flex-1" />
                 <SignOutButton
                   onDone={() =>
                     navigate({ kind: "placeholder", surface: "settings", path: "/settings/hosts" })
@@ -1114,7 +1167,6 @@ export function LiveAccountForm() {
                 <span className="q-faint" style={{ fontSize: 12 }}>
                   {device?.platform ?? "web"} · {device?.kind ?? "web"}
                 </span>
-                <span className="flex-1" />
                 <button
                   type="button"
                   className="q-btn secondary"

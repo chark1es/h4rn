@@ -1,4 +1,3 @@
-import { FlaskConicalIcon } from "lucide-react";
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { Switch } from "@/components/ui/switch";
@@ -58,7 +57,7 @@ export function GuestSettingsForm() {
             {errorWords(rewindError).message}
           </p>
         ) : null}
-        <p className="q-muted text-sm">{t("labs.rewindOffNote")}</p>
+        <p className="q-field-note">{t("labs.rewindOffNote")}</p>
       </div>
       <div className="q-group">
         <h2>{t("labs.sharing")}</h2>
@@ -81,16 +80,13 @@ export function GuestSettingsForm() {
             <div className="t">{t("labs.guestSees")}</div>
             <div className="s">{t("labs.guestSeesHint")}</div>
           </div>
-          <div className="ctl">
-            <FlaskConicalIcon className="q-icon q-faint" strokeWidth={1.5} aria-hidden />
-          </div>
         </div>
         {error ? (
           <p className="q-danger mt-2 mx-0 mb-0 text-xs" role="alert">
             {guestErrorText(error)}
           </p>
         ) : null}
-        <p className="q-muted text-sm">{t("labs.guestOffNote")}</p>
+        <p className="q-field-note">{t("labs.guestOffNote")}</p>
       </div>
       <div className="q-group">
         <h2>{t("labs.outsideAgents")}</h2>
@@ -114,9 +110,7 @@ export function GuestSettingsForm() {
             {outsideError.hint ? ` ${outsideError.hint}` : ""}
           </p>
         ) : null}
-        <p className="q-faint" style={{ margin: "8px 0 0", fontSize: 13 }}>
-          {t("labs.outsideOffNote")}
-        </p>
+        <p className="q-field-note">{t("labs.outsideOffNote")}</p>
       </div>
     </div>
   );

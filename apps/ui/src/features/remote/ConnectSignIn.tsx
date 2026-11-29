@@ -1,10 +1,12 @@
 import {
   AlertCircleIcon,
-  ArrowRightIcon,
+  CheckIcon,
   CopyIcon,
+  ExternalLinkIcon,
   KeyRoundIcon,
   LoaderIcon,
   LogOutIcon,
+  SmartphoneIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
@@ -12,13 +14,16 @@ import { Trans, useTranslation } from "react-i18next";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { ProviderInfo } from "@/gen";
+import { useNow } from "@/hooks/use-now";
 import { rememberNeighbours } from "@/lib/focus";
 import { i18n } from "@/lib/i18n";
 import { listProviders } from "./connect";
+import { QrCode } from "./QrCode";
 import { remoteErrorText } from "./remoteError";
 import {
   cancelLogin,
   DEFAULT_CONNECT_URL,
+  type DeviceCodeLogin,
   type RemoteBusy,
   setConnectUrl,
   signIn,
@@ -127,41 +132,7 @@ export function ConnectSignIn() {
       </div>
 
       {login ? (
-        <div className="q-field" style={{ alignItems: "flex-start" }}>
-          <div className="lab">
-            <div className="t">{t("connect.approvalCode")}</div>
-            <div className="s">
-              {t("connect.enterAt", { host: new URL(login.verificationUri).host })}
-            </div>
-          </div>
-          <div className="ctl" style={{ display: "block" }}>
-            <div className="q-code-big mb-2">{login.userCode}</div>
-            <div className="flex gap-1.5 flex-wrap">
-              <a
-                className="q-btn secondary"
-                href={login.verificationUriComplete ?? login.verificationUri}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t("connect.openApproval")}
-              </a>
-              <button
-                type="button"
-                className="q-btn ghost"
-                onClick={() => void navigator.clipboard?.writeText(login.userCode)}
-              >
-                <CopyIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-                {t("connect.copyCode")}
-              </button>
-              <button type="button" className="q-btn ghost" onClick={cancelLogin}>
-                {t("common:cancel")}
-              </button>
-            </div>
-            <div className="q-faint" style={{ fontSize: 12, marginTop: 8 }}>
-              {busy ? busyText(busy) : t("connect.waiting")}
-            </div>
-          </div>
-        </div>
+        <DeviceCodePanel login={login} busy={busy} />
       ) : (
         <>
           {providersError ? (
@@ -193,23 +164,36 @@ export function ConnectSignIn() {
               </button>
             </div>
           ) : null}
-          <div className="q-field">
+          <div className="q-field q-field-auto">
             <div className="lab">
               <div className="t">{t("connect.signIn")}</div>
               <div className="s">
-                {probing
-                  ? t("connect.checkingProviders")
-                  : primary
-                    ? t("connect.providerAt", {
-                        provider: providerLabel(primary),
-                        host: new URL(primary.issuer).host,
-                      })
-                    : providersError
-                      ? t("connect.availableOnceReachable")
-                      : t("connect.noProvider")}
+                {busy
+                  ? busyText(busy)
+                  : probing
+                    ? t("connect.checkingProviders")
+                    : primary
+                      ? t("connect.providerAt", {
+                          provider: providerLabel(primary),
+                          host: new URL(primary.issuer).host,
+                        })
+                      : providersError
+                        ? t("connect.availableOnceReachable")
+                        : t("connect.noProvider")}
               </div>
             </div>
-            <div className="ctl" style={{ flexWrap: "wrap" }}>
+            <div className="ctl">
+              {primary?.device_grant ? (
+                <button
+                  type="button"
+                  className="q-btn secondary"
+                  disabled={signingIn}
+                  onClick={() => void signInWithDeviceCode(primary.id)}
+                >
+                  <SmartphoneIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+                  {t("connect.otherDevice")}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="q-btn primary"
@@ -225,17 +209,6 @@ export function ConnectSignIn() {
                   ? t("connect.signInWith", { provider: providerLabel(primary) })
                   : t("connect.signIn")}
               </button>
-              {primary?.device_grant ? (
-                <button
-                  type="button"
-                  className="q-btn secondary"
-                  disabled={signingIn}
-                  onClick={() => void signInWithDeviceCode(primary.id)}
-                >
-                  {t("connect.otherDevice")}
-                  <ArrowRightIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-                </button>
-              ) : null}
             </div>
           </div>
         </>
@@ -251,6 +224,87 @@ export function ConnectSignIn() {
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * "expires in m:ss", ticking every second. Its own component, so the tick
+ * re-renders only this line and not the QR code beside it.
+ */
+function ExpiryCountdown({ expiresAt }: { expiresAt: number }) {
+  const { t } = useTranslation(["settings", "common"]);
+  const now = useNow(1_000);
+  const remaining = Math.max(0, expiresAt - now);
+  const time = `${Math.floor(remaining / 60_000)}:${String(
+    Math.floor((remaining % 60_000) / 1_000),
+  ).padStart(2, "0")}`;
+  return (
+    <span className="q-num" aria-hidden>
+      · {t("connect.expiresIn", { time })}
+    </span>
+  );
+}
+
+/**
+ * The device-code step: a QR code a phone can scan, the code to type, and
+ * what the app is waiting for. The QR opens the provider's approval page with
+ * the code filled in, so a phone that is already signed in approves in a tap.
+ */
+function DeviceCodePanel({ login, busy }: { login: DeviceCodeLogin; busy: RemoteBusy | null }) {
+  const { t } = useTranslation(["settings", "common"]);
+  const [copied, setCopied] = useState(false);
+  const approvalUrl = login.verificationUriComplete ?? login.verificationUri;
+  const host = relayHost(login.verificationUri);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1_500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  return (
+    <div className="q-devcode">
+      <div className="q-qr">
+        <QrCode value={approvalUrl} label={t("connect.qrLabel", { host })} size={148} />
+      </div>
+      <div className="q-devcode-body">
+        <div className="q-devcode-label">{t("connect.approvalCode")}</div>
+        <div className="q-code-big" data-testid="device-code">
+          {login.userCode}
+        </div>
+        <p className="q-devcode-hint">{t("connect.scanOrEnter", { host })}</p>
+        <div className="q-devcode-actions">
+          <a className="q-btn primary" href={approvalUrl} target="_blank" rel="noreferrer">
+            <ExternalLinkIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+            {t("connect.openApproval")}
+          </a>
+          <button
+            type="button"
+            className="q-btn secondary"
+            onClick={() =>
+              void navigator.clipboard?.writeText(login.userCode).then(() => setCopied(true))
+            }
+          >
+            {copied ? (
+              <CheckIcon className="q-icon s14" strokeWidth={2} aria-hidden />
+            ) : (
+              <CopyIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+            )}
+            {copied ? t("common:copied") : t("connect.copyCode")}
+          </button>
+          <button type="button" className="q-btn ghost" onClick={cancelLogin}>
+            {t("common:cancel")}
+          </button>
+        </div>
+        <p className="q-devcode-status">
+          <LoaderIcon className="q-icon s14 q-spin" strokeWidth={1.5} aria-hidden />
+          {/* Only the approval state is announced; the countdown ticks every
+              second and would flood a screen reader. */}
+          <span role="status">{busy ? busyText(busy) : t("connect.waiting")}</span>
+          <ExpiryCountdown expiresAt={login.expiresAt} />
+        </p>
+      </div>
     </div>
   );
 }

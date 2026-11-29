@@ -222,15 +222,17 @@ function DirectDeviceRow({
           </span>
         </span>
       </td>
-      <td className="q-muted">{scopesLabel(device.scopes)}</td>
-      <td className="q-muted">
+      <td data-label={t("devices.table.scopes")} className="q-muted">
+        {scopesLabel(device.scopes)}
+      </td>
+      <td data-label={t("network.paired")} className="q-muted">
         {device.paired_at
           ? now - Date.parse(device.paired_at) < 60_000
             ? t("about.justNow")
             : formatRelativeTime(device.paired_at, now)
           : "—"}
       </td>
-      <td>
+      <td data-label={t("proxy.health.status")}>
         {device.connected ? (
           <span className="q-health">
             <span className="q-dot on" aria-hidden />

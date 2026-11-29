@@ -154,11 +154,8 @@ export function AutoResumeSettings() {
             />
           </div>
         </div>
-        <div className="flex gap-2 justify-end pt-2.5">
-          <span
-            className="q-faint"
-            style={{ fontSize: 12, marginRight: "auto", alignSelf: "center" }}
-          >
+        <div className="q-savebar">
+          <span className="note">
             {t("resume.observed", { count: limits?.limits.length ?? 0 })}
             {" · "}
             {limits?.policy.failover ? t("resume.failoverOn") : t("resume.failoverOff")}

@@ -4,6 +4,7 @@ import { Trans, useTranslation } from "react-i18next";
 
 import { ChipSelect } from "@/components/common/ChipSelect";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { RefreshButton } from "@/components/common/RefreshButton";
 import { type ForgeAccounts, ForgeApi, forgeLabel } from "@/features/forge/store";
 import type {
   ForgeAccount,
@@ -94,13 +95,13 @@ function AccountsTable({
                   </span>
                 </span>
               </td>
-              <td>
+              <td data-label={t("forges.table.host")}>
                 <span className="q-mono q-muted" style={{ fontSize: 12 }}>
                   {account.base_url}
                 </span>
                 <span className="q-faint"> · {forgeLabel(account.forge)}</span>
               </td>
-              <td>
+              <td data-label={t("forges.table.scopes")}>
                 {account.scopes.length === 0 ? (
                   <span className="q-faint">{t("forges.notReported")}</span>
                 ) : broad.length > 0 ? (
@@ -116,7 +117,7 @@ function AccountsTable({
                   </span>
                 )}
               </td>
-              <td className="q-muted">
+              <td data-label={t("forges.table.added")} className="q-muted">
                 {formatRelativeTime(account.created_at, Date.now(), {
                   numeric: "auto",
                   style: "short",
@@ -628,10 +629,7 @@ export function ForgeSettings() {
           <h1>{t("forges.title")}</h1>
           <p className="lead">{t("forges.lead")}</p>
         </div>
-        <button type="button" className="q-btn secondary" onClick={load} disabled={loading}>
-          <RefreshCwIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-          {t("common:refresh")}
-        </button>
+        <RefreshButton onRefresh={load} disabled={loading} busy={loading} failed={error !== null} />
       </div>
 
       {error ? (

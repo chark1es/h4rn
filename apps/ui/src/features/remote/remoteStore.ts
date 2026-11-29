@@ -543,13 +543,16 @@ async function establish(
   await refresh();
 }
 
-/** Reloads the account, machine list and pairings. */
-export async function refresh(): Promise<void> {
-  if (mockFixtures) return;
+/**
+ * Reloads the account, machine list, devices and pairings from the relay. Resolves whether
+ * that worked; signed out there is nothing to reload, which is not a failure.
+ */
+export async function refresh(): Promise<boolean> {
+  if (mockFixtures) return true;
   const client = await loadConnectClient();
   if (!client) {
     patch({ phase: "signed_out" });
-    return;
+    return true;
   }
   try {
     const [me, machines, linked, pairings] = await Promise.all([
@@ -579,8 +582,10 @@ export async function refresh(): Promise<void> {
       lastSyncAt: Date.now(),
       error: null,
     });
+    return true;
   } catch (error) {
     patch({ error: describe(error) });
+    return false;
   }
 }
 
@@ -697,15 +702,20 @@ export async function signInWithDeviceCode(provider: string): Promise<DeviceCode
 async function pollLogin(login: DeviceCodeLogin, intervalSecs: number): Promise<void> {
   let interval = Math.max(1, intervalSecs);
   const connectUrl = remoteStore.getState().connectUrl;
+  // Cancel, a new code or a sign-out replaces `login`; this grant then stops,
+  // so a late approval of a cancelled code cannot sign this device in.
+  const current = () => remoteStore.getState().login?.grantId === login.grantId;
   while (Date.now() < login.expiresAt) {
     await delay(interval * 1_000);
+    if (!current()) return;
     let result: Awaited<ReturnType<typeof pollDeviceGrant>>;
     try {
       result = await pollDeviceGrant(connectUrl, login.grantId);
     } catch (error) {
-      patch({ phase: "error", busy: null, error: describe(error) });
+      if (current()) patch({ phase: "error", busy: null, error: describe(error) });
       return;
     }
+    if (!current()) return;
     switch (result.status) {
       case "approved":
         if (result.tokens && result.user && result.device) {
@@ -735,6 +745,7 @@ async function pollLogin(login: DeviceCodeLogin, intervalSecs: number): Promise<
         break;
     }
   }
+  if (!current()) return;
   patch({
     phase: "signed_out",
     login: null,

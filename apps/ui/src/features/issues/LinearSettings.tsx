@@ -1,8 +1,9 @@
-import { KeyRoundIcon, RefreshCwIcon } from "lucide-react";
+import { KeyRoundIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ChipSelect } from "@/components/common/ChipSelect";
+import { RefreshButton } from "@/components/common/RefreshButton";
 import { useProjects } from "@/features/projects/store";
 import type { LinearAccount, LinearProjectTeam, LinearTeam } from "@/gen";
 import { formatRelativeTime } from "@/lib/i18n";
@@ -29,6 +30,10 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [teamErrors, setTeamErrors] = useState<Record<string, string>>({});
+  // The accounts the team lists were last loaded for. Until they match the
+  // current accounts the team lists are still loading; this is worked out
+  // during render, so Refresh cannot settle before the team requests start.
+  const [teamsLoadedFor, setTeamsLoadedFor] = useState<LinearAccount[] | null>(null);
   const [reload, setReload] = useState(0);
 
   const load = useCallback(() => setReload((value) => value + 1), []);
@@ -61,6 +66,7 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
     if (accounts.length === 0) {
       setTeams({});
       setTeamErrors({});
+      setTeamsLoadedFor(accounts);
       return;
     }
     let cancelled = false;
@@ -78,6 +84,7 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
       if (cancelled) return;
       setTeams(Object.fromEntries(entries));
       setTeamErrors(errors);
+      setTeamsLoadedFor(accounts);
     });
     return () => {
       cancelled = true;
@@ -151,12 +158,14 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
 
   return (
     <div className="q-group">
-      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-        <h2 style={{ flex: 1 }}>Linear</h2>
-        <button type="button" className="q-btn ghost" onClick={load} disabled={loading}>
-          <RefreshCwIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-          {t("common:refresh")}
-        </button>
+      <div className="q-group-head">
+        <h2>Linear</h2>
+        <RefreshButton
+          onRefresh={load}
+          disabled={loading}
+          busy={loading || (accounts.length > 0 && teamsLoadedFor !== accounts)}
+          failed={error !== null || Object.keys(teamErrors).length > 0}
+        />
       </div>
       <p className="desc">{t("linear.hint")}</p>
       {error ? (
@@ -183,8 +192,10 @@ export function LinearSettings({ request }: { request?: IssueRequest } = {}) {
                     <span style={{ fontWeight: 500 }}>{account.name}</span>
                   </span>
                 </td>
-                <td className="q-muted">{account.email ?? t("forges.notReported")}</td>
-                <td className="q-muted">
+                <td data-label={t("linear.table.account")} className="q-muted">
+                  {account.email ?? t("forges.notReported")}
+                </td>
+                <td data-label={t("linear.table.connected")} className="q-muted">
                   {formatRelativeTime(account.created_at, Date.now(), {
                     numeric: "auto",
                     style: "short",

@@ -1319,19 +1319,30 @@ export class H4rnClient {
     this.reconnectTimer = null;
   }
 
+  /**
+   * Times one round trip to the daemon now and shows it as the latency.
+   *
+   * The interval ping does the same every 15 s; this lets a Refresh button
+   * show a fresh number instead of waiting for the next tick. Resolves with
+   * the round trip, or `null` when the socket is closed or the request fails.
+   */
+  async measureLatency(): Promise<number | null> {
+    if (!this.socketOpen) return null;
+    const started = Date.now();
+    try {
+      await this.request({ type: "list_hosts" }, { timeoutMs: 5_000 });
+      const latencyMs = Date.now() - started;
+      this.patchSnapshot({ latencyMs });
+      return latencyMs;
+    } catch {
+      this.patchSnapshot({ latencyMs: null });
+      return null;
+    }
+  }
+
   private startPing(): void {
     this.stopPing();
-    this.pingTimer = setInterval(() => {
-      if (!this.socketOpen) return;
-      const started = Date.now();
-      void this.request({ type: "list_hosts" }, { timeoutMs: 5_000 })
-        .then(() => {
-          this.patchSnapshot({ latencyMs: Date.now() - started });
-        })
-        .catch(() => {
-          this.patchSnapshot({ latencyMs: null });
-        });
-    }, 15_000);
+    this.pingTimer = setInterval(() => void this.measureLatency(), 15_000);
   }
 
   private stopPing(): void {

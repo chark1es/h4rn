@@ -38,11 +38,13 @@ describe("the Source control settings page", () => {
     });
   });
 
-  it("describes the message model in the footer, not the title model", () => {
+  it("describes the message model under its heading, not the title model", () => {
     render(<SourceControlSettings />);
-    const footers = [...document.querySelectorAll("p.q-faint")].map((node) => node.textContent);
-    expect(footers).toContain("Messages are written by a text generator with tiny-model.");
-    expect(footers.some((text) => text?.includes("Titles are written"))).toBe(false);
+    const summaries = [...document.querySelectorAll(".q-group > p.desc")].map(
+      (node) => node.textContent,
+    );
+    expect(summaries).toContain("Messages are written by a text generator with tiny-model.");
+    expect(summaries.some((text) => text?.includes("Titles are written"))).toBe(false);
     expect(document.body.textContent).not.toMatch(/Titles are written/);
   });
 

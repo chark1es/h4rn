@@ -221,7 +221,10 @@ export async function saveTitleModel(settings: TextGenerationSettings): Promise<
       type: "set_text_generation_settings",
       settings,
     });
-    if (response.type !== "text_generation_settings") return false;
+    if (response.type !== "text_generation_settings") {
+      patch({ savingSettings: false });
+      return false;
+    }
     patch({ settings: response.settings, savingSettings: false, saveError: null });
     return true;
   } catch (error) {
