@@ -101,6 +101,10 @@
     "planInProgress": "（進行中）",
     "switched": "{{from}} から {{to}} に切り替えました",
     "retryable": "コンポーザーからターンを再試行できます。",
+    "errors": {
+      "routedWithoutModel": "この harness は現在 {{profile}} を経由しています。そのモデルを選んでください。",
+      "routedWithoutModelHint": "スレッドのモデル選択からモデルを選び、もう一度送信してください。"
+    },
     "failed": "ターンが失敗しました。これ以降は実行されていません。",
     "interrupted": "ターンが中断されました。これ以降は実行されていません。",
     "paused": "{{time}} で一時停止 · 再接続すると追いつきます",

@@ -271,3 +271,21 @@ fn caches_are_invalidated_by_profile_changes() {
             .is_none()
     );
 }
+
+#[test]
+fn a_default_or_blank_model_routes_without_a_model() {
+    let (_dir, service, id) = service();
+    enable_all(&service, &id);
+    for kind in harness_kinds() {
+        for model in ["default", "", "  "] {
+            let applied = service.override_for(kind, model).expect("override");
+            assert!(
+                applied.names_no_model(),
+                "{kind:?} with {model:?} names no model"
+            );
+            assert_eq!(applied.profile_name, "local");
+        }
+        let applied = service.override_for(kind, MODEL).expect("override");
+        assert!(!applied.names_no_model(), "{kind:?}");
+    }
+}

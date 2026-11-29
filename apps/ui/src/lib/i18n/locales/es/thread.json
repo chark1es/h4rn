@@ -101,6 +101,10 @@
     "planInProgress": "(en curso)",
     "switched": "Cambiado de {{from}} a {{to}}",
     "retryable": "Puedes reintentar el turno desde el compositor.",
+    "errors": {
+      "routedWithoutModel": "Este harness ahora pasa por {{profile}}; elige uno de sus modelos.",
+      "routedWithoutModelHint": "Elige un modelo en el selector de modelos del hilo y vuelve a enviar."
+    },
     "failed": "El turno falló. No se ejecutó nada después.",
     "interrupted": "El turno se interrumpió. No se ejecutó nada después.",
     "paused": "En pausa desde las {{time}} · se pondrá al día al reconectar",

@@ -101,6 +101,10 @@
     "planInProgress": "(in progress)",
     "switched": "Switched from {{from}} to {{to}}",
     "retryable": "The turn can be retried from the composer.",
+    "errors": {
+      "routedWithoutModel": "This harness now routes through {{profile}}; choose one of its models.",
+      "routedWithoutModelHint": "Pick a model from the thread's model picker, then send again."
+    },
     "failed": "The turn failed. Nothing after this ran.",
     "interrupted": "The turn was interrupted. Nothing after this ran.",
     "paused": "Stream paused at {{time}} · will catch up on reconnect",

@@ -34,6 +34,7 @@ import type {
   StreamTurn,
   TurnItem,
 } from "@/lib/store/projection";
+import { localizeThreadError } from "@/lib/threadErrors";
 import { stoppedNotice } from "@/lib/turn";
 import { cn } from "@/lib/utils";
 import { Markdown } from "./Markdown";
@@ -171,14 +172,15 @@ function ErrorItemView({
   retryable: boolean;
 }) {
   const { t } = useTranslation("thread");
+  const localized = localizeThreadError(message, hint, t);
   return (
     <div className="q-banner err" style={{ margin: "0 0 12px" }}>
       <span className="ic">
         <CircleAlertIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
       </span>
       <span className="grow">
-        <b>{message}</b>
-        {hint ? ` ${hint}` : ""}
+        <b>{localized.message}</b>
+        {localized.hint ? ` ${localized.hint}` : ""}
         {retryable ? ` ${t("turn.retryable")}` : ""}
       </span>
     </div>

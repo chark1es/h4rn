@@ -1,0 +1,25 @@
+import type { TFunction } from "i18next";
+
+/**
+ * A thread error row in the person's language, when the daemon's wording is
+ * one the UI knows.
+ *
+ * Error rows carry the daemon's English sentence. The few the person is told
+ * to act on are matched here by their exact wording (kept in step with the
+ * daemon) and shown translated; any other row is shown as the daemon wrote it.
+ */
+export function localizeThreadError(
+  message: string,
+  hint: string | null,
+  t: TFunction<"thread">,
+): { message: string; hint: string | null } {
+  // crates/h4rn-daemon/src/threads.rs `routed_without_model`.
+  const routed = /^This harness now routes through (.+); choose one of its models$/.exec(message);
+  if (routed) {
+    return {
+      message: t("turn.errors.routedWithoutModel", { profile: routed[1] }),
+      hint: t("turn.errors.routedWithoutModelHint"),
+    };
+  }
+  return { message, hint };
+}

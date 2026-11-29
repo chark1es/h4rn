@@ -30,7 +30,9 @@ fails, the list keeps a plain "Default" entry.
 
 Where the CLI says which reasoning efforts a model takes (Claude Code's `supportedEffortLevels`,
 Codex's `supportedReasoningEfforts`), the model carries them and the effort control follows the
-chosen model. A model the CLI says nothing about keeps the harness's own control.
+chosen model. A model the CLI says nothing about keeps the harness's own control. The daemon
+accepts a level when either the harness's own list or the cached model (for `default`, the model it
+resolves to) names it.
 
 ## The `default` alias
 
@@ -38,7 +40,10 @@ Every native list starts with a `default` entry, the only one marked `is_default
 passes no model flag, variable or ACP `session/set_model`, so the harness runs on whatever its own
 configuration says at that moment, even if it was edited after the list was read. Concrete models
 stay selectable. A proxy catalogue has no alias (a proxy has no harness configuration), so a routed
-harness's picker starts on its first model.
+harness's picker starts on its first model. A thread left on `default` when its harness's toggle is
+turned on would reach the proxy with no model, so its next session refuses to start with "This
+harness now routes through <profile>; choose one of its models" (shown translated in the thread)
+until a model from the profile is picked.
 
 The New thread dialog, the inbox composer, a harness switch and a delegated subagent on another
 harness start on that entry and follow the list until the person picks or types a model. With

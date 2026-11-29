@@ -110,6 +110,8 @@ impl Drop for InflightGuard<'_> {
 pub struct AppliedOverride {
     /// Profile that matched.
     pub profile_id: ProxyProfileId,
+    /// That profile's label, for messages.
+    pub profile_name: String,
     /// Environment variables for the child.
     pub env: std::collections::BTreeMap<String, String>,
     /// Model id the adapter should use.
@@ -125,6 +127,7 @@ impl std::fmt::Debug for AppliedOverride {
         // Values may be keys; only names are safe to log.
         f.debug_struct("AppliedOverride")
             .field("profile_id", &self.profile_id)
+            .field("profile_name", &self.profile_name)
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("model", &self.model)
             .field("verified", &self.verified)
@@ -137,11 +140,23 @@ impl AppliedOverride {
     fn from_recipe(profile: &ResolvedProfile, recipe: HarnessOverride) -> Self {
         Self {
             profile_id: profile.id.clone(),
+            profile_name: profile.name.clone(),
             env: recipe.env,
             model: recipe.model,
             verified: recipe.verified,
             note: recipe.note,
         }
+    }
+
+    /// Whether this session would reach the proxy without a model.
+    ///
+    /// A thread on the harness's `default` alias (or with no model) resolves
+    /// to none, and a routed harness then asks the proxy for its own default
+    /// (Claude Code) or quietly bypasses it (OpenCode). The daemon refuses to
+    /// start such a session instead.
+    #[must_use]
+    pub fn names_no_model(&self) -> bool {
+        self.model.trim().is_empty()
     }
 }
 

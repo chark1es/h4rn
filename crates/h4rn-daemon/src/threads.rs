@@ -12121,6 +12121,16 @@ impl Inner {
         if let Some(proxy) = self.proxy.get()
             && let Some(applied) = proxy.override_for(harness.kind(), &spec.model)
         {
+            // A thread on the harness's own default (picked before its toggle
+            // was turned on) would reach the proxy with no model: Claude Code
+            // asks it for its own default and OpenCode bypasses it. Refuse
+            // rather than run somewhere the person did not choose.
+            if applied.names_no_model() {
+                let (message, hint) = routed_without_model(&applied.profile_name);
+                self.fail_session(handle, Some(generation), turn, message, Some(hint))
+                    .await;
+                return;
+            }
             tracing::debug!(
                 profile = %applied.profile_id,
                 harness = ?harness.kind(),
@@ -16853,6 +16863,18 @@ fn is_default_model(controls: &h4rn_harness::SessionControls, model: &str) -> bo
             .any(|alias| alias.eq_ignore_ascii_case(model))
 }
 
+/// The start failure for a thread on a harness default whose harness is now
+/// routed through a proxy profile.
+///
+/// The UI recognises this exact wording to show it translated (see
+/// `apps/ui/src/lib/threadErrors.ts`); keep the two in step.
+fn routed_without_model(profile: &str) -> (String, String) {
+    (
+        format!("This harness now routes through {profile}; choose one of its models"),
+        "Pick a model from the thread's model picker, then send again".to_owned(),
+    )
+}
+
 /// Refuses a mode, effort or fast tier the harness cannot honour.
 ///
 /// A configured ACP agent advertises its modes at session start, so its mode is
@@ -18943,6 +18965,60 @@ mod tests {
             Some("s-1"),
             "an adapter without a fingerprint leaves the id alone"
         );
+    }
+
+    #[tokio::test]
+    async fn a_default_model_thread_on_a_proxy_routed_harness_fails_to_start() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let proxy_dir = tempfile::tempdir().expect("tempdir");
+        let proxy = Arc::new(
+            h4rn_proxy::ProxyService::open(
+                proxy_dir.path(),
+                Arc::new(h4rn_proxy::MemorySecretStore::new()),
+                h4rn_proxy::DEFAULT_CAPABILITY_TTL,
+            )
+            .expect("proxy"),
+        );
+        let profile = proxy
+            .add_profile(h4rn_protocol::ProxyProfileDraft {
+                name: "Team proxy".into(),
+                base_url: "http://127.0.0.1:9".into(),
+                management_key: None,
+                api_key: None,
+                default: true,
+            })
+            .expect("profile");
+        proxy
+            .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true)
+            .expect("toggle");
+        let (harness, sessions) = FakeHarness::new().with_session_count();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        manager.set_proxy(proxy);
+        let mut events = manager.subscribe();
+
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.model = "default".into();
+        manager.create_thread(request).await.expect("create");
+        let mut error = None;
+        loop {
+            let wire = next_event(&mut events).await;
+            match wire.event {
+                Event::Error { message, hint, .. } => error = Some((message, hint)),
+                Event::TurnCompleted { status, .. } => {
+                    assert_eq!(status, TurnStatus::Failed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (message, hint) = error.expect("an error row");
+        assert_eq!(
+            message,
+            "This harness now routes through Team proxy; choose one of its models"
+        );
+        assert!(hint.is_some());
+        assert_eq!(sessions.get(), 0, "no session was started");
     }
 
     #[tokio::test]
