@@ -1,0 +1,759 @@
+//! Model cache tests: detection, persistence, proxy routing and agents.
+
+use h4rn_harness::FakeHarness;
+
+use super::*;
+use crate::harnesses::StaticHarnessCatalog;
+
+async fn next_settled(
+    events: &mut broadcast::Receiver<HarnessModelCatalog>,
+) -> HarnessModelCatalog {
+    loop {
+        let catalog = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("an event")
+            .expect("open channel");
+        if !catalog.refreshing {
+            return catalog;
+        }
+    }
+}
+
+fn service_with(harness: FakeHarness, path: Option<PathBuf>) -> Arc<HarnessModelService> {
+    Arc::new(HarnessModelService::new(
+        Arc::new(StaticHarnessCatalog::with(Arc::new(harness))),
+        None,
+        None,
+        path,
+    ))
+}
+
+#[tokio::test]
+async fn an_unread_harness_answers_detecting_then_the_event_carries_the_list() {
+    let harness = FakeHarness::new();
+    let gate = harness.models().hold();
+    let service = service_with(harness, None);
+    let mut events = service.subscribe();
+
+    let first = service.list(false, None, true);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].status, HarnessModelStatus::Detecting);
+    assert!(first[0].models.is_empty());
+    assert!(first[0].refreshing);
+
+    gate.release();
+    let settled = next_settled(&mut events).await;
+    assert_eq!(settled.status, HarnessModelStatus::Ready);
+    assert_eq!(settled.models[0].id, "default");
+    assert_eq!(settled.models[1].id, "fake-model");
+    assert_eq!(settled.source, HarnessModelSource::Harness);
+}
+
+#[tokio::test]
+async fn concurrent_refreshes_probe_once() {
+    let harness = FakeHarness::new();
+    let models = harness.models();
+    let gate = models.hold();
+    let service = service_with(harness, None);
+    let mut events = service.subscribe();
+    service.refresh(None, true);
+    service.refresh(None, true);
+    service.list(true, Some(HarnessKind::ClaudeCode), true);
+    gate.release();
+    next_settled(&mut events).await;
+    assert_eq!(models.probes(), 1);
+}
+
+#[tokio::test]
+async fn the_cache_survives_a_restart_and_a_failed_probe_keeps_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join(MODELS_FILE);
+    {
+        let service = service_with(FakeHarness::new(), Some(path.clone()));
+        let mut events = service.subscribe();
+        service.refresh(None, true);
+        next_settled(&mut events).await;
+        service.persisted().await;
+    }
+    assert!(path.is_file());
+
+    // A restart answers at once from disk, before any probe has run.
+    let harness = FakeHarness::new();
+    let models = harness.models();
+    models.fail("signed out");
+    let service = service_with(harness, Some(path.clone()));
+    let mut events = service.subscribe();
+    let cached = service.list(false, None, true);
+    assert_eq!(cached[0].status, HarnessModelStatus::Ready);
+    assert_eq!(cached[0].models.len(), 2);
+    assert_eq!(models.probes(), 0, "a cached read never probes");
+
+    // A failed refresh records the error and keeps the old list.
+    service.refresh(None, true);
+    let failed = next_settled(&mut events).await;
+    assert_eq!(failed.status, HarnessModelStatus::Error);
+    assert_eq!(failed.models.len(), 2);
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("signed out"))
+    );
+
+    // A later success clears it and is persisted.
+    models.set(vec![HarnessModel {
+        id: "only".into(),
+        display_name: None,
+        description: None,
+        is_default: false,
+        efforts: Vec::new(),
+    }]);
+    service.refresh(Some(HarnessKind::ClaudeCode), true);
+    let ready = next_settled(&mut events).await;
+    assert_eq!(ready.status, HarnessModelStatus::Ready);
+    assert_eq!(ready.error, None);
+    service.persisted().await;
+    let on_disk = std::fs::read_to_string(&path).expect("file");
+    assert!(on_disk.contains("\"only\""));
+}
+
+#[tokio::test]
+async fn an_uninstalled_harness_is_unavailable() {
+    let service = service_with(FakeHarness::undetected(), None);
+    let mut events = service.subscribe();
+    service.refresh(None, true);
+    let settled = next_settled(&mut events).await;
+    assert_eq!(settled.status, HarnessModelStatus::Unavailable);
+    assert!(settled.models.is_empty());
+}
+
+#[tokio::test]
+async fn an_uninstalled_harness_is_not_persisted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join(MODELS_FILE);
+    {
+        let service = service_with(FakeHarness::new(), Some(path.clone()));
+        let mut events = service.subscribe();
+        service.refresh(None, true);
+        next_settled(&mut events).await;
+        service.persisted().await;
+    }
+    assert!(
+        std::fs::read_to_string(&path)
+            .expect("file")
+            .contains("fake-model")
+    );
+
+    // The CLI is gone on the next run: its old list leaves the file.
+    let service = service_with(FakeHarness::undetected(), Some(path.clone()));
+    let mut events = service.subscribe();
+    service.refresh(None, true);
+    let settled = next_settled(&mut events).await;
+    assert_eq!(settled.status, HarnessModelStatus::Unavailable);
+    service.persisted().await;
+    let on_disk = std::fs::read_to_string(&path).expect("file");
+    assert!(!on_disk.contains("fake-model"), "{on_disk}");
+    let reopened = service_with(FakeHarness::undetected(), Some(path));
+    let state = reopened.lock();
+    assert!(!state.native.contains_key(&HarnessKind::ClaudeCode));
+}
+
+#[tokio::test]
+async fn a_routed_harness_lists_the_proxy_catalogue() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proxy = Arc::new(
+        h4rn_proxy::ProxyService::open(
+            dir.path(),
+            Arc::new(h4rn_proxy::MemorySecretStore::new()),
+            h4rn_proxy::DEFAULT_CAPABILITY_TTL,
+        )
+        .expect("proxy"),
+    );
+    // Nothing listens on this port, so the catalogue read fails fast.
+    let profile = proxy
+        .add_profile(h4rn_protocol::ProxyProfileDraft {
+            name: "local".into(),
+            base_url: "http://127.0.0.1:9".into(),
+            management_key: None,
+            api_key: None,
+            default: true,
+        })
+        .expect("profile");
+    proxy
+        .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true)
+        .expect("toggle");
+    let harness = FakeHarness::new();
+    let models = harness.models();
+    let service = Arc::new(HarnessModelService::new(
+        Arc::new(StaticHarnessCatalog::with(Arc::new(harness))),
+        Some(Arc::clone(&proxy)),
+        None,
+        None,
+    ));
+    let mut events = service.subscribe();
+    let first = service.list(false, None, true);
+    assert_eq!(
+        first[0].source,
+        HarnessModelSource::Proxy {
+            profile_id: profile.id.clone()
+        }
+    );
+    assert_eq!(first[0].status, HarnessModelStatus::Detecting);
+    let settled = next_settled(&mut events).await;
+    assert_eq!(settled.status, HarnessModelStatus::Error);
+    assert!(settled.error.is_some());
+    assert_eq!(models.probes(), 0, "a routed harness is not probed");
+}
+
+#[tokio::test]
+async fn every_change_raises_the_revision() {
+    let harness = FakeHarness::new();
+    let gate = harness.models().hold();
+    let service = service_with(harness, None);
+    let mut events = service.subscribe();
+
+    let reply = service.list(false, None, true).remove(0);
+    assert!(reply.refreshing);
+    gate.release();
+    let settled = next_settled(&mut events).await;
+    assert!(
+        settled.revision > reply.revision,
+        "the settled event ({}) must outrank the earlier reply ({})",
+        settled.revision,
+        reply.revision
+    );
+
+    // A refresh reply is newer than the last event, and its result newer
+    // still, so a client keeping the higher copy never goes backwards.
+    let refreshed = service.list(true, None, true).remove(0);
+    assert!(refreshed.revision > settled.revision);
+    let again = next_settled(&mut events).await;
+    assert!(again.revision > refreshed.revision);
+}
+
+#[tokio::test]
+async fn revisions_keep_rising_across_a_restart() {
+    let first = service_with(FakeHarness::new(), None).list(false, None, true)[0].revision;
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    let second = service_with(FakeHarness::new(), None).list(false, None, true)[0].revision;
+    assert!(second > first);
+}
+
+#[tokio::test]
+async fn a_toggle_flipped_mid_probe_detects_again_from_the_proxy() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"data": [{"id": "proxied-model"}]})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta/models"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proxy = Arc::new(
+        h4rn_proxy::ProxyService::open(
+            dir.path(),
+            Arc::new(h4rn_proxy::MemorySecretStore::new()),
+            h4rn_proxy::DEFAULT_CAPABILITY_TTL,
+        )
+        .expect("proxy"),
+    );
+    let profile = proxy
+        .add_profile(h4rn_protocol::ProxyProfileDraft {
+            name: "local".into(),
+            base_url: server.uri(),
+            management_key: None,
+            api_key: None,
+            default: true,
+        })
+        .expect("profile");
+    let harness = FakeHarness::new();
+    let models = harness.models();
+    let gate = models.hold();
+    let service = Arc::new(HarnessModelService::new(
+        Arc::new(StaticHarnessCatalog::with(Arc::new(harness))),
+        Some(Arc::clone(&proxy)),
+        None,
+        None,
+    ));
+    let mut events = service.subscribe();
+
+    // A native probe starts and is held.
+    service.start();
+    let first = service.list(false, None, true).remove(0);
+    assert_eq!(first.source, HarnessModelSource::Harness);
+    assert!(first.refreshing);
+
+    // The toggle flips while it runs, then the probe finishes.
+    proxy
+        .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true)
+        .expect("toggle");
+    gate.release();
+
+    let routed = HarnessModelSource::Proxy {
+        profile_id: profile.id.clone(),
+    };
+    let settled = loop {
+        let catalog = next_settled(&mut events).await;
+        if catalog.source == routed && catalog.status == HarnessModelStatus::Ready {
+            break catalog;
+        }
+    };
+    assert_eq!(settled.models[0].id, "proxied-model");
+    assert_eq!(models.probes(), 1, "the native probe ran once");
+    let now = service.list(false, None, true).remove(0);
+    assert_eq!(now.source, routed);
+    assert_eq!(now.status, HarnessModelStatus::Ready);
+    assert!(!now.refreshing);
+}
+
+async fn models_server(id: &str) -> wiremock::MockServer {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": [{"id": id}]})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta/models"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn proxy_in(dir: &std::path::Path) -> Arc<h4rn_proxy::ProxyService> {
+    Arc::new(
+        h4rn_proxy::ProxyService::open(
+            dir,
+            Arc::new(h4rn_proxy::MemorySecretStore::new()),
+            h4rn_proxy::DEFAULT_CAPABILITY_TTL,
+        )
+        .expect("proxy"),
+    )
+}
+
+fn draft(name: &str, base_url: String, default: bool) -> h4rn_protocol::ProxyProfileDraft {
+    h4rn_protocol::ProxyProfileDraft {
+        name: name.into(),
+        base_url,
+        management_key: None,
+        api_key: None,
+        default,
+    }
+}
+
+fn routed_service(proxy: &Arc<h4rn_proxy::ProxyService>) -> Arc<HarnessModelService> {
+    Arc::new(HarnessModelService::new(
+        Arc::new(StaticHarnessCatalog::with(Arc::new(FakeHarness::new()))),
+        Some(Arc::clone(proxy)),
+        None,
+        None,
+    ))
+}
+
+/// Waits for a settled event from `profile` with `status`.
+async fn settled_from(
+    events: &mut broadcast::Receiver<HarnessModelCatalog>,
+    profile: &ProxyProfileId,
+    status: HarnessModelStatus,
+) -> HarnessModelCatalog {
+    let source = HarnessModelSource::Proxy {
+        profile_id: profile.clone(),
+    };
+    loop {
+        let catalog = next_settled(events).await;
+        if catalog.source == source && catalog.status == status {
+            return catalog;
+        }
+    }
+}
+
+#[tokio::test]
+async fn fixing_a_failed_profile_reads_its_models_again_unasked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proxy = proxy_in(dir.path());
+    // Nothing listens on this port, so the first read fails.
+    let profile = proxy
+        .add_profile(draft("local", "http://127.0.0.1:9".into(), true))
+        .expect("profile");
+    proxy
+        .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true)
+        .expect("toggle");
+    let service = routed_service(&proxy);
+    let mut events = service.subscribe();
+    service.start();
+    let failed = settled_from(&mut events, &profile.id, HarnessModelStatus::Error).await;
+    assert!(failed.error.is_some());
+
+    let server = models_server("fixed-model").await;
+    proxy
+        .update_profile(
+            &profile.id,
+            h4rn_protocol::ProxyProfilePatch {
+                name: None,
+                base_url: Some(server.uri()),
+                management_key: None,
+                clear_management_key: false,
+                api_key: None,
+                clear_api_key: false,
+                default: None,
+            },
+        )
+        .expect("update");
+    let ready = settled_from(&mut events, &profile.id, HarnessModelStatus::Ready).await;
+    assert_eq!(ready.models[0].id, "fixed-model");
+    assert_eq!(ready.error, None);
+}
+
+#[tokio::test]
+async fn a_failed_read_that_overlaps_an_edit_reads_the_new_settings() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    // The old URL fails, but only after the edit has landed.
+    let old = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500).set_delay(Duration::from_millis(400)))
+        .mount(&old)
+        .await;
+    let new = models_server("edited-model").await;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proxy = proxy_in(dir.path());
+    let profile = proxy
+        .add_profile(draft("local", old.uri(), true))
+        .expect("profile");
+    proxy
+        .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true)
+        .expect("toggle");
+    let service = routed_service(&proxy);
+    let mut events = service.subscribe();
+    service.start();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    proxy
+        .update_profile(
+            &profile.id,
+            h4rn_protocol::ProxyProfilePatch {
+                name: None,
+                base_url: Some(new.uri()),
+                management_key: None,
+                clear_management_key: false,
+                api_key: None,
+                clear_api_key: false,
+                default: None,
+            },
+        )
+        .expect("update");
+
+    let ready = settled_from(&mut events, &profile.id, HarnessModelStatus::Ready).await;
+    assert_eq!(ready.models[0].id, "edited-model");
+    assert_eq!(ready.error, None);
+    let now = service.list(false, None, true).remove(0);
+    assert_eq!(now.status, HarnessModelStatus::Ready);
+    assert_eq!(now.error, None);
+}
+
+#[tokio::test]
+async fn another_profiles_error_neither_shows_nor_blocks_a_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proxy = proxy_in(dir.path());
+    let failing = proxy
+        .add_profile(draft("a", "http://127.0.0.1:9".into(), true))
+        .expect("profile a");
+    let server = models_server("b-model").await;
+    let working = proxy
+        .add_profile(draft("b", server.uri(), false))
+        .expect("profile b");
+    proxy
+        .set_harness_override(&failing.id, HarnessKind::ClaudeCode, true)
+        .expect("toggle a");
+    let service = routed_service(&proxy);
+    let mut events = service.subscribe();
+    service.start();
+    settled_from(&mut events, &failing.id, HarnessModelStatus::Error).await;
+
+    proxy
+        .set_harness_override(&failing.id, HarnessKind::ClaudeCode, false)
+        .expect("untoggle a");
+    proxy
+        .set_harness_override(&working.id, HarnessKind::ClaudeCode, true)
+        .expect("toggle b");
+    let ready = settled_from(&mut events, &working.id, HarnessModelStatus::Ready).await;
+    assert_eq!(ready.models[0].id, "b-model");
+    assert_eq!(ready.error, None);
+    let now = service.list(false, None, true).remove(0);
+    assert_eq!(now.status, HarnessModelStatus::Ready);
+    assert_eq!(now.error, None);
+}
+
+#[tokio::test]
+async fn a_lagged_proxy_subscription_rereads_every_harness() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proxy = proxy_in(dir.path());
+    let service = routed_service(&proxy);
+    let mut events = service.subscribe();
+    service.list(false, None, true);
+    next_settled(&mut events).await;
+
+    // The toggle flips while nobody follows the proxy; the follower
+    // then lags past that change and sees only unrelated events.
+    let server = models_server("after-lag").await;
+    let profile = proxy
+        .add_profile(draft("p", server.uri(), true))
+        .expect("profile");
+    proxy
+        .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true)
+        .expect("toggle");
+    let (sender, receiver) = broadcast::channel(1);
+    for _ in 0..3 {
+        sender
+            .send(ProxyEvent::ModelsChanged {
+                profile_id: "unrelated".into(),
+                catalog: ProxyModelCatalog {
+                    profile_id: "unrelated".into(),
+                    models: Vec::new(),
+                    aliases_merged: false,
+                    fetched_at: Utc::now(),
+                },
+            })
+            .expect("send");
+    }
+    service.follow_proxy(receiver);
+    let ready = settled_from(&mut events, &profile.id, HarnessModelStatus::Ready).await;
+    assert_eq!(ready.models[0].id, "after-lag");
+    drop(sender);
+}
+
+/// A configured-agent store whose probes a test controls.
+#[derive(Default)]
+struct FakeAgents {
+    agents: Mutex<Vec<AgentSnapshot>>,
+    /// What the next probe of an agent answers: the models to store, or why
+    /// it failed.
+    answers: Mutex<HashMap<String, Result<Vec<AcpAgentModel>, String>>>,
+    probes: std::sync::atomic::AtomicUsize,
+    changes: Mutex<Option<broadcast::Sender<()>>>,
+}
+
+impl FakeAgents {
+    fn with(agents: Vec<AgentSnapshot>) -> Arc<Self> {
+        let (sender, _) = broadcast::channel(8);
+        Arc::new(Self {
+            agents: Mutex::new(agents),
+            changes: Mutex::new(Some(sender)),
+            ..Self::default()
+        })
+    }
+
+    fn answer(&self, id: &str, answer: Result<Vec<AcpAgentModel>, String>) {
+        self.answers
+            .lock()
+            .expect("answers")
+            .insert(id.into(), answer);
+    }
+
+    fn edit(&self, id: &str, fingerprint: &str) {
+        for agent in self.agents.lock().expect("agents").iter_mut() {
+            if agent.id == id {
+                agent.fingerprint = fingerprint.into();
+                agent.models.clear();
+            }
+        }
+        if let Some(sender) = self.changes.lock().expect("changes").as_ref() {
+            let _ = sender.send(());
+        }
+    }
+
+    fn probes(&self) -> usize {
+        self.probes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl AgentModelSource for FakeAgents {
+    fn agents(&self) -> Vec<AgentSnapshot> {
+        self.agents.lock().expect("agents").clone()
+    }
+
+    async fn probe(&self, id: &str) -> Result<(), String> {
+        self.probes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = self
+            .answers
+            .lock()
+            .expect("answers")
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| Err("no answer".into()))?;
+        for agent in self.agents.lock().expect("agents").iter_mut() {
+            if agent.id == id {
+                agent.models = answer.clone();
+            }
+        }
+        Ok(())
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.changes
+            .lock()
+            .expect("changes")
+            .as_ref()
+            .expect("sender")
+            .subscribe()
+    }
+}
+
+fn agent(id: &str, installed: bool, models: &[&str]) -> AgentSnapshot {
+    AgentSnapshot {
+        id: id.into(),
+        installed,
+        models: models
+            .iter()
+            .map(|model| AcpAgentModel {
+                id: (*model).into(),
+                name: model.to_uppercase(),
+            })
+            .collect(),
+        fingerprint: format!("{id}-v1"),
+    }
+}
+
+fn agent_service(agents: &Arc<FakeAgents>) -> Arc<HarnessModelService> {
+    Arc::new(HarnessModelService::new(
+        Arc::new(StaticHarnessCatalog::with(Arc::new(FakeHarness::new()))),
+        None,
+        Some(Arc::clone(agents) as Arc<dyn AgentModelSource>),
+        None,
+    ))
+}
+
+async fn next_agent(
+    events: &mut broadcast::Receiver<HarnessModelCatalog>,
+    id: &str,
+) -> HarnessModelCatalog {
+    loop {
+        let catalog = next_settled(events).await;
+        if catalog.agent_id.as_deref() == Some(id) {
+            return catalog;
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_configured_agent_lists_its_stored_models_after_the_default_alias() {
+    let agents = FakeAgents::with(vec![
+        agent("one", true, &["m1", "m2"]),
+        agent("gone", false, &["old"]),
+    ]);
+    let service = agent_service(&agents);
+
+    // Cached reads never start an agent that already has a list.
+    let lists = service.list(false, Some(HarnessKind::Acp), false);
+    assert_eq!(agents.probes(), 0);
+    assert_eq!(lists.len(), 2, "one list per configured agent: {lists:?}");
+    let one = &lists[0];
+    assert_eq!(one.harness, HarnessKind::Acp);
+    assert_eq!(one.agent_id.as_deref(), Some("one"));
+    assert_eq!(one.status, HarnessModelStatus::Ready);
+    let ids: Vec<&str> = one.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["default", "m1", "m2"]);
+    assert!(one.models[0].is_default);
+    let gone = &lists[1];
+    assert_eq!(gone.status, HarnessModelStatus::Unavailable);
+    assert!(gone.models.is_empty());
+
+    // The built-in harness list leaves the agents out.
+    let builtin = service.list(false, Some(HarnessKind::ClaudeCode), false);
+    assert!(builtin.iter().all(|catalog| catalog.agent_id.is_none()));
+}
+
+#[tokio::test]
+async fn a_refresh_probes_agents_only_for_a_caller_that_may_run_them() {
+    let agents = FakeAgents::with(vec![agent("one", true, &["m1"])]);
+    agents.answer(
+        "one",
+        Ok(vec![AcpAgentModel {
+            id: "fresh".into(),
+            name: "Fresh".into(),
+        }]),
+    );
+    let service = agent_service(&agents);
+    let mut events = service.subscribe();
+
+    service.list(true, None, false);
+    next_settled(&mut events).await;
+    assert_eq!(
+        agents.probes(),
+        0,
+        "a view-only refresh never starts an agent"
+    );
+
+    service.list(true, Some(HarnessKind::Acp), true);
+    let settled = next_agent(&mut events, "one").await;
+    assert_eq!(agents.probes(), 1);
+    assert_eq!(settled.status, HarnessModelStatus::Ready);
+    assert_eq!(settled.models[1].id, "fresh");
+}
+
+#[tokio::test]
+async fn startup_probes_every_installed_agent_and_keeps_the_last_list_on_failure() {
+    let agents = FakeAgents::with(vec![
+        agent("one", true, &["kept"]),
+        agent("missing", false, &[]),
+    ]);
+    agents.answer("one", Err("handshake failed".into()));
+    let service = agent_service(&agents);
+    let mut events = service.subscribe();
+    service.start();
+
+    let failed = next_agent(&mut events, "one").await;
+    assert_eq!(failed.status, HarnessModelStatus::Error);
+    assert_eq!(failed.error.as_deref(), Some("handshake failed"));
+    assert_eq!(failed.models[1].id, "kept");
+    assert_eq!(agents.probes(), 1, "an uninstalled agent is never started");
+}
+
+#[tokio::test]
+async fn an_edited_agent_is_read_again_unasked() {
+    let agents = FakeAgents::with(vec![agent("one", true, &["old"])]);
+    let service = agent_service(&agents);
+    let mut events = service.subscribe();
+    service.start();
+    // Nothing to answer at startup: the stored list stays, marked failed.
+    next_agent(&mut events, "one").await;
+    let probes = agents.probes();
+
+    agents.answer(
+        "one",
+        Ok(vec![AcpAgentModel {
+            id: "new".into(),
+            name: "New".into(),
+        }]),
+    );
+    agents.edit("one", "one-v2");
+    let ready = loop {
+        let catalog = next_agent(&mut events, "one").await;
+        if catalog.status == HarnessModelStatus::Ready {
+            break catalog;
+        }
+    };
+    assert_eq!(ready.models[1].id, "new");
+    assert_eq!(ready.error, None, "the old configuration's error is gone");
+    assert_eq!(agents.probes(), probes + 1);
+}

@@ -259,6 +259,7 @@ impl Client {
                 | ServerFrame::ProxyEvent { .. }
                 | ServerFrame::UsageEvent { .. }
                 | ServerFrame::HarnessEvent { .. }
+                | ServerFrame::HarnessModelsEvent { .. }
                 | ServerFrame::ScheduleEvent { .. }
                 | ServerFrame::ImportEvent { .. } => {}
             }

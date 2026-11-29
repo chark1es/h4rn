@@ -542,6 +542,10 @@ pub enum ManagerError {
     /// The request is malformed.
     #[error("{0}")]
     InvalidRequest(String),
+    /// A thread was created with a blank model. h4rn never chooses one on
+    /// the person's behalf.
+    #[error("Choose a model")]
+    ModelRequired,
     /// The request needs a later phase or another host.
     #[error("{0}")]
     Unsupported(String),
@@ -581,6 +585,11 @@ impl ManagerError {
                 ProtoErrorCode::InvalidRequest,
                 message,
                 "Fix the request payload and retry",
+            ),
+            Self::ModelRequired => ProtoError::new(
+                ProtoErrorCode::InvalidRequest,
+                "Choose a model",
+                "Pick one of the harness's models (Default follows the harness's own configuration) before starting the thread",
             ),
             Self::Unsupported(message) => ProtoError::new(
                 ProtoErrorCode::Unsupported,
@@ -4964,6 +4973,13 @@ impl ThreadManager {
         grant: Option<WorkGrant>,
     ) -> Result<CreatedThread, ManagerError> {
         request.workspace_path = expand_home(&request.workspace_path);
+        request.model = request.model.trim().to_owned();
+        // A thread runs exactly the model the person chose (the picker starts
+        // on the harness's own `default` alias, which passes no model). A
+        // blank one is refused; h4rn never fills it in.
+        if request.model.is_empty() {
+            return Err(ManagerError::ModelRequired);
+        }
         if let Some(conflict) = self
             .inner
             .restore_conflict(Path::new(&request.workspace_path))
@@ -8212,50 +8228,6 @@ impl ThreadManager {
             tracing::warn!(%thread_id, %error, "harness shutdown before a fresh scheduled run failed");
         }
         self.send_message(thread_id, text, Vec::new()).await
-    }
-
-    /// Queries the installed adapter using the host's home directory for discovery.
-    pub async fn list_harness_models(&self, kind: HarnessKind) -> Result<Vec<String>, ProtoError> {
-        let unavailable = || {
-            ProtoError::plain(
-                ProtoErrorCode::NotFound,
-                "Harness is not installed on this host",
-            )
-        };
-        let adapter = self.inner.harnesses.get(kind).ok_or_else(unavailable)?;
-        let home = dirs::home_dir().ok_or_else(|| {
-            ProtoError::plain(
-                ProtoErrorCode::Internal,
-                "Could not locate the host home directory",
-            )
-        })?;
-        let models = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let detector = adapter.clone();
-            let install = tokio::task::spawn_blocking(move || detector.detect())
-                .await
-                .ok()
-                .flatten()
-                .ok_or_else(unavailable)?;
-            adapter.list_models(&install, &home).await.map_err(|error| {
-                tracing::debug!(?kind, %error, "harness model discovery failed");
-                ProtoError::plain(
-                    ProtoErrorCode::Internal,
-                    "Could not read the harness model catalog",
-                )
-            })
-        })
-        .await
-        .map_err(|_| {
-            ProtoError::plain(
-                ProtoErrorCode::Internal,
-                "Harness model discovery timed out",
-            )
-        })??;
-        let mut seen = std::collections::HashSet::new();
-        Ok(models
-            .into_iter()
-            .filter(|id| !id.trim().is_empty() && seen.insert(id.clone()))
-            .collect())
     }
 
     /// Whether any thread on `kind` has a turn in flight.
