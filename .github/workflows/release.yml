@@ -393,7 +393,7 @@ jobs:
           bash packaging/scripts/build-daemon-archives.sh universal-apple-darwin dist/daemon
           tar -xzOf dist/daemon/h4rnd-v"${H4RN_VERSION}"-universal-apple-darwin.tar.gz \
             "h4rnd-v${H4RN_VERSION}-universal-apple-darwin/h4rnd" >"${RUNNER_TEMP}/h4rnd"
-          lipo -verify_arch arm64 x86_64 "${RUNNER_TEMP}/h4rnd"
+          lipo "${RUNNER_TEMP}/h4rnd" -verify_arch arm64 x86_64
           lipo -info "${RUNNER_TEMP}/h4rnd"
       - uses: actions/upload-artifact@v4
         with:
