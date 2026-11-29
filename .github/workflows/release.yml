@@ -23,6 +23,17 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
+# Rust caches: GitHub lets a tag restore only its own caches and the default
+# branch's, so every release used to compile from nothing. release-cache.yml
+# builds the same targets on main and saves them under the `shared-key`s used
+# below (`release-<target>` for the root workspace, `desktop-<target>` for the
+# desktop shell). The full key ends in a hash of the lock files, which the
+# version bump changes, so a release misses it and falls back to the newest
+# main entry with the same prefix (shared-key, runner OS/arch, toolchain and
+# CARGO*/RUST* environment), which still holds every dependency. Workspace
+# crates are never cached, and release jobs only restore (`save-if` is false on
+# a tag), so no binary carrying a version or updater key outlives its run.
+
 jobs:
   prepare:
     name: Prepare release
@@ -100,9 +111,18 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           target: ${{ matrix.target }}
+          cache: false
+      # The sidecar's dependencies (root workspace), shared with the daemon
+      # job for the same target.
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: release-${{ matrix.target }}
+          save-if: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-${{ matrix.target }}
           workspaces: apps/desktop/src-tauri
+          save-if: false
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -202,7 +222,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}
+          save-if: false
       - name: Install cross toolchain
         if: matrix.cross || matrix.musl
         run: |
@@ -244,7 +269,11 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           target: ${{ matrix.target }}
+          cache: false
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}
+          save-if: false
       - run: cargo build --release --locked -p h4rn-daemon --target ${{ matrix.target }}
       # Not `daemon-*`: publish attaches only the universal archive.
       - uses: actions/upload-artifact@v4
@@ -300,9 +329,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/mobile/src-tauri
+          save-if: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -375,9 +407,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/mobile/src-tauri
+          save-if: false
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4

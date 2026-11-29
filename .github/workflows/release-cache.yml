@@ -1,0 +1,207 @@
+name: Release cache
+
+# Warms the caches release.yml restores, from main.
+#
+# A tag can restore only caches saved by itself or by the default branch, so
+# a release used to compile every dependency of every target from nothing.
+# This workflow builds the release targets on main and saves their dependency
+# builds under the same Swatinem/rust-cache `shared-key`s the release jobs use:
+#
+#   release-<target>   root workspace (the daemon, and the desktop sidecar)
+#   desktop-<target>   apps/desktop/src-tauri (the Tauri shell)
+#
+# rust-cache keys are `v0-rust-<shared-key>-<runner OS>-<arch>-<env hash>-<lock
+# hash>`. The env hash covers the toolchain and the CARGO*/CC*/RUST* variables,
+# so the jobs here mirror the release jobs' setup and environment exactly. The
+# version bump of a release changes the lock hash, so a tag misses the full key
+# and restores the newest entry with the same prefix, which holds every
+# dependency the release needs. rust-cache never saves workspace crates, so
+# nothing carrying a version or the updater key is kept; the release always
+# compiles h4rn itself.
+#
+# Dependencies change only with the manifests, the lock files and the
+# toolchain, so this runs on those (and on the workflows that must stay in
+# step), weekly so the entries are not evicted, and by hand. Source-only
+# changes to crates/ do not need it.
+#
+# It also builds the arm64 relay image into the `connect-arm64` layer cache
+# the release's native arm64 leg reads (ci.yml's docker job writes amd64). A
+# version bump touches Cargo.toml and Cargo.lock, so the release commit itself
+# is built here and a tag on that commit reuses every layer.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/*/Cargo.toml
+      - rust-toolchain.toml
+      - .cargo/**
+      - apps/desktop/src-tauri/Cargo.toml
+      - apps/desktop/src-tauri/Cargo.lock
+      - deploy/Dockerfile
+      - .github/workflows/release.yml
+      - .github/workflows/release-cache.yml
+  # A change to this file runs it on the pull request too, saving nothing, so
+  # the warm builds are known to work before main relies on them.
+  pull_request:
+    paths:
+      - .github/workflows/release-cache.yml
+  schedule:
+    # Mondays, off the hour.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never cancelled on main (a half-finished run saves nothing); a pull request
+# keeps only its newest run.
+concurrency:
+  group: release-cache-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Must match release.yml's env: CARGO_* and RUST_* values are part of the key.
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # Same runners, targets and build command as release.yml's `daemon` and
+  # `daemon-macos-arch` jobs. The desktop jobs restore these entries for the
+  # sidecar, which is the same build.
+  daemon:
+    name: Daemon deps (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04
+            target: aarch64-unknown-linux-gnu
+            cross: true
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            musl: true
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: ${{ contains(matrix.target, 'apple') && matrix.target || '' }}
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cross toolchain
+        if: matrix.cross || matrix.musl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross musl-tools
+      - name: Add Rust target
+        run: rustup target add ${{ matrix.target }}
+      # The release step's compiler variables, set the same way (empty when
+      # unused) so the C dependencies' build scripts see the same values.
+      - name: Build the daemon
+        shell: bash
+        env:
+          CC_aarch64_unknown_linux_gnu: ${{ matrix.cross && 'aarch64-linux-gnu-gcc' || '' }}
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.cross && 'aarch64-linux-gnu-gcc' || '' }}
+          CC_x86_64_unknown_linux_musl: ${{ matrix.musl && 'musl-gcc' || '' }}
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.musl && 'musl-gcc' || '' }}
+        run: cargo build --release --locked -p h4rn-daemon --target ${{ matrix.target }}
+
+  # The Tauri shell's dependencies, as release.yml's `desktop` job compiles
+  # them. Compiling the shell only copies the sidecar, so a placeholder stands
+  # in for it (non-empty: build.rs refuses an empty one under `tauri build`),
+  # and `--no-bundle` keeps it out of any bundle. The sidecar's own
+  # dependencies are the `daemon` entries above.
+  desktop:
+    name: Desktop deps (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: ${{ matrix.target }}
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-${{ matrix.target }}
+          workspaces: apps/desktop/src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: bun install --frozen-lockfile
+      - name: Install Linux bundle dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Stage a placeholder sidecar
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          suffix=""
+          [[ "${TARGET}" == *windows* ]] && suffix=".exe"
+          printf 'release-cache placeholder, never bundled\n' \
+            >"apps/desktop/src-tauri/binaries/h4rnd-${TARGET}${suffix}"
+      # The release config without secrets; the release's own differs only in
+      # values the h4rn shell crate (never cached) embeds.
+      - name: Generate the release Tauri config
+        shell: bash
+        run: bash packaging/scripts/generate-tauri-config.sh
+      # `tauri build` as tauri-action runs it, minus the bundling: the CLI
+      # passes the same cargo profile, target and features.
+      - name: Build the desktop shell
+        shell: bash
+        run: |
+          bun run --cwd apps/desktop tauri build \
+            --target ${{ matrix.target }} \
+            --config src-tauri/tauri.release.conf.json \
+            --no-bundle
+
+  relay-image-arm64:
+    name: Relay image layers (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/arm64
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=connect-arm64
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=connect-arm64' || '' }}
