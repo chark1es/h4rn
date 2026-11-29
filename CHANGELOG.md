@@ -3,6 +3,50 @@
 All notable changes to h4rn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## 1.2.0 — 2026-11-28
+
+A release for the clients. The interface is rebuilt on one shared component set for desktop, web
+and the phone apps, so it is calmer and lined up, with full keyboard support. OrbitID sign-in
+works in the desktop and phone apps again. The daemon protocol version is still 1, and the daemon
+and relay are unchanged apart from the version.
+
+### Changed
+
+- **One shared component set.** Dialogs, menus, selects, the command palette, tooltips, tabs,
+  segmented controls, switches, checkboxes, the file tree, the toolbar and resizable panels share
+  one implementation on UI SDK, styled after shadcn on the Quiet native palette. Radix and `cmdk`
+  are gone.
+- **Calmer, aligned layout.**
+  - Foundations: one type scale (12/13/14/16/20/24), a 4 px spacing scale, one radius set and one
+    popup and one modal shadow.
+  - Motion: 120/180/240 ms animations with faster exits, and reduced motion is respected.
+  - Hit areas: at least 32 px on desktop and 44 px on a phone.
+  - Alignment: icons, labels, shortcuts, right-hand meta and table columns share column edges;
+    the thread, panel and page headers share one height; phone screens use a 16 px gutter.
+- **Dialogs** share one layout with the primary action on the right, trap and return focus, and
+  open as bottom sheets on a phone.
+- **Menus** reserve an icon column, show shortcuts from the real key bindings, support typeahead
+  and stay inside the window. Row actions open from the keyboard with Shift+F10 or the menu key.
+- **Toasts** sit bottom-right on desktop, clear of the composer, and top-center on a phone.
+  Identical toasts no longer stack, and errors stay up for 8 seconds.
+- **Truncated text** shows the full value in a tooltip, and icon buttons show their label and
+  shortcut after a short delay (never on touch).
+- **The thread header keeps the full host / harness / model / branch path where it fits.** In a
+  narrow header, the status word, the PR chip and Stop collapse to icons before the path is cut.
+- **Revoke, Sign out and Disconnect ask in a confirm dialog** instead of inline.
+- **On Done rows,** Acknowledge shows on hover or keyboard focus, and Resume moved into the row
+  menu.
+
+### Fixed
+
+- **OrbitID sign-in buttons work in the desktop and phone apps.** The app's content security
+  policy blocked WebAssembly, so loading the device identity failed before sign-in started, and
+  the compact form hid the error. WebAssembly is allowed and sign-in errors always show.
+- **Harness models are discovered from the installed CLIs,** and quick start picks a harness that
+  is available on the chosen host.
+- **Harness update logs collapse** in Settings → Harnesses.
+- **The ACP empty-state icon lines up** with its text.
+
 ## 1.1.0 — 2026-11-26
 
 A feature release. The interface and phone alerts now come in Simplified Chinese, Spanish and
