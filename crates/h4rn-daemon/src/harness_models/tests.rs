@@ -548,6 +548,8 @@ struct FakeAgents {
     /// it failed.
     answers: Mutex<HashMap<String, Result<Vec<AcpAgentModel>, String>>>,
     probes: std::sync::atomic::AtomicUsize,
+    /// How often the whole list was read (each read resolves every command).
+    listed: std::sync::atomic::AtomicUsize,
     changes: Mutex<Option<broadcast::Sender<()>>>,
 }
 
@@ -588,6 +590,8 @@ impl FakeAgents {
 #[async_trait::async_trait]
 impl AgentModelSource for FakeAgents {
     fn agents(&self) -> Vec<AgentSnapshot> {
+        self.listed
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.agents.lock().expect("agents").clone()
     }
 
@@ -791,5 +795,22 @@ async fn reported_efforts_read_the_named_model_or_the_default_alias() {
         service
             .reported_efforts(HarnessKind::Codex, "big")
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_read_takes_one_snapshot_of_the_configured_agents() {
+    let agents = FakeAgents::with(vec![
+        agent("one", true, &["m1"]),
+        agent("two", true, &["m2"]),
+        agent("three", false, &[]),
+    ]);
+    let service = agent_service(&agents);
+    let lists = service.list(false, None, false);
+    assert_eq!(lists.len(), 4, "the harness and three agents: {lists:?}");
+    assert_eq!(
+        agents.listed.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one snapshot, not one per lookup"
     );
 }

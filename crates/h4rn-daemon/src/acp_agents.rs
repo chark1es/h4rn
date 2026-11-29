@@ -250,15 +250,18 @@ impl AcpAgentService {
 #[async_trait::async_trait]
 impl crate::harness_models::AgentModelSource for AcpAgentService {
     fn agents(&self) -> Vec<crate::harness_models::AgentSnapshot> {
-        lock(&self.agents)
+        // Copied out first: resolving each command searches PATH, which must
+        // not hold up an edit or a probe waiting on the agent list.
+        let stored = lock(&self.agents).clone();
+        stored.iter().map(model_snapshot).collect()
+    }
+
+    fn agent(&self, id: &str) -> Option<crate::harness_models::AgentSnapshot> {
+        let stored = lock(&self.agents)
             .iter()
-            .map(|agent| crate::harness_models::AgentSnapshot {
-                id: agent.spec.id.clone(),
-                installed: resolve_acp_command(&agent.spec.command).is_some(),
-                models: agent.models.clone(),
-                fingerprint: spec_fingerprint(&agent.spec),
-            })
-            .collect()
+            .find(|agent| agent.spec.id == id)
+            .cloned()?;
+        Some(model_snapshot(&stored))
     }
 
     async fn probe(&self, id: &str) -> Result<(), String> {
@@ -546,6 +549,17 @@ fn superseded(id: &str) -> ProtoError {
         format!("ACP agent `{id}` changed while its probe was running"),
         "Run Check again; the models from the old command were discarded.",
     )
+}
+
+/// What the model service needs of one stored agent. Resolves its command on
+/// PATH, so it is called without the agent list's lock.
+fn model_snapshot(agent: &StoredAgent) -> crate::harness_models::AgentSnapshot {
+    crate::harness_models::AgentSnapshot {
+        id: agent.spec.id.clone(),
+        installed: resolve_acp_command(&agent.spec.command).is_some(),
+        models: agent.models.clone(),
+        fingerprint: spec_fingerprint(&agent.spec),
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

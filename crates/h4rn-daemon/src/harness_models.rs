@@ -64,6 +64,11 @@ pub trait AgentModelSource: Send + Sync {
     /// Every configured agent, in configuration order.
     fn agents(&self) -> Vec<AgentSnapshot>;
 
+    /// One configured agent, without resolving the others' commands.
+    fn agent(&self, id: &str) -> Option<AgentSnapshot> {
+        self.agents().into_iter().find(|agent| agent.id == id)
+    }
+
     /// Probes one agent and stores what it advertised. `Err` says why it
     /// failed; the store keeps the last good list either way.
     async fn probe(&self, id: &str) -> Result<(), String>;
@@ -107,6 +112,10 @@ enum Source {
     /// One configured agent, by its configuration's fingerprint.
     Agent(String),
 }
+
+/// One list to read, with the agent configuration it is read against
+/// (`None` for a harness).
+type Target = (Key, Option<AgentSnapshot>);
 
 impl Source {
     fn for_route(profile: Option<ProxyProfileId>) -> Self {
@@ -264,24 +273,28 @@ impl HarnessModelService {
         only: Option<HarnessKind>,
         probe_agents: bool,
     ) -> Vec<HarnessModelCatalog> {
-        let keys = self.keys(only);
+        // One agent snapshot for the whole call: each one resolves the
+        // agents' commands on PATH.
+        let targets = self.targets(only);
         if refresh {
-            self.refresh(only, probe_agents);
+            self.refresh_targets(targets.clone(), probe_agents);
         } else {
-            let unread: Vec<Key> = {
+            let unread: Vec<Target> = {
                 let state = self.lock();
-                keys.iter()
-                    .filter(|key| self.never_read(&state, key))
+                targets
+                    .iter()
+                    .filter(|(key, agent)| self.never_read(&state, key, agent.as_ref()))
                     .cloned()
                     .collect()
             };
-            for key in unread {
-                self.spawn_detect(key);
+            for (key, agent) in unread {
+                self.spawn_detect(key, agent);
             }
         }
         let state = self.lock();
-        keys.iter()
-            .filter_map(|key| self.view(&state, key))
+        targets
+            .iter()
+            .filter_map(|(key, agent)| self.view(&state, key, agent.as_ref()))
             .collect()
     }
 
@@ -290,11 +303,15 @@ impl HarnessModelService {
     ///
     /// A list that is already detecting is not probed twice.
     pub fn refresh(self: &Arc<Self>, only: Option<HarnessKind>, probe_agents: bool) {
-        for key in self.keys(only) {
+        self.refresh_targets(self.targets(only), probe_agents);
+    }
+
+    fn refresh_targets(self: &Arc<Self>, targets: Vec<Target>, probe_agents: bool) {
+        for (key, agent) in targets {
             if matches!(key, Key::Agent(_)) && !probe_agents {
                 continue;
             }
-            self.spawn_detect(key);
+            self.spawn_detect(key, agent);
         }
     }
 
@@ -328,16 +345,22 @@ impl HarnessModelService {
             .collect()
     }
 
-    fn keys(&self, only: Option<HarnessKind>) -> Vec<Key> {
-        let mut keys: Vec<Key> = self.kinds(only).into_iter().map(Key::Harness).collect();
+    /// Every list `only` names, each agent's with one snapshot of its
+    /// configuration.
+    fn targets(&self, only: Option<HarnessKind>) -> Vec<Target> {
+        let mut targets: Vec<Target> = self
+            .kinds(only)
+            .into_iter()
+            .map(|kind| (Key::Harness(kind), None))
+            .collect();
         if only.is_none_or(|only| only == HarnessKind::Acp) {
-            keys.extend(
+            targets.extend(
                 self.agent_list()
                     .into_iter()
-                    .map(|agent| Key::Agent(agent.id)),
+                    .map(|agent| (Key::Agent(agent.id.clone()), Some(agent))),
             );
         }
-        keys
+        targets
     }
 
     fn agent_list(&self) -> Vec<AgentSnapshot> {
@@ -347,20 +370,26 @@ impl HarnessModelService {
             .unwrap_or_default()
     }
 
-    fn agent(&self, id: &str) -> Option<AgentSnapshot> {
-        self.agent_list().into_iter().find(|agent| agent.id == id)
+    /// The configured agent behind `key` (`None` for a harness, or for an
+    /// agent that is gone). Read before taking the state lock: it resolves
+    /// the agent's command on PATH.
+    fn agent_for(&self, key: &Key) -> Option<AgentSnapshot> {
+        match key {
+            Key::Harness(_) => None,
+            Key::Agent(id) => self.agents.as_ref()?.agent(id),
+        }
     }
 
     /// The source a detection of `key` would read now, or `None` for an
     /// agent that is no longer configured.
-    fn source_for(&self, key: &Key) -> Option<Source> {
+    fn source_for(&self, key: &Key, agent: Option<&AgentSnapshot>) -> Option<Source> {
         match key {
             Key::Harness(kind) => Some(Source::for_route(self.routed_profile(*kind))),
-            Key::Agent(id) => self.agent(id).map(|agent| Source::Agent(agent.fingerprint)),
+            Key::Agent(_) => agent.map(|agent| Source::Agent(agent.fingerprint.clone())),
         }
     }
 
-    fn never_read(&self, state: &State, key: &Key) -> bool {
+    fn never_read(&self, state: &State, key: &Key, agent: Option<&AgentSnapshot>) -> bool {
         if state.inflight.contains_key(key) {
             return false;
         }
@@ -374,8 +403,8 @@ impl HarnessModelService {
                     entry.fetched_at.is_none() && entry.error.is_none() && entry.installed.is_none()
                 }),
             },
-            Key::Agent(id) => self.agent(id).is_some_and(|agent| {
-                agent.installed && agent.models.is_empty() && agent_result(state, &agent).is_none()
+            Key::Agent(_) => agent.is_some_and(|agent| {
+                agent.installed && agent.models.is_empty() && agent_result(state, agent).is_none()
             }),
         }
     }
@@ -387,8 +416,8 @@ impl HarnessModelService {
     /// removed, an agent was edited) or if the list would still count as
     /// never read: a detection never leaves a list on "detecting" with
     /// nothing running.
-    fn spawn_detect(self: &Arc<Self>, key: Key) {
-        let Some(source) = self.source_for(&key) else {
+    fn spawn_detect(self: &Arc<Self>, key: Key, agent: Option<AgentSnapshot>) {
+        let Some(source) = self.source_for(&key, agent.as_ref()) else {
             return;
         };
         let view = {
@@ -398,7 +427,7 @@ impl HarnessModelService {
             }
             state.inflight.insert(key.clone(), source.clone());
             state.revision += 1;
-            self.view(&state, &key)
+            self.view(&state, &key, agent.as_ref())
         };
         if let Some(view) = view {
             let _ = self.events.send(view);
@@ -411,25 +440,30 @@ impl HarnessModelService {
                 }
                 (Key::Harness(kind), _) => service.detect_native(*kind).await,
                 (Key::Agent(id), Source::Agent(fingerprint)) => {
-                    service.detect_agent(id, fingerprint).await;
+                    let installed = agent.as_ref().is_some_and(|agent| agent.installed);
+                    service.detect_agent(id, fingerprint, installed).await;
                 }
                 (Key::Agent(_), _) => {}
             }
+            // A probe stores the agent's new models: read it again, once.
+            let agent = service.agent_for(&key);
             let (view, again) = {
                 let mut state = service.lock();
                 state.inflight.remove(&key);
                 state.revision += 1;
-                let moved = service.source_for(&key).is_some_and(|now| now != source);
+                let moved = service
+                    .source_for(&key, agent.as_ref())
+                    .is_some_and(|now| now != source);
                 (
-                    service.view(&state, &key),
-                    moved || service.never_read(&state, &key),
+                    service.view(&state, &key, agent.as_ref()),
+                    moved || service.never_read(&state, &key, agent.as_ref()),
                 )
             };
             if let Some(view) = view {
                 let _ = service.events.send(view);
             }
             if again {
-                service.spawn_detect(key);
+                service.spawn_detect(key, agent);
             }
         });
     }
@@ -499,11 +533,11 @@ impl HarnessModelService {
         }
     }
 
-    async fn detect_agent(&self, id: &str, fingerprint: &str) {
+    async fn detect_agent(&self, id: &str, fingerprint: &str, installed: bool) {
         let Some(agents) = &self.agents else {
             return;
         };
-        if self.agent(id).is_some_and(|agent| !agent.installed) {
+        if !installed {
             return;
         }
         let result = match tokio::time::timeout(PROBE_BACKSTOP, agents.probe(id)).await {
@@ -534,11 +568,11 @@ impl HarnessModelService {
         match event {
             ProxyEvent::ProfilesChanged { .. } => self.on_profiles_changed(),
             ProxyEvent::ModelsChanged { profile_id, .. } => {
-                let affected: Vec<Key> = self
+                let affected: Vec<Target> = self
                     .kinds(None)
                     .into_iter()
                     .filter(|kind| self.routed_profile(*kind).as_ref() == Some(profile_id))
-                    .map(Key::Harness)
+                    .map(|kind| (Key::Harness(kind), None))
                     .collect();
                 self.announce(affected, |state, key| {
                     if let Key::Harness(kind) = key {
@@ -556,8 +590,12 @@ impl HarnessModelService {
     /// routed profile has nothing cached drops its last error and reads
     /// again: fixing a profile's URL brings its models back unasked.
     fn on_profiles_changed(self: &Arc<Self>) {
-        let keys: Vec<Key> = self.kinds(None).into_iter().map(Key::Harness).collect();
-        self.announce(keys, |state, key| {
+        let targets: Vec<Target> = self
+            .kinds(None)
+            .into_iter()
+            .map(|kind| (Key::Harness(kind), None))
+            .collect();
+        self.announce(targets, |state, key| {
             let Key::Harness(kind) = key else {
                 return;
             };
@@ -583,28 +621,31 @@ impl HarnessModelService {
                 .agents
                 .retain(|id, _| configured.iter().any(|agent| agent.id == *id));
         }
-        let keys = configured
+        let targets = configured
             .into_iter()
-            .map(|agent| Key::Agent(agent.id))
+            .map(|agent| (Key::Agent(agent.id.clone()), Some(agent)))
             .collect();
-        self.announce(keys, |_, _| {});
+        self.announce(targets, |_, _| {});
     }
 
     /// Broadcasts each list's view after `update`, detecting any that is
     /// left unread.
-    fn announce(self: &Arc<Self>, keys: Vec<Key>, update: impl Fn(&mut State, &Key)) {
-        for key in keys {
+    fn announce(self: &Arc<Self>, targets: Vec<Target>, update: impl Fn(&mut State, &Key)) {
+        for (key, agent) in targets {
             let (view, unread) = {
                 let mut state = self.lock();
                 update(&mut state, &key);
                 state.revision += 1;
-                (self.view(&state, &key), self.never_read(&state, &key))
+                (
+                    self.view(&state, &key, agent.as_ref()),
+                    self.never_read(&state, &key, agent.as_ref()),
+                )
             };
             if let Some(view) = view {
                 let _ = self.events.send(view);
             }
             if unread {
-                self.spawn_detect(key);
+                self.spawn_detect(key, agent);
             }
         }
     }
@@ -617,13 +658,15 @@ impl HarnessModelService {
         self.proxy.as_ref()?.cached_models(profile)
     }
 
-    fn view(&self, state: &State, key: &Key) -> Option<HarnessModelCatalog> {
+    fn view(
+        &self,
+        state: &State,
+        key: &Key,
+        agent: Option<&AgentSnapshot>,
+    ) -> Option<HarnessModelCatalog> {
         match key {
             Key::Harness(kind) => Some(self.harness_view(state, *kind)),
-            Key::Agent(id) => {
-                let agent = self.agent(id)?;
-                Some(agent_view(state, &agent))
-            }
+            Key::Agent(_) => agent.map(|agent| agent_view(state, agent)),
         }
     }
 
