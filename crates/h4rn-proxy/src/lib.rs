@@ -22,6 +22,7 @@ mod probe;
 mod profiles;
 mod secret;
 mod service;
+mod snapshot;
 
 pub use error::{ProxyError, ProxyErrorKind};
 pub use failover::{eligible_failovers, pick_failover};
@@ -39,6 +40,7 @@ pub use profiles::{
 };
 pub use secret::{MemorySecretStore, SecretStore, SecretValue, secret_backend_error};
 pub use service::{AppliedOverride, DEFAULT_CAPABILITY_TTL, ProxyService, proxy_only_model};
+pub use snapshot::SnapshotWriter;
 
 /// Crate name, used by startup diagnostics.
 pub const CRATE_NAME: &str = "h4rn-proxy";

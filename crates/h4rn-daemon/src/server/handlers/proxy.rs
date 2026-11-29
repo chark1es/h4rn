@@ -60,10 +60,13 @@ pub(super) async fn handle(
             .await
             .map(|report| ResponseBody::ProxyTested { report })
             .map_err(h4rn_proxy::ProxyError::into_proto),
-        ClientRequest::ListProxyModels { profile_id } => conn
+        ClientRequest::ListProxyModels {
+            profile_id,
+            refresh,
+        } => conn
             .state
             .proxy
-            .models(&profile_id)
+            .models_cached(&profile_id, refresh)
             .await
             .map(|catalog| ResponseBody::ProxyModels { catalog })
             .map_err(h4rn_proxy::ProxyError::into_proto),
@@ -71,11 +74,10 @@ pub(super) async fn handle(
             profile_id,
             harness,
             enabled,
-            default_model,
         } => conn
             .state
             .proxy
-            .set_harness_override(&profile_id, harness, enabled, default_model)
+            .set_harness_override(&profile_id, harness, enabled)
             .map(|profile| ResponseBody::ProxyProfile { profile })
             .map_err(h4rn_proxy::ProxyError::into_proto),
         ClientRequest::ApplyProxyOverrides { profile_id } => {

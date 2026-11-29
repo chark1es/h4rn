@@ -178,32 +178,8 @@ impl Harness for OpenCodeHarness {
     async fn list_models(
         &self,
         install: &HarnessInstall,
-        cwd: &std::path::Path,
-    ) -> Result<Vec<String>, std::io::Error> {
-        let mut command = cli_command(&install.path);
-        command.current_dir(cwd).arg("models");
-        for key in SCRUBBED_ENV {
-            command.env_remove(key);
-        }
-        let output = tokio::process::Command::from(command)
-            .kill_on_drop(true)
-            .stderr(std::process::Stdio::null())
-            .output()
-            .await?;
-        if !output.status.success() {
-            return Err(std::io::Error::other("OpenCode model listing failed"));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|line| {
-                !line.contains(char::is_whitespace)
-                    && line
-                        .split_once('/')
-                        .is_some_and(|(provider, model)| !provider.is_empty() && !model.is_empty())
-            })
-            .map(str::to_owned)
-            .collect())
+    ) -> Result<Vec<h4rn_protocol::HarnessModel>, HarnessError> {
+        crate::models::probe_opencode(&install.path, SCRUBBED_ENV).await
     }
 
     async fn start_session(

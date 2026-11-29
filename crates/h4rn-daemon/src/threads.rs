@@ -93,6 +93,18 @@ pub trait McpSessionProvider: Send + Sync {
 
 /// Resolves what one configured ACP agent really offers.
 ///
+/// The reasoning-effort levels a harness's detected model list reports.
+///
+/// The fixed effort lists in `h4rn_harness::thread_controls` are a floor: a
+/// model the CLI describes may offer more (the picker shows what it reports),
+/// so the daemon also accepts those. Installed once by the daemon assembly.
+pub trait ReportedEfforts: Send + Sync {
+    /// The levels the cached list reports for `model` on `harness`, or for
+    /// the `default` alias when `model` asks for the harness default. Empty
+    /// when the list does not describe the model.
+    fn reported_efforts(&self, harness: HarnessKind, model: &str) -> Vec<String>;
+}
+
 /// A harness switch must check the target's own modes and efforts before it
 /// commits: an agent that does not advertise them refuses a session start, and
 /// the switch would otherwise report success and fail on the first message. The
@@ -542,6 +554,10 @@ pub enum ManagerError {
     /// The request is malformed.
     #[error("{0}")]
     InvalidRequest(String),
+    /// A thread was created with a blank model. h4rn never chooses one on
+    /// the person's behalf.
+    #[error("Choose a model")]
+    ModelRequired,
     /// The request needs a later phase or another host.
     #[error("{0}")]
     Unsupported(String),
@@ -581,6 +597,11 @@ impl ManagerError {
                 ProtoErrorCode::InvalidRequest,
                 message,
                 "Fix the request payload and retry",
+            ),
+            Self::ModelRequired => ProtoError::new(
+                ProtoErrorCode::InvalidRequest,
+                "Choose a model",
+                "Pick one of the harness's models (Default follows the harness's own configuration) before starting the thread",
             ),
             Self::Unsupported(message) => ProtoError::new(
                 ProtoErrorCode::Unsupported,
@@ -696,6 +717,9 @@ struct Inner {
     text_generation: std::sync::OnceLock<Arc<dyn TextGeneration>>,
     /// Thread worktrees, installed once by the daemon assembly.
     worktrees: std::sync::OnceLock<Arc<crate::worktrees::create::WorktreeCreator>>,
+    /// Effort levels the detected model lists report, installed once by the
+    /// daemon assembly.
+    reported_efforts: std::sync::OnceLock<Arc<dyn ReportedEfforts>>,
     /// Told when the lifecycle settles a thread (guest links, ADR-044).
     settle_hook: std::sync::OnceLock<Arc<dyn SettleHook>>,
     /// Checks an outside grant's token family before work it asked for runs.
@@ -4257,6 +4281,7 @@ impl ThreadManager {
             meter: std::sync::OnceLock::new(),
             text_generation: std::sync::OnceLock::new(),
             worktrees: std::sync::OnceLock::new(),
+            reported_efforts: std::sync::OnceLock::new(),
             settle_hook: std::sync::OnceLock::new(),
             grant_authority: std::sync::OnceLock::new(),
             redactor: std::sync::OnceLock::new(),
@@ -4373,6 +4398,21 @@ impl ThreadManager {
     /// silently running in the main checkout.
     pub fn set_worktree_creator(&self, creator: Arc<crate::worktrees::create::WorktreeCreator>) {
         let _ = self.inner.worktrees.set(creator);
+    }
+
+    /// Installs the detected model lists whose effort levels a thread may
+    /// also use. Called once by daemon assembly.
+    pub fn set_reported_efforts(&self, source: Arc<dyn ReportedEfforts>) {
+        let _ = self.inner.reported_efforts.set(source);
+    }
+
+    /// The effort levels the detected list reports for `model` on `harness`.
+    fn reported_efforts(&self, harness: HarnessKind, model: &str) -> Vec<String> {
+        self.inner
+            .reported_efforts
+            .get()
+            .map(|source| source.reported_efforts(harness, model))
+            .unwrap_or_default()
     }
 
     /// Installs the hook that ends guest links when a thread settles by itself.
@@ -4964,6 +5004,13 @@ impl ThreadManager {
         grant: Option<WorkGrant>,
     ) -> Result<CreatedThread, ManagerError> {
         request.workspace_path = expand_home(&request.workspace_path);
+        request.model = request.model.trim().to_owned();
+        // A thread runs exactly the model the person chose (the picker starts
+        // on the harness's own `default` alias, which passes no model). A
+        // blank one is refused; h4rn never fills it in.
+        if request.model.is_empty() {
+            return Err(ManagerError::ModelRequired);
+        }
         if let Some(conflict) = self
             .inner
             .restore_conflict(Path::new(&request.workspace_path))
@@ -5047,6 +5094,7 @@ impl ThreadManager {
             request.runtime_mode,
             request.reasoning_effort.as_deref(),
             request.fast,
+            &self.reported_efforts(request.harness, &request.model),
         )?;
 
         let now = self.now();
@@ -8214,50 +8262,6 @@ impl ThreadManager {
         self.send_message(thread_id, text, Vec::new()).await
     }
 
-    /// Queries the installed adapter using the host's home directory for discovery.
-    pub async fn list_harness_models(&self, kind: HarnessKind) -> Result<Vec<String>, ProtoError> {
-        let unavailable = || {
-            ProtoError::plain(
-                ProtoErrorCode::NotFound,
-                "Harness is not installed on this host",
-            )
-        };
-        let adapter = self.inner.harnesses.get(kind).ok_or_else(unavailable)?;
-        let home = dirs::home_dir().ok_or_else(|| {
-            ProtoError::plain(
-                ProtoErrorCode::Internal,
-                "Could not locate the host home directory",
-            )
-        })?;
-        let models = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let detector = adapter.clone();
-            let install = tokio::task::spawn_blocking(move || detector.detect())
-                .await
-                .ok()
-                .flatten()
-                .ok_or_else(unavailable)?;
-            adapter.list_models(&install, &home).await.map_err(|error| {
-                tracing::debug!(?kind, %error, "harness model discovery failed");
-                ProtoError::plain(
-                    ProtoErrorCode::Internal,
-                    "Could not read the harness model catalog",
-                )
-            })
-        })
-        .await
-        .map_err(|_| {
-            ProtoError::plain(
-                ProtoErrorCode::Internal,
-                "Harness model discovery timed out",
-            )
-        })??;
-        let mut seen = std::collections::HashSet::new();
-        Ok(models
-            .into_iter()
-            .filter(|id| !id.trim().is_empty() && seen.insert(id.clone()))
-            .collect())
-    }
-
     /// Whether any thread on `kind` has a turn in flight.
     ///
     /// Updating a harness CLI replaces the binary a live session is running, so
@@ -9089,6 +9093,7 @@ impl ThreadManager {
             settings.runtime_mode,
             settings.reasoning_effort.as_deref(),
             settings.fast,
+            &self.reported_efforts(harness, &settings.model),
         )?;
 
         // The fast tier belongs to the model, so a model a session has already
@@ -12116,6 +12121,16 @@ impl Inner {
         if let Some(proxy) = self.proxy.get()
             && let Some(applied) = proxy.override_for(harness.kind(), &spec.model)
         {
+            // A thread on the harness's own default (picked before its toggle
+            // was turned on) would reach the proxy with no model: Claude Code
+            // asks it for its own default and OpenCode bypasses it. Refuse
+            // rather than run somewhere the person did not choose.
+            if applied.names_no_model() {
+                let (message, hint) = routed_without_model(&applied.profile_name);
+                self.fail_session(handle, Some(generation), turn, message, Some(hint))
+                    .await;
+                return;
+            }
             tracing::debug!(
                 profile = %applied.profile_id,
                 harness = ?harness.kind(),
@@ -16848,16 +16863,30 @@ fn is_default_model(controls: &h4rn_harness::SessionControls, model: &str) -> bo
             .any(|alias| alias.eq_ignore_ascii_case(model))
 }
 
+/// The start failure for a thread on a harness default whose harness is now
+/// routed through a proxy profile.
+///
+/// The UI recognises this exact wording to show it translated (see
+/// `apps/ui/src/lib/threadErrors.ts`); keep the two in step.
+fn routed_without_model(profile: &str) -> (String, String) {
+    (
+        format!("This harness now routes through {profile}; choose one of its models"),
+        "Pick a model from the thread's model picker, then send again".to_owned(),
+    )
+}
+
 /// Refuses a mode, effort or fast tier the harness cannot honour.
 ///
 /// A configured ACP agent advertises its modes at session start, so its mode is
 /// checked there; asking for plan on any other adapter is a caller error rather
-/// than a setting that quietly does nothing.
+/// than a setting that quietly does nothing. An effort is accepted when the
+/// harness's fixed list or the detected model's own levels (`reported`) name it.
 fn check_thread_controls(
     harness: HarnessKind,
     mode: RuntimeMode,
     effort: Option<&str>,
     fast: bool,
+    reported: &[String],
 ) -> Result<(), ManagerError> {
     let controls = h4rn_harness::thread_controls(harness);
     if harness != HarnessKind::Acp && !controls.offers_mode(mode) {
@@ -16875,13 +16904,20 @@ fn check_thread_controls(
     if let Some(effort) = effort
         && harness != HarnessKind::Acp
         && !controls.offers_effort(effort)
+        && !reported.iter().any(|level| level == effort)
     {
-        return Err(ManagerError::Unsupported(if controls.efforts.is_empty() {
+        let mut offered = controls.efforts.clone();
+        for level in reported {
+            if !offered.contains(level) {
+                offered.push(level.clone());
+            }
+        }
+        return Err(ManagerError::Unsupported(if offered.is_empty() {
             format!("{harness:?} exposes no reasoning effort")
         } else {
             format!(
                 "{harness:?} does not offer reasoning effort `{effort}`; it offers {}",
-                controls.efforts.join(", ")
+                offered.join(", ")
             )
         }));
     }
@@ -18929,6 +18965,60 @@ mod tests {
             Some("s-1"),
             "an adapter without a fingerprint leaves the id alone"
         );
+    }
+
+    #[tokio::test]
+    async fn a_default_model_thread_on_a_proxy_routed_harness_fails_to_start() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let proxy_dir = tempfile::tempdir().expect("tempdir");
+        let proxy = Arc::new(
+            h4rn_proxy::ProxyService::open(
+                proxy_dir.path(),
+                Arc::new(h4rn_proxy::MemorySecretStore::new()),
+                h4rn_proxy::DEFAULT_CAPABILITY_TTL,
+            )
+            .expect("proxy"),
+        );
+        let profile = proxy
+            .add_profile(h4rn_protocol::ProxyProfileDraft {
+                name: "Team proxy".into(),
+                base_url: "http://127.0.0.1:9".into(),
+                management_key: None,
+                api_key: None,
+                default: true,
+            })
+            .expect("profile");
+        proxy
+            .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true)
+            .expect("toggle");
+        let (harness, sessions) = FakeHarness::new().with_session_count();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        manager.set_proxy(proxy);
+        let mut events = manager.subscribe();
+
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.model = "default".into();
+        manager.create_thread(request).await.expect("create");
+        let mut error = None;
+        loop {
+            let wire = next_event(&mut events).await;
+            match wire.event {
+                Event::Error { message, hint, .. } => error = Some((message, hint)),
+                Event::TurnCompleted { status, .. } => {
+                    assert_eq!(status, TurnStatus::Failed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (message, hint) = error.expect("an error row");
+        assert_eq!(
+            message,
+            "This harness now routes through Team proxy; choose one of its models"
+        );
+        assert!(hint.is_some());
+        assert_eq!(sessions.get(), 0, "no session was started");
     }
 
     #[tokio::test]
@@ -33088,6 +33178,58 @@ mod tests {
             vec!["gpt-a", "gpt-b"],
             "the model catalogue survives the in-place switch"
         );
+    }
+
+    /// Fixed effort levels a detected model list reports, keyed by model.
+    struct FixedEfforts(HashMap<String, Vec<String>>);
+
+    impl ReportedEfforts for FixedEfforts {
+        fn reported_efforts(&self, _harness: HarnessKind, model: &str) -> Vec<String> {
+            let key = if model.trim().is_empty() {
+                "default"
+            } else {
+                model.trim()
+            };
+            self.0.get(key).cloned().unwrap_or_default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_effort_the_detected_model_reports_is_accepted() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let host = HostId::new("host_test");
+        let (harness, _settings) = FakeHarness::new().with_session_settings();
+        let manager = open_test_manager(harness, host.clone()).await;
+        manager.set_reported_efforts(Arc::new(FixedEfforts(HashMap::from([
+            ("fake-model".to_string(), vec!["turbo".to_string()]),
+            ("default".to_string(), vec!["warp".to_string()]),
+        ]))));
+
+        // `turbo` is not in Claude Code's fixed list, but the model reports it.
+        let mut request = new_thread(host.clone(), workspace.path(), "first");
+        request.reasoning_effort = Some("turbo".into());
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        // A level neither the fixed list nor the model names is still refused,
+        // and the refusal lists what the model reports.
+        let refused = manager
+            .set_thread_reasoning_effort(&created.thread_id, Some("warp".into()))
+            .await
+            .expect_err("warp is the default alias's level, not this model's");
+        assert!(
+            refused.to_string().contains("turbo"),
+            "the refusal names the reported levels: {refused}"
+        );
+
+        // A thread on the default alias accepts the alias's levels.
+        let mut request = new_thread(host, workspace.path(), "second");
+        request.model = "default".into();
+        request.reasoning_effort = Some("warp".into());
+        manager
+            .create_thread(request)
+            .await
+            .expect("the default alias reports warp");
     }
 
     #[tokio::test]

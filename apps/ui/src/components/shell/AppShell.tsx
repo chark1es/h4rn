@@ -5,6 +5,7 @@ import {
   FolderIcon,
   FolderPlusIcon,
   PaperclipIcon,
+  RotateCwIcon,
   TextCursorInputIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -45,20 +46,16 @@ import { FILE_ACCEPT } from "@/features/attachments/picker";
 import { useAttachmentDrafts, useAttachShortcut } from "@/features/attachments/use-attachments";
 import { LinkPullRequestDialog } from "@/features/forge/LinkPullRequestDialog";
 import { GuestShareDialog } from "@/features/guest/GuestShareDialog";
-import { useThreadModels } from "@/features/harnesses/use-thread-models";
 import { IdePane } from "@/features/ide/IdePane";
 import { McpApprovalCard } from "@/features/mcp/McpApprovalCard";
 import { ensureMcpEvents } from "@/features/mcp/store";
+import { modelLabel, useModelStatus } from "@/features/models/ModelField";
+import { useModelChoice } from "@/features/models/modelChoice";
+import { refreshModels, useHarnessModels } from "@/features/models/modelStore";
 import { PreviewPanel } from "@/features/preview/PreviewPanel";
 import { AddProjectDialog } from "@/features/projects/AddProjectDialog";
 import { shortPath, useProjects } from "@/features/projects/store";
-import {
-  proxyDefaultModel,
-  proxyModelsFor,
-  proxyOverrideFor,
-  useProxy,
-  useProxyCatalog,
-} from "@/features/proxy/proxyStore";
+import { useProxy, useProxyCatalog } from "@/features/proxy/proxyStore";
 import { AppUpdateNotice } from "@/features/updates/AppUpdateNotice";
 import { UsagePage } from "@/features/usage/UsagePage";
 import type { HarnessKind } from "@/gen";
@@ -74,7 +71,6 @@ import {
 import { HARNESS_LABELS, harnessLabel, harnessSeed, machineSeed } from "@/lib/entities";
 import { projectName } from "@/lib/grouping";
 import { titleWithShortcut } from "@/lib/keybindings";
-import { HARNESS_MODELS } from "@/lib/models";
 import { NewThreadDraftSession } from "@/lib/newThreadDraft";
 import {
   closeLinkPullRequest,
@@ -88,6 +84,7 @@ import {
 } from "@/lib/store/appStore";
 import { defaultThreadHostId, localOnlyHostOptions } from "@/lib/thread-hosts";
 import { activeThread } from "@/lib/thread-selection";
+import { cn } from "@/lib/utils";
 
 const HARNESSES: HarnessKind[] = ["claude_code", "codex", "opencode", "antigravity"];
 
@@ -111,7 +108,13 @@ export function InboxDetailEmpty() {
   );
   const [host, setHost] = useState("");
   const [harness, setHarness] = useState<HarnessKind>("claude_code");
-  const [modelChoice, setModel] = useState<string | null>(null);
+  // The model starts on the harness's own default and follows the detected
+  // list until the person picks one; a new host or harness starts over.
+  const { model, pick: setModel } = useModelChoice(harness, null, `${host}|${harness}`);
+  const detectedModels = useHarnessModels(harness);
+  /** The person chose to type a model id instead of picking one. */
+  const [typedModel, setTypedModel] = useState(false);
+  const modelStatus = useModelStatus(harness, null, harnessLabel(harness), model);
   const [workspace, setWorkspace] = useState("~/code");
   const [customFolder, setCustomFolder] = useState(false);
   const projects = useProjects((state) => state.projects);
@@ -228,11 +231,6 @@ export function InboxDetailEmpty() {
   const hostName = selectedHost?.name ?? null;
   const offline = connection !== "online";
   const writable = !offline && Boolean(host);
-  const proxy = proxyOverrideFor(harness);
-  const nativeModels = useThreadModels(host, harness, writable && !proxy);
-  const defaultModel =
-    proxyDefaultModel(harness) ?? (nativeModels ? "default" : HARNESS_MODELS[harness].default);
-  const model = modelChoice ?? defaultModel;
 
   const attachments = useAttachmentDrafts("start-thread", {
     enabled: writable,
@@ -265,7 +263,7 @@ export function InboxDetailEmpty() {
   const submit = async () => {
     // A press is over by the time Start runs; its flag must not outlive it.
     startPressed.current = false;
-    if (!writable || starting || attachments.blockedReason) return;
+    if (!writable || starting || attachments.blockedReason || !model.trim()) return;
     if (!prompt.trim() && attachments.attachments.length === 0) return;
     const draft = draftSession().submission(workspace);
     if (!draft) return;
@@ -274,7 +272,7 @@ export function InboxDetailEmpty() {
       host: draft.host,
       harness,
       workspacePath: draft.workspace,
-      model,
+      model: model.trim(),
       prompt: draft.text.trim(),
       attachments: attachments.attachments,
       runtimeMode: "approval_required",
@@ -316,29 +314,21 @@ export function InboxDetailEmpty() {
     const nextHarness = hosts[nextHostId]?.harnesses.find((kind) => kind !== "acp");
     if (nextHarness) {
       setHarness(nextHarness);
-      setModel(null);
+      setTypedModel(false);
     }
   };
 
   const pickHarness = (nextHarness: HarnessKind) => {
     setHarness(nextHarness);
-    setModel(null);
+    setTypedModel(false);
   };
 
   const canSend =
     writable &&
     !starting &&
+    model.trim().length > 0 &&
     !attachments.blockedReason &&
     (prompt.trim().length > 0 || attachments.attachments.length > 0);
-
-  const modelChoices = Array.from(
-    new Set([
-      defaultModel,
-      ...(proxy
-        ? proxyModelsFor(harness).map((model) => model.id)
-        : (nativeModels ?? HARNESS_MODELS[harness].models)),
-    ]),
-  );
 
   return (
     <main className="q-main">
@@ -622,26 +612,80 @@ export function InboxDetailEmpty() {
               </button>
               <span className="grow" />
 
+              {typedModel ? (
+                <label className="q-chip q-chip-field">
+                  <span className="sr-only">{t("common:models.typeIdLabel")}</span>
+                  <input
+                    value={model}
+                    onChange={(event) => setModel(event.target.value)}
+                    placeholder={t("common:models.typeIdLabel")}
+                    className="font-mono"
+                    spellCheck={false}
+                    autoComplete="off"
+                    // biome-ignore lint/a11y/noAutofocus: the person just asked to type here.
+                    autoFocus
+                  />
+                </label>
+              ) : null}
               <Menu>
                 <MenuTrigger
                   className="q-model"
                   aria-label={t("composer:controls.model")}
-                  title={`${harnessLabel(harness)} · ${model}`}
+                  title={model ? `${harnessLabel(harness)} · ${model}` : t("common:models.choose")}
                 >
-                  <span className="truncate" style={{ maxWidth: 210 }}>
-                    {model}
+                  <span
+                    className={cn("truncate", !model && "text-muted-foreground")}
+                    style={{ maxWidth: 210 }}
+                  >
+                    {model ? modelLabel(model, detectedModels) : t("common:models.choose")}
                   </span>
                   <ChevronDownIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
                 </MenuTrigger>
-                <MenuContent align="end" className="w-64">
-                  <MenuRadioGroup value={model} onValueChange={(next: string) => setModel(next)}>
+                <MenuContent align="end" className="w-72">
+                  <MenuRadioGroup
+                    value={model}
+                    onValueChange={(next: string) => {
+                      setTypedModel(false);
+                      setModel(next);
+                    }}
+                  >
                     <MenuGroupLabel>{t("composer:controls.model")}</MenuGroupLabel>
-                    {modelChoices.map((option) => (
-                      <MenuRadioItem key={option} value={option} closeOnSelect>
-                        <span className="font-mono">{option}</span>
+                    {detectedModels.map((option) => (
+                      <MenuRadioItem
+                        key={option.id}
+                        value={option.id}
+                        label={option.display_name ?? option.id}
+                        closeOnSelect
+                      >
+                        <span className="flex min-w-0 items-baseline gap-2">
+                          <span className={cn("truncate", !option.display_name && "font-mono")}>
+                            {option.display_name ?? option.id}
+                          </span>
+                          {option.display_name && option.display_name !== option.id ? (
+                            <span className="ms-auto truncate font-mono text-xs text-muted-foreground">
+                              {option.id}
+                            </span>
+                          ) : null}
+                        </span>
                       </MenuRadioItem>
                     ))}
                   </MenuRadioGroup>
+                  {modelStatus.line || modelStatus.routed ? (
+                    <MenuNote tone={modelStatus.line?.tone === "error" ? "danger" : undefined}>
+                      {[modelStatus.line?.text, modelStatus.routed].filter(Boolean).join(" ")}
+                    </MenuNote>
+                  ) : null}
+                  <MenuSeparator />
+                  <MenuItem icon={<TextCursorInputIcon />} onSelect={() => setTypedModel(true)}>
+                    {t("common:models.typeId")}
+                  </MenuItem>
+                  <MenuItem
+                    icon={<RotateCwIcon />}
+                    closeOnSelect={false}
+                    onSelect={() => void refreshModels(harness)}
+                  >
+                    {modelStatus.busy ? t("common:models.refreshing") : t("common:models.refresh")}
+                  </MenuItem>
                 </MenuContent>
               </Menu>
 
@@ -695,11 +739,13 @@ export function InboxDetailEmpty() {
                     ? t("start.blocked.offline")
                     : !host
                       ? t("start.blocked.noHost")
-                      : !prompt.trim() && attachments.attachments.length === 0
-                        ? t("start.blocked.empty")
-                        : starting
-                          ? t("start.blocked.starting")
-                          : t("start.blocked.ready"))
+                      : !model.trim()
+                        ? t("common:models.chooseFirst")
+                        : !prompt.trim() && attachments.attachments.length === 0
+                          ? t("start.blocked.empty")
+                          : starting
+                            ? t("start.blocked.starting")
+                            : t("start.blocked.ready"))
                 }
                 aria-label={t("start.send")}
               >

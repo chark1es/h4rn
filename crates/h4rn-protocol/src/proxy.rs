@@ -297,8 +297,6 @@ pub struct ProxyHarnessOverride {
     pub harness: HarnessKind,
     /// Whether sessions of this harness route through the proxy.
     pub enabled: bool,
-    /// Model used when the thread did not pick a proxy model.
-    pub default_model: Option<String>,
     /// Whether the recipe has been verified in this repository.
     pub verified: bool,
     /// A short note, for example that Antigravity is unverified.

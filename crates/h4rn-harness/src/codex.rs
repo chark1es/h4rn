@@ -148,57 +148,8 @@ impl Harness for CodexHarness {
     async fn list_models(
         &self,
         install: &HarnessInstall,
-        cwd: &std::path::Path,
-    ) -> Result<Vec<String>, std::io::Error> {
-        let mut command = cli_command(&install.path);
-        command.current_dir(cwd).arg("app-server");
-        for key in SCRUBBED_ENV {
-            command.env_remove(key);
-        }
-        let mut probe = crate::model_probe::ModelProbe::spawn(command)?;
-        probe
-            .send(json!({
-                "id": 0, "method": "initialize",
-                "params": { "clientInfo": { "name": "h4rn", "version": env!("CARGO_PKG_VERSION") } }
-            }))
-            .await?;
-        let initialized = probe.receive(|frame| frame["id"] == 0).await?;
-        if initialized.get("result").is_none() {
-            return Err(std::io::Error::other(
-                "Codex model probe failed to initialize",
-            ));
-        }
-        probe.send(json!({ "method": "initialized" })).await?;
-
-        let mut models = Vec::new();
-        let mut cursor = Value::Null;
-        let mut id = 1;
-        loop {
-            probe
-                .send(json!({
-                    "id": id, "method": "model/list", "params": { "cursor": cursor }
-                }))
-                .await?;
-            let frame = probe.receive(|frame| frame["id"] == id).await?;
-            let result = &frame["result"];
-            if !result["data"].is_array() {
-                return Err(std::io::Error::other(
-                    "Codex did not return a model catalog",
-                ));
-            }
-            models.extend(crate::model_probe::model_ids(&result["data"], "model"));
-            let next = &result["nextCursor"];
-            if !next.is_string() {
-                return Ok(models);
-            }
-            if *next == cursor {
-                return Err(std::io::Error::other(
-                    "Codex repeated a model catalog cursor",
-                ));
-            }
-            cursor = next.clone();
-            id += 1;
-        }
+    ) -> Result<Vec<h4rn_protocol::HarnessModel>, HarnessError> {
+        crate::models::probe_codex(&install.path, SCRUBBED_ENV).await
     }
 
     async fn start_session(

@@ -315,6 +315,8 @@ impl NativeSessions {
 pub struct FakeHarness {
     kind: HarnessKind,
     install: Option<HarnessInstall>,
+    /// What [`Harness::list_models`] answers, shared with [`FakeModels`].
+    models: FakeModels,
     script: Option<Vec<HarnessEvent>>,
     /// Per-session scripts, consumed in order; the last one repeats.
     session_scripts: Option<Arc<SessionScripts>>,
@@ -938,7 +940,74 @@ impl Default for FakeHarness {
             rewind_method: RewindMethod::Handoff,
             rewind_specs: None,
             tagged_prompts: None,
+            models: FakeModels::default(),
         }
+    }
+}
+
+/// The model list a [`FakeHarness`] reports, adjustable while a test runs.
+#[derive(Clone, Debug)]
+pub struct FakeModels {
+    answer: Arc<Mutex<Result<Vec<h4rn_protocol::HarnessModel>, String>>>,
+    probes: Arc<std::sync::atomic::AtomicUsize>,
+    gate: Arc<Mutex<Option<Gate>>>,
+}
+
+impl Default for FakeModels {
+    fn default() -> Self {
+        Self {
+            answer: Arc::new(Mutex::new(Ok(vec![
+                h4rn_protocol::HarnessModel {
+                    id: "default".into(),
+                    display_name: Some("Default (Fake model)".into()),
+                    description: None,
+                    is_default: true,
+                    efforts: vec!["low".into(), "high".into()],
+                },
+                h4rn_protocol::HarnessModel {
+                    id: "fake-model".into(),
+                    display_name: Some("Fake model".into()),
+                    description: Some("Echoes every message".into()),
+                    is_default: false,
+                    efforts: vec!["low".into(), "high".into()],
+                },
+            ]))),
+            probes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            gate: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+impl FakeModels {
+    /// Makes later probes answer with `models`.
+    pub fn set(&self, models: Vec<h4rn_protocol::HarnessModel>) {
+        *self
+            .answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Ok(models);
+    }
+
+    /// Makes later probes fail with `message`.
+    pub fn fail(&self, message: impl Into<String>) {
+        *self
+            .answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Err(message.into());
+    }
+
+    /// Holds later probes until the returned gate is released.
+    pub fn hold(&self) -> Gate {
+        let gate = Gate::new();
+        *self
+            .gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(gate.clone());
+        gate
+    }
+
+    /// How many probes have started.
+    pub fn probes(&self) -> usize {
+        self.probes.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -946,6 +1015,11 @@ impl FakeHarness {
     /// A detected harness that echoes each message and completes the turn.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The handle that controls this harness's model list.
+    pub fn models(&self) -> FakeModels {
+        self.models.clone()
     }
 
     /// A harness that is not installed.
@@ -1623,6 +1697,33 @@ impl Harness for FakeHarness {
 
     fn detect(&self) -> Option<HarnessInstall> {
         self.install.clone()
+    }
+
+    async fn list_models(
+        &self,
+        _install: &HarnessInstall,
+    ) -> Result<Vec<h4rn_protocol::HarnessModel>, HarnessError> {
+        self.models
+            .probes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let gate = self
+            .models
+            .gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
+        self.models
+            .answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .map_err(|message| HarnessError::Transport {
+                harness: self.kind,
+                message,
+            })
     }
 
     fn native_fork_scope(&self) -> Option<crate::NativeFork> {

@@ -6,10 +6,12 @@
 //! event, so it lives beside [`crate::HarnessKind`] rather than in
 //! `h4rn-harness`'s normalized event vocabulary.
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::HarnessKind;
+use crate::proxy::ProxyProfileId;
 
 /// How h4rn would install a newer harness CLI.
 ///
@@ -104,4 +106,90 @@ pub enum HarnessUpdateEvent {
         /// Version after the update, when known.
         to_version: Option<String>,
     },
+}
+
+/// One model a harness can run, as the harness (or its proxy) reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct HarnessModel {
+    /// The id passed back to the harness when a thread starts.
+    pub id: String,
+    /// Human label, when the source reports one.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// One-line description, when the source reports one.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// The `default` alias, first in every native list: a thread on it
+    /// passes no model, so the harness runs on its own configuration. The
+    /// picker starts on it (else on the first model); h4rn never hard-codes
+    /// one.
+    #[serde(default)]
+    pub is_default: bool,
+    /// Reasoning-effort levels the CLI reports for this model (Claude Code's
+    /// `supportedEffortLevels`, Codex's `supportedReasoningEfforts`), in the
+    /// CLI's order. Empty when the CLI reports none.
+    #[serde(default)]
+    pub efforts: Vec<String>,
+}
+
+/// Where a harness's model list came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HarnessModelSource {
+    /// The harness CLI (or the configured ACP agent) itself listed the models.
+    Harness,
+    /// The harness is routed through a CLIProxyAPI profile; the list is that
+    /// profile's catalogue.
+    Proxy {
+        /// Profile whose catalogue this is.
+        profile_id: ProxyProfileId,
+    },
+}
+
+/// Where model detection for one harness stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessModelStatus {
+    /// No list has been read yet and detection is running.
+    Detecting,
+    /// `models` is the last list read successfully.
+    Ready,
+    /// The last detection failed; `models` keeps the previous list, if any.
+    Error,
+    /// The harness is not installed on this host.
+    Unavailable,
+}
+
+/// The cached model list for one harness (or one configured ACP agent) on
+/// this host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct HarnessModelCatalog {
+    /// Harness this list belongs to.
+    pub harness: HarnessKind,
+    /// The configured ACP agent this list belongs to, for `acp`; every
+    /// configured agent has its own list. `None` for the built-in harnesses.
+    #[serde(default)]
+    #[ts(optional)]
+    pub agent_id: Option<String>,
+    /// Detection state.
+    pub status: HarnessModelStatus,
+    /// Models in the order the source listed them, after the `default`
+    /// alias a native list starts with. At most one is marked `is_default`
+    /// (that alias); proxy catalogues mark none.
+    pub models: Vec<HarnessModel>,
+    /// Who listed the models.
+    pub source: HarnessModelSource,
+    /// When `models` was read; `None` before the first successful read.
+    pub fetched_at: Option<DateTime<Utc>>,
+    /// Why the last detection failed, safe to render verbatim.
+    pub error: Option<String>,
+    /// Whether a re-detection is running right now.
+    #[serde(default)]
+    pub refreshing: bool,
+    /// Orders copies of this catalogue: the daemon bumps it on every change
+    /// (seeded from its start time, so it keeps rising across restarts). A
+    /// client keeps whichever copy, from a reply or an event, is higher.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub revision: u64,
 }

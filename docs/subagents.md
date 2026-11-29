@@ -43,7 +43,9 @@ Spawn arguments:
 ```
 
 `harness` defaults to the parent's harness; `model` defaults to the parent's
-model; `isolation` is `shared` (default) or `worktree`. There is no host
+model when it is absent or blank and the child runs on the parent's harness (on
+another harness it runs that harness's own default), while `"default"` runs the
+harness's own default model, as it does for a thread; `isolation` is `shared` (default) or `worktree`. There is no host
 argument: the child runs on the parent's host. Context is one of:
 
 - `{"kind":"none"}` — only the task text;

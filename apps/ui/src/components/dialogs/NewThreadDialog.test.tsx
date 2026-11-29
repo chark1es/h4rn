@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostSummary } from "@/gen";
+import type { HarnessKind, HarnessModel, HarnessModelCatalog, HostSummary } from "@/gen";
 
 const mock = vi.hoisted(() => {
   const state: {
@@ -89,7 +89,6 @@ vi.mock("@/features/proxy/proxyStore", () => ({
   useProxy: () => undefined,
   proxyOverrideFor: () => null,
   proxyModelsFor: () => [],
-  proxyDefaultModel: () => null,
 }));
 
 vi.mock("@/hooks/use-media-query", () => ({
@@ -101,6 +100,7 @@ vi.mock("@/features/attachments/use-attachments", () => ({
   useAttachShortcut: () => undefined,
 }));
 
+import { applyCatalog, resetModelStoreForTests } from "@/features/models/modelStore";
 import { setDefaultPermissionMode } from "@/features/threads/settings";
 import {
   DEFAULT_NEW_THREAD_WORKSPACE,
@@ -124,6 +124,39 @@ function host(hostId: string, name: string): HostSummary {
     path: null,
   };
 }
+
+function listed(id: string, name: string | null = null, isDefault = false): HarnessModel {
+  return { id, display_name: name, description: null, is_default: isDefault, efforts: [] };
+}
+
+/** A native list as the daemon reports it: the `default` alias, then models. */
+function native(
+  harness: HarnessKind,
+  models: HarnessModel[],
+  agentId: string | null = null,
+): HarnessModelCatalog {
+  return {
+    harness,
+    ...(agentId ? { agent_id: agentId } : {}),
+    status: "ready",
+    models,
+    source: { kind: "harness" },
+    fetched_at: "2026-11-28T00:00:00.000Z",
+    error: null,
+    refreshing: false,
+    revision: 10,
+  };
+}
+
+const CLAUDE = native("claude_code", [
+  listed("default", "Default (recommended)", true),
+  listed("model-a", "Model A"),
+]);
+const CODEX = native("codex", [
+  listed("default", "Default (Model C)", true),
+  listed("model-c", "Model C"),
+  listed("model-d"),
+]);
 
 function textarea(): HTMLTextAreaElement {
   return document.getElementById("new-thread-task") as HTMLTextAreaElement;
@@ -163,6 +196,11 @@ describe("NewThreadDialog drafts", () => {
     mock.home = null;
     mock.createThread.mockReset();
     mock.closeNewThread.mockReset();
+    // The daemon detected these at startup; the dialog never asks itself.
+    resetModelStoreForTests({
+      catalogs: { claude_code: CLAUDE, codex: CODEX },
+      loaded: true,
+    });
     setDefaultPermissionMode("approval_required");
   });
 
@@ -422,6 +460,7 @@ describe("NewThreadDialog drafts", () => {
         error: null,
       },
     };
+    applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
 
     render(<NewThreadDialog />);
     await waitFor(() =>
@@ -633,6 +672,8 @@ describe("NewThreadDialog drafts", () => {
         error: null,
       },
     };
+
+    applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
 
     render(<NewThreadDialog />);
     await waitFor(() =>
@@ -900,73 +941,62 @@ describe("NewThreadDialog drafts", () => {
     });
   });
 
-  it("lists only the selected harness's live models before any thread exists", async () => {
+  it("starts on the harness's own default and lists what it detected", async () => {
     mock.state.hosts = {
       host_a: { ...host("host_a", "atlas"), harnesses: ["codex"] },
     };
     mock.state.localHostId = "host_a";
     mock.harness.loaded = true;
     mock.harness.rows = [{ harness: "codex", installed: "0.171.0" }];
-    mock.request.mockResolvedValueOnce({ type: "harness_models", models: ["live-codex"] });
 
     render(<NewThreadDialog />);
     await waitFor(() => expect(modelField().value).toBe("default"));
-    expect(mock.request).toHaveBeenCalledWith(
-      { type: "list_harness_models", host: "host_a", harness: "codex" },
+    // The dialog never probes on open: the list is the daemon's cache.
+    expect(mock.request).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "list_harness_models" }),
       expect.anything(),
     );
     const options = await suggestionsOf(screen.getByLabelText("Model"));
-    expect(options).toEqual(["default", "live-codex"]);
+    expect(options).toHaveLength(3);
+    expect(options[0]).toContain("Default (Model C)");
+    expect(options[1]).toContain("Model C");
+    expect(options[2]).toBe("model-d");
   });
 
-  it("starts a new Codex thread on the model the host's live catalogue lists", async () => {
+  it("keeps Start disabled with an empty model until one is chosen", async () => {
+    resetModelStoreForTests({ catalogs: {}, loaded: true });
+    mock.createThread.mockResolvedValue(true);
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+
+    render(<NewThreadDialog />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+
+    // Nothing detected yet: no model is filled in on the person's behalf.
+    expect(modelField().value).toBe("");
+    const start = screen.getByRole("button", { name: "Start" }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe("Choose a model first.");
+
+    fireEvent.change(modelField(), { target: { value: "my-model" } });
+    await waitFor(() => expect(start.disabled).toBe(false));
+    fireEvent.click(start);
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({ model: "my-model" });
+  });
+
+  it("keeps the chosen model when the host already bound is picked again", async () => {
     mock.state.hosts = {
       host_a: { ...host("host_a", "atlas"), harnesses: ["codex"] },
     };
     mock.state.localHostId = "host_a";
     mock.harness.loaded = true;
     mock.harness.rows = [{ harness: "codex", installed: "0.171.0" }];
-    // A thread on this host already reported Codex's own `model/list`; the
-    // static default (`gpt-5.1-codex`) is not in the installed CLI any more.
-    mock.state.threads = {
-      th_codex: {
-        thread_id: "th_codex",
-        host: "host_a",
-        harness: "codex",
-        model: "gpt-6.2-sol",
-        models: ["gpt-6.2-sol", "gpt-6.2-astra"],
-        last_activity: "2026-01-01T00:00:00Z",
-      },
-    };
 
     render(<NewThreadDialog />);
-    await waitFor(() =>
-      expect((document.getElementById("new-thread-model") as HTMLInputElement).value).toBe(
-        "gpt-6.2-sol",
-      ),
-    );
-  });
-
-  it("keeps the live model when the host already bound is picked again", async () => {
-    mock.state.hosts = {
-      host_a: { ...host("host_a", "atlas"), harnesses: ["codex"] },
-    };
-    mock.state.localHostId = "host_a";
-    mock.harness.loaded = true;
-    mock.harness.rows = [{ harness: "codex", installed: "0.171.0" }];
-    mock.state.threads = {
-      th_codex: {
-        thread_id: "th_codex",
-        host: "host_a",
-        harness: "codex",
-        model: "gpt-6.2-sol",
-        models: ["gpt-6.2-sol", "gpt-6.2-astra"],
-        last_activity: "2026-01-01T00:00:00Z",
-      },
-    };
-
-    render(<NewThreadDialog />);
-    await waitFor(() => expect(modelField().value).toBe("gpt-6.2-sol"));
+    await waitFor(() => expect(modelField().value).toBe("default"));
+    fireEvent.change(modelField(), { target: { value: "model-d" } });
 
     // ChipSelect fires onChange even for the row that is already selected.
     fireEvent.pointerDown(screen.getByRole("combobox", { name: "Host: atlas" }), {
@@ -976,9 +1006,33 @@ describe("NewThreadDialog drafts", () => {
     });
     fireEvent.click(await screen.findByRole("option", { name: /atlas/ }));
 
-    // The live catalogue still wins: reselecting must not fall back to the
-    // static `gpt-5.1-codex` the installed CLI no longer lists.
-    await waitFor(() => expect(modelField().value).toBe("gpt-6.2-sol"));
+    await waitFor(() => expect(modelField().value).toBe("model-d"));
+  });
+
+  it("starts the new harness on its own default when the harness changes", async () => {
+    mock.state.hosts = {
+      host_a: { ...host("host_a", "atlas"), harnesses: ["claude_code", "codex"] },
+    };
+    mock.state.localHostId = "host_a";
+    mock.harness.loaded = true;
+    mock.harness.rows = [
+      { harness: "claude_code", installed: "2.1.329" },
+      { harness: "codex", installed: "0.171.0" },
+    ];
+
+    render(<NewThreadDialog />);
+    await waitFor(() => expect(modelField().value).toBe("default"));
+    fireEvent.change(modelField(), { target: { value: "model-a" } });
+
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Codex/ }));
+
+    // Claude Code's model means nothing to Codex.
+    await waitFor(() => expect(modelField().value).toBe("default"));
   });
 
   it("keeps a non-first harness and its typed model when the bound host is picked again", async () => {
@@ -1022,7 +1076,8 @@ describe("NewThreadDialog drafts", () => {
     expect(modelField().value).toBe("gpt-6.2-astra");
   });
 
-  it("adopts a live catalogue that arrives after the dialog opened", async () => {
+  it("adopts a detected list that arrives after the dialog opened", async () => {
+    resetModelStoreForTests({ catalogs: {}, loaded: true });
     mock.state.hosts = {
       host_a: { ...host("host_a", "atlas"), harnesses: ["codex"] },
     };
@@ -1030,26 +1085,16 @@ describe("NewThreadDialog drafts", () => {
     mock.harness.loaded = true;
     mock.harness.rows = [{ harness: "codex", installed: "0.171.0" }];
 
-    const view = render(<NewThreadDialog />);
-    // Nothing has reported the CLI's list yet, so the static default stands.
-    await waitFor(() => expect(modelField().value).toBe("gpt-5.1-codex"));
+    render(<NewThreadDialog />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    expect(modelField().value).toBe("");
 
-    mock.state.threads = {
-      th_codex: {
-        thread_id: "th_codex",
-        host: "host_a",
-        harness: "codex",
-        model: "gpt-6.2-sol",
-        models: ["gpt-6.2-sol", "gpt-6.2-astra"],
-        last_activity: "2026-01-01T00:00:00Z",
-      },
-    };
-    view.rerender(<NewThreadDialog />);
-
-    await waitFor(() => expect(modelField().value).toBe("gpt-6.2-sol"));
+    act(() => applyCatalog({ ...CODEX, revision: 20 }));
+    await waitFor(() => expect(modelField().value).toBe("default"));
   });
 
-  it("never overwrites a model the person typed when the catalogue arrives", async () => {
+  it("never overwrites a model the person typed when the list arrives", async () => {
+    resetModelStoreForTests({ catalogs: {}, loaded: true });
     mock.state.hosts = {
       host_a: { ...host("host_a", "atlas"), harnesses: ["codex"] },
     };
@@ -1057,23 +1102,11 @@ describe("NewThreadDialog drafts", () => {
     mock.harness.loaded = true;
     mock.harness.rows = [{ harness: "codex", installed: "0.171.0" }];
 
-    const view = render(<NewThreadDialog />);
-    await waitFor(() => expect(modelField().value).toBe("gpt-5.1-codex"));
+    render(<NewThreadDialog />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
     fireEvent.change(modelField(), { target: { value: "my-own-model" } });
 
-    mock.state.threads = {
-      th_codex: {
-        thread_id: "th_codex",
-        host: "host_a",
-        harness: "codex",
-        model: "gpt-6.2-sol",
-        models: ["gpt-6.2-sol", "gpt-6.2-astra"],
-        last_activity: "2026-01-01T00:00:00Z",
-      },
-    };
-    view.rerender(<NewThreadDialog />);
-
-    // Give the adopt effect a chance to run; the typed value stays.
+    act(() => applyCatalog({ ...CODEX, revision: 20 }));
     await waitFor(() => expect(modelField().value).toBe("my-own-model"));
   });
 });

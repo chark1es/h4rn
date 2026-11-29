@@ -27,7 +27,9 @@ harness: HarnessKind | null,
  */
 host: HostId | null, 
 /**
- * Model slug; defaults to the parent's model.
+ * Model slug. Absent or blank uses the parent's model on the parent's
+ * harness, and the harness's own default on another harness; `default` is
+ * the harness's own default, as for a thread.
  */
 model: string | null, 
 /**

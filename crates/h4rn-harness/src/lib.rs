@@ -35,7 +35,7 @@ mod codex;
 mod controls;
 mod fake;
 mod homes;
-mod model_probe;
+pub mod models;
 mod opencode;
 pub mod registry;
 pub mod stats;
@@ -70,8 +70,8 @@ pub use codex::{
     detect_codex,
 };
 pub use fake::{
-    EventInjector, FakeHarness, FakeSession, Gate, InterruptCount, McpInjection, RewindSpecs,
-    SendCount, SentPrompts, SessionCount, SessionMcp, SessionModels, SessionSettings,
+    EventInjector, FakeHarness, FakeModels, FakeSession, Gate, InterruptCount, McpInjection,
+    RewindSpecs, SendCount, SentPrompts, SessionCount, SessionMcp, SessionModels, SessionSettings,
     SessionStarts, SettingChange, StartSpec, SteerCount, test_spec,
 };
 pub use homes::{HomeError, harness_home, home_variable, resolve_home};
@@ -861,13 +861,21 @@ pub trait Harness: Send + Sync {
     /// Detects an installation on this host.
     fn detect(&self) -> Option<HarnessInstall>;
 
-    /// Lists selectable model IDs using the installed CLI and its host configuration.
+    /// Lists the models this harness can run on this host, asking the CLI.
+    ///
+    /// `install` is what [`Self::detect`] just returned, so a probe never
+    /// searches for the binary twice. Every built-in adapter runs a
+    /// short-lived child with a hard deadline (see [`models`]); adapters
+    /// without a listing keep this default. A configured ACP agent's models
+    /// come from its own probe instead (see [`probe_acp_agent`]).
     async fn list_models(
         &self,
         _install: &HarnessInstall,
-        _cwd: &std::path::Path,
-    ) -> Result<Vec<String>, std::io::Error> {
-        Ok(Vec::new())
+    ) -> Result<Vec<h4rn_protocol::HarnessModel>, HarnessError> {
+        Err(HarnessError::Unsupported {
+            harness: self.kind(),
+            feature: "model listing".into(),
+        })
     }
 
     /// How this harness drops rewound turns from its own history.

@@ -858,7 +858,9 @@
       "fromResponses_one": "{{count}} from responses",
       "fromResponses_other": "{{count}} from responses",
       "fromAliases_one": "{{count}} from responses + aliases",
-      "fromAliases_other": "{{count}} from responses + aliases"
+      "fromAliases_other": "{{count}} from responses + aliases",
+      "refreshTitle": "Read {{profile}}'s models again",
+      "refreshAria": "Refresh models"
     },
     "add": {
       "button": "Add profile",
@@ -876,8 +878,6 @@
       "routed": "Routed",
       "own": "Own credential",
       "routeLabel": "Route {{harness}} through CLIProxyAPI",
-      "defaultModel": "Default model for {{harness}}",
-      "profileDefault": "Profile default",
       "preview": "{{harness}} settings preview",
       "storedOn": "stored on {{host}}"
     },

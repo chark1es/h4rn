@@ -92,10 +92,10 @@ async fn live_cliproxyapi_detects_lists_and_runs_claude_code() {
     );
 
     service
-        .set_harness_override(&id, HarnessKind::ClaudeCode, true, Some(model.clone()))
+        .set_harness_override(&id, HarnessKind::ClaudeCode, true)
         .expect("toggle");
     let applied = service
-        .override_for(HarnessKind::ClaudeCode, "default")
+        .override_for(HarnessKind::ClaudeCode, &model)
         .expect("override");
     assert_eq!(applied.model, model);
     let expected_base = anthropic_base(&base_url);

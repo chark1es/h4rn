@@ -6,6 +6,8 @@ import { Popover } from "@/components/common/Popover";
 import { SuggestInput } from "@/components/ui/autocomplete";
 import { Listbox, ListboxItem } from "@/components/ui/listbox";
 import { useHarnesses } from "@/features/harnesses/harnessStore";
+import { modelSuggestions } from "@/features/models/ModelField";
+import { detectedModel, useHarnessModels } from "@/features/models/modelStore";
 import { proxyModelsFor, useProxyCatalog } from "@/features/proxy/proxyStore";
 import { useThreadSettings } from "@/features/threads/settings";
 import type { ThreadSummary } from "@/gen";
@@ -58,11 +60,18 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
   const agent = summary.agent_id
     ? agents.find((candidate) => candidate.id === summary.agent_id)
     : undefined;
+  // What the harness itself listed: names for the suggestions, and each
+  // model's own effort levels before a session reports them.
+  const detected = useHarnessModels(summary.harness, summary.agent_id ?? null);
   const modes = threadModeChoices(
     summary.harness,
     agent?.modes.map((mode) => mode.id),
   );
-  const efforts = threadEffortChoices(summary.harness, summary.reasoning_efforts ?? []);
+  const efforts = threadEffortChoices(
+    summary.harness,
+    summary.reasoning_efforts ?? [],
+    detectedModel(detected, summary.model)?.efforts,
+  );
   const fast = threadFastSupported(summary);
   const models = threadModelChoices(
     summary.harness,
@@ -70,6 +79,7 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
     agent?.models.map((model) => model.id) ?? [],
     proxyModelsFor(summary.harness).map((model) => model.id),
     summary.models ?? [],
+    detected.map((model) => model.id),
   );
   const changed = nonDefaultSettings(summary, threadSettings.defaultPermissionMode);
   const mode = summary.runtime_mode ?? "approval_required";
@@ -126,7 +136,7 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
               aria-label={t("controls.model")}
               value={modelDraft}
               onValueChange={setModelDraft}
-              suggestions={models}
+              suggestions={modelSuggestions(models, detected)}
               showLabel={t("common:showSuggestions")}
               mono
               className="flex-1"

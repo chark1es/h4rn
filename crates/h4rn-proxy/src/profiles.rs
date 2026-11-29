@@ -22,12 +22,14 @@ const MANAGEMENT_SECRET: &str = "management-key";
 const API_SECRET: &str = "api-key";
 
 /// One stored harness toggle.
+///
+/// Files written before h4rn stopped choosing models carry a
+/// `default_model` here; unknown fields are ignored, so they still load and
+/// the next write drops it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct StoredHarness {
     #[serde(default)]
     enabled: bool,
-    #[serde(default)]
-    default_model: Option<String>,
 }
 
 /// One stored profile. No secrets.
@@ -356,24 +358,16 @@ impl ProfileStore {
         id: &ProxyProfileId,
         harness_kind: HarnessKind,
         enabled: bool,
-        default_model: Option<String>,
     ) -> Result<ResolvedProfile, ProxyError> {
-        let model = default_model
-            .map(|model| model.trim().to_owned())
-            .filter(|model| !model.is_empty());
         let mut state = self.write();
         let profile = state
             .profiles
             .iter_mut()
             .find(|profile| profile.id == id.as_str())
             .ok_or_else(|| not_found(id))?;
-        profile.harnesses.insert(
-            harness_kind.slug().to_owned(),
-            StoredHarness {
-                enabled,
-                default_model: model,
-            },
-        );
+        profile
+            .harnesses
+            .insert(harness_kind.slug().to_owned(), StoredHarness { enabled });
         self.persist(&state)?;
         drop(state);
         self.get(id).ok_or_else(|| not_found(id))
@@ -420,16 +414,10 @@ impl ProfileStore {
                     .get(kind.slug())
                     .cloned()
                     .unwrap_or_default();
-                let preview = crate::overrides::preview(
-                    kind,
-                    id.as_str(),
-                    &profile.base_url,
-                    stored.default_model.as_deref(),
-                );
+                let preview = crate::overrides::preview(kind, id.as_str(), &profile.base_url);
                 ProxyHarnessOverride {
                     harness: kind,
                     enabled: stored.enabled,
-                    default_model: stored.default_model,
                     verified: recipe_verified(kind),
                     note: recipe_note(kind),
                     config_path: crate::overrides::config_path(kind).to_owned(),
@@ -622,22 +610,16 @@ mod tests {
         let first = store.add(draft("first")).expect("first");
         let second = store.add(draft("second")).expect("second");
         store
-            .set_harness_override(&first.id, HarnessKind::ClaudeCode, true, None)
+            .set_harness_override(&first.id, HarnessKind::ClaudeCode, true)
             .expect("claude");
         store
-            .set_harness_override(
-                &second.id,
-                HarnessKind::Codex,
-                true,
-                Some("gpt-6.1-sol".into()),
-            )
+            .set_harness_override(&second.id, HarnessKind::Codex, true)
             .expect("codex");
 
         let claude = store.active_for(HarnessKind::ClaudeCode).expect("claude");
         assert_eq!(claude.profile.id, first.id);
         let codex = store.active_for(HarnessKind::Codex).expect("codex");
         assert_eq!(codex.profile.id, second.id);
-        assert_eq!(codex.harness.default_model.as_deref(), Some("gpt-6.1-sol"));
         assert!(store.active_for(HarnessKind::Opencode).is_none());
     }
 
@@ -649,10 +631,10 @@ mod tests {
         second.default = true;
         let second = store.add(second).expect("second");
         store
-            .set_harness_override(&first.id, HarnessKind::ClaudeCode, true, None)
+            .set_harness_override(&first.id, HarnessKind::ClaudeCode, true)
             .expect("first toggle");
         store
-            .set_harness_override(&second.id, HarnessKind::ClaudeCode, true, None)
+            .set_harness_override(&second.id, HarnessKind::ClaudeCode, true)
             .expect("second toggle");
         assert_eq!(
             store
@@ -685,6 +667,36 @@ mod tests {
         assert_eq!(patched.name, "renamed");
         assert!(patched.management_key.is_none());
         assert_eq!(patched.api_key.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn a_file_written_with_a_toggle_default_model_still_loads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy = serde_json::json!({
+            "next_id": 1,
+            "profiles": [{
+                "id": "proxy_0",
+                "name": "legacy",
+                "base_url": "http://127.0.0.1:8317",
+                "default": true,
+                "harnesses": {"codex": {"enabled": true, "default_model": "gpt-6.1-sol"}}
+            }]
+        });
+        std::fs::write(
+            dir.path().join(METADATA_FILE),
+            serde_json::to_vec(&legacy).expect("json"),
+        )
+        .expect("write");
+        let store = ProfileStore::open(dir.path(), Arc::new(crate::MemorySecretStore::new()))
+            .expect("open");
+        let active = store.active_for(HarnessKind::Codex).expect("toggle kept");
+        assert!(active.harness.enabled);
+        // The next write forgets the old default.
+        store
+            .set_harness_override(&active.profile.id, HarnessKind::Codex, true)
+            .expect("toggle");
+        let raw = std::fs::read_to_string(dir.path().join(METADATA_FILE)).expect("read");
+        assert!(!raw.contains("default_model"));
     }
 
     #[test]

@@ -7,49 +7,23 @@ export type ThinkingSupport = {
   levels: string[];
 };
 
-export type HarnessModelInfo = {
-  default: string;
-  models: string[];
-  thinking: ThinkingSupport | null;
-};
-
 /**
- * Models and thinking modes each harness accepts. A model from one harness is
- * not valid on another, so the picker reads this table by harness.
+ * The reasoning control each harness offers when the chosen model reports no
+ * levels of its own (a proxy-routed list, or an id typed by hand). The model
+ * list itself always comes from the harness: h4rn names no model here.
  */
-export const HARNESS_MODELS: Record<HarnessKind, HarnessModelInfo> = {
-  claude_code: {
-    default: "claude-sonnet-5-5",
-    models: ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-    thinking: { kind: "Effort", levels: ["low", "medium", "high", "xhigh", "max"] },
-  },
+export const HARNESS_THINKING: Record<HarnessKind, ThinkingSupport | null> = {
+  claude_code: { kind: "Effort", levels: ["low", "medium", "high", "xhigh", "max"] },
   codex: {
-    default: "gpt-5.1-codex",
-    models: ["gpt-5.1-codex", "gpt-5.1-codex-mini", "gpt-5.1"],
-    thinking: {
-      kind: "Reasoning effort",
-      levels: ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
-    },
+    kind: "Reasoning effort",
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
   },
-  opencode: {
-    default: "claude-sonnet-5-5",
-    models: ["claude-sonnet-5-5", "claude-opus-5-5", "gpt-5.1-codex"],
-    // OpenCode's per-model variants are not a thread-level effort control.
-    thinking: null,
-  },
-  antigravity: {
-    default: "gemini-4-argon-medium",
-    models: ["gemini-4-argon-low", "gemini-4-argon-medium", "gemini-4-argon-high"],
-    // Antigravity encodes the thinking level in the model id itself.
-    thinking: { kind: "Thinking level (part of the model)", levels: ["low", "medium", "high"] },
-  },
-  // A local ACP command reports its own models through `initialize` and
-  // `session/new`; the picker fills from that probe, never from this table.
-  acp: {
-    default: "default",
-    models: [],
-    thinking: null,
-  },
+  // OpenCode's per-model variants are not a thread-level effort control.
+  opencode: null,
+  // Antigravity encodes the thinking level in the model id itself.
+  antigravity: { kind: "Thinking level (part of the model)", levels: [] },
+  // A local ACP command names its own effort option at session start.
+  acp: null,
 };
 
 /**

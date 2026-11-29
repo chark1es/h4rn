@@ -49,5 +49,25 @@
   "acpAgent": "ACP 智能体",
   "choose": "请选择…",
   "showSuggestions": "显示建议",
-  "pixelWidth": "{{width}} 像素"
+  "pixelWidth": "{{width}} 像素",
+  "models": {
+    "choose": "选择模型",
+    "chooseFirst": "请先选择模型。",
+    "detecting": "正在检测 {{harness}} 的模型…",
+    "refresh": "刷新",
+    "refreshing": "检测中…",
+    "refreshTitle": "重新向 {{harness}} 获取模型",
+    "refreshAria": "刷新 {{harness}} 的模型",
+    "unavailable": "此主机未安装 {{harness}}。",
+    "failed": "无法列出 {{harness}} 的模型：{{error}}",
+    "failedKept": "显示上次的列表。检测失败：{{error}}",
+    "none": "{{harness}} 未报告任何模型。",
+    "listFailed": "此守护进程无法列出模型。",
+    "typeHint": "你仍然可以输入模型 ID。",
+    "routed": "通过 {{profile}} 路由。",
+    "count_other": "来自 {{harness}} 的 {{count, number}} 个模型。",
+    "defaultFollows": "默认遵循你的 {{harness}} 配置。",
+    "typeId": "输入模型 ID…",
+    "typeIdLabel": "模型 ID"
+  }
 }
