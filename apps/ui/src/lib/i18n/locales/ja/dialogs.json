@@ -56,10 +56,7 @@
     "agent": {
       "readingModels": "エージェントのモデルを読み取っています…",
       "probeFailed": "{{error}} モデルを入力するか、`default` のままにしてください。",
-      "models_other": "{{agent}} のモデル {{count, number}} 件。",
-      "theAgent": "エージェント",
-      "notInstalled": "このコマンドはまだホストにインストールされていません。モデルを入力するか、`default` のままにしてください。",
-      "noModels": "まだモデルを読み取っていません。入力するか、`default` のままにしてください。"
+      "theAgent": "エージェント"
     },
     "thinking": {
       "effort": "強度",

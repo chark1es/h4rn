@@ -56,10 +56,7 @@
     "agent": {
       "readingModels": "正在读取智能体的模型…",
       "probeFailed": "{{error}} 请输入模型，或保留 `default`。",
-      "models_other": "来自 {{agent}} 的 {{count, number}} 个模型。",
-      "theAgent": "该智能体",
-      "notInstalled": "这条命令尚未安装在主机上。请输入模型，或保留 `default`。",
-      "noModels": "尚未读取到模型。请输入一个，或保留 `default`。"
+      "theAgent": "该智能体"
     },
     "thinking": {
       "effort": "强度",

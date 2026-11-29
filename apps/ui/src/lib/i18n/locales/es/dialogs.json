@@ -58,12 +58,7 @@
     "agent": {
       "readingModels": "Leyendo los modelos del agente…",
       "probeFailed": "{{error}} Escribe un modelo o deja `default`.",
-      "models_one": "{{count, number}} modelo de {{agent}}.",
-      "models_many": "{{count, number}} modelos de {{agent}}.",
-      "models_other": "{{count, number}} modelos de {{agent}}.",
-      "theAgent": "el agente",
-      "notInstalled": "Este comando aún no está instalado en el host. Escribe un modelo o deja `default`.",
-      "noModels": "Aún no se leyó ningún modelo. Escribe uno o deja `default`."
+      "theAgent": "el agente"
     },
     "thinking": {
       "effort": "Esfuerzo",

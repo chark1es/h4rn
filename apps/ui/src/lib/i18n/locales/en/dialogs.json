@@ -57,11 +57,7 @@
     "agent": {
       "readingModels": "Reading the agent's models…",
       "probeFailed": "{{error}} Type a model or leave `default`.",
-      "models_one": "{{count, number}} model from {{agent}}.",
-      "models_other": "{{count, number}} models from {{agent}}.",
-      "theAgent": "the agent",
-      "notInstalled": "This command is not installed on the host yet. Type a model or leave `default`.",
-      "noModels": "No models read yet. Type one or leave `default`."
+      "theAgent": "the agent"
     },
     "thinking": {
       "effort": "Effort",
