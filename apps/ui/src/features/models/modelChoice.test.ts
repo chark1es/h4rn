@@ -63,6 +63,16 @@ describe("new-thread model choice", () => {
     expect(choiceForTarget([])).toEqual(NO_CHOICE);
   });
 
+  it("starts on an inherited model as if it were chosen", () => {
+    const inherited = choiceForTarget([model("default", true)], "parent-model");
+    expect(inherited).toEqual({ model: "parent-model", picked: true });
+    expect(choiceForCatalog(inherited, [model("other", true)])).toBe(inherited);
+    expect(choiceForTarget([model("default", true)], null)).toEqual({
+      model: "default",
+      picked: false,
+    });
+  });
+
   it("follows the default when the list changes before the person picks", () => {
     const first = choiceForCatalog(NO_CHOICE, [model("proxy-a")]);
     const moved = choiceForCatalog(first, [model("default", true), model("proxy-a")]);

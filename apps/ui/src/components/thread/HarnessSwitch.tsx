@@ -6,8 +6,8 @@ import { SuggestInput } from "@/components/ui/autocomplete";
 import { Listbox, ListboxItem } from "@/components/ui/listbox";
 import { useAcpAgents, useHarnesses, useHarnessVersions } from "@/features/harnesses/harnessStore";
 import { modelSuggestions } from "@/features/models/ModelField";
-import { preferredModel } from "@/features/models/modelChoice";
-import { modelsFor, useHarnessModels } from "@/features/models/modelStore";
+import { useModelChoice } from "@/features/models/modelChoice";
+import { useHarnessModels } from "@/features/models/modelStore";
 import { proxyModelsFor, useProxyCatalog } from "@/features/proxy/proxyStore";
 import type { DroppedSetting, HarnessKind, RuntimeMode, ThreadSummary } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
@@ -39,11 +39,6 @@ function droppedLabel(dropped: DroppedSetting): string {
   }
 }
 
-type AgentCatalogue = {
-  id: string;
-  models: { id: string }[];
-};
-
 /** Models the host's threads on `harness` already reported to this daemon. */
 function reportedModels(
   harness: HarnessKind,
@@ -56,18 +51,6 @@ function reportedModels(
     )
     .sort((left, right) => right.last_activity.localeCompare(left.last_activity))[0];
   return reported?.models ?? [];
-}
-
-/**
- * The model a target starts on: the harness's (or configured agent's) own
- * default as the daemon detected it, else its first listed model, else the
- * agent's last probed model. Empty when nothing is known: the person types
- * one, and h4rn never guesses.
- */
-function defaultModelFor(target: SwitchTarget, agents: AgentCatalogue[]): string {
-  const detected = preferredModel(modelsFor(target.harness, target.agentId));
-  if (detected || !target.agentId) return detected;
-  return agents.find((candidate) => candidate.id === target.agentId)?.models[0]?.id ?? "";
 }
 
 /** Everything a switch panel needs from one thread. */
@@ -115,7 +98,6 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
   const threads = useApp((state) => state.threads);
   const threadValues = useMemo(() => Object.values(threads), [threads]);
   const [targetKey, setTargetKey] = useState<string | null>(null);
-  const [modelDraft, setModelDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const initialized = useRef<string | null>(null);
@@ -123,6 +105,16 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
   const targets = useMemo(() => targetsFor(summary, rows, agents), [rows, agents, summary]);
 
   const target = targets.find((candidate) => candidate.key === targetKey) ?? targets[0];
+  // Each target starts on its harness's (or configured agent's) own default
+  // as the daemon detected it, else its first listed model, and follows that
+  // list until the person picks or types one. Empty when nothing is known:
+  // the person types one, and h4rn never guesses. (A configured agent's list
+  // already carries its last probe's models.)
+  const { model: modelDraft, pick: setModelDraft } = useModelChoice(
+    target?.harness ?? summary.harness,
+    target?.agentId ?? null,
+    `${summary.thread_id}|${target?.key ?? ""}`,
+  );
   const detectedTarget = useHarnessModels(
     target?.harness ?? summary.harness,
     target?.agentId ?? null,
@@ -145,15 +137,14 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
     : [];
 
   // Opening the panel selects the first available target; changing target
-  // picks that agent's default model, never the old harness's model name. The
-  // model stays editable (including empty) while the panel is open.
+  // starts on that target's default model, never the old harness's model
+  // name. The model stays editable (including empty) while the panel is open.
   useEffect(() => {
     if (!target) return;
     if (initialized.current === target.key) return;
     initialized.current = target.key;
     setTargetKey(target.key);
-    setModelDraft(defaultModelFor(target, agents));
-  }, [target, agents]);
+  }, [target]);
 
   const submit = async () => {
     if (!target || !modelDraft.trim() || busy) return;
@@ -203,7 +194,6 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
           if (!choice) return;
           initialized.current = choice.key;
           setTargetKey(choice.key);
-          setModelDraft(defaultModelFor(choice, agents));
           setError(null);
         }}
       >

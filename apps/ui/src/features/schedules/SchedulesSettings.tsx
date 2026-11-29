@@ -17,8 +17,8 @@ import {
   loadHarnessVersions,
   useHarnesses,
 } from "@/features/harnesses/harnessStore";
-import { preferredModel } from "@/features/models/modelChoice";
-import { modelsFor } from "@/features/models/modelStore";
+import { ModelField } from "@/features/models/ModelField";
+import { useModelChoice } from "@/features/models/modelChoice";
 import { useProjects } from "@/features/projects/store";
 import type { HarnessKind, ScheduleDraft, ScheduleRun, ScheduleTask, ScheduleTaskId } from "@/gen";
 import { onScheduleFrame } from "@/lib/client/frames";
@@ -403,12 +403,25 @@ function ScheduleEditor({
     void loadAcpAgents();
   }, []);
 
+  const agentId = draft.harness === "acp" ? draft.agent_id : null;
+  // A new task starts on the harness's (or agent's) own default as the daemon
+  // detected it and follows that list until the person picks or types a
+  // model; a stored task keeps its model while it keeps its harness.
+  const { model, pick: pickModel } = useModelChoice(
+    draft.harness,
+    agentId,
+    `${task?.task_id ?? "new"}|${draft.harness}|${agentId ?? ""}`,
+    task && task.harness === draft.harness && task.agent_id === agentId ? task.model : null,
+  );
   const patch = (next: Partial<ScheduleDraft>) => setDraft({ ...draft, ...next });
   const save = async () => {
-    const found = validateDraft(draft);
+    const current = { ...draft, model };
+    const found = validateDraft(current);
     setErrors(found);
     if (Object.keys(found).length > 0) return;
-    const saved = task ? await updateSchedule(task.task_id, draft) : await createSchedule(draft);
+    const saved = task
+      ? await updateSchedule(task.task_id, current)
+      : await createSchedule(current);
     if (saved) onClose();
   };
 
@@ -534,22 +547,12 @@ function ScheduleEditor({
             onChange={(value) => {
               if (value.startsWith("acp:")) {
                 const agent = value.slice(4) || (agents[0]?.id ?? null);
-                patch({
-                  harness: "acp",
-                  agent_id: agent,
-                  // The agent's own default (its `default` alias), as listed.
-                  model: preferredModel(modelsFor("acp", agent)),
-                });
+                // The model starts over on the agent's own default (see
+                // `useModelChoice` above).
+                patch({ harness: "acp", agent_id: agent });
                 return;
               }
-              const harness = value as HarnessKind;
-              patch({
-                harness,
-                agent_id: null,
-                // The harness's own default as it listed it; empty until the
-                // list is known, and the form asks for a model.
-                model: preferredModel(modelsFor(harness)),
-              });
+              patch({ harness: value as HarnessKind, agent_id: null });
             }}
           />
         </div>
@@ -561,12 +564,18 @@ function ScheduleEditor({
           <FieldError message={errors.model} />
         </div>
         <div className="ctl">
-          <input
-            className="q-input q-mono"
-            aria-label={t("sourceControl.model")}
-            value={draft.model}
-            onChange={(event) => patch({ model: event.target.value })}
-            style={{ width: 240 }}
+          <ModelField
+            harness={draft.harness}
+            agentId={agentId}
+            name={
+              draft.harness === "acp"
+                ? (agents.find((agent) => agent.id === agentId)?.name ?? agentId ?? "")
+                : harnessLabel(draft.harness)
+            }
+            value={model}
+            onChange={pickModel}
+            ariaLabel={t("sourceControl.model")}
+            className="w-60"
           />
         </div>
       </div>

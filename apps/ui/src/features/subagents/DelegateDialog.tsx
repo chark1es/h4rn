@@ -16,9 +16,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { modelSuggestions } from "@/features/models/ModelField";
-import { preferredModel } from "@/features/models/modelChoice";
-import { modelsFor, useHarnessModels } from "@/features/models/modelStore";
-import type { HarnessKind, HarnessModel, HostId, SubagentIsolation, ThreadSummary } from "@/gen";
+import { useModelChoice } from "@/features/models/modelChoice";
+import { useHarnessModels } from "@/features/models/modelStore";
+import type { HarnessKind, HostId, SubagentIsolation, ThreadSummary } from "@/gen";
 import { HARNESS_LABELS, HARNESS_SLUGS } from "@/lib/entities";
 import { useApp } from "@/lib/store/appStore";
 import { localOnlyHostOptions } from "@/lib/thread-hosts";
@@ -28,20 +28,19 @@ import { closeDelegate, spawnSubagent, useSubagentStore } from "./subagentStore"
 const HARNESSES: HarnessKind[] = ["claude_code", "codex", "opencode", "antigravity"];
 
 /**
- * The model a delegated child starts with.
+ * The model a delegated child inherits, if any.
  *
  * A child inherits its parent's model only while it keeps the parent's
  * harness: an ACP thread's model (an id only that configured agent knows)
- * means nothing to Claude Code, so a child on another harness starts on that
- * harness's own default as it listed it (its `default` alias), never a model
- * h4rn names.
+ * means nothing to Claude Code, so a child on another harness gets `null` and
+ * starts on that harness's own default as it listed it (its `default` alias),
+ * following the list until the person picks; never a model h4rn names.
  */
-export function delegateModel(
+export function inheritedModel(
   parent: { harness: HarnessKind; model: string },
   harness: HarnessKind,
-  detected: readonly HarnessModel[] = modelsFor(harness),
-): string {
-  return parent.harness === harness ? parent.model : preferredModel(detected);
+): string | null {
+  return parent.harness === harness ? parent.model : null;
 }
 
 function parseCount(value: string): number | null {
@@ -70,9 +69,6 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
     thread.harness === "acp" ? "claude_code" : thread.harness,
   );
   const [host, setHost] = useState<HostId>(thread.host);
-  const [model, setModel] = useState(() =>
-    delegateModel(thread, thread.harness === "acp" ? "claude_code" : thread.harness),
-  );
   const detected = useHarnessModels(harness);
   const [isolation, setIsolation] = useState<SubagentIsolation>("worktree");
   const [maxTurns, setMaxTurns] = useState("");
@@ -102,6 +98,14 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
   const parentHost = thread.host;
   const parentModel = thread.model;
   const seeded = useRef<string | null>(null);
+  // A new open, parent or harness starts over: on the parent's model while
+  // the child keeps its harness, else on the harness's detected default.
+  const { model, pick: setModel } = useModelChoice(
+    harness,
+    null,
+    [open ? "open" : "closed", parentThreadId, parentModel, harness].join("\u0000"),
+    inheritedModel({ harness: parentHarness, model: parentModel }, harness),
+  );
 
   useEffect(() => {
     if (!open) {
@@ -115,7 +119,6 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
     setTask("");
     setHarness(nextHarness);
     setHost(parentHost);
-    setModel(delegateModel({ harness: parentHarness, model: parentModel }, nextHarness));
     setIsolation("worktree");
     setMaxTurns("");
     setMaxMinutes("");
@@ -193,7 +196,6 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
                   const fallback = options?.[0];
                   if (fallback && !options?.includes(harness as Exclude<HarnessKind, "acp">)) {
                     setHarness(fallback);
-                    setModel(delegateModel(thread, fallback));
                   }
                 }}
               />
@@ -211,13 +213,10 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
                   value: option,
                   label: HARNESS_LABELS[option],
                 }))}
-                onChange={(next) => {
-                  setHarness(next);
-                  // A model belongs to one harness; switching starts from the
-                  // new harness's own default rather than sending its CLI an id
-                  // it never issued.
-                  setModel(delegateModel(thread, next));
-                }}
+                // A model belongs to one harness; switching starts from the new
+                // harness's own default rather than sending its CLI an id it
+                // never issued.
+                onChange={setHarness}
               />
             </div>
             <div className="flex flex-col gap-1">

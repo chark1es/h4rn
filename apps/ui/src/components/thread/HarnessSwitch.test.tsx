@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandPalette } from "@/components/dialogs/CommandPalette";
 import { resetModelStoreForTests } from "@/features/models/modelStore";
@@ -199,6 +199,18 @@ describe("HarnessSwitch", () => {
     expect(options[1]).toContain("Model C");
   });
 
+  it("follows the target's list when it arrives after the panel opened", () => {
+    resetModelStoreForTests({ catalogs: {}, loaded: true });
+    render(<HarnessSwitch summary={summary()} />);
+    fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
+    const input = () => screen.getByLabelText("Model for the new harness") as HTMLInputElement;
+    expect(input().value).toBe("");
+    act(() => {
+      resetModelStoreForTests({ catalogs: { codex: CODEX }, loaded: true });
+    });
+    expect(input().value).toBe("default");
+  });
+
   it("leaves the model empty when nothing is detected for the target", () => {
     resetModelStoreForTests({ catalogs: {}, loaded: true });
     render(<HarnessSwitch summary={summary()} />);
@@ -224,6 +236,23 @@ describe("HarnessSwitch", () => {
         models: ["model-a", "model-a-old"],
       }),
     };
+    // Each agent's list as the daemon serves it from the agent's stored probe.
+    const agentList = (id: string, model: string): HarnessModelCatalog => ({
+      ...CODEX,
+      harness: "acp",
+      agent_id: id,
+      models: [
+        { id: model, display_name: null, description: null, is_default: false, efforts: [] },
+      ],
+    });
+    resetModelStoreForTests({
+      catalogs: {
+        codex: CODEX,
+        "acp:agent-a": agentList("agent-a", "model-a"),
+        "acp:agent-b": agentList("agent-b", "model-b"),
+      },
+      loaded: true,
+    });
     render(<HarnessSwitch summary={summary()} />);
     fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
     fireEvent.click(screen.getByRole("option", { name: "ACP · Agent B" }));

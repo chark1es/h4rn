@@ -29,8 +29,16 @@ export function preferredModel(models: readonly HarnessModel[]): string {
   return (models.find((model) => model.is_default) ?? models[0])?.id ?? "";
 }
 
-/** A new host or harness: start over on that harness's preferred model. */
-export function choiceForTarget(models: readonly HarnessModel[]): ModelChoice {
+/**
+ * A new host or harness: start over on that harness's preferred model, or on
+ * `inherited` (a parent thread's model on the same harness), which stands as
+ * if the person had chosen it.
+ */
+export function choiceForTarget(
+  models: readonly HarnessModel[],
+  inherited?: string | null,
+): ModelChoice {
+  if (inherited) return pickModel(inherited);
   return { model: preferredModel(models), picked: false };
 }
 
@@ -55,7 +63,8 @@ export function pickModel(model: string): ModelChoice {
 
 /**
  * The form state for one picker. `target` names everything that resets the
- * choice (host, harness, agent, a dialog reopening); a new value starts over.
+ * choice (host, harness, agent, a dialog reopening); a new value starts over,
+ * on `inherited` when one is given.
  *
  * The choice is derived while rendering (React's "adjust state when a prop
  * changes" pattern), so a new harness never renders with the old one's model.
@@ -64,13 +73,17 @@ export function useModelChoice(
   harness: HarnessKind,
   agentId: string | null,
   target: string,
+  inherited?: string | null,
 ): { model: string; picked: boolean; pick: (model: string) => void } {
   const models = useHarnessModels(harness, agentId);
-  const [held, setHeld] = useState(() => ({ target, choice: choiceForTarget(models) }));
+  const [held, setHeld] = useState(() => ({
+    target,
+    choice: choiceForTarget(models, inherited),
+  }));
 
   let current = held;
   if (held.target !== target) {
-    current = { target, choice: choiceForTarget(models) };
+    current = { target, choice: choiceForTarget(models, inherited) };
   } else {
     const next = choiceForCatalog(held.choice, models);
     if (next !== held.choice) current = { target, choice: next };
