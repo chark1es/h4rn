@@ -794,7 +794,11 @@ profile_id: ProxyProfileId, } | { "type": "list_proxy_models",
 /**
  * Profile to read.
  */
-profile_id: ProxyProfileId, } | { "type": "set_proxy_harness_override", 
+profile_id: ProxyProfileId, 
+/**
+ * Re-read the catalogue from the proxy instead of the cache.
+ */
+refresh: boolean, } | { "type": "set_proxy_harness_override", 
 /**
  * Profile whose toggle changes.
  */
@@ -806,11 +810,7 @@ harness: HarnessKind,
 /**
  * New state.
  */
-enabled: boolean, 
-/**
- * Model used when a thread did not pick a proxy model.
- */
-default_model: string | null, } | { "type": "apply_proxy_overrides", 
+enabled: boolean, } | { "type": "apply_proxy_overrides", 
 /**
  * Profile whose overrides were changed.
  */
@@ -1487,13 +1487,18 @@ number: number, } | { "type": "subagent",
  */
 request: SubagentRequest, } | { "type": "list_harness_versions" } | { "type": "list_harness_models", 
 /**
- * Host on which the harness will run.
+ * Host whose harnesses to read; it must be this daemon's own host.
+ * Omitted means this daemon's host.
  */
-host: HostId, 
+host: HostId | null, 
 /**
- * Harness whose model catalog to read.
+ * Re-detect instead of only reading the cache.
  */
-harness: HarnessKind, } | { "type": "update_harness", 
+refresh: boolean, 
+/**
+ * Limit the reply (and any refresh) to one harness.
+ */
+harness: HarnessKind | null, } | { "type": "update_harness", 
 /**
  * Harness to update.
  */

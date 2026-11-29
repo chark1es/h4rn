@@ -15,10 +15,6 @@ harness: HarnessKind,
  */
 enabled: boolean, 
 /**
- * Model used when the thread did not pick a proxy model.
- */
-default_model: string | null, 
-/**
  * Whether the recipe has been verified in this repository.
  */
 verified: boolean, 

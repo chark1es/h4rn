@@ -790,9 +790,15 @@ pub enum ClientRequest {
         profile_id: crate::proxy::ProxyProfileId,
     },
     /// List the models one profile can serve, with provenance.
+    ///
+    /// Answers from the daemon's cached catalogue when one exists; `refresh`
+    /// re-reads it from the proxy.
     ListProxyModels {
         /// Profile to read.
         profile_id: crate::proxy::ProxyProfileId,
+        /// Re-read the catalogue from the proxy instead of the cache.
+        #[serde(default)]
+        refresh: bool,
     },
     /// Enable or disable routing one harness through one profile.
     SetProxyHarnessOverride {
@@ -802,8 +808,6 @@ pub enum ClientRequest {
         harness: HarnessKind,
         /// New state.
         enabled: bool,
-        /// Model used when a thread did not pick a proxy model.
-        default_model: Option<String>,
     },
     /// Make the saved harness overrides take effect now.
     ///
@@ -1494,12 +1498,28 @@ pub enum ClientRequest {
     /// The latest version comes from the npm registry and is cached for a few
     /// hours. An offline registry is reported as unknown, never as an error.
     ListHarnessVersions,
-    /// Discover the models offered by an installed harness on this host.
+    /// Report the models each harness can run on this host.
+    ///
+    /// The daemon detects every installed harness's models at startup and
+    /// answers from that cache at once. A harness that has never been read is
+    /// returned as `detecting` and its list arrives as a
+    /// [`crate::ServerFrame::HarnessModelsEvent`]. `refresh` re-detects in the
+    /// background (one harness, or all when `harness` is omitted); the reply
+    /// still comes from the cache, marked `refreshing`.
+    ///
+    /// h4rn 1.2.0 clients send `{host, harness}` and read the flat `models`
+    /// of the reply; both still work.
     ListHarnessModels {
-        /// Host on which the harness will run.
-        host: HostId,
-        /// Harness whose model catalog to read.
-        harness: HarnessKind,
+        /// Host whose harnesses to read; it must be this daemon's own host.
+        /// Omitted means this daemon's host.
+        #[serde(default)]
+        host: Option<HostId>,
+        /// Re-detect instead of only reading the cache.
+        #[serde(default)]
+        refresh: bool,
+        /// Limit the reply (and any refresh) to one harness.
+        #[serde(default)]
+        harness: Option<HarnessKind>,
     },
     /// Update one harness CLI and stream its output as events.
     ///
@@ -2415,6 +2435,18 @@ mod tests {
             ),
             // Version reads are harmless; running a package manager is not.
             (ClientRequest::ListHarnessVersions, View),
+            // Re-detecting models only runs the installed CLIs' read-only
+            // listing, so a view-only device may ask for it. (Configured ACP
+            // agents are third-party commands: the daemon re-probes them only
+            // for a device that may probe them; see the handler.)
+            (
+                ClientRequest::ListHarnessModels {
+                    host: None,
+                    refresh: true,
+                    harness: None,
+                },
+                View,
+            ),
             (ClientRequest::ListAcpAgents, View),
             (ClientRequest::GetAcpAgent { id: "demo".into() }, Admin),
             (
@@ -2607,6 +2639,57 @@ mod tests {
             panic!("expected terminal_attach");
         };
         assert!(reply_positions_v2);
+    }
+
+    #[test]
+    fn list_harness_models_defaults_to_a_cached_read_of_every_harness() {
+        let request: ClientRequest =
+            serde_json::from_str(r#"{"type":"list_harness_models"}"#).unwrap();
+        assert_eq!(
+            request,
+            ClientRequest::ListHarnessModels {
+                host: None,
+                refresh: false,
+                harness: None,
+            }
+        );
+        let request: ClientRequest =
+            serde_json::from_str(r#"{"type":"list_proxy_models","profile_id":"proxy_0"}"#).unwrap();
+        assert!(matches!(
+            request,
+            ClientRequest::ListProxyModels { refresh: false, .. }
+        ));
+    }
+
+    #[test]
+    fn a_1_2_client_still_lists_one_harness_on_one_host() {
+        // h4rn 1.2.0 sent `{host, harness}`; it is a cached read of that one
+        // harness.
+        let request: ClientRequest = serde_json::from_str(
+            r#"{"type":"list_harness_models","host":"host_1","harness":"codex"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            request,
+            ClientRequest::ListHarnessModels {
+                host: Some(HostId::new("host_1")),
+                refresh: false,
+                harness: Some(HarnessKind::Codex),
+            }
+        );
+    }
+
+    #[test]
+    fn a_stale_client_may_still_send_a_toggle_default_model() {
+        // Older clients sent `default_model`; it is ignored, not rejected.
+        let request: ClientRequest = serde_json::from_str(
+            r#"{"type":"set_proxy_harness_override","profile_id":"proxy_0","harness":"codex","enabled":true,"default_model":"x"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            request,
+            ClientRequest::SetProxyHarnessOverride { enabled: true, .. }
+        ));
     }
 
     #[test]

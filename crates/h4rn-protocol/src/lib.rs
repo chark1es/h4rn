@@ -94,7 +94,8 @@ pub use guest::{
     GuestThreadView, guest_page_csp, guest_page_html, redact_guest_path,
 };
 pub use harness::{
-    HarnessOutputStream, HarnessUpdateEvent, HarnessUpdateMethod, HarnessVersionInfo,
+    HarnessModel, HarnessModelCatalog, HarnessModelSource, HarnessModelStatus, HarnessOutputStream,
+    HarnessUpdateEvent, HarnessUpdateMethod, HarnessVersionInfo,
 };
 pub use ids::{
     AttachmentId, AttachmentIdError, DeviceId, HostId, QueuedMessageId, ScheduleTaskId, SubagentId,
