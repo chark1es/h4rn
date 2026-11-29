@@ -57,12 +57,8 @@ pub struct ProxyTarget<'a> {
     pub base_url: &'a str,
     /// Client API key.
     pub api_key: Option<&'a str>,
-    /// Model requested by the thread.
+    /// Model the thread chose. h4rn never substitutes one.
     pub model: &'a str,
-    /// Model the profile should use when the thread did not pick one.
-    pub default_model: Option<&'a str>,
-    /// Known model ids, used to fall back to a served model.
-    pub models: &'a [String],
 }
 
 impl std::fmt::Debug for ProxyTarget<'_> {
@@ -72,8 +68,6 @@ impl std::fmt::Debug for ProxyTarget<'_> {
             .field("base_url", &self.base_url)
             .field("has_api_key", &self.api_key.is_some())
             .field("model", &self.model)
-            .field("default_model", &self.default_model)
-            .field("models", &self.models)
             .finish()
     }
 }
@@ -126,8 +120,10 @@ fn claude_recipe(target: &ProxyTarget<'_>, _provider: &str, model: String) -> Ha
     if let Some(key) = target.api_key {
         env.insert(ENV_ANTHROPIC_AUTH_TOKEN.into(), key.to_owned());
     }
-    env.insert(ENV_ANTHROPIC_MODEL.into(), model.clone());
-    env.insert(ENV_ANTHROPIC_SMALL_FAST_MODEL.into(), model.clone());
+    if !model.is_empty() {
+        env.insert(ENV_ANTHROPIC_MODEL.into(), model.clone());
+        env.insert(ENV_ANTHROPIC_SMALL_FAST_MODEL.into(), model.clone());
+    }
     env.insert(ENV_GATEWAY_MODEL_DISCOVERY.into(), "1".into());
     HarnessOverride {
         env,
@@ -168,10 +164,16 @@ fn opencode_recipe(target: &ProxyTarget<'_>, provider: &str, model: String) -> H
         "@ai-sdk/openai-compatible".into(),
     );
     let bare = strip_provider(&model, provider);
-    env.insert(ENV_OPENCODE_MODELS.into(), bare.clone());
+    if !bare.is_empty() {
+        env.insert(ENV_OPENCODE_MODELS.into(), bare.clone());
+    }
     HarnessOverride {
         env,
-        model: format!("{provider}/{bare}"),
+        model: if bare.is_empty() {
+            String::new()
+        } else {
+            format!("{provider}/{bare}")
+        },
         verified: true,
         note: Some(
             "OpenCode receives a generated provider config with baseURL, apiKey and models".into(),
@@ -188,7 +190,9 @@ fn antigravity_recipe(target: &ProxyTarget<'_>, model: String) -> HarnessOverrid
     if let Some(key) = target.api_key {
         env.insert(ENV_GEMINI_API_KEY.into(), key.to_owned());
     }
-    env.insert(ENV_GEMINI_MODEL.into(), model.clone());
+    if !model.is_empty() {
+        env.insert(ENV_GEMINI_MODEL.into(), model.clone());
+    }
     HarnessOverride {
         env,
         model,
@@ -222,10 +226,10 @@ pub fn preview(
     kind: HarnessKind,
     profile_id: &str,
     base_url: &str,
-    default_model: Option<&str>,
 ) -> Vec<h4rn_protocol::ProxyEnvLine> {
     const MARKER: &str = "\u{1}secret\u{1}";
-    let models: Vec<String> = default_model.map(str::to_owned).into_iter().collect();
+    // The thread's model is only known when a session starts, so the
+    // preview shows every setting except the model-bearing ones.
     let recipe = for_harness(
         kind,
         &ProxyTarget {
@@ -233,8 +237,6 @@ pub fn preview(
             base_url,
             api_key: Some(MARKER),
             model: "",
-            default_model,
-            models: &models,
         },
     );
     recipe
@@ -249,31 +251,22 @@ pub fn preview(
 }
 
 /// Resolves the model id a harness should request.
+///
+/// This is the thread's own choice with the generated provider prefix
+/// normalised; there is no fallback. An empty model, or Claude Code's
+/// `default` alias (an older thread may still carry it), resolves to
+/// nothing: the recipe then sets no model variable and the harness runs on
+/// its own configuration rather than being told to use a model named
+/// `default`.
 pub fn resolve_model(kind: HarnessKind, target: &ProxyTarget<'_>, provider: &str) -> String {
     let requested = target.model.trim();
-    if !requested.is_empty() && !requested.eq_ignore_ascii_case("default") {
-        return if kind == HarnessKind::Opencode {
-            requested.to_owned()
-        } else {
-            strip_provider(requested, provider)
-        };
+    if h4rn_harness::models::is_default_placeholder(requested) {
+        return String::new();
     }
-    if let Some(default) = target
-        .default_model
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-    {
-        return if kind == HarnessKind::Opencode {
-            default.to_owned()
-        } else {
-            strip_provider(default, provider)
-        };
-    }
-    let fallback = target.models.first().cloned().unwrap_or_default();
     if kind == HarnessKind::Opencode {
-        fallback
+        requested.to_owned()
     } else {
-        strip_provider(&fallback, provider)
+        strip_provider(requested, provider)
     }
 }
 
@@ -321,14 +314,12 @@ fn strip_suffix(value: &str, suffix: &str) -> String {
 mod tests {
     use super::*;
 
-    fn target<'a>(models: &'a [String]) -> ProxyTarget<'a> {
+    fn target() -> ProxyTarget<'static> {
         ProxyTarget {
             profile_id: "proxy_0",
             base_url: "http://127.0.0.1:8317/v1/",
             api_key: Some("sk-test"),
             model: "gpt-6.1-sol",
-            default_model: None,
-            models,
         }
     }
 
@@ -340,7 +331,7 @@ mod tests {
             HarnessKind::Opencode,
             HarnessKind::Antigravity,
         ] {
-            let lines = preview(kind, "proxy_0", "http://127.0.0.1:8317", Some("sonnet"));
+            let lines = preview(kind, "proxy_0", "http://127.0.0.1:8317");
             assert!(!lines.is_empty());
             assert!(lines.iter().all(|line| {
                 line.value
@@ -348,7 +339,7 @@ mod tests {
                     .is_none_or(|value| !value.contains('\u{1}'))
             }));
         }
-        let claude = preview(HarnessKind::ClaudeCode, "p", "http://h:1", Some("sonnet"));
+        let claude = preview(HarnessKind::ClaudeCode, "p", "http://h:1");
         let token = claude
             .iter()
             .find(|line| line.name == "ANTHROPIC_AUTH_TOKEN")
@@ -358,8 +349,7 @@ mod tests {
 
     #[test]
     fn claude_omits_v1_and_uses_the_bearer_token() {
-        let models = vec!["gpt-6.1-sol".into()];
-        let recipe = for_harness(HarnessKind::ClaudeCode, &target(&models));
+        let recipe = for_harness(HarnessKind::ClaudeCode, &target());
         assert_eq!(recipe.env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:8317");
         assert_eq!(recipe.env["ANTHROPIC_AUTH_TOKEN"], "sk-test");
         assert_eq!(recipe.env["ANTHROPIC_MODEL"], "gpt-6.1-sol");
@@ -373,8 +363,7 @@ mod tests {
 
     #[test]
     fn codex_includes_v1_and_names_the_key_env() {
-        let models = vec!["gpt-6.1-sol".into()];
-        let recipe = for_harness(HarnessKind::Codex, &target(&models));
+        let recipe = for_harness(HarnessKind::Codex, &target());
         assert_eq!(
             recipe.env["H4RN_CODEX_BASE_URL"],
             "http://127.0.0.1:8317/v1"
@@ -387,8 +376,7 @@ mod tests {
 
     #[test]
     fn opencode_prefixes_the_model_with_its_provider() {
-        let models = vec!["gpt-6.1-sol".into()];
-        let recipe = for_harness(HarnessKind::Opencode, &target(&models));
+        let recipe = for_harness(HarnessKind::Opencode, &target());
         assert_eq!(
             recipe.env["H4RN_OPENCODE_BASE_URL"],
             "http://127.0.0.1:8317/v1"
@@ -400,8 +388,7 @@ mod tests {
 
     #[test]
     fn antigravity_is_marked_unverified() {
-        let models = vec!["gemini-3-pro".into()];
-        let recipe = for_harness(HarnessKind::Antigravity, &target(&models));
+        let recipe = for_harness(HarnessKind::Antigravity, &target());
         assert_eq!(
             recipe.env["GOOGLE_GEMINI_BASE_URL"],
             "http://127.0.0.1:8317"
@@ -413,21 +400,54 @@ mod tests {
     }
 
     #[test]
-    fn a_default_model_is_used_when_the_thread_did_not_pick_one() {
-        let models = vec!["first".into()];
-        let mut target = target(&models);
-        target.model = "default";
-        target.default_model = Some("chosen");
+    fn there_is_no_fallback_model() {
+        // Neither an empty model nor the `default` alias is replaced by a
+        // catalogue entry, and neither is written into a model variable: the
+        // harness runs on its own configuration.
+        const MODEL_VARS: [&str; 4] = [
+            "ANTHROPIC_MODEL",
+            "ANTHROPIC_SMALL_FAST_MODEL",
+            "GEMINI_MODEL",
+            "H4RN_OPENCODE_MODELS",
+        ];
+        for model in ["", "  ", "default", "Default"] {
+            let mut target = target();
+            target.model = model;
+            for kind in [
+                HarnessKind::ClaudeCode,
+                HarnessKind::Codex,
+                HarnessKind::Opencode,
+                HarnessKind::Antigravity,
+            ] {
+                let recipe = for_harness(kind, &target);
+                assert_eq!(recipe.model, "", "{kind:?} {model:?}");
+                for var in MODEL_VARS {
+                    assert!(
+                        !recipe.env.contains_key(var),
+                        "{kind:?} {model:?} set {var}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_provider_prefixed_model_is_normalised() {
+        let mut target = target();
+        target.model = "h4rn-proxy_0/gpt-6.1-sol";
         assert_eq!(
-            for_harness(HarnessKind::ClaudeCode, &target).model,
-            "chosen"
+            for_harness(HarnessKind::Codex, &target).model,
+            "gpt-6.1-sol"
+        );
+        assert_eq!(
+            for_harness(HarnessKind::Opencode, &target).model,
+            "h4rn-proxy_0/gpt-6.1-sol"
         );
     }
 
     #[test]
     fn a_model_only_the_proxy_serves_survives_every_recipe() {
-        let models = vec!["deepseek-v4.1-flash".into()];
-        let mut target = target(&models);
+        let mut target = target();
         target.model = "deepseek-v4.1-flash";
         for kind in [
             HarnessKind::ClaudeCode,

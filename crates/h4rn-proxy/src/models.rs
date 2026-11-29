@@ -30,17 +30,18 @@ pub async fn list_models(
     let mut errors = Vec::new();
     let base = crate::overrides::root_base(&profile.base_url);
 
-    match fetch_openai(http, profile, &base).await {
-        Ok(entries) => merge(&mut models, &mut seen, entries),
-        Err(error) => errors.push(error),
-    }
-    match fetch_claude(http, profile, &base).await {
-        Ok(entries) => merge(&mut models, &mut seen, entries),
-        Err(error) => errors.push(error),
-    }
-    match fetch_gemini(http, profile, &base).await {
-        Ok(entries) => merge(&mut models, &mut seen, entries),
-        Err(error) => errors.push(error),
+    // The three shapes are independent requests; read them together and
+    // merge in a fixed order so the catalogue is deterministic.
+    let (openai, claude, gemini) = tokio::join!(
+        fetch_openai(http, profile, &base),
+        fetch_claude(http, profile, &base),
+        fetch_gemini(http, profile, &base),
+    );
+    for result in [openai, claude, gemini] {
+        match result {
+            Ok(entries) => merge(&mut models, &mut seen, entries),
+            Err(error) => errors.push(error),
+        }
     }
 
     if models.is_empty() {
@@ -277,24 +278,30 @@ async fn fetch_management_config(
     base: &str,
 ) -> Option<Value> {
     let key = profile.management_key.as_ref()?;
-    for path in ["/v0/management/config", "/v8/management/config"] {
-        let Ok(response) = http
-            .get(format!("{base}{path}"))
-            .timeout(MODEL_TIMEOUT)
-            .header(AUTHORIZATION, bearer(key))
-            .send()
-            .await
-        else {
-            continue;
-        };
-        if response.status().is_success()
-            && let Ok(value) = response.json::<Value>().await
-            && value.is_object()
-        {
-            return Some(value);
-        }
+    // Both management generations are asked at once; the older path wins
+    // when both answer, matching the previous sequential preference.
+    let v0_url = format!("{base}/v0/management/config");
+    let v8_url = format!("{base}/v8/management/config");
+    let (v0, v8) = tokio::join!(
+        management_config(http, key, &v0_url),
+        management_config(http, key, &v8_url),
+    );
+    v0.or(v8)
+}
+
+async fn management_config(http: &Client, key: &str, url: &str) -> Option<Value> {
+    let response = http
+        .get(url)
+        .timeout(MODEL_TIMEOUT)
+        .header(AUTHORIZATION, bearer(key))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
     }
-    None
+    let value = response.json::<Value>().await.ok()?;
+    value.is_object().then_some(value)
 }
 
 fn merge_aliases(
