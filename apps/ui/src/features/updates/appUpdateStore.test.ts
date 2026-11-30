@@ -11,6 +11,13 @@ const appThreads = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/store/appStore", () => ({ getState: () => ({ threads: appThreads.current }) }));
 
+/** The bridge `startAppUpdates` finds in the shell. */
+const platformBridge = vi.hoisted(() => ({ current: null as AppUpdateBridge | null }));
+vi.mock("@/lib/platform/appUpdate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform/appUpdate")>()),
+  appUpdateBridge: async () => platformBridge.current,
+}));
+
 import {
   applyUpdateState,
   checkForAppUpdates,
@@ -18,6 +25,7 @@ import {
   getAppUpdateView,
   requestAppRestart,
   resetAppUpdateStoreForTests,
+  startAppUpdates,
 } from "./appUpdateStore";
 
 function state(overrides: Partial<AppUpdateState> = {}): AppUpdateState {
@@ -67,6 +75,7 @@ beforeEach(() => {
 
 afterEach(() => {
   appThreads.current = {};
+  platformBridge.current = null;
 });
 
 describe("app update store", () => {
@@ -162,5 +171,48 @@ describe("app update store", () => {
     expect(getAppUpdateView().update?.status).toBe("up-to-date");
     applyUpdateState(state({ status: "available", availableVersion: "1.1.0", revision: 6 }));
     expect(getAppUpdateView().update?.status).toBe("available");
+  });
+
+  it("keeps a state the shell emits while startup is still fetching one", async () => {
+    // The listener has to be in place before the snapshot is asked for:
+    // a download finishing in between would otherwise never reach the view.
+    let emit: (value: AppUpdateState) => void = () => undefined;
+    let reply: (value: AppUpdateState) => void = () => undefined;
+    platformBridge.current = bridge({
+      onState: vi.fn(async (listener: (value: AppUpdateState) => void) => {
+        emit = listener;
+        return () => undefined;
+      }),
+      setAuto: vi.fn(
+        () =>
+          new Promise<AppUpdateState>((resolve) => {
+            reply = resolve;
+          }),
+      ),
+    });
+    const starting = startAppUpdates();
+    await vi.waitFor(() => expect(platformBridge.current?.setAuto).toHaveBeenCalled());
+    emit({ ...downloaded, revision: 5 });
+    reply(state({ status: "downloading", availableVersion: "1.1.0", revision: 3 }));
+    await starting;
+    const view = getAppUpdateView();
+    expect(view.supported).toBe(true);
+    expect(view.update?.status).toBe("downloaded");
+    expect(view.update?.revision).toBe(5);
+    // Ready before the page was connected: not announced as news.
+    expect(pushToast).not.toHaveBeenCalled();
+  });
+
+  it("stops listening when the shell has no updater commands", async () => {
+    const unlisten = vi.fn();
+    platformBridge.current = bridge({
+      onState: vi.fn(async () => unlisten),
+      setAuto: vi.fn(async () => {
+        throw new Error("unknown command");
+      }),
+    });
+    await startAppUpdates();
+    expect(unlisten).toHaveBeenCalledTimes(1);
+    expect(getAppUpdateView().supported).toBe(false);
   });
 });

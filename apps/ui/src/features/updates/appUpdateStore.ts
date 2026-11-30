@@ -99,19 +99,24 @@ export async function startAppUpdates(): Promise<void> {
   started = true;
   const active = await appUpdateBridge();
   if (!active) return;
+  let unlisten: (() => void) | null = null;
   try {
+    // Listen before asking for the state, so a state the shell emits while
+    // the reply is on its way is not lost. The revision orders the two: the
+    // older one is dropped. No toast until `supported` is set below.
+    unlisten = await active.onState(applyUpdateState);
     // The saved choice wins over the shell's default before its first check.
     const state = await active.setAuto(readStoredAuto());
     bridge = active;
-    // A download that finished before this page loaded is not news.
-    announced = readyVersion(state);
-    patch({ supported: true });
     applyUpdateState(state);
-    await active.onState(applyUpdateState);
+    // A download that finished before this page loaded is not news.
+    announced = view.update ? readyVersion(view.update) : null;
+    patch({ supported: true });
   } catch {
     // A shell without the updater commands behaves like a web build.
+    unlisten?.();
     bridge = null;
-    patch({ supported: false });
+    patch({ supported: false, update: null });
   }
 }
 
