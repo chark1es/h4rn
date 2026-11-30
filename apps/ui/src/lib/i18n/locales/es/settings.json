@@ -75,8 +75,11 @@
     "justNow": "Ahora mismo",
     "never": "Nunca",
     "checkAutomatically": "Comprobar automáticamente",
-    "checkAutomaticallyHint": "Al iniciar y luego cada 6 horas",
-    "checkAutomaticallyLabel": "Buscar actualizaciones automáticamente"
+    "checkAutomaticallyHint": "Al iniciar y luego cada 4 horas",
+    "checkAutomaticallyLabel": "Buscar actualizaciones automáticamente",
+    "ready": "h4rn {{version}} está descargada y lista para instalar",
+    "disabled": "Esta versión no puede actualizarse sola.",
+    "retryDownload": "Reintentar descarga"
   },
   "appearance": {
     "title": "Apariencia",

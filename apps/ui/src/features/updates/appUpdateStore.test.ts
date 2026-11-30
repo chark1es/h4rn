@@ -1,74 +1,345 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setLocalePreference } from "@/lib/i18n";
-import type { AppUpdateStatus } from "@/lib/platform/appUpdate";
+import type { AppUpdateBridge, AppUpdateState } from "@/lib/platform/appUpdate";
+
+const pushToast = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/toast", () => ({ pushToast }));
+
+/**
+ * What the restart check reads: the connection status from the app store and
+ * the local daemon's answer to `list_threads`, not the cached thread list.
+ */
+type Row = { thread_id: string; parent_thread_id?: string; active_turn_id?: string };
+const daemon = vi.hoisted(() => ({
+  status: "online",
+  /** The cached list on screen, which the check must not trust. */
+  cached: {} as Record<string, { active_turn_id?: string }>,
+  request: vi.fn(),
+}));
+vi.mock("@/lib/store/appStore", () => ({
+  getState: () => ({
+    threads: daemon.cached,
+    connection: { status: daemon.status },
+    loadingThreads: false,
+  }),
+  getClient: () => ({ request: daemon.request }),
+}));
+
+function answers(rows: Row[]): void {
+  daemon.request.mockImplementation(async () => ({ type: "threads", threads: rows }));
+}
+
+/** How the page connects: the desktop shell's loopback daemon unless a test switches. */
+const boot = vi.hoisted(() => ({ remote: false }));
+vi.mock("@/lib/client/config", () => ({
+  DEFAULT_WS_URL: "ws://127.0.0.1:47800/ws",
+  readBootConfig: () => ({
+    daemonUrl: boot.remote ? null : "ws://127.0.0.1:47800/ws",
+    remote: boot.remote,
+    secure: boot.remote,
+  }),
+}));
+
+/** The bridge `startAppUpdates` finds in the shell. */
+const platformBridge = vi.hoisted(() => ({ current: null as AppUpdateBridge | null }));
+vi.mock("@/lib/platform/appUpdate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform/appUpdate")>()),
+  appUpdateBridge: async () => platformBridge.current,
+}));
 
 import {
-  applyStatus,
-  appUpdateErrorText,
-  getAppUpdateState,
-  noticeVisible,
+  applyUpdateState,
+  checkForAppUpdates,
+  connectAppUpdateBridgeForTests,
+  getAppUpdateView,
+  localRunningTurnCount,
+  requestAppRestart,
   resetAppUpdateStoreForTests,
-  snoozeAppUpdate,
+  setRestartConfirming,
+  startAppUpdates,
 } from "./appUpdateStore";
 
-function status(overrides: Partial<AppUpdateStatus> = {}): AppUpdateStatus {
+function state(overrides: Partial<AppUpdateState> = {}): AppUpdateState {
   return {
-    current_version: "1.2.1",
-    available: { version: "1.3.0", notes: null },
-    checked_at_ms: 1_700_000_000_000,
-    auto_check: true,
-    error: null,
+    enabled: true,
+    status: "idle",
+    currentVersion: "1.0.0",
+    availableVersion: null,
+    downloadedVersion: null,
+    releaseNotes: null,
+    downloadPercent: null,
+    checkedAt: null,
+    message: null,
+    errorContext: null,
+    canRetry: false,
+    autoCheck: true,
+    notAppliedVersion: null,
+    revision: 0,
     ...overrides,
   };
 }
 
+const downloaded = state({
+  status: "downloaded",
+  availableVersion: "1.1.0",
+  downloadedVersion: "1.1.0",
+  downloadPercent: 100,
+  canRetry: true,
+});
+
+function bridge(overrides: Partial<AppUpdateBridge> = {}): AppUpdateBridge {
+  return {
+    state: vi.fn(async () => state()),
+    check: vi.fn(async () => state({ status: "up-to-date" })),
+    download: vi.fn(async () => state()),
+    install: vi.fn(async () => downloaded),
+    setAuto: vi.fn(async () => state()),
+    onState: vi.fn(async () => () => undefined),
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  resetAppUpdateStoreForTests();
+  pushToast.mockClear();
+  daemon.request.mockReset();
+  answers([]);
+});
+
+afterEach(() => {
+  daemon.cached = {};
+  daemon.status = "online";
+  platformBridge.current = null;
+  boot.remote = false;
+});
+
 describe("app update store", () => {
-  beforeEach(() => resetAppUpdateStoreForTests());
+  it("announces a finished download once, with a Restart action", () => {
+    connectAppUpdateBridgeForTests(bridge());
+    applyUpdateState(state({ status: "downloading", availableVersion: "1.1.0" }));
+    expect(pushToast).not.toHaveBeenCalled();
 
-  it("shows nothing until the shell says it can update", () => {
-    applyStatus(status());
-    expect(getAppUpdateState().availableVersion).toBe("1.3.0");
-    // Web and mobile never set `supported`, so no notice.
-    expect(noticeVisible(getAppUpdateState())).toBe(false);
+    applyUpdateState(downloaded);
+    expect(pushToast).toHaveBeenCalledTimes(1);
+    const toast = pushToast.mock.calls[0]?.[0];
+    expect(toast.title).toBe("h4rn 1.1.0 is ready");
+    expect(toast.action.label).toBe("Restart");
+
+    // A later check that keeps the download does not announce it again.
+    applyUpdateState({ ...downloaded, status: "checking" });
+    applyUpdateState(downloaded);
+    expect(pushToast).toHaveBeenCalledTimes(1);
   });
 
-  it("hides the notice on Later and brings it back on the next check", () => {
-    applyStatus(status());
-    // Pretend the desktop shell connected.
-    Object.assign(getAppUpdateState(), { supported: true });
-    expect(noticeVisible(getAppUpdateState())).toBe(true);
-
-    snoozeAppUpdate();
-    expect(noticeVisible(getAppUpdateState())).toBe(false);
-
-    applyStatus(status({ checked_at_ms: 1_700_000_900_000 }));
-    expect(getAppUpdateState().snoozed).toBe(false);
+  it("never announces on web, where nothing is connected", () => {
+    applyUpdateState(downloaded);
+    expect(pushToast).not.toHaveBeenCalled();
   });
 
-  it("has no notice when the endpoint offers nothing newer", () => {
-    applyStatus(status({ available: null }));
-    expect(getAppUpdateState().availableVersion).toBeNull();
+  it("restarts straight away only when the local daemon says nothing runs", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    answers([{ thread_id: "thr_idle" }, { thread_id: "thr_child", parent_thread_id: "thr_idle" }]);
+    await requestAppRestart();
+    expect(active.install).toHaveBeenCalledWith("1.1.0");
+    expect(getAppUpdateView().confirming).toBe(false);
+    // It asked the daemon itself, children included, and did not wait long.
+    expect(daemon.request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "list_threads",
+        filter: expect.objectContaining({ include_children: true, include_snoozed: true }),
+      }),
+      { timeoutMs: 2_000 },
+    );
   });
 
-  it("keeps a failed check as a quiet message, not a notice", () => {
-    applyStatus(status({ available: null, error: "Couldn't reach the update server." }));
-    expect(getAppUpdateState().error).toEqual({
-      kind: "sent",
-      text: "Couldn't reach the update server.",
+  it("asks first while a turn is running", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    answers([{ thread_id: "thr_idle" }, { thread_id: "thr_running", active_turn_id: "turn_1" }]);
+
+    await requestAppRestart();
+    expect(getAppUpdateView().confirming).toBe(true);
+    expect(getAppUpdateView().runningCount).toBe(1);
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("counts a running subagent child the thread list on screen hides", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    // After a reconnect only a delegated child is running: the cached
+    // top-level list shows nothing running, the daemon knows better.
+    daemon.cached = { thr_parent: {} };
+    answers([
+      { thread_id: "thr_parent" },
+      { thread_id: "thr_child", parent_thread_id: "thr_parent", active_turn_id: "turn_9" },
+    ]);
+
+    expect(await localRunningTurnCount()).toBe(1);
+    await requestAppRestart();
+    expect(getAppUpdateView().confirming).toBe(true);
+    expect(getAppUpdateView().runningCount).toBe(1);
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("asks in neutral words when the daemon's list fails or times out", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    // The cached list is empty, as a failed load leaves it; that is no proof.
+    daemon.request.mockRejectedValue(new Error("request timed out"));
+
+    expect(await localRunningTurnCount()).toBeNull();
+    await requestAppRestart();
+    expect(getAppUpdateView().confirming).toBe(true);
+    expect(getAppUpdateView().runningCount).toBeNull();
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("asks first while another, idle machine is on screen", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    // The page now shows a remote machine with nothing running; the turn on
+    // this computer is out of sight, but the update still stops it.
+    boot.remote = true;
+
+    expect(await localRunningTurnCount()).toBeNull();
+    await requestAppRestart();
+    expect(getAppUpdateView().confirming).toBe(true);
+    expect(daemon.request).not.toHaveBeenCalled();
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("asks when the local daemon is not connected", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+
+    daemon.status = "connecting";
+    expect(await localRunningTurnCount()).toBeNull();
+    await requestAppRestart();
+    expect(getAppUpdateView().confirming).toBe(true);
+    expect(daemon.request).not.toHaveBeenCalled();
+
+    setRestartConfirming(false);
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("ignores a second click while the daemon is being asked", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    let reply: (value: unknown) => void = () => undefined;
+    daemon.request.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          reply = resolve;
+        }),
+    );
+    const first = requestAppRestart();
+    await requestAppRestart();
+    expect(daemon.request).toHaveBeenCalledTimes(1);
+    reply({ type: "threads", threads: [] });
+    await first;
+    expect(active.install).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs one action at a time", async () => {
+    let finish: (value: AppUpdateState) => void = () => undefined;
+    const active = bridge({
+      check: vi.fn(
+        () =>
+          new Promise<AppUpdateState>((resolve) => {
+            finish = resolve;
+          }),
+      ),
     });
-    expect(noticeVisible(getAppUpdateState())).toBe(false);
+    connectAppUpdateBridgeForTests(active);
+    const first = checkForAppUpdates();
+    expect(getAppUpdateView().pending).toBe("check");
+    void checkForAppUpdates();
+    expect(active.check).toHaveBeenCalledTimes(1);
+    finish(state({ status: "up-to-date" }));
+    await first;
+    expect(getAppUpdateView().pending).toBeNull();
+    expect(getAppUpdateView().update?.status).toBe("up-to-date");
   });
 
-  it("words its own failed check in the active language, the shell's text as sent", async () => {
-    await setLocalePreference("ja");
-    try {
-      expect(appUpdateErrorText({ kind: "unreachable" })).toBe(
-        "アップデートサーバーに接続できませんでした。",
-      );
-      expect(appUpdateErrorText({ kind: "sent", text: "shell said no" })).toBe("shell said no");
-    } finally {
-      await setLocalePreference("system");
-    }
+  it("keeps a newer event when an older command reply lands after it", async () => {
+    // A manual check replies `available`, but the download it started has
+    // already reported `downloaded` through an event.
+    let reply: (value: AppUpdateState) => void = () => undefined;
+    const active = bridge({
+      check: vi.fn(
+        () =>
+          new Promise<AppUpdateState>((resolve) => {
+            reply = resolve;
+          }),
+      ),
+    });
+    connectAppUpdateBridgeForTests(active);
+    const checking = checkForAppUpdates();
+    applyUpdateState({ ...downloaded, revision: 5 });
+    reply(state({ status: "available", availableVersion: "1.1.0", revision: 3 }));
+    await checking;
+    expect(getAppUpdateView().update?.status).toBe("downloaded");
+    expect(getAppUpdateView().update?.revision).toBe(5);
+  });
+
+  it("drops an older event and accepts the same or a newer revision", () => {
+    applyUpdateState(state({ status: "checking", revision: 4 }));
+    applyUpdateState(state({ status: "idle", revision: 2 }));
+    expect(getAppUpdateView().update?.status).toBe("checking");
+    applyUpdateState(state({ status: "up-to-date", revision: 4 }));
+    expect(getAppUpdateView().update?.status).toBe("up-to-date");
+    applyUpdateState(state({ status: "available", availableVersion: "1.1.0", revision: 6 }));
+    expect(getAppUpdateView().update?.status).toBe("available");
+  });
+
+  it("keeps a state the shell emits while startup is still fetching one", async () => {
+    // The listener has to be in place before the snapshot is asked for:
+    // a download finishing in between would otherwise never reach the view.
+    let emit: (value: AppUpdateState) => void = () => undefined;
+    let reply: (value: AppUpdateState) => void = () => undefined;
+    platformBridge.current = bridge({
+      onState: vi.fn(async (listener: (value: AppUpdateState) => void) => {
+        emit = listener;
+        return () => undefined;
+      }),
+      setAuto: vi.fn(
+        () =>
+          new Promise<AppUpdateState>((resolve) => {
+            reply = resolve;
+          }),
+      ),
+    });
+    const starting = startAppUpdates();
+    await vi.waitFor(() => expect(platformBridge.current?.setAuto).toHaveBeenCalled());
+    emit({ ...downloaded, revision: 5 });
+    reply(state({ status: "downloading", availableVersion: "1.1.0", revision: 3 }));
+    await starting;
+    const view = getAppUpdateView();
+    expect(view.supported).toBe(true);
+    expect(view.update?.status).toBe("downloaded");
+    expect(view.update?.revision).toBe(5);
+    // Ready before the page was connected: not announced as news.
+    expect(pushToast).not.toHaveBeenCalled();
+  });
+
+  it("stops listening when the shell has no updater commands", async () => {
+    const unlisten = vi.fn();
+    platformBridge.current = bridge({
+      onState: vi.fn(async () => unlisten),
+      setAuto: vi.fn(async () => {
+        throw new Error("unknown command");
+      }),
+    });
+    await startAppUpdates();
+    expect(unlisten).toHaveBeenCalledTimes(1);
+    expect(getAppUpdateView().supported).toBe(false);
   });
 });

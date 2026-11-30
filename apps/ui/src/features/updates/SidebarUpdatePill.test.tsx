@@ -1,0 +1,219 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { setLocalePreference } from "@/lib/i18n";
+import type { AppUpdateBridge, AppUpdateState } from "@/lib/platform/appUpdate";
+import { store } from "@/lib/store/appStore";
+
+vi.mock("@/lib/toast", () => ({ pushToast: vi.fn() }));
+
+/** The local daemon's answer to the restart check: nothing running. */
+const listThreads = vi.hoisted(() => vi.fn(async () => ({ type: "threads", threads: [] })));
+vi.mock("@/lib/store/appStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/store/appStore")>()),
+  getClient: () => ({ request: listThreads }),
+}));
+
+import {
+  applyUpdateState,
+  connectAppUpdateBridgeForTests,
+  requestAppRestart,
+  resetAppUpdateStoreForTests,
+} from "./appUpdateStore";
+import { AppUpdateRestartDialog, SidebarUpdatePill } from "./SidebarUpdatePill";
+
+function state(overrides: Partial<AppUpdateState> = {}): AppUpdateState {
+  return {
+    enabled: true,
+    status: "idle",
+    currentVersion: "1.0.0",
+    availableVersion: null,
+    downloadedVersion: null,
+    releaseNotes: null,
+    downloadPercent: null,
+    checkedAt: null,
+    message: null,
+    errorContext: null,
+    canRetry: false,
+    autoCheck: true,
+    notAppliedVersion: null,
+    revision: 0,
+    ...overrides,
+  };
+}
+
+const ready = state({
+  status: "downloaded",
+  availableVersion: "1.1.0",
+  downloadedVersion: "1.1.0",
+  downloadPercent: 100,
+  canRetry: true,
+});
+
+function bridge(): AppUpdateBridge {
+  return {
+    state: vi.fn(async () => ready),
+    check: vi.fn(async () => ready),
+    download: vi.fn(async () => ready),
+    install: vi.fn(async () => ready),
+    setAuto: vi.fn(async () => ready),
+    onState: vi.fn(async () => () => undefined),
+  };
+}
+
+function pill(): string {
+  return screen.getByRole("status").textContent ?? "";
+}
+
+beforeEach(() => {
+  resetAppUpdateStoreForTests();
+  // The local daemon is connected and idle unless a test says otherwise.
+  const current = store.getState();
+  store.setState({
+    ...current,
+    connection: { ...current.connection, status: "online" },
+    loadingThreads: false,
+    threads: {},
+  });
+});
+
+afterEach(async () => {
+  cleanup();
+  resetAppUpdateStoreForTests();
+  await setLocalePreference("en");
+});
+
+describe("SidebarUpdatePill", () => {
+  it("never renders without the desktop shell", () => {
+    applyUpdateState(ready);
+    const { container } = render(<SidebarUpdatePill />);
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("renders nothing when there is nothing to do", () => {
+    connectAppUpdateBridgeForTests(bridge());
+    applyUpdateState(state({ status: "up-to-date" }));
+    const { container } = render(<SidebarUpdatePill />);
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("shows the download progress", () => {
+    connectAppUpdateBridgeForTests(bridge());
+    applyUpdateState(
+      state({ status: "downloading", availableVersion: "1.1.0", downloadPercent: 42 }),
+    );
+    render(<SidebarUpdatePill />);
+    expect(pill()).toBe("Downloading update… 42%");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("offers Restart to update once downloaded, in the accent", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(ready);
+    render(<SidebarUpdatePill />);
+    expect(pill()).toBe("h4rn 1.1.0 is readyRestart to update");
+    const restart = screen.getByRole("button", { name: "Restart to update" });
+    expect(restart.className).toContain("primary");
+    fireEvent.click(restart);
+    await vi.waitFor(() => expect(active.install).toHaveBeenCalledWith("1.1.0"));
+  });
+
+  it("opens the release notes from the version", async () => {
+    connectAppUpdateBridgeForTests(bridge());
+    applyUpdateState({ ...ready, releaseNotes: "Faster restarts." });
+    render(<SidebarUpdatePill />);
+    fireEvent.click(screen.getByRole("button", { name: "h4rn 1.1.0 is ready" }));
+    expect(await screen.findByText("Faster restarts.")).toBeTruthy();
+  });
+
+  it("says an update did not install from startup, and retries with a check", () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(state({ notAppliedVersion: "1.1.0", autoCheck: false }));
+    render(<SidebarUpdatePill />);
+    expect(pill()).toBe("Update 1.1.0 didn't installTry again");
+    const retry = screen.getByRole("button", { name: "Try again" });
+    expect(retry.className).toContain("secondary");
+    fireEvent.click(retry);
+    expect(active.check).toHaveBeenCalledTimes(1);
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("does not start a second check while one runs", () => {
+    connectAppUpdateBridgeForTests(bridge());
+    applyUpdateState(state({ notAppliedVersion: "1.1.0", status: "checking" }));
+    render(<SidebarUpdatePill />);
+    const retry = screen.getByRole("button", { name: "Try again" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+  });
+
+  it("offers Restart to update once the retried download is ready", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState({ ...ready, notAppliedVersion: "1.1.0" });
+    render(<SidebarUpdatePill />);
+    expect(pill()).toBe("Update 1.1.0 didn't installRestart to update");
+    fireEvent.click(screen.getByRole("button", { name: "Restart to update" }));
+    await vi.waitFor(() => expect(active.install).toHaveBeenCalledWith("1.1.0"));
+  });
+
+  it("asks in neutral words when this computer's turns are unknown", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(ready);
+    const current = store.getState();
+    store.setState({ ...current, connection: { ...current.connection, status: "offline" } });
+    render(<AppUpdateRestartDialog />);
+    await act(() => requestAppRestart());
+    expect(
+      screen.getByText("Running agents on this computer will stop, and h4rn comes back on 1.1.0."),
+    ).toBeTruthy();
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("words the not-installed notice in every language", async () => {
+    connectAppUpdateBridgeForTests(bridge());
+    applyUpdateState(state({ notAppliedVersion: "1.1.0" }));
+    render(<SidebarUpdatePill />);
+    await act(() => setLocalePreference("es"));
+    expect(pill()).toBe("La actualización 1.1.0 no se instalóVolver a intentarlo");
+    await act(() => setLocalePreference("ja"));
+    expect(pill()).toBe("アップデート 1.1.0 はインストールされませんでしたもう一度試す");
+    await act(() => setLocalePreference("zh-CN"));
+    expect(pill()).toBe("更新 1.1.0 未能安装再试一次");
+  });
+
+  it("retries a failed download with a quiet button", () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(
+      state({ status: "available", availableVersion: "1.1.0", errorContext: "download" }),
+    );
+    render(<SidebarUpdatePill />);
+    expect(pill()).toBe("h4rn 1.1.0 did not downloadRetry");
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry.className).toContain("secondary");
+    fireEvent.click(retry);
+    expect(active.download).toHaveBeenCalled();
+  });
+
+  it("reports a failed install with a retry", () => {
+    connectAppUpdateBridgeForTests(bridge());
+    applyUpdateState({ ...ready, errorContext: "install" });
+    render(<SidebarUpdatePill />);
+    expect(pill()).toBe("h4rn 1.1.0 did not installTry again");
+  });
+
+  it("words every state in the active language", async () => {
+    connectAppUpdateBridgeForTests(bridge());
+    applyUpdateState(ready);
+    render(<SidebarUpdatePill />);
+    await act(() => setLocalePreference("es"));
+    expect(pill()).toBe("h4rn 1.1.0 está listaReiniciar para actualizar");
+    await act(() => setLocalePreference("ja"));
+    expect(pill()).toBe("h4rn 1.1.0 の準備ができました再起動してアップデート");
+  });
+});

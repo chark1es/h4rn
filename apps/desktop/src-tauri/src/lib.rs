@@ -13,26 +13,102 @@
 //! 2. `daemon::bootstrap` starts the bundled `h4rnd` sidecar when nothing
 //!    answers on `127.0.0.1:47800`, reads its access token, and loads the UI
 //!    (index.html at the origin root) with `?daemon=<ws_url>&token=<token>`;
-//! 3. on exit, only the daemon this shell spawned is stopped.
+//! 3. on quit, only the daemon this shell spawned is stopped: SIGTERM first,
+//!    then a bounded wait for it to exit and free its port (`shutdown`). The
+//!    stop runs when the exit is requested, before the single-instance lock
+//!    is let go, or on `RunEvent::Exit` for exits that skip the request. An
+//!    exit request during an update's handoff to the installer is deferred
+//!    (`lifecycle`).
 
 mod commands;
 mod daemon;
 mod diagnostics;
+mod leftovers;
+mod lifecycle;
 mod platform;
 mod preview;
 mod settings;
+mod shutdown;
+mod stall;
 mod tray;
+mod update_machine;
 mod updates;
 
 use tauri::{Manager, RunEvent};
 
 pub use daemon::DaemonState;
+pub use lifecycle::Quitting;
 pub use settings::{ShellSettings, ShellSettingsState, TrayAvailability};
 pub use updates::UpdateState;
 
+/// Stops the daemon on its own thread and then exits with `code`. Returns
+/// `false` when the thread could not start: the stop has then run here,
+/// bounded, and the exit can go ahead.
+fn stop_daemon_then_exit(handle: &tauri::AppHandle, code: i32) -> bool {
+    // The person asked to quit: the window goes now, the process follows
+    // within the stop budget.
+    if let Some(window) = handle.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    let app = handle.clone();
+    let spawned = std::thread::Builder::new()
+        .name("h4rn-quit".to_owned())
+        .spawn(move || {
+            app.state::<DaemonState>()
+                .stop_and_wait(std::time::Instant::now() + shutdown::QUIT_STOP_BUDGET);
+            app.state::<Quitting>().exit_stop_done();
+            app.exit(code);
+        });
+    if spawned.is_ok() {
+        return true;
+    }
+    handle
+        .state::<DaemonState>()
+        .stop_and_wait(std::time::Instant::now() + shutdown::QUIT_STOP_BUDGET);
+    handle.state::<Quitting>().exit_stop_done();
+    false
+}
+
+/// The id of the macOS app menu's own Quit item.
+#[cfg(target_os = "macos")]
+const APP_MENU_QUIT: &str = "h4rn-app-menu-quit";
+
+/// Tauri's default macOS menu with its Quit item swapped for one of ours.
+///
+/// The predefined Quit sends `terminate:`, which tao turns straight into
+/// `RunEvent::Exit`: no `ExitRequested`, so an update handoff could not
+/// defer it and the daemon would only be stopped after the single-instance
+/// lock was gone. Ours (same label, Cmd-Q) goes through `app.exit(0)` like
+/// tray Quit. Every other item, Edit's copy and paste included, is kept.
+#[cfg(target_os = "macos")]
+fn macos_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+
+    let menu = Menu::default(handle)?;
+    // The app submenu comes first and ends with Quit (`Menu::default`).
+    let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() else {
+        return Ok(menu);
+    };
+    let Some(MenuItemKind::Predefined(quit)) = app_menu.items()?.pop() else {
+        return Ok(menu);
+    };
+    let label = quit.text()?;
+    app_menu.remove(&quit)?;
+    let ours = MenuItem::with_id(handle, APP_MENU_QUIT, label, true, Some("CmdOrCtrl+Q"))?;
+    app_menu.append(&ours)?;
+    Ok(menu)
+}
+
 /// Build and run the desktop shell.
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(macos_menu).on_menu_event(|app, event| {
+        if event.id().as_ref() == APP_MENU_QUIT {
+            app.exit(0);
+        }
+    });
+    let app = builder
         // A second launch focuses the running app instead of starting another
         // daemon and window. On Linux the AppIndicator can exist without a
         // tray host ever showing it, so this is the guaranteed way back to a
@@ -40,6 +116,7 @@ pub fn run() {
         // The plugin's `deep-link` feature hands the second launch's argv to
         // the deep-link plugin first, so `h4rn://` links opened while h4rn
         // runs reach the window that already exists.
+        // Ignored while a quit is stopping the daemon (`tray::show_main`).
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             tray::show_main(app);
         }))
@@ -70,7 +147,7 @@ pub fn run() {
                 .build(),
         )
         .manage(DaemonState::default())
-        .manage(UpdateState::default())
+        .manage(Quitting::default())
         .manage(preview::PreviewStore::default())
         // A prepared preview gets its own origin, because a `srcdoc` frame
         // would inherit this window's `script-src 'self'` policy.
@@ -90,14 +167,17 @@ pub fn run() {
             commands::keychain_delete,
             settings::shell_settings,
             settings::shell_set_keep_in_tray,
-            updates::app_update_status,
+            updates::app_update_state,
             updates::app_update_check,
+            updates::app_update_download,
             updates::app_update_set_auto,
             updates::app_update_install,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             diagnostics::init(&handle);
+            // Reads the install record, so it needs the app's paths.
+            app.manage(UpdateState::new(&handle));
 
             // The close button's behaviour has to be known before the UI
             // loads, so the shell reads it during setup and owns the file.
@@ -178,7 +258,44 @@ pub fn run() {
         .expect("error while building the h4rn desktop shell");
 
     app.run(|handle, event| match event {
-        RunEvent::Exit => handle.state::<DaemonState>().shutdown(),
+        // Closing the last window or tray Quit. During an update's handoff
+        // to the installer the quit is deferred, or the app would exit with
+        // the daemon stopped and no update applied. Otherwise the daemon is
+        // stopped first, off the main thread, and the app exits once it is
+        // gone: by `RunEvent::Exit` the single-instance plugin has let go of
+        // its lock, and a quick reopen would start a second shell beside the
+        // old daemon. The updater's own relaunch (`RESTART_EXIT_CODE`) cannot
+        // be prevented and is not asked to be.
+        RunEvent::ExitRequested { code, api, .. } => {
+            let restart = code == Some(tauri::RESTART_EXIT_CODE);
+            match handle.state::<Quitting>().on_exit_requested(restart) {
+                lifecycle::ExitStep::Proceed => {}
+                lifecycle::ExitStep::Defer => {
+                    diagnostics::info("deferring quit until the update handoff ends");
+                    api.prevent_exit();
+                }
+                lifecycle::ExitStep::AwaitStop => api.prevent_exit(),
+                lifecycle::ExitStep::StopDaemonFirst => {
+                    if stop_daemon_then_exit(handle, code.unwrap_or(0)) {
+                        api.prevent_exit();
+                    }
+                }
+            }
+        }
+        // Every exit ends here, including one that skipped the request.
+        // Bounded: a quit never waits more than a few seconds on h4rnd. Not
+        // again after the stop above (a daemon that outlived it would only
+        // double the wait); after an update install the sidecar is gone and
+        // this returns at once.
+        RunEvent::Exit => {
+            let quitting = handle.state::<Quitting>();
+            quitting.request_exit();
+            if quitting.exit_stop_needed() {
+                handle
+                    .state::<DaemonState>()
+                    .stop_and_wait(std::time::Instant::now() + shutdown::QUIT_STOP_BUDGET);
+            }
+        }
         // A dock click on macOS with no visible window (or with one behind
         // other apps) is the same request as a second launch: show and focus
         // the window that "Keep running in tray" hid.
@@ -186,10 +303,8 @@ pub fn run() {
         RunEvent::Reopen {
             has_visible_windows,
             ..
-        } => {
-            if tray::reopen_action(has_visible_windows) == tray::Reveal::ShowAndFocus {
-                tray::show_main(handle);
-            }
+        } if tray::reopen_action(has_visible_windows) == tray::Reveal::ShowAndFocus => {
+            tray::show_main(handle);
         }
         _ => {}
     });
