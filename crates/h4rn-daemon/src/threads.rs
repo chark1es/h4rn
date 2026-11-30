@@ -9808,7 +9808,12 @@ impl ThreadManager {
                         settings.model
                     )));
                 }
-                if let Some(effort) = settings.reasoning_effort.as_deref()
+                // Only an effort change is checked against these levels: they
+                // describe the model this session runs, and a model or mode
+                // change must not be refused over a saved level the next model
+                // decides (the switch reconciles it afterwards).
+                if matches!(change, ThreadSettingsChange::Effort(_))
+                    && let Some(effort) = settings.reasoning_effort.as_deref()
                     && !controls.efforts.is_empty()
                     && !controls
                         .efforts
@@ -34787,6 +34792,59 @@ mod tests {
             .summary;
         assert_eq!(summary.model, "gpt-b");
         assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_model_change_is_not_refused_over_the_old_sessions_levels() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, _settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_session_settings();
+        let (harness, completion) = harness.with_later_completion_gate();
+        let (harness, efforts) = harness.with_session_efforts();
+        // The live session offers only `low`; the agent's default offers both.
+        efforts.set(["low".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        manager.set_reported_efforts(Arc::new(AgentLevels(vec![
+            "low".to_string(),
+            "high".to_string(),
+        ])));
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        wait_for_idle(&manager, &thread_id).await;
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+        manager
+            .send_message(&thread_id, "long turn".into(), Vec::new())
+            .await
+            .expect("send");
+        manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect("the agent's default offers high");
+
+        // The live session offers only `low`, but that says nothing about the
+        // model chosen now.
+        manager
+            .set_thread_model(&thread_id, "m-1".into())
+            .await
+            .expect("a model change is not refused over the old session's levels");
+        completion.release();
+        wait_for_idle(&manager, &thread_id).await;
     }
 
     #[tokio::test]
