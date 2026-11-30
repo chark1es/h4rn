@@ -9891,6 +9891,24 @@ impl ThreadManager {
                 // or the adapter could not take it in place: the record still
                 // needs a session that really uses these values.
                 switched = false;
+                // An ACP agent names a model's levels only in a session, so a
+                // model change no session took leaves the saved level
+                // describing the old model. Unless the detected list names it
+                // for the new one, it is cleared: the next fresh session would
+                // otherwise ask for a level that model may refuse.
+                if record.meta.harness == HarnessKind::Acp
+                    && matches!(change, ThreadSettingsChange::Model(_))
+                    && let Some(saved) = record.meta.reasoning_effort.clone()
+                    && !self
+                        .reported_efforts(HarnessKind::Acp, &record.meta.model)
+                        .iter()
+                        .any(|level| level.eq_ignore_ascii_case(&saved))
+                {
+                    record.meta.reasoning_effort = None;
+                    if let Some(started) = record.session_settings.as_mut() {
+                        started.reasoning_effort = None;
+                    }
+                }
             }
             // A setting the live session could not take is picked up by the
             // next start. The decision is made on the record as it is now, not
@@ -34406,6 +34424,64 @@ mod tests {
             .expect("summary")
             .summary;
         assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_deferred_acp_model_change_drops_the_old_models_level() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_session_settings();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        manager
+            .set_thread_model(&created.thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+        manager
+            .set_thread_reasoning_effort(&created.thread_id, Some("high".into()))
+            .await
+            .expect("m-2 offers high");
+        // Back to the agent's default: no live session can take it, and
+        // nothing says the default model offers `high`.
+        let summary = manager
+            .set_thread_model(&created.thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        assert_eq!(summary.model, "default");
+        assert_eq!(summary.reasoning_effort, None);
+
+        let mut events = manager.subscribe();
+        manager
+            .send_message(&created.thread_id, "again".into(), Vec::new())
+            .await
+            .expect("send");
+        assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+        let last_start = settings
+            .get()
+            .into_iter()
+            .filter_map(|change| match change {
+                h4rn_harness::SettingChange::Started {
+                    model,
+                    reasoning_effort,
+                    ..
+                } => Some((model, reasoning_effort)),
+                _ => None,
+            })
+            .next_back();
+        assert_eq!(last_start, Some(("default".to_string(), None)));
     }
 
     #[tokio::test]
