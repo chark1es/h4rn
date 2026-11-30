@@ -165,7 +165,7 @@
     "download": "ダウンロード",
     "downloadFailed": "h4rn {{version}} をダウンロードできませんでした",
     "installFailed": "h4rn {{version}} をインストールできませんでした",
-    "notApplied": "アップデート {{version}} は適用されませんでした",
+    "notApplied": "アップデート {{version}} はインストールされませんでした",
     "notesTitle": "h4rn {{version}} の新機能",
     "toastBody": "準備ができたら再起動してアップデートしてください。",
     "toastAction": "再起動",

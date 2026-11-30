@@ -59,6 +59,28 @@ afterEach(() => {
 });
 
 describe("AboutSettings", () => {
+  it("retries an update that did not install with a check", () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState({
+      ...ready,
+      status: "idle",
+      availableVersion: null,
+      downloadedVersion: null,
+      downloadPercent: null,
+      notAppliedVersion: "1.1.0",
+      autoCheck: false,
+    });
+    render(<AboutSettings />);
+
+    expect(screen.getByRole("status").textContent).toBe("Update 1.1.0 didn't install");
+    const retry = screen.getByRole("button", { name: "Try again" });
+    expect(retry.className).toContain("secondary");
+    fireEvent.click(retry);
+    expect(active.check).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Restart to update" })).toBeNull();
+  });
+
   it("keeps Check for updates next to Restart to update once a download is ready", () => {
     const active = bridge();
     connectAppUpdateBridgeForTests(active);

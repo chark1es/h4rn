@@ -4,7 +4,7 @@ import { formatNumber, formatRelativeTime, i18n } from "@/lib/i18n";
 import type { AppUpdateState } from "@/lib/platform/appUpdate";
 import { updateShell } from "@/lib/platform/appUpdate";
 import { useApp } from "@/lib/store/appStore";
-import { canCheck, readyVersion } from "./appUpdateLogic";
+import { canCheck, notAppliedVersion, readyVersion } from "./appUpdateLogic";
 import {
   checkForAppUpdates,
   downloadAppUpdate,
@@ -56,6 +56,10 @@ export function aboutStatus(
   if (update.errorContext === "download" && update.availableVersion) {
     return t("shell:update.downloadFailed", { version: update.availableVersion });
   }
+  // Known from startup: the last restart did not install it. Said before a
+  // failed check, which is often why (an offline relaunch).
+  const notApplied = notAppliedVersion(update);
+  if (notApplied) return t("shell:update.notApplied", { version: notApplied });
   if (update.status === "error" && update.errorContext === "check") {
     return t("shell:update.unreachable");
   }
@@ -100,6 +104,8 @@ export function AboutSettings() {
   }
 
   const ready = readyVersion(update);
+  // The check is the retry: it downloads the update again.
+  const retryNotApplied = notAppliedVersion(update) !== null;
   const downloadFailed =
     !ready && update.errorContext === "download" && update.availableVersion !== null;
 
@@ -152,7 +158,7 @@ export function AboutSettings() {
               disabled={!canCheck(update, pending)}
               onClick={() => void checkForAppUpdates()}
             >
-              {t("about.checkForUpdates")}
+              {retryNotApplied ? t("common:tryAgain") : t("about.checkForUpdates")}
             </button>
           )}
         </div>

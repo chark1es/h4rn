@@ -110,11 +110,47 @@ describe("SidebarUpdatePill", () => {
     expect(await screen.findByText("Faster restarts.")).toBeTruthy();
   });
 
-  it("says when an update did not apply and offers a retry", () => {
+  it("says an update did not install from startup, and retries with a check", () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(state({ notAppliedVersion: "1.1.0", autoCheck: false }));
+    render(<SidebarUpdatePill />);
+    expect(pill()).toBe("Update 1.1.0 didn't installTry again");
+    const retry = screen.getByRole("button", { name: "Try again" });
+    expect(retry.className).toContain("secondary");
+    fireEvent.click(retry);
+    expect(active.check).toHaveBeenCalledTimes(1);
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("does not start a second check while one runs", () => {
     connectAppUpdateBridgeForTests(bridge());
+    applyUpdateState(state({ notAppliedVersion: "1.1.0", status: "checking" }));
+    render(<SidebarUpdatePill />);
+    const retry = screen.getByRole("button", { name: "Try again" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+  });
+
+  it("offers Restart to update once the retried download is ready", () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
     applyUpdateState({ ...ready, notAppliedVersion: "1.1.0" });
     render(<SidebarUpdatePill />);
-    expect(pill()).toBe("Update 1.1.0 did not applyTry again");
+    expect(pill()).toBe("Update 1.1.0 didn't installRestart to update");
+    fireEvent.click(screen.getByRole("button", { name: "Restart to update" }));
+    expect(active.install).toHaveBeenCalledWith("1.1.0");
+  });
+
+  it("words the not-installed notice in every language", async () => {
+    connectAppUpdateBridgeForTests(bridge());
+    applyUpdateState(state({ notAppliedVersion: "1.1.0" }));
+    render(<SidebarUpdatePill />);
+    await act(() => setLocalePreference("es"));
+    expect(pill()).toBe("La actualización 1.1.0 no se instalóVolver a intentarlo");
+    await act(() => setLocalePreference("ja"));
+    expect(pill()).toBe("アップデート 1.1.0 はインストールされませんでしたもう一度試す");
+    await act(() => setLocalePreference("zh-CN"));
+    expect(pill()).toBe("更新 1.1.0 未能安装再试一次");
   });
 
   it("retries a failed download with a quiet button", () => {

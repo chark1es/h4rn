@@ -14,6 +14,19 @@ export function readyVersion(state: AppUpdateState): string | null {
     : null;
 }
 
+/**
+ * The version whose install did not take on the last restart, while there is
+ * nothing else to offer instead: no download is ready, and the shell offers
+ * nothing newer. Known from startup (the shell reads its install record), so
+ * it shows even before a check, offline, or with automatic checks off.
+ */
+export function notAppliedVersion(state: AppUpdateState): string | null {
+  const version = state.notAppliedVersion;
+  if (!version || readyVersion(state)) return null;
+  if (state.availableVersion && state.availableVersion !== version) return null;
+  return version;
+}
+
 export type UpdatePill =
   | { kind: "hidden" }
   | { kind: "downloading"; version: string | null; percent: number | null }
@@ -22,6 +35,8 @@ export type UpdatePill =
   | { kind: "available"; version: string }
   | { kind: "download-failed"; version: string }
   | { kind: "install-failed"; version: string }
+  /** The last restart did not install `version`; a retry checks again. */
+  | { kind: "not-applied"; version: string }
   | { kind: "restarting"; version: string };
 
 /**
@@ -52,6 +67,8 @@ export function updatePill(
   if (state.status === "available" && state.availableVersion) {
     return { kind: "available", version: state.availableVersion };
   }
+  const notApplied = notAppliedVersion(state);
+  if (notApplied) return { kind: "not-applied", version: notApplied };
   return { kind: "hidden" };
 }
 

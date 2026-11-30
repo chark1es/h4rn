@@ -165,7 +165,7 @@
     "download": "Descargar",
     "downloadFailed": "h4rn {{version}} no se descargó",
     "installFailed": "h4rn {{version}} no se instaló",
-    "notApplied": "La actualización {{version}} no se aplicó",
+    "notApplied": "La actualización {{version}} no se instaló",
     "notesTitle": "Novedades de h4rn {{version}}",
     "toastBody": "Reinicia cuando quieras para actualizar.",
     "toastAction": "Reiniciar",

@@ -6,8 +6,9 @@ import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { Popover } from "@/components/common/Popover";
 import { formatNumber } from "@/lib/i18n";
 
-import { type UpdatePill, updatePill } from "./appUpdateLogic";
+import { canCheck, type UpdatePill, updatePill } from "./appUpdateLogic";
 import {
+  checkForAppUpdates,
   downloadAppUpdate,
   installAppUpdate,
   requestAppRestart,
@@ -21,7 +22,8 @@ import {
  * The desktop update capsule at the bottom of the sidebar.
  *
  * It appears only while there is something to watch or do: a download in
- * progress, a downloaded release waiting for a restart, or a failure to retry.
+ * progress, a downloaded release waiting for a restart, or a failure to retry
+ * (including an update the last restart did not install).
  * Quiet on purpose; the accent is reserved for "Restart to update", the one
  * action that is the person's to take. Web and mobile never render it.
  */
@@ -32,15 +34,24 @@ export function SidebarUpdatePill() {
   if (!supported) return null;
   const pill = updatePill(update, pending);
   if (pill.kind === "hidden") return null;
-  return <PillBody pill={pill} notes={update?.releaseNotes ?? null} />;
+  return (
+    <PillBody
+      pill={pill}
+      notes={update?.releaseNotes ?? null}
+      checkable={canCheck(update, pending)}
+    />
+  );
 }
 
 function PillBody({
   pill,
   notes,
+  checkable,
 }: {
   pill: Exclude<UpdatePill, { kind: "hidden" }>;
   notes: string | null;
+  /** Whether a check can start now (the retry for `not-applied`). */
+  checkable: boolean;
 }) {
   const { t } = useTranslation(["shell", "common"]);
 
@@ -75,7 +86,10 @@ function PillBody({
     );
   }
 
-  const failed = pill.kind === "download-failed" || pill.kind === "install-failed";
+  const failed =
+    pill.kind === "download-failed" ||
+    pill.kind === "install-failed" ||
+    pill.kind === "not-applied";
   const label =
     pill.kind === "ready"
       ? pill.notApplied
@@ -85,7 +99,9 @@ function PillBody({
         ? t("update.available", { version: pill.version })
         : pill.kind === "download-failed"
           ? t("update.downloadFailed", { version: pill.version })
-          : t("update.installFailed", { version: pill.version });
+          : pill.kind === "not-applied"
+            ? t("update.notApplied", { version: pill.version })
+            : t("update.installFailed", { version: pill.version });
 
   return (
     <div className="q-upd" role="status" aria-live="polite">
@@ -114,7 +130,17 @@ function PillBody({
       )}
       {pill.kind === "ready" || pill.kind === "install-failed" ? (
         <button type="button" className="q-btn primary q-upd-btn" onClick={requestAppRestart}>
-          {pill.kind === "ready" && !pill.notApplied ? t("update.restart") : t("common:tryAgain")}
+          {pill.kind === "ready" ? t("update.restart") : t("common:tryAgain")}
+        </button>
+      ) : pill.kind === "not-applied" ? (
+        // Checks again; the download that follows ends in "Restart to update".
+        <button
+          type="button"
+          className="q-btn secondary q-upd-btn"
+          disabled={!checkable}
+          onClick={() => void checkForAppUpdates()}
+        >
+          {t("common:tryAgain")}
         </button>
       ) : (
         <button

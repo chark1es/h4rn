@@ -165,7 +165,7 @@
     "download": "Download",
     "downloadFailed": "h4rn {{version}} did not download",
     "installFailed": "h4rn {{version}} did not install",
-    "notApplied": "Update {{version}} did not apply",
+    "notApplied": "Update {{version}} didn't install",
     "notesTitle": "What's new in h4rn {{version}}",
     "toastBody": "Restart when you're ready to update.",
     "toastAction": "Restart",

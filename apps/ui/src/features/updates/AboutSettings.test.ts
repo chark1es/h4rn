@@ -35,6 +35,22 @@ describe("aboutStatus", () => {
     expect(aboutStatus(state(), null)).toBe("h4rn 1.1.0 is downloaded and ready to install");
   });
 
+  it("says an update did not install from startup, also when the check failed", async () => {
+    await setLocalePreference("en");
+    const relaunched = state({
+      status: "idle",
+      availableVersion: null,
+      downloadedVersion: null,
+      downloadPercent: null,
+      notAppliedVersion: "1.1.0",
+    });
+    expect(aboutStatus(relaunched, null)).toBe("Update 1.1.0 didn't install");
+    expect(aboutStatus({ ...relaunched, status: "error", errorContext: "check" }, null)).toBe(
+      "Update 1.1.0 didn't install",
+    );
+    expect(aboutStatus({ ...relaunched, notAppliedVersion: null }, null)).toBe("Not checked yet");
+  });
+
   it("names the newer release that did not download while the older one stays ready", async () => {
     await setLocalePreference("en");
     expect(aboutStatus(state({ availableVersion: "1.2.0", errorContext: "download" }), null)).toBe(

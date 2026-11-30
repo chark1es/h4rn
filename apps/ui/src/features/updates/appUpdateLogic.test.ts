@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AppUpdateState } from "@/lib/platform/appUpdate";
 
-import { canCheck, readyVersion, updatePill } from "./appUpdateLogic";
+import { canCheck, notAppliedVersion, readyVersion, updatePill } from "./appUpdateLogic";
 
 function state(overrides: Partial<AppUpdateState> = {}): AppUpdateState {
   return {
@@ -69,6 +69,59 @@ describe("updatePill", () => {
       version: "1.1.0",
       notApplied: true,
     });
+  });
+
+  it("reports an update that did not install from startup, before any check", () => {
+    const relaunched = state({ notAppliedVersion: "1.1.0" });
+    expect(updatePill(relaunched)).toEqual({ kind: "not-applied", version: "1.1.0" });
+    // Offline relaunch: the check failed, the record was read anyway.
+    expect(
+      updatePill({ ...relaunched, status: "error", errorContext: "check", message: "x" }),
+    ).toEqual({ kind: "not-applied", version: "1.1.0" });
+    // Automatic checks off: nothing ran at all.
+    expect(updatePill({ ...relaunched, autoCheck: false })).toEqual({
+      kind: "not-applied",
+      version: "1.1.0",
+    });
+    expect(updatePill({ ...relaunched, status: "checking" })).toEqual({
+      kind: "not-applied",
+      version: "1.1.0",
+    });
+  });
+
+  it("follows the retry through the download to Restart to update", () => {
+    const retrying = state({
+      notAppliedVersion: "1.1.0",
+      status: "downloading",
+      availableVersion: "1.1.0",
+      downloadPercent: 10,
+    });
+    expect(updatePill(retrying)).toEqual({ kind: "downloading", version: "1.1.0", percent: 10 });
+    expect(updatePill({ ...ready, notAppliedVersion: "1.1.0" })).toEqual({
+      kind: "ready",
+      version: "1.1.0",
+      notApplied: true,
+    });
+  });
+
+  it("drops the not-installed notice once it is cleared or superseded", () => {
+    expect(updatePill(state({ notAppliedVersion: null }))).toEqual({ kind: "hidden" });
+    // A newer release is offered instead.
+    const newer = state({
+      notAppliedVersion: "1.1.0",
+      status: "available",
+      availableVersion: "1.2.0",
+    });
+    expect(updatePill(newer)).toEqual({ kind: "available", version: "1.2.0" });
+    expect(notAppliedVersion(newer)).toBeNull();
+    expect(
+      updatePill({
+        ...ready,
+        availableVersion: "1.2.0",
+        downloadedVersion: "1.2.0",
+        notAppliedVersion: "1.1.0",
+      }),
+    ).toEqual({ kind: "ready", version: "1.2.0", notApplied: false });
   });
 
   it("names each failure so it can be retried", () => {
