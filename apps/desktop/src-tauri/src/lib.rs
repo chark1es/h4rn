@@ -19,6 +19,7 @@
 mod commands;
 mod daemon;
 mod diagnostics;
+mod leftovers;
 mod lifecycle;
 mod platform;
 mod preview;

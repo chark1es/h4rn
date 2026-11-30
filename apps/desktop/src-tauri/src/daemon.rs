@@ -18,6 +18,7 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
 use crate::diagnostics;
+use crate::leftovers;
 use crate::lifecycle::Quitting;
 use crate::platform;
 use crate::shutdown::{self, StopOutcome, StopReport, StopTarget};
@@ -166,11 +167,26 @@ impl DaemonState {
         let own_pid = lock(&self.sidecar).as_ref().map(|sidecar| sidecar.pid);
         let stopped_own = self.stop_and_wait(shutdown::UPDATE_STOP_TIMEOUT).is_some();
 
-        let strays = shutdown::bundled_sidecar_path()
-            .map(|binary| shutdown::processes_running(&binary, own_pid))
-            .unwrap_or_default();
+        let identity = leftovers::bundled_sidecar_path()
+            .map(|binary| leftovers::Identity::for_binary(&binary));
+        let strays = match identity.as_ref().map(leftovers::Identity::find) {
+            Some(Ok(pids)) => pids
+                .into_iter()
+                .filter(|pid| Some(*pid) != own_pid)
+                .collect(),
+            Some(Err(error)) => {
+                diagnostics::warn(&format!("could not look for a leftover h4rnd: {error}"));
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
         for pid in &strays {
-            let mut target = shutdown::PidTarget::new(*pid);
+            let Some(identity) = identity.clone() else {
+                break;
+            };
+            let Some(mut target) = shutdown::PidTarget::new(*pid, identity) else {
+                continue;
+            };
             let report = shutdown::stop_and_wait(
                 &mut target,
                 &|| false,

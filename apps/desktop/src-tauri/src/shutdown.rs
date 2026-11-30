@@ -10,9 +10,10 @@
 //! The waiting logic is generic over [`StopTarget`] so it can be tested with a
 //! fake process and a fake port.
 
-use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+use crate::leftovers::Identity;
 
 /// Budget for a normal quit: short, so closing h4rn stays quick.
 pub const QUIT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -123,34 +124,61 @@ pub fn wait_for_port_release(
     }
 }
 
-/// A daemon this shell did not spawn, known only by its pid.
+/// A daemon this shell did not spawn, known by its pid and verified to run
+/// this install's bundled binary (see `leftovers`).
 ///
 /// Used for a bundled `h4rnd` left running by an earlier launch (for example
 /// one that crashed, or an update that failed before this fix): on Windows the
 /// installer cannot replace the binary while it runs.
 pub struct PidTarget {
     pid: u32,
+    #[cfg_attr(windows, allow(dead_code))]
+    identity: Identity,
+    /// Held open so the pid cannot be reused while it is being stopped.
+    #[cfg(windows)]
+    handle: crate::leftovers::ProcessHandle,
 }
 
 impl PidTarget {
-    pub fn new(pid: u32) -> Self {
-        Self { pid }
+    /// `None` when `pid` is not, or no longer, this install's daemon run by
+    /// this user: nothing is ever signalled without that check.
+    #[cfg(not(windows))]
+    pub fn new(pid: u32, identity: Identity) -> Option<Self> {
+        identity.matches(pid).then_some(Self { pid, identity })
+    }
+
+    /// `None` when `pid` is not, or no longer, this install's daemon in this
+    /// logon session: nothing is ever terminated without that check.
+    #[cfg(windows)]
+    pub fn new(pid: u32, identity: Identity) -> Option<Self> {
+        let handle = crate::leftovers::ProcessHandle::open(pid, true)?;
+        identity.matches_handle(pid, &handle).then_some(Self {
+            pid,
+            identity,
+            handle,
+        })
     }
 }
 
 #[cfg(unix)]
 impl StopTarget for PidTarget {
     fn request_stop(&mut self) -> bool {
-        signal_tree(self.pid, libc::SIGTERM);
+        // Checked again right before the signal: the pid may have been reused.
+        if self.identity.matches(self.pid) {
+            signal_tree(self.pid, libc::SIGTERM);
+        }
         true
     }
 
     fn has_exited(&self) -> bool {
-        !pid_alive(self.pid)
+        // Once the pid no longer runs the daemon, the daemon is gone.
+        !pid_alive(self.pid) || !self.identity.matches(self.pid)
     }
 
     fn force_stop(&mut self) {
-        signal_tree(self.pid, libc::SIGKILL);
+        if self.identity.matches(self.pid) {
+            signal_tree(self.pid, libc::SIGKILL);
+        }
     }
 }
 
@@ -163,14 +191,22 @@ impl StopTarget for PidTarget {
     }
 
     fn has_exited(&self) -> bool {
-        !windows_pid_alive(self.pid)
+        self.handle.has_exited()
     }
 
     fn force_stop(&mut self) {
-        // `/T` takes the harness processes it started with it.
+        // `/T` takes the harness processes it started with it. The open
+        // handle keeps the pid from being reused, so this is still the
+        // verified process.
         let _ = hidden_command("taskkill")
             .args(["/PID", &self.pid.to_string(), "/T", "/F"])
             .output();
+        if let Err(error) = self.handle.terminate() {
+            crate::diagnostics::warn(&format!(
+                "could not end the leftover h4rnd (pid {}): {error}",
+                self.pid
+            ));
+        }
     }
 }
 
@@ -206,100 +242,12 @@ pub fn pid_alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn windows_pid_alive(pid: u32) -> bool {
-    let filter = format!("PID eq {pid}");
-    hidden_command("tasklist")
-        .args(["/FI", &filter, "/FO", "CSV", "/NH"])
-        .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")))
-        .unwrap_or(false)
-}
-
-#[cfg(windows)]
 fn hidden_command(program: &str) -> std::process::Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut command = std::process::Command::new(program);
     command.creation_flags(CREATE_NO_WINDOW);
     command
-}
-
-/// The bundled sidecar's path for this install: next to the shell binary,
-/// where `tauri-plugin-shell` resolves `sidecar("h4rnd")`.
-pub fn bundled_sidecar_path() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let name = if cfg!(windows) { "h4rnd.exe" } else { "h4rnd" };
-    Some(exe.parent()?.join(name))
-}
-
-/// Pids of running processes started from exactly `binary`, except `skip`.
-pub fn processes_running(binary: &Path, skip: Option<u32>) -> Vec<u32> {
-    let pids = list_processes(binary);
-    pids.into_iter().filter(|pid| Some(*pid) != skip).collect()
-}
-
-#[cfg(unix)]
-fn list_processes(binary: &Path) -> Vec<u32> {
-    let Ok(output) = std::process::Command::new("ps")
-        .args(["-axo", "pid=,args="])
-        .output()
-    else {
-        return Vec::new();
-    };
-    parse_ps(&String::from_utf8_lossy(&output.stdout), binary)
-}
-
-#[cfg(windows)]
-fn list_processes(binary: &Path) -> Vec<u32> {
-    let script = "Get-CimInstance Win32_Process -Filter \"Name='h4rnd.exe'\" | \
-                  ForEach-Object { \"$($_.ProcessId)`t$($_.ExecutablePath)\" }";
-    let Ok(output) = hidden_command("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-    else {
-        return Vec::new();
-    };
-    parse_cim(&String::from_utf8_lossy(&output.stdout), binary)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn list_processes(_binary: &Path) -> Vec<u32> {
-    Vec::new()
-}
-
-/// Parses `ps -axo pid=,args=` and keeps lines whose command is `binary`.
-#[cfg_attr(not(unix), allow(dead_code))]
-fn parse_ps(listing: &str, binary: &Path) -> Vec<u32> {
-    let binary = binary.to_string_lossy();
-    listing
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_start();
-            let (pid, args) = line.split_once(char::is_whitespace)?;
-            let args = args.trim_start();
-            let rest = args.strip_prefix(binary.as_ref())?;
-            if !(rest.is_empty() || rest.starts_with(' ')) {
-                return None;
-            }
-            pid.parse().ok()
-        })
-        .collect()
-}
-
-/// Parses `<pid>\t<ExecutablePath>` lines and keeps those that are `binary`.
-/// Windows paths compare case-insensitively.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn parse_cim(listing: &str, binary: &Path) -> Vec<u32> {
-    let binary = binary.to_string_lossy().to_lowercase();
-    listing
-        .lines()
-        .filter_map(|line| {
-            let (pid, path) = line.trim().split_once('\t')?;
-            (path.trim().to_lowercase() == binary)
-                .then(|| pid.trim().parse().ok())
-                .flatten()
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -430,30 +378,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn ps_listing_matches_only_the_bundled_binary() {
-        let listing = "  101 /opt/h4rn/h4rnd serve\n\
-                       202 /opt/h4rn/h4rnd-old serve\n\
-                       303 /usr/local/bin/h4rnd serve\n\
-                       404 /opt/h4rn/h4rnd\n\
-                       505 vim /opt/h4rn/h4rnd\n";
-        assert_eq!(
-            parse_ps(listing, Path::new("/opt/h4rn/h4rnd")),
-            vec![101, 404]
-        );
-    }
-
-    #[test]
-    fn cim_listing_matches_case_insensitively() {
-        let listing = "11\tC:\\Program Files\\h4rn\\h4rnd.exe\r\n\
-                       22\tC:\\Users\\me\\.cargo\\bin\\h4rnd.exe\r\n\
-                       33\t\r\n";
-        assert_eq!(
-            parse_cim(listing, Path::new("c:\\program files\\H4RN\\h4rnd.exe")),
-            vec![11]
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_real_child_is_stopped_with_sigterm() {
@@ -469,15 +393,12 @@ mod tests {
             let mut child = child;
             child.wait()
         });
-        let mut target = PidTarget::new(pid);
+        let sleep = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .unwrap_or_else(|_| std::path::PathBuf::from("/bin/sleep"));
+        let mut target =
+            PidTarget::new(pid, Identity::for_binary(&sleep)).expect("the child runs sleep");
         let report = stop_and_wait(&mut target, &|| false, Duration::from_secs(3), FAST);
         assert_eq!(report.outcome, StopOutcome::Graceful);
         assert!(reaper.join().unwrap().is_ok());
-    }
-
-    #[test]
-    fn processes_running_skips_the_given_pid() {
-        // No process runs from this made-up path, so nothing is found.
-        assert!(processes_running(Path::new("/nonexistent/h4rnd"), Some(1)).is_empty());
     }
 }
