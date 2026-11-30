@@ -7,7 +7,7 @@ import {
   type AppUpdateState,
   appUpdateBridge,
 } from "@/lib/platform/appUpdate";
-import { getState as getAppState } from "@/lib/store/appStore";
+import { getState as getAppState, getClient } from "@/lib/store/appStore";
 import { pushToast } from "@/lib/toast";
 
 import { readyVersion } from "./appUpdateLogic";
@@ -23,6 +23,11 @@ export type AppUpdateView = {
   pending: "check" | "download" | "install" | null;
   /** The restart confirmation is open (when turns may be running here). */
   confirming: boolean;
+  /**
+   * Turns running on this computer when the confirmation opened, as the
+   * local daemon reported them; `null` when it could not say.
+   */
+  runningCount: number | null;
 };
 
 const initialView: AppUpdateView = {
@@ -30,6 +35,7 @@ const initialView: AppUpdateView = {
   update: null,
   pending: null,
   confirming: false,
+  runningCount: null,
 };
 
 type Listener = () => void;
@@ -39,6 +45,8 @@ let bridge: AppUpdateBridge | null = null;
 let started = false;
 /** The download already announced with a toast, so it is announced once. */
 let announced: string | null = null;
+/** A restart click is asking the local daemon what is running. */
+let checkingRestart = false;
 const listeners = new Set<Listener>();
 
 function patch(next: Partial<AppUpdateView>): void {
@@ -155,6 +163,9 @@ export function installAppUpdate(): Promise<void> {
 /** The local daemon's port: the one the desktop shell starts (`h4rnd serve`). */
 const LOCAL_DAEMON_PORT = "47800";
 
+/** How long the restart check waits for the local daemon's answer. */
+const RUNNING_QUERY_TIMEOUT_MS = 2_000;
+
 /**
  * Whether this page talks to this computer's daemon, the one the desktop
  * shell started and an update restart stops: the plain loopback socket, not a
@@ -173,30 +184,58 @@ function viewingLocalDaemon(): boolean {
 }
 
 /**
- * Threads whose turn is running on this computer's daemon, which a restart
- * stops whichever machine is on screen. `null` when that is unknown here: the
- * page shows another machine, or the local daemon is not connected or has not
- * listed its threads yet.
+ * Turns running on this computer's daemon right now, which a restart stops
+ * whichever machine is on screen. Asks the daemon itself, subagent child
+ * threads included, rather than trusting the thread list on screen (a failed
+ * or partial load leaves that list empty). `null` when that is unknown: the
+ * page shows another machine, the local daemon is not connected, or it did
+ * not answer in time.
  */
-export function localRunningThreadCount(): number | null {
+export async function localRunningTurnCount(): Promise<number | null> {
   if (!viewingLocalDaemon()) return null;
-  const state = getAppState();
-  if (state.connection.status !== "online" || state.loadingThreads) return null;
-  return Object.values(state.threads).filter((thread) => thread.active_turn_id).length;
+  if (getAppState().connection.status !== "online") return null;
+  try {
+    const response = await getClient().request(
+      {
+        type: "list_threads",
+        filter: {
+          tabs: [],
+          host: null,
+          harness: null,
+          search: null,
+          include_snoozed: true,
+          include_children: true,
+        },
+      },
+      { timeoutMs: RUNNING_QUERY_TIMEOUT_MS },
+    );
+    if (response.type !== "threads") return null;
+    return response.threads.filter((thread) => thread.active_turn_id).length;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * "Restart to update": asks first unless no turn is running on this
- * computer, because the restart stops the local daemon and every turn with
+ * "Restart to update": asks first unless the local daemon says no turn is
+ * running on this computer, because the restart stops it and every turn with
  * it. When that cannot be known, it asks too.
  */
-export function requestAppRestart(): void {
+export async function requestAppRestart(): Promise<void> {
+  if (!bridge || view.pending || checkingRestart) return;
+  checkingRestart = true;
+  let count: number | null;
+  try {
+    count = await localRunningTurnCount();
+  } finally {
+    checkingRestart = false;
+  }
   if (!bridge || view.pending) return;
-  if (localRunningThreadCount() !== 0) {
-    patch({ confirming: true });
+  if (count !== 0) {
+    patch({ confirming: true, runningCount: count });
     return;
   }
-  void installAppUpdate();
+  await installAppUpdate();
 }
 
 export function setRestartConfirming(open: boolean): void {
@@ -229,5 +268,6 @@ export function resetAppUpdateStoreForTests(): void {
   bridge = null;
   started = false;
   announced = null;
+  checkingRestart = false;
   for (const listener of listeners) listener();
 }

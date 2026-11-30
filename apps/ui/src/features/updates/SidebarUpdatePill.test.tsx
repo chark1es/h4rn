@@ -9,6 +9,13 @@ import { store } from "@/lib/store/appStore";
 
 vi.mock("@/lib/toast", () => ({ pushToast: vi.fn() }));
 
+/** The local daemon's answer to the restart check: nothing running. */
+const listThreads = vi.hoisted(() => vi.fn(async () => ({ type: "threads", threads: [] })));
+vi.mock("@/lib/store/appStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/store/appStore")>()),
+  getClient: () => ({ request: listThreads }),
+}));
+
 import {
   applyUpdateState,
   connectAppUpdateBridgeForTests,
@@ -102,7 +109,7 @@ describe("SidebarUpdatePill", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("offers Restart to update once downloaded, in the accent", () => {
+  it("offers Restart to update once downloaded, in the accent", async () => {
     const active = bridge();
     connectAppUpdateBridgeForTests(active);
     applyUpdateState(ready);
@@ -111,7 +118,7 @@ describe("SidebarUpdatePill", () => {
     const restart = screen.getByRole("button", { name: "Restart to update" });
     expect(restart.className).toContain("primary");
     fireEvent.click(restart);
-    expect(active.install).toHaveBeenCalledWith("1.1.0");
+    await vi.waitFor(() => expect(active.install).toHaveBeenCalledWith("1.1.0"));
   });
 
   it("opens the release notes from the version", async () => {
@@ -143,24 +150,24 @@ describe("SidebarUpdatePill", () => {
     expect(retry.disabled).toBe(true);
   });
 
-  it("offers Restart to update once the retried download is ready", () => {
+  it("offers Restart to update once the retried download is ready", async () => {
     const active = bridge();
     connectAppUpdateBridgeForTests(active);
     applyUpdateState({ ...ready, notAppliedVersion: "1.1.0" });
     render(<SidebarUpdatePill />);
     expect(pill()).toBe("Update 1.1.0 didn't installRestart to update");
     fireEvent.click(screen.getByRole("button", { name: "Restart to update" }));
-    expect(active.install).toHaveBeenCalledWith("1.1.0");
+    await vi.waitFor(() => expect(active.install).toHaveBeenCalledWith("1.1.0"));
   });
 
-  it("asks in neutral words when this computer's turns are unknown", () => {
+  it("asks in neutral words when this computer's turns are unknown", async () => {
     const active = bridge();
     connectAppUpdateBridgeForTests(active);
     applyUpdateState(ready);
     const current = store.getState();
     store.setState({ ...current, connection: { ...current.connection, status: "offline" } });
     render(<AppUpdateRestartDialog />);
-    act(() => requestAppRestart());
+    await act(() => requestAppRestart());
     expect(
       screen.getByText("Running agents on this computer will stop, and h4rn comes back on 1.1.0."),
     ).toBeTruthy();

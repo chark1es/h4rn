@@ -5,19 +5,29 @@ import type { AppUpdateBridge, AppUpdateState } from "@/lib/platform/appUpdate";
 const pushToast = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/toast", () => ({ pushToast }));
 
-/** What the restart check reads from the app store: the local daemon's threads. */
-const appThreads = vi.hoisted(() => ({
-  current: {} as Record<string, { active_turn_id?: string }>,
+/**
+ * What the restart check reads: the connection status from the app store and
+ * the local daemon's answer to `list_threads`, not the cached thread list.
+ */
+type Row = { thread_id: string; parent_thread_id?: string; active_turn_id?: string };
+const daemon = vi.hoisted(() => ({
   status: "online",
-  loading: false,
+  /** The cached list on screen, which the check must not trust. */
+  cached: {} as Record<string, { active_turn_id?: string }>,
+  request: vi.fn(),
 }));
 vi.mock("@/lib/store/appStore", () => ({
   getState: () => ({
-    threads: appThreads.current,
-    connection: { status: appThreads.status },
-    loadingThreads: appThreads.loading,
+    threads: daemon.cached,
+    connection: { status: daemon.status },
+    loadingThreads: false,
   }),
+  getClient: () => ({ request: daemon.request }),
 }));
+
+function answers(rows: Row[]): void {
+  daemon.request.mockImplementation(async () => ({ type: "threads", threads: rows }));
+}
 
 /** How the page connects: the desktop shell's loopback daemon unless a test switches. */
 const boot = vi.hoisted(() => ({ remote: false }));
@@ -42,7 +52,7 @@ import {
   checkForAppUpdates,
   connectAppUpdateBridgeForTests,
   getAppUpdateView,
-  localRunningThreadCount,
+  localRunningTurnCount,
   requestAppRestart,
   resetAppUpdateStoreForTests,
   setRestartConfirming,
@@ -92,12 +102,13 @@ function bridge(overrides: Partial<AppUpdateBridge> = {}): AppUpdateBridge {
 beforeEach(() => {
   resetAppUpdateStoreForTests();
   pushToast.mockClear();
+  daemon.request.mockReset();
+  answers([]);
 });
 
 afterEach(() => {
-  appThreads.current = {};
-  appThreads.status = "online";
-  appThreads.loading = false;
+  daemon.cached = {};
+  daemon.status = "online";
   platformBridge.current = null;
   boot.remote = false;
 });
@@ -125,58 +136,116 @@ describe("app update store", () => {
     expect(pushToast).not.toHaveBeenCalled();
   });
 
-  it("restarts straight away when no turn is running", async () => {
+  it("restarts straight away only when the local daemon says nothing runs", async () => {
     const active = bridge();
     connectAppUpdateBridgeForTests(active);
     applyUpdateState(downloaded);
-    requestAppRestart();
-    await vi.waitFor(() => expect(active.install).toHaveBeenCalledWith("1.1.0"));
+    answers([{ thread_id: "thr_idle" }, { thread_id: "thr_child", parent_thread_id: "thr_idle" }]);
+    await requestAppRestart();
+    expect(active.install).toHaveBeenCalledWith("1.1.0");
     expect(getAppUpdateView().confirming).toBe(false);
+    // It asked the daemon itself, children included, and did not wait long.
+    expect(daemon.request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "list_threads",
+        filter: expect.objectContaining({ include_children: true, include_snoozed: true }),
+      }),
+      { timeoutMs: 2_000 },
+    );
   });
 
-  it("asks first while a turn is running", () => {
+  it("asks first while a turn is running", async () => {
     const active = bridge();
     connectAppUpdateBridgeForTests(active);
     applyUpdateState(downloaded);
-    appThreads.current = { thr_idle: {}, thr_running: { active_turn_id: "turn_1" } };
+    answers([{ thread_id: "thr_idle" }, { thread_id: "thr_running", active_turn_id: "turn_1" }]);
 
-    requestAppRestart();
+    await requestAppRestart();
     expect(getAppUpdateView().confirming).toBe(true);
+    expect(getAppUpdateView().runningCount).toBe(1);
     expect(active.install).not.toHaveBeenCalled();
   });
 
-  it("asks first while another, idle machine is on screen", () => {
+  it("counts a running subagent child the thread list on screen hides", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    // After a reconnect only a delegated child is running: the cached
+    // top-level list shows nothing running, the daemon knows better.
+    daemon.cached = { thr_parent: {} };
+    answers([
+      { thread_id: "thr_parent" },
+      { thread_id: "thr_child", parent_thread_id: "thr_parent", active_turn_id: "turn_9" },
+    ]);
+
+    expect(await localRunningTurnCount()).toBe(1);
+    await requestAppRestart();
+    expect(getAppUpdateView().confirming).toBe(true);
+    expect(getAppUpdateView().runningCount).toBe(1);
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("asks in neutral words when the daemon's list fails or times out", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    // The cached list is empty, as a failed load leaves it; that is no proof.
+    daemon.request.mockRejectedValue(new Error("request timed out"));
+
+    expect(await localRunningTurnCount()).toBeNull();
+    await requestAppRestart();
+    expect(getAppUpdateView().confirming).toBe(true);
+    expect(getAppUpdateView().runningCount).toBeNull();
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("asks first while another, idle machine is on screen", async () => {
     const active = bridge();
     connectAppUpdateBridgeForTests(active);
     applyUpdateState(downloaded);
     // The page now shows a remote machine with nothing running; the turn on
     // this computer is out of sight, but the update still stops it.
-    appThreads.current = { thr_remote_idle: {} };
     boot.remote = true;
 
-    expect(localRunningThreadCount()).toBeNull();
-    requestAppRestart();
+    expect(await localRunningTurnCount()).toBeNull();
+    await requestAppRestart();
     expect(getAppUpdateView().confirming).toBe(true);
+    expect(daemon.request).not.toHaveBeenCalled();
     expect(active.install).not.toHaveBeenCalled();
   });
 
-  it("asks when the local daemon's turns are not known yet", () => {
+  it("asks when the local daemon is not connected", async () => {
     const active = bridge();
     connectAppUpdateBridgeForTests(active);
     applyUpdateState(downloaded);
 
-    appThreads.status = "connecting";
-    expect(localRunningThreadCount()).toBeNull();
-    requestAppRestart();
+    daemon.status = "connecting";
+    expect(await localRunningTurnCount()).toBeNull();
+    await requestAppRestart();
     expect(getAppUpdateView().confirming).toBe(true);
+    expect(daemon.request).not.toHaveBeenCalled();
 
     setRestartConfirming(false);
-    appThreads.status = "online";
-    appThreads.loading = true;
-    expect(localRunningThreadCount()).toBeNull();
-    requestAppRestart();
-    expect(getAppUpdateView().confirming).toBe(true);
     expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("ignores a second click while the daemon is being asked", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    let reply: (value: unknown) => void = () => undefined;
+    daemon.request.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          reply = resolve;
+        }),
+    );
+    const first = requestAppRestart();
+    await requestAppRestart();
+    expect(daemon.request).toHaveBeenCalledTimes(1);
+    reply({ type: "threads", threads: [] });
+    await first;
+    expect(active.install).toHaveBeenCalledTimes(1);
   });
 
   it("runs one action at a time", async () => {

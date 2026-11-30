@@ -11,7 +11,6 @@ import {
   checkForAppUpdates,
   downloadAppUpdate,
   installAppUpdate,
-  localRunningThreadCount,
   requestAppRestart,
   setRestartConfirming,
   startAppUpdates,
@@ -167,9 +166,9 @@ export function AppUpdateRestartDialog() {
     void startAppUpdates();
   }, []);
   const confirming = useAppUpdate((view) => view.confirming);
+  const count = useAppUpdate((view) => view.runningCount);
   const version = useAppUpdate((view) => view.update?.downloadedVersion ?? null);
   if (!version) return null;
-  const count = confirming ? localRunningThreadCount() : 0;
   return (
     <ConfirmDialog
       open={confirming}
