@@ -671,6 +671,7 @@ mod tests {
             runtime_mode: RuntimeMode::ApprovalRequired,
             reasoning_effort: None,
             reasoning_efforts: Vec::new(),
+            reasoning_efforts_reported: false,
             models: Vec::new(),
             fast: false,
             fast_models: None,

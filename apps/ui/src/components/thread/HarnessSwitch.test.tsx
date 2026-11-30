@@ -85,6 +85,7 @@ function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     model: "model-a",
     runtime_mode: "plan",
     reasoning_efforts: [],
+    reasoning_efforts_reported: false,
     models: [],
     fast: false,
     tab: "working",

@@ -49,6 +49,7 @@ function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     model: "claude-sonnet-5-5",
     runtime_mode: "approval_required",
     reasoning_efforts: [],
+    reasoning_efforts_reported: false,
     models: [],
     fast: false,
     tab: "working",
@@ -190,16 +191,42 @@ describe("ThreadControls", () => {
     expect(screen.getByText(/the agent manages its own mode/)).toBeTruthy();
   });
 
-  it("offers an agent's probed thinking levels before its session names any", () => {
+  it("offers an agent's probed levels only on its default model, before a session", () => {
     mock.agents = [{ id: "demo", modes: [], models: [{ id: "m-1" }], efforts: ["low", "high"] }];
-    render(
-      <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "m-1" })} />,
+    const { unmount } = render(
+      <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "default" })} />,
     );
-    fireEvent.click(screen.getByText("m-1"));
+    fireEvent.click(screen.getByText("default"));
     const levels = Array.from(
       screen.getByLabelText("Reasoning effort").querySelectorAll('[role="option"]'),
     ).map((row) => row.textContent);
     expect(levels).toEqual(["Low", "High"]);
+    unmount();
+
+    // The probe said nothing about a concrete model's levels.
+    cleanup();
+    render(
+      <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "m-1" })} />,
+    );
+    fireEvent.click(screen.getByText("m-1"));
+    expect(screen.queryByLabelText("Reasoning effort")).toBeNull();
+  });
+
+  it("trusts a live ACP session that reports no levels", () => {
+    mock.agents = [{ id: "demo", modes: [], models: [{ id: "m-1" }], efforts: ["low", "high"] }];
+    render(
+      <ThreadControls
+        summary={summary({
+          harness: "acp",
+          agent_id: "demo",
+          model: "default",
+          reasoning_efforts: [],
+          reasoning_efforts_reported: true,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByText("default"));
+    expect(screen.queryByLabelText("Reasoning effort")).toBeNull();
   });
 
   it("offers the agent's advertised modes and models in the composer", async () => {

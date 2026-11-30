@@ -1193,7 +1193,7 @@ struct SwitchSnapshot {
     meta: ThreadMeta,
     state: ThreadState,
     session_settings: Option<ThreadSettings>,
-    advertised_efforts: Vec<String>,
+    advertised_efforts: Option<Vec<String>>,
     context_window: Option<u64>,
     /// The limit the switch clears, so a refused switch keeps its countdown.
     ///
@@ -1313,8 +1313,9 @@ struct ThreadRecord {
     /// person asks for it. Not durable: a restart never promotes queue rows on
     /// its own, and the row itself lives in `meta.queued`.
     held_promotions: Vec<QueuedMessageId>,
-    /// Effort values the live session advertised.
-    advertised_efforts: Vec<String>,
+    /// Effort values the live session advertised; `None` until a live
+    /// session reports its controls, so an empty list can mean "no level".
+    advertised_efforts: Option<Vec<String>>,
     /// The live session's tool token was dropped by a revoke.
     ///
     /// A harness session is handed its token once, at start, so it cannot be
@@ -2995,7 +2996,8 @@ impl ThreadRecord {
             model: self.meta.model.clone(),
             runtime_mode: self.meta.runtime_mode,
             reasoning_effort: self.meta.reasoning_effort.clone(),
-            reasoning_efforts: self.advertised_efforts.clone(),
+            reasoning_efforts: self.advertised_efforts.clone().unwrap_or_default(),
+            reasoning_efforts_reported: self.advertised_efforts.is_some(),
             models: self.meta.advertised_models.clone(),
             fast: self.meta.fast,
             fast_models: Some(self.meta.model_fast.clone()),
@@ -3646,7 +3648,7 @@ impl ThreadRecord {
                 return None;
             }
         }
-        self.advertised_efforts.clear();
+        self.advertised_efforts = None;
         self.session_settings = None;
         // A fresh session mints a fresh tool token, so whatever this one had
         // is no longer owed.
@@ -3707,7 +3709,7 @@ impl ThreadRecord {
             },
         );
         self.pump = None;
-        self.advertised_efforts.clear();
+        self.advertised_efforts = None;
         self.session_settings = None;
         // The session that had the dead token is gone; the next startup mints
         // a new one, so there is nothing left to restart for.
@@ -5399,7 +5401,7 @@ impl ThreadManager {
             scheduled_limit: None,
             resume_at: None,
             limit: None,
-            advertised_efforts: Vec::new(),
+            advertised_efforts: None,
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -5642,7 +5644,7 @@ impl ThreadManager {
             scheduled_limit: None,
             resume_at: None,
             limit: None,
-            advertised_efforts: Vec::new(),
+            advertised_efforts: None,
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -6142,7 +6144,7 @@ impl ThreadManager {
             scheduled_limit: None,
             resume_at: None,
             limit: None,
-            advertised_efforts: Vec::new(),
+            advertised_efforts: None,
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -9493,7 +9495,7 @@ impl ThreadManager {
             // The new harness's models know nothing about the old one's
             // service tiers, so the per-model answers go with the catalogue.
             record.meta.model_fast.clear();
-            record.advertised_efforts.clear();
+            record.advertised_efforts = None;
             record.context_window = None;
             let domain = vec![ThreadEvent::HarnessSwitched {
                 from,
@@ -9833,7 +9835,7 @@ impl ThreadManager {
                     } else if let Some(models) = controls.models.clone() {
                         record.meta.advertised_models = models;
                     }
-                    record.advertised_efforts = controls.efforts;
+                    record.advertised_efforts = Some(controls.efforts);
                 }
             } else {
                 // The switch happened on a session a Send has since replaced,
@@ -11676,7 +11678,7 @@ impl Inner {
                 scheduled_limit: None,
                 resume_at: None,
                 limit: None,
-                advertised_efforts: Vec::new(),
+                advertised_efforts: None,
                 mcp_token_revoked: false,
                 session_settings: None,
                 settings_lock: Arc::new(Mutex::new(())),
@@ -12876,10 +12878,7 @@ impl Inner {
                     .meta
                     .record_fast_answers(&described, controls.fast, &controls.fast_by_model);
             }
-            record.advertised_efforts = controls
-                .as_ref()
-                .map(|controls| controls.efforts.clone())
-                .unwrap_or_default();
+            record.advertised_efforts = controls.as_ref().map(|controls| controls.efforts.clone());
             // A resumed session keeps the model the agent restored, which may
             // not be the id the thread asked for. Only reconcile when the model
             // this session was STARTED with is the agent's own default alias,
@@ -15307,12 +15306,12 @@ impl Inner {
                         .models
                         .clone()
                         .unwrap_or_else(|| record.meta.advertised_models.clone());
-                    if record.advertised_efforts == controls.efforts
+                    if record.advertised_efforts.as_ref() == Some(&controls.efforts)
                         && record.meta.advertised_models == models
                     {
                         continue;
                     }
-                    record.advertised_efforts = controls.efforts;
+                    record.advertised_efforts = Some(controls.efforts);
                     record.meta.advertised_models = models;
                 }
                 HarnessEvent::SessionStarted { session_id } => {
@@ -34174,6 +34173,33 @@ mod tests {
             summary.reasoning_efforts,
             vec!["low", "max"],
             "the summary shows the list the session offers after the switch"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_summary_says_whether_a_session_reported_its_levels() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, efforts) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_session_efforts();
+        // The live session offers no level at all.
+        efforts.set(Vec::<String>::new());
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        let summary = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(summary.reasoning_efforts.is_empty());
+        assert!(
+            summary.reasoning_efforts_reported,
+            "an empty list from a live session is a real answer"
         );
     }
 

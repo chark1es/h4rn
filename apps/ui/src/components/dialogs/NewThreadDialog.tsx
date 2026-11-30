@@ -48,6 +48,7 @@ import { closeNewThread, createThread, useApp } from "@/lib/store/appStore";
 import { defaultThreadHostId, localOnlyHostOptions } from "@/lib/thread-hosts";
 import {
   effortLabel,
+  isDefaultModelChoice,
   newThreadFastSupported,
   threadEffortChoices,
   threadModeChoices,
@@ -327,11 +328,14 @@ export function NewThreadDialog() {
   // Effort and fast belong to one harness: switching harnesses keeps a value
   // the new one offers and otherwise returns to its default.
   // The levels come from the chosen model as the harness listed it.
-  // A configured agent's probe names the thinking levels its session offered;
-  // they stand in when the chosen model reports none.
+  // A configured agent's probe names the levels of its session's default
+  // model only: a fresh probe's answer (even an empty one), else the stored
+  // one. A concrete model shows no level until a session reports its own.
   const modelEfforts = detectedModel(detected, model.trim())?.efforts;
   const agentEfforts =
-    harness === "acp" ? acpEffortChoices(probe, probeFailed, selectedAgent?.efforts) : undefined;
+    harness === "acp" && isDefaultModelChoice(model, detected)
+      ? acpEffortChoices(probe, probeFailed, selectedAgent?.efforts)
+      : undefined;
   const efforts = threadEffortChoices(harness, undefined, modelEfforts, agentEfforts);
   const [reasoningEffort, setReasoningEffort] = useEffortChoice(efforts);
   const effortKey = efforts.join(",");

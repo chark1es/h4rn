@@ -20,8 +20,10 @@ import {
 } from "@/lib/store/appStore";
 import {
   effortLabel,
+  isDefaultModelChoice,
   modeLabel,
   nonDefaultSettings,
+  reportedEfforts,
   threadEffortChoices,
   threadFastSupported,
   threadModeChoices,
@@ -67,11 +69,14 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
     summary.harness,
     agent?.modes.map((mode) => mode.id),
   );
+  // A configured agent's probed levels describe its default model only, so
+  // they stand in only while the thread is on it and no session has reported
+  // its own catalogue.
   const efforts = threadEffortChoices(
     summary.harness,
-    summary.reasoning_efforts ?? [],
+    summary.harness === "acp" ? reportedEfforts(summary) : (summary.reasoning_efforts ?? []),
     detectedModel(detected, summary.model)?.efforts,
-    agent?.efforts,
+    isDefaultModelChoice(summary.model, detected) ? agent?.efforts : undefined,
   );
   const fast = threadFastSupported(summary);
   const models = threadModelChoices(

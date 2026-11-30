@@ -7,7 +7,7 @@
  * no row for it.
  */
 
-import type { HarnessKind, HostId, RuntimeMode, ThreadSummary } from "@/gen";
+import type { HarnessKind, HarnessModel, HostId, RuntimeMode, ThreadSummary } from "@/gen";
 import { i18n } from "@/lib/i18n";
 import { HARNESS_THINKING } from "@/lib/models";
 
@@ -104,9 +104,14 @@ export function threadModeChoices(
  *
  * `modelEfforts` are the levels the harness CLI reported for the chosen model
  * when it listed its models (Claude Code's `supportedEffortLevels`, Codex's
- * `supportedReasoningEfforts`). `agentEfforts` are a configured ACP agent's
- * thinking levels from its last probe, used only for `acp` when nothing more
- * specific is known.
+ * `supportedReasoningEfforts`).
+ *
+ * A configured ACP agent is different: its probe describes only the session's
+ * default model. `advertised` is its live session's catalogue, passed only once
+ * a session reported one, and authoritative even when empty. Before that,
+ * `agentEfforts` are the probe's levels, which callers pass only while the
+ * chosen model is the agent's default (see {@link isDefaultModelChoice}); a
+ * concrete model shows no level until a session reports its catalogue.
  */
 export function threadEffortChoices(
   harness: HarnessKind,
@@ -114,8 +119,12 @@ export function threadEffortChoices(
   modelEfforts?: readonly string[],
   agentEfforts?: readonly string[],
 ): string[] {
-  // A live session's catalogue is the truth: a configured ACP agent names its
-  // effort option at session start, and Codex may narrow the list per model.
+  if (harness === "acp") {
+    if (advertised) return [...advertised];
+    return [...(agentEfforts ?? [])];
+  }
+  // A live session's catalogue is the truth: Codex may narrow the list per
+  // model.
   if (advertised && advertised.length > 0) return [...advertised];
   // Before a session, the model's own levels from the detected list.
   if (modelEfforts && modelEfforts.length > 0) return [...modelEfforts];
@@ -123,12 +132,31 @@ export function threadEffortChoices(
   if (harness === "claude_code" || harness === "codex") {
     return HARNESS_THINKING[harness]?.levels ?? [];
   }
-  // A configured agent's probe named its thinking levels: the agent's own
-  // control, as the harness levels are for Claude Code and Codex.
-  if (harness === "acp" && agentEfforts && agentEfforts.length > 0) return [...agentEfforts];
   // OpenCode model variants and Antigravity's model-encoded thinking level are
   // not a thread-level effort control.
   return [];
+}
+
+/**
+ * Whether `model` is the harness's own default: blank, the `default` alias, or
+ * the detected entry marked as the default.
+ */
+export function isDefaultModelChoice(model: string, detected: readonly HarnessModel[]): boolean {
+  const id = model.trim();
+  if (id === "" || id === "default") return true;
+  return detected.some((entry) => entry.is_default && entry.id === id);
+}
+
+/**
+ * The live session's effort catalogue for a thread, or `undefined` while no
+ * session has reported one. A non-empty list from an older daemon, which does
+ * not say, still counts as reported.
+ */
+export function reportedEfforts(
+  summary: Pick<ThreadSummary, "reasoning_efforts" | "reasoning_efforts_reported">,
+): string[] | undefined {
+  const efforts = summary.reasoning_efforts ?? [];
+  return summary.reasoning_efforts_reported || efforts.length > 0 ? efforts : undefined;
 }
 
 /** Whether the harness has a real fast tier. */

@@ -543,6 +543,13 @@ pub struct ThreadSummary {
     /// here rather than guessing.
     #[serde(default)]
     pub reasoning_efforts: Vec<String>,
+    /// Whether a live session reported its effort catalogue.
+    ///
+    /// When true, `reasoning_efforts` is that catalogue even when it is empty
+    /// (the session offers no level). When false, or from an older daemon, no
+    /// live session has described one yet.
+    #[serde(default)]
+    pub reasoning_efforts_reported: bool,
     /// Model ids the last session advertised.
     ///
     /// Kept with the thread, including across a daemon restart, so a thread
@@ -1144,6 +1151,7 @@ mod tests {
             runtime_mode: RuntimeMode::ApprovalRequired,
             reasoning_effort: None,
             reasoning_efforts: Vec::new(),
+            reasoning_efforts_reported: false,
             models: Vec::new(),
             fast: false,
             fast_models: None,
