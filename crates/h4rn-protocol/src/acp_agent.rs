@@ -84,9 +84,11 @@ pub struct AcpAgent {
     /// Modes from the last successful probe.
     #[serde(default)]
     pub modes: Vec<AcpAgentMode>,
-    /// Thinking levels (the ACP `thought_level` option's values) from the last
-    /// successful probe. They describe the session's default model; empty
-    /// when the agent exposes no thinking-level option.
+    // Thinking levels (the ACP `thought_level` option's values) from the last
+    // successful probe. They describe the session's default model; empty when
+    // the agent exposes no thinking-level option. A plain comment, kept last:
+    // ts-rs writes a doc comment's field with a trailing space before it.
+    #[allow(missing_docs)]
     #[serde(default)]
     pub efforts: Vec<String>,
 }
