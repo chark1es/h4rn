@@ -13,6 +13,13 @@ use crate::ids::{DeviceId, HostId, SubagentId, ThreadId, TurnId};
 use crate::subagents::SubagentView;
 use crate::terminal::{TerminalExitNotice, TerminalInfo};
 
+/// The thread-lifecycle model this protocol speaks (ADR-056).
+pub const THREAD_LIFECYCLE: u32 = 2;
+
+fn legacy_thread_lifecycle() -> u32 {
+    1
+}
+
 /// One frame sent by the daemon.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -157,6 +164,14 @@ pub enum ResponseBody {
         /// back to its own zone.
         #[serde(default)]
         daemon_timezone: String,
+        /// The thread-lifecycle model the daemon speaks.
+        ///
+        /// `1` (and an older daemon, which omits it) is ADR-004's three
+        /// tabs: only `SetThreadTab` and `Snooze` place a thread. `2` is
+        /// ADR-056's stored settlement, pins and order keys, with the
+        /// `SettleThread`, `PinThread`, `VisitThread` and related requests.
+        #[serde(default = "legacy_thread_lifecycle")]
+        thread_lifecycle: u32,
     },
     /// Host list.
     Hosts {
@@ -859,6 +874,11 @@ pub enum ResponseBody {
         /// Current settings, as saved.
         settings: crate::WorktreeSettings,
     },
+    /// This machine's auto-settle settings (ADR-056).
+    ThreadLifecycleSettings {
+        /// Current settings, as saved.
+        settings: crate::ThreadLifecycleSettings,
+    },
     /// This machine's switch for sending agent alerts to a phone.
     AgentAlertSettings {
         /// Current settings, as saved.
@@ -1544,10 +1564,13 @@ mod tests {
             ResponseBody::Hello {
                 daemon_machine_id,
                 daemon_timezone,
+                thread_lifecycle,
                 ..
             } => {
                 assert_eq!(daemon_machine_id, None);
                 assert_eq!(daemon_timezone, "");
+                // An older daemon speaks ADR-004's three tabs.
+                assert_eq!(thread_lifecycle, 1);
             }
             other => panic!("unexpected body: {other:?}"),
         }

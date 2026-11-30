@@ -320,7 +320,12 @@ pub enum ClientRequest {
         /// Model slug to start the new harness with.
         model: String,
     },
-    /// Move a thread by hand. The override sticks until the next turn starts.
+    /// Legacy (ADR-004): move a thread between the old three tabs.
+    ///
+    /// A daemon that speaks `thread_lifecycle >= 2` maps it onto ADR-056:
+    /// `settled` settles (without the settle preconditions, as the old move
+    /// did) and marks the thread visited, `done` un-settles, and `working`
+    /// pins (`pinned: true`) or unpins (`pinned: false`).
     SetThreadTab {
         /// Thread to move.
         thread_id: ThreadId,
@@ -335,6 +340,76 @@ pub enum ClientRequest {
         thread_id: ThreadId,
         /// Wake time.
         until: Option<DateTime<Utc>>,
+    },
+    /// Settle a thread (ADR-056).
+    ///
+    /// Refused with [`crate::ProtoErrorCode::Conflict`] while a turn runs, an
+    /// approval or question waits, or a typed message is queued. Settling
+    /// clears the pin, the order keys and the snooze, stops pull-request
+    /// watches, turns off limit auto-resume and ends the guest link.
+    SettleThread {
+        /// Thread to settle.
+        thread_id: ThreadId,
+    },
+    /// Bring a settled thread back to Active (ADR-056).
+    UnsettleThread {
+        /// Thread to bring back.
+        thread_id: ThreadId,
+        /// Restore `unsettled_at` to `restore_unsettled_at` (an Undo of a
+        /// settle) instead of stamping now.
+        #[serde(default)]
+        restore: bool,
+        /// The value to restore when `restore` is set.
+        #[serde(default)]
+        restore_unsettled_at: Option<DateTime<Utc>>,
+    },
+    /// Pin a thread. Pinning a settled thread makes it Active.
+    PinThread {
+        /// Thread to pin.
+        thread_id: ThreadId,
+        /// Order inside Pinned (lowercase `a`-`z`, not ending in `a`);
+        /// `None` keeps the current key.
+        #[serde(default)]
+        order_key: Option<String>,
+    },
+    /// Remove a thread's pin.
+    UnpinThread {
+        /// Thread to unpin.
+        thread_id: ThreadId,
+    },
+    /// Move a pinned thread inside Pinned. Refused for an unpinned thread.
+    ReorderPinnedThread {
+        /// Thread to move.
+        thread_id: ThreadId,
+        /// New order key.
+        order_key: String,
+    },
+    /// Move a thread inside Active. Refused for a pinned or settled thread.
+    ReorderActiveThread {
+        /// Thread to move.
+        thread_id: ThreadId,
+        /// New order key.
+        order_key: String,
+    },
+    /// Set one thread's auto-settle behaviour: Follow settings (`true`) or
+    /// Never (`false`).
+    SetThreadAutoSettle {
+        /// Thread to change.
+        thread_id: ThreadId,
+        /// Follow the machine settings.
+        enabled: bool,
+    },
+    /// Record that the person opened a thread; this clears `unread`.
+    VisitThread {
+        /// Thread that was opened.
+        thread_id: ThreadId,
+    },
+    /// Read this machine's auto-settle settings.
+    GetThreadLifecycleSettings,
+    /// Change this machine's auto-settle settings.
+    SetThreadLifecycleSettings {
+        /// New settings.
+        settings: crate::ThreadLifecycleSettings,
     },
     /// Subscribe to event topics after `Hello`.
     Subscribe {
@@ -1846,6 +1921,7 @@ impl ClientRequest {
             | Self::GetGuestSharing { .. }
             | Self::GetGuestSettings
             | Self::GetAgentAlertSettings
+            | Self::GetThreadLifecycleSettings
             | Self::ListSchedules
             | Self::ListScheduleRuns { .. }
             | Self::GitStatus { .. } => View,
@@ -1861,6 +1937,14 @@ impl ClientRequest {
             | Self::AbortUpload { .. }
             | Self::QueryUpload { .. }
             | Self::SetThreadTab { .. }
+            | Self::SettleThread { .. }
+            | Self::UnsettleThread { .. }
+            | Self::PinThread { .. }
+            | Self::UnpinThread { .. }
+            | Self::ReorderPinnedThread { .. }
+            | Self::ReorderActiveThread { .. }
+            | Self::SetThreadAutoSettle { .. }
+            | Self::VisitThread { .. }
             | Self::SetThreadRuntimeMode { .. }
             | Self::SetThreadModel { .. }
             | Self::SetThreadReasoningEffort { .. }
@@ -1967,6 +2051,7 @@ impl ClientRequest {
             | Self::StopGuestSharing { .. }
             | Self::SetGuestSettings { .. }
             | Self::SetAgentAlertSettings { .. }
+            | Self::SetThreadLifecycleSettings { .. }
             | Self::CreateSchedule { .. }
             | Self::UpdateSchedule { .. }
             | Self::DeleteSchedule { .. }
@@ -2402,6 +2487,67 @@ mod tests {
                     until: None,
                 },
                 Approve,
+            ),
+            (
+                ClientRequest::SettleThread {
+                    thread_id: thread(),
+                },
+                Approve,
+            ),
+            (
+                ClientRequest::UnsettleThread {
+                    thread_id: thread(),
+                    restore: false,
+                    restore_unsettled_at: None,
+                },
+                Approve,
+            ),
+            (
+                ClientRequest::PinThread {
+                    thread_id: thread(),
+                    order_key: None,
+                },
+                Approve,
+            ),
+            (
+                ClientRequest::UnpinThread {
+                    thread_id: thread(),
+                },
+                Approve,
+            ),
+            (
+                ClientRequest::ReorderPinnedThread {
+                    thread_id: thread(),
+                    order_key: "m".into(),
+                },
+                Approve,
+            ),
+            (
+                ClientRequest::ReorderActiveThread {
+                    thread_id: thread(),
+                    order_key: "m".into(),
+                },
+                Approve,
+            ),
+            (
+                ClientRequest::SetThreadAutoSettle {
+                    thread_id: thread(),
+                    enabled: false,
+                },
+                Approve,
+            ),
+            (
+                ClientRequest::VisitThread {
+                    thread_id: thread(),
+                },
+                Approve,
+            ),
+            (ClientRequest::GetThreadLifecycleSettings, View),
+            (
+                ClientRequest::SetThreadLifecycleSettings {
+                    settings: crate::ThreadLifecycleSettings::default(),
+                },
+                Admin,
             ),
             (ClientRequest::McpRemove { name: "x".into() }, Admin),
             (ClientRequest::GetGuestSettings, View),

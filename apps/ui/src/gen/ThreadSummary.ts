@@ -6,7 +6,9 @@ import type { HostId } from "./HostId";
 import type { LimitBrief } from "./LimitBrief";
 import type { RewindMethod } from "./RewindMethod";
 import type { RuntimeMode } from "./RuntimeMode";
+import type { SettledOverride } from "./SettledOverride";
 import type { ThreadId } from "./ThreadId";
+import type { ThreadSection } from "./ThreadSection";
 import type { ThreadTab } from "./ThreadTab";
 import type { TurnId } from "./TurnId";
 import type { Usage } from "./Usage";
@@ -143,23 +145,24 @@ fast_models?: { [key in string]?: boolean },
  */
 fast_available?: boolean, 
 /**
- * Derived tab placement.
+ * Legacy tab projection for clients written before ADR-056.
  */
 tab: ThreadTab, 
 /**
- * Whether the current tab is where the person just placed the thread.
+ * Whether the current placement is where the person just put the thread.
  *
- * A manual move is a placement, not a lifecycle transition: the client
- * that moved it is not "finishing" a turn, and every other client sees
- * the same summary. Notifiers stay quiet for a transition this names.
+ * A settle, un-settle or pin is a placement, not a lifecycle transition:
+ * the client that moved it is not "finishing" a turn, and every other
+ * client sees the same summary. Notifiers stay quiet for a transition
+ * this names.
  */
 placed_by_user: boolean, 
 /**
- * A hand-set Working pin (cleared when the next turn starts).
+ * Whether the thread is pinned (`pinned_at` is set).
  */
 pinned: boolean, 
 /**
- * Snooze expiry, when snoozed.
+ * Snooze expiry while the snooze is in effect (`effective_snoozed`).
  */
 snoozed_until: string | null, 
 /**
@@ -196,7 +199,7 @@ needs_attention: boolean,
  */
 pending_guest_requests: number, 
 /**
- * Whether a finished turn has not been acknowledged.
+ * Whether a turn finished after the person last opened the thread.
  */
 unread: boolean, 
 /**
@@ -255,4 +258,75 @@ active_turn_id?: TurnId,
  * Capabilities are advertised per harness; a client offers Steer only when
  * this is true and a turn is running.
  */
-steer: boolean, };
+steer: boolean, 
+/**
+ * The section the thread belongs in (ADR-056).
+ *
+ * Older daemons do not send it; their clients keep reading `tab`.
+ */
+section?: ThreadSection, 
+/**
+ * When the thread was created.
+ */
+created_at?: string, 
+/**
+ * The stored settlement decision, if any.
+ */
+settled_override?: SettledOverride, 
+/**
+ * When the thread settled; backdated to its last activity by the sweep.
+ */
+settled_at?: string, 
+/**
+ * When the thread last came back from Settled.
+ */
+unsettled_at?: string, 
+/**
+ * When the thread was pinned.
+ */
+pinned_at?: string, 
+/**
+ * Fractional order key inside Pinned; smaller sorts higher.
+ */
+pin_order_key?: string, 
+/**
+ * Fractional order key inside Active.
+ */
+active_order_key?: string, 
+/**
+ * The stored snooze expiry, kept even while a raised hand shows the
+ * thread early.
+ */
+snooze_until?: string, 
+/**
+ * When the current snooze was set.
+ */
+snoozed_at?: string, 
+/**
+ * Set when the person chose Never for this thread's auto-settle.
+ */
+auto_settle_disabled_at?: string, 
+/**
+ * Whether the thread is working now, including the 2-second exit grace.
+ */
+working: boolean, 
+/**
+ * The last message sent into the thread as the user role.
+ */
+last_user_message_at?: string, 
+/**
+ * The last turn's request time.
+ */
+last_turn_requested_at?: string, 
+/**
+ * When the last turn completed.
+ */
+last_turn_completed_at?: string, 
+/**
+ * When the thread last stopped working.
+ */
+returned_at?: string, 
+/**
+ * When the person last opened the thread.
+ */
+last_visited_at?: string, };

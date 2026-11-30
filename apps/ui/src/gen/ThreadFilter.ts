@@ -8,7 +8,7 @@ import type { ThreadTab } from "./ThreadTab";
  */
 export type ThreadFilter = { 
 /**
- * Restrict to these tabs; empty means every tab.
+ * Restrict to these legacy tabs; empty means every tab.
  */
 tabs: Array<ThreadTab>, 
 /**

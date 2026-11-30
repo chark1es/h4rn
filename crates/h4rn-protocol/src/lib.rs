@@ -72,9 +72,9 @@ pub use common::{
     AgentState, ApprovalDecision, ApprovalKind, ApprovalOption, DEFAULT_AUTO_SETTLE_DAYS,
     DeviceInfo, DroppedSetting, DroppedSettingKind, ForkRef, HarnessKind, HostSummary, Item,
     MatchUnit, MessageRole, PlanStep, QUEUE_PAGE_BYTES, QUEUE_PAGE_MESSAGES, QueuedMessage,
-    RuntimeMode, SettledOverride, ThreadFilter, ThreadLifecycleSettings, ThreadSection,
-    ThreadSummary, ThreadTab, ToolCall, ToolCallStatus, ToolStats, Topic, TurnStatus, Usage,
-    WorktreeRequest, queue_page,
+    RuntimeMode, SettledOverride, ThreadFilter, ThreadLifecycleSettings, ThreadLifecycleView,
+    ThreadSection, ThreadSummary, ThreadTab, ToolCall, ToolCallStatus, ToolStats, Topic,
+    TurnStatus, Usage, WorktreeRequest, queue_page,
 };
 pub use connect::*;
 pub use forge::*;
@@ -129,6 +129,7 @@ pub use schedules::{
 };
 pub use server::{
     DirectDevice, Event, ProtoError, ProtoErrorCode, ResponseBody, SeqEvent, ServerFrame,
+    THREAD_LIFECYCLE,
 };
 pub use skills::{
     SkillBundleFile, SkillConflict, SkillConflictResolution, SkillDetail, SkillDiff, SkillDiffFile,
