@@ -113,6 +113,67 @@ fn a_rate_limited_thread_is_not_working_even_with_auto_resume() {
 }
 
 #[test]
+fn a_watched_pull_request_keeps_a_finished_thread_working() {
+    let mut state = state_after(&finished(1, 2));
+    assert!(!is_working(&state));
+    // The daemon's watch registry says a pull request is watched for it.
+    assert!(state.set_background_work(true, at(3)));
+    assert!(is_working(&state));
+    assert_eq!(section_at(&state, at(600)), ThreadSection::Working);
+    assert_eq!(tab_for(&state, at(600), &settings()), ThreadTab::Working);
+    assert!(!state.set_background_work(true, at(4)), "no change");
+
+    // The watch ends: the thread returns, with the exit grace.
+    assert!(state.set_background_work(false, at(700)));
+    assert!(!is_working(&state));
+    assert_eq!(state.returned_at, Some(at(700)));
+    // The run completed long ago, so the stale bypass skips the grace.
+    assert_eq!(section_at(&state, at(700)), ThreadSection::Active);
+}
+
+#[test]
+fn a_working_subagent_child_keeps_its_parent_working() {
+    // A parent that finished its own turn while its child still runs.
+    let mut parent = state_after(&finished(1, 2));
+    assert!(parent.set_background_work(true, at(2)));
+    assert!(working_with_grace(&parent, at(2), &settings()));
+    // The parent's own events do not drop the live fact.
+    let parent = parent.apply(&ThreadEvent::Visited { at: at(3) });
+    assert!(is_working(&parent));
+    // A raised hand still wins: the parent asks the person.
+    let asking = parent
+        .clone()
+        .apply(&ThreadEvent::QuestionAsked { at: at(4) });
+    assert!(!is_working(&asking));
+    // Background work holds the thread out of auto-settle.
+    assert!(!is_auto_settlement_candidate(
+        &parent,
+        LinkFacts::default(),
+        at(30 * DAY)
+    ));
+}
+
+#[test]
+fn background_work_does_not_hold_a_failed_or_limited_thread() {
+    let mut events = sent(1);
+    events.push(ThreadEvent::TurnCompleted {
+        status: TurnStatus::Failed,
+        at: at(2),
+    });
+    let mut failed = state_after(&events);
+    failed.set_background_work(true, at(3));
+    assert!(!is_working(&failed), "T3 shows a failed run, not idle work");
+
+    let mut limited = state_after(&sent(1)).apply(&ThreadEvent::UsageLimitHit {
+        reset_at: Some(at(600)),
+        auto_resume: true,
+        at: at(2),
+    });
+    limited.set_background_work(true, at(3));
+    assert!(!is_working(&limited));
+}
+
+#[test]
 fn the_exit_grace_holds_working_for_two_seconds() {
     let state = state_after(&finished(1, 10));
     assert_eq!(state.returned_at, Some(at(10)));
@@ -381,7 +442,10 @@ fn pinning_keeps_pinned_at_promotes_settled_and_clears_snooze() {
         Some(at(1)),
         "an existing pin keeps its time"
     );
-    assert_eq!(state.pin_order_key.as_deref(), Some("c"));
+    assert_eq!(
+        state.pin_order_key, None,
+        "a repeated pin never moves the thread; that is a pin reorder"
+    );
 
     let settled = state_after(&[
         ThreadEvent::Snooze {
@@ -407,6 +471,61 @@ fn pinning_keeps_pinned_at_promotes_settled_and_clears_snooze() {
     assert_eq!(settled.unsettled_at, Some(at(4)));
     assert_eq!(settled.snoozed_until, None);
     assert_eq!(section_at(&settled, at(5)), ThreadSection::Pinned);
+}
+
+#[test]
+fn a_repeated_pin_keeps_the_original_order_key() {
+    let state = state_after(&[
+        ThreadEvent::Pinned {
+            order_key: Some("m".into()),
+            at: at(1),
+        },
+        ThreadEvent::Pinned {
+            order_key: Some("c".into()),
+            at: at(2),
+        },
+    ]);
+    assert_eq!(state.pinned_at, Some(at(1)));
+    assert_eq!(state.pin_order_key.as_deref(), Some("m"));
+
+    // A durable pin on top of a pre-ADR-056 pin is the pin being created, so
+    // it takes its key.
+    let legacy = state_after(&[
+        ThreadEvent::ManualMove {
+            tab: ThreadTab::Working,
+            pinned: true,
+            at: at(1),
+        },
+        ThreadEvent::Pinned {
+            order_key: Some("c".into()),
+            at: at(2),
+        },
+    ]);
+    assert!(!legacy.legacy_pin);
+    assert_eq!(legacy.pin_order_key.as_deref(), Some("c"));
+}
+
+#[test]
+fn pinning_a_snoozed_thread_stamps_the_wake() {
+    let state = state_after(&[
+        ThreadEvent::Snooze {
+            until: Some(at(500)),
+            at: at(1),
+        },
+        ThreadEvent::Pinned {
+            order_key: None,
+            at: at(4),
+        },
+    ]);
+    assert_eq!(state.snoozed_until, None);
+    assert_eq!(state.last_snooze_wake_at, Some(at(4)));
+
+    // No snooze, no wake to stamp.
+    let plain = state_after(&[ThreadEvent::Pinned {
+        order_key: None,
+        at: at(4),
+    }]);
+    assert_eq!(plain.last_snooze_wake_at, None);
 }
 
 #[test]
@@ -790,6 +909,30 @@ fn candidates_follow_t3s_rules() {
         watched: true,
     };
     assert!(!is_auto_settlement_candidate(&idle, watched, now));
+
+    // Only an armed auto-resume holds a limit pause. A limit with no reset
+    // time, or one whose resume was cancelled, settles like any idle thread.
+    let unarmed = state_after(&sent(1)).apply(&ThreadEvent::UsageLimitHit {
+        reset_at: None,
+        auto_resume: false,
+        at: at(2),
+    });
+    assert!(is_auto_settlement_candidate(&unarmed, links, now));
+    assert_eq!(
+        resolve_auto_settlement_at(&unarmed, links, now, &auto(Some(7))),
+        Some(at(1))
+    );
+    let cancelled = state_after(&sent(1))
+        .apply(&ThreadEvent::UsageLimitHit {
+            reset_at: Some(at(600)),
+            auto_resume: true,
+            at: at(2),
+        })
+        .apply(&ThreadEvent::LimitAutoResumeSet {
+            auto_resume: false,
+            at: at(3),
+        });
+    assert!(is_auto_settlement_candidate(&cancelled, links, now));
 }
 
 #[test]
@@ -906,6 +1049,66 @@ fn legacy_manual_moves_replay_as_adr_056_records() {
     let ignored = state_after(&events);
     assert_eq!(ignored.settled_override, None);
     assert_eq!(ignored.last_activity, at(2));
+}
+
+/// Parses one journal row exactly as a pre-ADR-056 daemon wrote it.
+fn old_row(json: &str) -> ThreadEvent {
+    serde_json::from_str(json).unwrap_or_else(|error| panic!("{json}: {error}"))
+}
+
+#[test]
+fn literal_pre_adr_056_journal_rows_replay_with_their_new_meaning() {
+    // A thread written by the old daemon: a typed message, a finished turn,
+    // then the person's placements, all as the JSON the journal holds.
+    let base = [
+        r#"{"type":"message_received","source":"user","at":"2023-11-14T22:13:21Z"}"#,
+        r#"{"type":"turn_queued","at":"2023-11-14T22:13:21Z"}"#,
+        r#"{"type":"turn_started","at":"2023-11-14T22:13:21Z"}"#,
+        r#"{"type":"turn_completed","status":"completed","at":"2023-11-14T22:13:22Z"}"#,
+    ];
+    let replay = |extra: &[&str]| {
+        let events: Vec<ThreadEvent> = base.iter().chain(extra).map(|row| old_row(row)).collect();
+        state_after(&events)
+    };
+    let done = replay(&[]);
+    assert_eq!(done.last_turn_completed_at, Some(at(2)));
+    assert!(is_unread(&done));
+
+    let settled =
+        replay(&[r#"{"type":"manual_move","tab":"settled","pinned":false,"at":"2023-11-14T22:13:25Z"}"#]);
+    assert!(settled.is_settled());
+    assert_eq!(settled.settled_at, Some(at(5)));
+    assert_eq!(settled.last_visited_at, Some(at(5)), "and visited");
+    assert_eq!(section_at(&settled, at(10)), ThreadSection::Settled);
+
+    let acknowledged = replay(&[r#"{"type":"acknowledge","at":"2023-11-14T22:13:23Z"}"#]);
+    assert_eq!(acknowledged.last_visited_at, Some(at(3)));
+    assert!(!is_unread(&acknowledged));
+    assert_eq!(acknowledged.settled_override, None);
+
+    let reopened = replay(&[
+        r#"{"type":"manual_move","tab":"settled","pinned":false,"at":"2023-11-14T22:13:25Z"}"#,
+        r#"{"type":"reopen","at":"2023-11-14T22:13:26Z"}"#,
+    ]);
+    assert_eq!(reopened.settled_override, Some(SettledOverride::Active));
+    assert_eq!(reopened.unsettled_at, Some(at(6)));
+    assert_eq!(section_at(&reopened, at(10)), ThreadSection::Active);
+
+    let pinned =
+        replay(&[r#"{"type":"manual_move","tab":"working","pinned":true,"at":"2023-11-14T22:13:27Z"}"#]);
+    assert_eq!(pinned.pinned_at, Some(at(7)));
+    assert!(pinned.legacy_pin, "temporary until the migration or the next turn");
+    assert_eq!(section_at(&pinned, at(10)), ThreadSection::Pinned);
+    let next_turn = pinned.apply(&old_row(
+        r#"{"type":"turn_started","at":"2023-11-14T22:13:28Z"}"#,
+    ));
+    assert!(!next_turn.pinned());
+
+    let back_to_done = replay(&[
+        r#"{"type":"manual_move","tab":"settled","pinned":false,"at":"2023-11-14T22:13:25Z"}"#,
+        r#"{"type":"manual_move","tab":"done","pinned":false,"at":"2023-11-14T22:13:26Z"}"#,
+    ]);
+    assert_eq!(back_to_done.settled_override, Some(SettledOverride::Active));
 }
 
 #[test]

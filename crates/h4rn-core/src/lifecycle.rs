@@ -188,6 +188,14 @@ pub struct ThreadState {
     pub usage_limit: Option<UsageLimit>,
     /// Number of turns started in this thread.
     pub turn_count: u32,
+    /// Background work the thread waits on outlives its run: a watched pull
+    /// request or a subagent child that is still working (T3's
+    /// `backgroundWorkHoldsCompletion`).
+    ///
+    /// It is live, not journaled: the daemon sets it from its watch registry
+    /// and its child threads through [`Self::set_background_work`], so a
+    /// replay starts with `false` until the daemon looks again.
+    pub background_work: bool,
 }
 
 impl ThreadState {
@@ -231,7 +239,25 @@ impl ThreadState {
             host_lost_at: None,
             usage_limit: None,
             turn_count: 0,
+            background_work: false,
         }
+    }
+
+    /// Records whether background work holds the thread's completion.
+    ///
+    /// A thread that stops working because its last watch or child ended gets
+    /// `returned_at` like any other return, so the exit grace applies. Returns
+    /// whether the value changed.
+    pub fn set_background_work(&mut self, held: bool, at: DateTime<Utc>) -> bool {
+        if self.background_work == held {
+            return false;
+        }
+        let was_working = is_working(self);
+        self.background_work = held;
+        if was_working && !is_working(self) {
+            self.returned_at = Some(at);
+        }
+        true
     }
 
     /// Whether the thread is pinned.
@@ -300,7 +326,12 @@ impl ThreadState {
         self.unsettled_at = unsettled_at;
     }
 
+    /// T3's `thread.pin`: the pin and its order key are set only when the
+    /// pin is created; moving a pinned thread is a pin reorder.
     fn pin(&mut self, order_key: Option<String>, at: DateTime<Utc>, legacy: bool) {
+        // A pre-ADR-056 pin was temporary; a durable pin on top of it is the
+        // pin being created, so it takes the key it names.
+        let creates = self.pinned_at.is_none() || (self.legacy_pin && !legacy);
         if self.pinned_at.is_none() {
             self.pinned_at = Some(at);
             self.legacy_pin = legacy;
@@ -309,14 +340,15 @@ impl ThreadState {
             // never weakens a durable pin.
             self.legacy_pin = false;
         }
-        if order_key.is_some() {
+        if creates && order_key.is_some() {
             self.pin_order_key = order_key;
         }
         if self.is_settled() {
             self.unsettle(Some(at));
         }
-        self.snoozed_until = None;
-        self.snoozed_at = None;
+        // Pinning a snoozed thread wakes it, and the wake is stamped the way
+        // any early wake is, so the inactivity clock restarts from it.
+        self.unsnooze(at);
     }
 
     fn unpin(&mut self) {
@@ -630,16 +662,26 @@ impl ThreadState {
     }
 }
 
-/// Whether a thread is working: a turn is running or queued, and no hand is
-/// raised (T3's `isThreadWorking`).
+/// Whether a thread is working: a turn is running or queued, or background
+/// work it waits on holds its completion, and no hand is raised (T3's
+/// `isThreadWorking`).
 ///
-/// A rate-limited thread is not working even with auto-resume armed, and a
+/// Background work (a watched pull request, a subagent child still working)
+/// parks a finished thread in Working the way T3's `idle` runtime does,
+/// except after a failed turn, which T3 shows as failed instead. A
+/// rate-limited thread is not working even with auto-resume armed, and a
 /// thread that never ran is not working either: it is Active.
 pub fn is_working(state: &ThreadState) -> bool {
     if state.pending_approval || state.pending_question || state.pending_guest_requests > 0 {
         return false;
     }
-    matches!(state.phase, Phase::Queued | Phase::Running)
+    match state.phase {
+        Phase::Queued | Phase::Running => true,
+        Phase::RateLimited | Phase::AwaitingApproval => false,
+        Phase::Idle | Phase::Completed { .. } => {
+            state.background_work && state.last_turn_status != Some(TurnStatus::Failed)
+        }
+    }
 }
 
 /// Whether the thread asks the person for something right now.
@@ -799,6 +841,17 @@ pub fn settle_refusal(state: &ThreadState) -> Option<SettleRefusal> {
     }
 }
 
+/// Whether a usage-limit pause will resume on its own. Only an armed resume
+/// holds a thread out of auto-settle; a limit with no reset or a cancelled
+/// resume waits on the person like any idle thread.
+fn auto_resume_armed(state: &ThreadState) -> bool {
+    matches!(state.phase, Phase::RateLimited)
+        && state
+            .usage_limit
+            .as_ref()
+            .is_some_and(|limit| limit.auto_resume)
+}
+
 /// What the daemon knows about a thread's pull-request links.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LinkFacts {
@@ -822,7 +875,8 @@ pub fn is_auto_settlement_candidate(
         && !state.pending_question
         && state.pending_guest_requests == 0
         && !state.phase.is_active()
-        && !matches!(state.phase, Phase::RateLimited)
+        && !auto_resume_armed(state)
+        && !state.background_work
         && !links.watched
         && !has_queued_turn_start(state, now)
         && !effective_snoozed(state, now)
