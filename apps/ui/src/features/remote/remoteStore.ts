@@ -73,7 +73,11 @@ onDeviceRevoked((client) => {
   if (mockFixtures || client !== currentConnectClient()) return;
   void forgetRevokedDevice()
     .catch(() => undefined)
-    .then(() => patch({ error: { kind: "deviceRemoved" } }));
+    .then(() => {
+      // A flow that revoked this device on purpose (a mismatched pairing
+      // code) explains it in its own words; don't replace that message.
+      if (!getRemoteState().error) patch({ error: { kind: "deviceRemoved" } });
+    });
 });
 
 export type RemotePhase = "loading" | "signed_out" | "signing_in" | "signed_in" | "error";
