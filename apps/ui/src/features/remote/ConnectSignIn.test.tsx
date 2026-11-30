@@ -3,7 +3,10 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./connect", () => ({ listProviders: () => Promise.resolve([]) }));
+vi.mock("./connect", () => ({
+  listProviders: () => Promise.resolve([]),
+  onDeviceRevoked: () => undefined,
+}));
 
 import { setLocalePreference } from "@/lib/i18n";
 

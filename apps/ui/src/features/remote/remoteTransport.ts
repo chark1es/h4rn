@@ -1,4 +1,4 @@
-import { SecureTransport } from "@/lib/client/secure";
+import { remoteSessionKey, SecureTransport } from "@/lib/client/secure";
 import type { TransportFactory } from "@/lib/client/types";
 
 import { pathsFor, readActiveRemote } from "./active";
@@ -20,7 +20,7 @@ export function createRemoteTransportFactory(): TransportFactory {
             daemonPublic: active.daemonNoiseKey,
             machineId: active.machineId,
             paths: pathsFor(active),
-            sessionKey: `h4rn.secure.session.${active.machineId}`,
+            sessionKey: remoteSessionKey(active.machineId),
           }
         : null,
       mintRelayUrl: async () => {

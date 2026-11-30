@@ -15,6 +15,10 @@ export type RemoteError =
   | { kind: "callbackState" }
   | { kind: "signInDenied" }
   | { kind: "signInExpired" }
+  /** Revoked between sign-in start and completion; the key is already replaced. */
+  | { kind: "revokedDuringSignIn" }
+  /** Revoked from another device while signed in here. */
+  | { kind: "deviceRemoved" }
   | { kind: "noNoiseKey"; params: { name: string } }
   | { kind: "notPairingLink" }
   | { kind: "pairingExpired" }
@@ -38,6 +42,10 @@ export function remoteErrorText(error: RemoteError): string {
       return i18n.t("settings:connect.errors.denied");
     case "signInExpired":
       return i18n.t("settings:connect.errors.expired");
+    case "revokedDuringSignIn":
+      return i18n.t("settings:connect.errors.revokedDuringSignIn");
+    case "deviceRemoved":
+      return i18n.t("settings:connect.errors.deviceRemoved");
     case "noNoiseKey":
       return i18n.t("sidebar:hosts.errors.noNoiseKey", {
         name: error.params.name,

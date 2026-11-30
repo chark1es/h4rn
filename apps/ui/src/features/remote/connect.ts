@@ -105,6 +105,28 @@ function errorFromBody(status: number, body: ConnectErrorBody | null): ConnectEr
   return error;
 }
 
+/**
+ * Connect's code for a device whose key was revoked: 403 at sign-in start or
+ * completion, 401 on an authenticated request or a refresh. The key will never
+ * be accepted again, so the only way back is a new one.
+ */
+export const DEVICE_REVOKED = "device_revoked";
+
+export function isDeviceRevoked(error: unknown): boolean {
+  return (error as Partial<ConnectError> | null)?.code === DEVICE_REVOKED;
+}
+
+let deviceRevokedHandler: ((client: ConnectClient) => void) | null = null;
+
+/**
+ * Who to tell when an authenticated request learns this device was revoked
+ * from elsewhere. The remote store signs out and replaces the key; keeping it
+ * here means no call site has to recognise the error itself.
+ */
+export function onDeviceRevoked(handler: ((client: ConnectClient) => void) | null): void {
+  deviceRevokedHandler = handler;
+}
+
 async function readError(response: Response): Promise<ConnectError> {
   try {
     const body = (await response.json()) as ConnectErrorBody;
@@ -283,6 +305,7 @@ export function pollDeviceGrant(
 export class ConnectClient {
   private credentials: RemoteCredentials;
   private refreshing: Promise<void> | null = null;
+  private revokedReported = false;
 
   constructor(credentials: RemoteCredentials) {
     this.credentials = credentials;
@@ -375,7 +398,8 @@ export class ConnectClient {
     if (Date.now() >= this.credentials.expires_at) {
       try {
         await this.refresh();
-      } catch {
+      } catch (error) {
+        if (isDeviceRevoked(error)) throw this.revoked(error);
         // The access token may still be valid; let the request decide.
       }
     }
@@ -395,12 +419,30 @@ export class ConnectClient {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: requestTimeoutSignal(),
     });
-    if (response.status === 401 && !retried) {
-      await this.refresh();
+    if (response.status === 401) {
+      const error = await readError(response);
+      // A revoked device has nothing to refresh: its refresh token is revoked
+      // with it, and a retry would only repeat the 401.
+      if (isDeviceRevoked(error)) throw this.revoked(error);
+      if (retried) throw error;
+      try {
+        await this.refresh();
+      } catch (refreshError) {
+        throw isDeviceRevoked(refreshError) ? this.revoked(refreshError) : refreshError;
+      }
       return this.authorized(method, path, body, true);
     }
     if (!response.ok) throw await readError(response);
     return response;
+  }
+
+  /** Reports a revocation once per client and hands the error back to throw. */
+  private revoked(error: unknown): unknown {
+    if (!this.revokedReported) {
+      this.revokedReported = true;
+      deviceRevokedHandler?.(this);
+    }
+    return error;
   }
 
   private async authorizedJson<T>(method: string, path: string, body?: unknown): Promise<T> {

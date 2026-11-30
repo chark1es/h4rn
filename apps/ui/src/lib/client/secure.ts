@@ -776,17 +776,70 @@ function closeSocket(socket: WebSocket | null): void {
 }
 
 /**
- * The stable device identity used for Noise and DPoP.
+ * Every read, first creation and replacement of the identity runs in order.
  *
- * It is generated once and kept in the platform secret store. Only the wasm
- * module ever sees the secret halves.
+ * Without this two first callers could each generate and store a different
+ * identity, and a proof signed while a rotation is storing the new key could
+ * still use the old one.
  */
-export async function ensureDeviceIdentity(): Promise<string> {
-  const existing = await getSecret(IDENTITY_KEY);
-  if (existing) return existing;
-  const identity = generate_identity();
-  await setSecret(IDENTITY_KEY, identity);
-  return identity;
+let identityQueue: Promise<unknown> = Promise.resolve();
+
+function withIdentityLock<T>(task: () => Promise<T>): Promise<T> {
+  const result = identityQueue.then(task);
+  identityQueue = result.catch(() => undefined);
+  return result;
+}
+
+/**
+ * The device identity used for Noise and DPoP.
+ *
+ * It is generated once and kept in the platform secret store, until
+ * {@link rotateDeviceIdentity} replaces it. Only the wasm module ever sees the
+ * secret halves.
+ */
+export function ensureDeviceIdentity(): Promise<string> {
+  return withIdentityLock(async () => {
+    const existing = await getSecret(IDENTITY_KEY);
+    if (existing) return existing;
+    const identity = generate_identity();
+    await setSecret(IDENTITY_KEY, identity);
+    return identity;
+  });
+}
+
+/** Where a connect-selected machine keeps its resume ticket. */
+export function remoteSessionKey(machineId: string): string {
+  return `${SESSION_KEY}.${machineId}`;
+}
+
+/**
+ * Replaces this device's identity after h4rn-connect revoked it.
+ *
+ * Connect refuses a revoked proof key for good, and every daemon that knew
+ * this device through connect has revoked its Noise key too, so the only way
+ * back is a new key pair.
+ *
+ * Resume tickets are cleared: each was issued to a session bound to the old
+ * Noise key and cannot resume under the new one. `machineIds` names the
+ * connect machines whose tickets to drop; a ticket missed here still clears
+ * itself after one failed resume.
+ *
+ * The direct pairing pin and a pending pairing are kept. The pin names the
+ * daemon (address, key, relay), not this device, so it still tells boot which
+ * daemon to reach; that daemon answers "not paired" to the new key and the app
+ * asks for a fresh pairing, which overwrites the pin. A pending pairing's
+ * one-time secret was never bound to the old key, so it still pairs the new
+ * one.
+ */
+export function rotateDeviceIdentity(machineIds: readonly string[] = []): Promise<string> {
+  return withIdentityLock(async () => {
+    await loadTransportWasm();
+    const identity = generate_identity();
+    await setSecret(IDENTITY_KEY, identity);
+    forgetSecret(SESSION_KEY);
+    for (const machineId of machineIds) forgetSecret(remoteSessionKey(machineId));
+    return identity;
+  });
 }
 
 /** URL-safe base64 without padding, matching the relay's wire format. */

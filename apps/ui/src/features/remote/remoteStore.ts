@@ -8,8 +8,17 @@
 
 import { useSyncExternalStore } from "react";
 import { deregisterDeviceAlertsOnSignOut } from "@/features/notifications/devicePush";
-import type { ConnectDevice, ConnectUser, MachineSummary, PairingInfo, PairScope } from "@/gen";
+import type {
+  ConnectDevice,
+  ConnectDeviceKind,
+  ConnectUser,
+  DeviceRegistration,
+  MachineSummary,
+  PairingInfo,
+  PairScope,
+} from "@/gen";
 import { MOCK_ALLOWED, readBootConfig } from "@/lib/client/config";
+import { rotateDeviceIdentity } from "@/lib/client/secure";
 import { i18n } from "@/lib/i18n";
 import { takeConnectPair, takeOidcCallback } from "@/lib/platform/pending";
 import {
@@ -36,8 +45,10 @@ import {
   clearCredentials,
   completeLogin,
   deviceRegistration,
+  isDeviceRevoked,
   type LinkedMachines,
   normalizeTokens,
+  onDeviceRevoked,
   pollDeviceGrant,
   type RemoteCredentials,
   readCredentials,
@@ -54,6 +65,16 @@ import {
   resetConnectSession,
   setConnectClient,
 } from "./session";
+
+// A request that learns this device was revoked from elsewhere ends up here,
+// whichever call made it. Only the current client counts: a request still in
+// flight from a client that was already signed out has nothing left to end.
+onDeviceRevoked((client) => {
+  if (mockFixtures || client !== currentConnectClient()) return;
+  void forgetRevokedDevice()
+    .catch(() => undefined)
+    .then(() => patch({ error: { kind: "deviceRemoved" } }));
+});
 
 export type RemotePhase = "loading" | "signed_out" | "signing_in" | "signed_in" | "error";
 
@@ -463,6 +484,45 @@ async function consumePendingDeepLinks(): Promise<void> {
   if (pair) await pairMachine(pair);
 }
 
+/** Connect machines whose resume tickets were issued to the current key. */
+function knownMachineIds(): string[] {
+  const state = remoteStore.getState();
+  const ids = new Set([...state.machines, ...state.linkedMachines].map((machine) => machine.id));
+  const active = readActiveRemote();
+  if (active) ids.add(active.machineId);
+  return [...ids];
+}
+
+/**
+ * Replaces this device's key after connect revoked it.
+ *
+ * A failure to store the new key is not reported: the next sign-in start is
+ * refused for the old key and replaces it then.
+ */
+async function replaceDeviceKey(machineIds = knownMachineIds()): Promise<void> {
+  await rotateDeviceIdentity(machineIds).catch(() => undefined);
+}
+
+let forgetting: Promise<void> | null = null;
+
+/**
+ * Signs out and replaces the key once connect revoked this device.
+ *
+ * Several paths can notice the same revocation at once (the person's own
+ * action and a request failing next to it), so they share one run.
+ */
+function forgetRevokedDevice(): Promise<void> {
+  forgetting ??= (async () => {
+    // Read before sign-out forgets the active machine.
+    const machineIds = knownMachineIds();
+    await signOut();
+    await replaceDeviceKey(machineIds);
+  })().finally(() => {
+    forgetting = null;
+  });
+  return forgetting;
+}
+
 /**
  * Completes a sign-in callback.
  *
@@ -500,6 +560,14 @@ async function finishCallback(params: URLSearchParams): Promise<string | null> {
     clearPendingLogin();
     return pending.returnTo;
   } catch (failure) {
+    if (isDeviceRevoked(failure)) {
+      // Revoked after the sign-in started, so the start could not catch it.
+      // The flow is spent; replace the key now so the next attempt works.
+      clearPendingLogin();
+      await replaceDeviceKey();
+      patch({ phase: "signed_out", error: { kind: "revokedDuringSignIn" } });
+      return null;
+    }
     patch({ phase: "error", error: describe(failure) });
     return null;
   } finally {
@@ -608,6 +676,32 @@ function redirectUriForShell(): string {
   return `${window.location.origin}/auth/callback`;
 }
 
+function deviceKind(): ConnectDeviceKind {
+  const shell = shellKind();
+  return shell === "web" ? "web" : shell === "mobile" ? "mobile" : "desktop";
+}
+
+/**
+ * Runs a sign-in start with this device's registration.
+ *
+ * Connect refuses a revoked key at start. That happens when this device was
+ * revoked while it was signed out, or before this build replaced keys on
+ * revocation. The answer is the same either way: a new key and one more try,
+ * which the person never sees.
+ */
+async function startWithUsableKey<T>(
+  start: (device: DeviceRegistration) => Promise<T>,
+): Promise<T> {
+  const register = () => deviceRegistration(deviceKind(), defaultDeviceName());
+  try {
+    return await start(await register());
+  } catch (error) {
+    if (!isDeviceRevoked(error)) throw error;
+    await rotateDeviceIdentity(knownMachineIds());
+    return start(await register());
+  }
+}
+
 /**
  * Starts an OIDC sign-in.
  *
@@ -619,12 +713,10 @@ export async function signIn(provider: string): Promise<void> {
   const shell = shellKind();
   patch({ phase: "signing_in", busy: { kind: "openingSignIn" }, error: null });
   try {
-    const device = await deviceRegistration(
-      shell === "web" ? "web" : shell === "mobile" ? "mobile" : "desktop",
-      defaultDeviceName(),
-    );
     const redirectUri = redirectUriForShell();
-    const start = await startLogin(state.connectUrl, provider, redirectUri, device);
+    const start = await startWithUsableKey((device) =>
+      startLogin(state.connectUrl, provider, redirectUri, device),
+    );
     writePendingLogin({
       provider,
       state: start.state,
@@ -675,14 +767,11 @@ export async function signIn(provider: string): Promise<void> {
  */
 export async function signInWithDeviceCode(provider: string): Promise<DeviceCodeLogin | null> {
   const state = remoteStore.getState();
-  const shell = shellKind();
   patch({ phase: "signing_in", busy: { kind: "requestingCode" }, error: null });
   try {
-    const device = await deviceRegistration(
-      shell === "web" ? "web" : shell === "mobile" ? "mobile" : "desktop",
-      defaultDeviceName(),
+    const start = await startWithUsableKey((device) =>
+      startDeviceGrant(state.connectUrl, provider, device),
     );
-    const start = await startDeviceGrant(state.connectUrl, provider, device);
     const login: DeviceCodeLogin = {
       grantId: start.grant_id,
       userCode: start.user_code,
@@ -712,7 +801,19 @@ async function pollLogin(login: DeviceCodeLogin, intervalSecs: number): Promise<
     try {
       result = await pollDeviceGrant(connectUrl, login.grantId);
     } catch (error) {
-      if (current()) patch({ phase: "error", busy: null, error: describe(error) });
+      if (!current()) return;
+      if (isDeviceRevoked(error)) {
+        // Revoked while the code waited for approval; see `finishCallback`.
+        await replaceDeviceKey();
+        patch({
+          phase: "signed_out",
+          login: null,
+          busy: null,
+          error: { kind: "revokedDuringSignIn" },
+        });
+        return;
+      }
+      patch({ phase: "error", busy: null, error: describe(error) });
       return;
     }
     if (!current()) return;
@@ -1185,12 +1286,25 @@ async function waitForHostApproval(): Promise<boolean> {
 export async function rejectPairingSas(): Promise<void> {
   const client = await loadConnectClient();
   patch({ sasConfirm: null });
+  let revoked = false;
   try {
-    if (client) await client.revokeDevice(client.device.id);
-  } catch {
+    if (client) {
+      await client.revokeDevice(client.device.id);
+      revoked = true;
+    }
+  } catch (error) {
     // Signing out below still removes the local credentials.
+    revoked = isDeviceRevoked(error);
   }
-  await signOut();
+  if (revoked) {
+    // The key was this device's registration, and connect never accepts a
+    // revoked key again; the next sign-in needs a new one.
+    await forgetRevokedDevice();
+  } else {
+    // Connect still knows this key as a live device, so keep it: the next
+    // sign-in reuses that registration instead of leaving it behind.
+    await signOut();
+  }
   patch({
     error: { kind: "codesDiffer" },
   });
@@ -1266,8 +1380,9 @@ export async function revokeDevice(id: string): Promise<boolean> {
     if (revokedSelf) {
       // These credentials are the device that was just revoked. Keeping them
       // would only produce endless 401s, so drop them and return to a local
-      // session; the relay already ended the live session.
-      await signOut();
+      // session; the relay already ended the live session. The key goes too:
+      // connect refuses it for good, so signing in again needs a new one.
+      await forgetRevokedDevice();
     }
     return true;
   } catch (error) {

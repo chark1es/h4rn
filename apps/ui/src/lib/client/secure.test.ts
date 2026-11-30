@@ -6,9 +6,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createSecureTransportFactory,
+  ensureDeviceIdentity,
   kindForEndpoint,
   normalizeSecureUrl,
   noSecurePathClose,
+  remoteSessionKey,
+  rotateDeviceIdentity,
 } from "./secure";
 
 const secrets = vi.hoisted(() => {
@@ -25,6 +28,8 @@ const secrets = vi.hoisted(() => {
     },
   };
 });
+
+const identities = vi.hoisted(() => ({ count: 0 }));
 
 vi.mock("@/lib/platform/secrets", () => ({
   getSecret: secrets.getSecret,
@@ -51,7 +56,10 @@ vi.mock("@/gen/transport-wasm/h4rn_transport_wasm", () => ({
     close: () => undefined,
     free: () => undefined,
   }),
-  generate_identity: () => "identity",
+  generate_identity: () => {
+    identities.count += 1;
+    return `identity-${identities.count}`;
+  },
   parse_pairing: () => "{}",
 }));
 
@@ -263,5 +271,46 @@ describe("secure transport close", () => {
       kind: "noSecurePath",
       message: "relay refused the ticket",
     });
+  });
+});
+
+describe("device identity", () => {
+  it("replaces the identity and the resume tickets bound to it, and keeps the pairing", async () => {
+    secrets.store.clear();
+    const first = await ensureDeviceIdentity();
+    expect(await ensureDeviceIdentity()).toBe(first);
+    secrets.store.set("h4rn.secure.session", "{}");
+    secrets.store.set(remoteSessionKey("mac_1"), "{}");
+    secrets.store.set(remoteSessionKey("mac_2"), "{}");
+    secrets.store.set("h4rn.secure.pin", "{}");
+    secrets.store.set("h4rn.secure.pending", "{}");
+
+    const rotated = await rotateDeviceIdentity(["mac_1"]);
+
+    expect(rotated).not.toBe(first);
+    expect(await ensureDeviceIdentity()).toBe(rotated);
+    expect(secrets.store.has("h4rn.secure.session")).toBe(false);
+    expect(secrets.store.has(remoteSessionKey("mac_1"))).toBe(false);
+    // Not named, so it clears itself after one failed resume instead.
+    expect(secrets.store.has(remoteSessionKey("mac_2"))).toBe(true);
+    expect(secrets.store.has("h4rn.secure.pin")).toBe(true);
+    expect(secrets.store.has("h4rn.secure.pending")).toBe(true);
+  });
+
+  it("never hands out the old identity once a rotation has started", async () => {
+    secrets.store.clear();
+    const old = await ensureDeviceIdentity();
+
+    const rotation = rotateDeviceIdentity();
+    const during = ensureDeviceIdentity();
+
+    expect(await during).toBe(await rotation);
+    expect(await during).not.toBe(old);
+  });
+
+  it("creates one identity for concurrent first callers", async () => {
+    secrets.store.clear();
+    const [a, b] = await Promise.all([ensureDeviceIdentity(), ensureDeviceIdentity()]);
+    expect(a).toBe(b);
   });
 });
