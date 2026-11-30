@@ -2778,8 +2778,10 @@ then Pinned, then Working, then Active. A new or never-run thread is Active.
 What is still derived is the live part, and the daemon derives it so the
 TypeScript stays view-only (ADR-001): Working is T3's predicate (a running or
 queued turn with no raised hand, or background work the thread waits on: a
-watched pull request or a subagent child that is still working, unless the
-last turn failed; a rate-limited thread is not working) with
+watched pull request or a subagent child that is still working, except
+while a failure waits to be seen: `pending_failure`, set by a failed turn, a
+token or turn limit and a raised failure, decides it, as T3's unseen run
+failure comes before background work; a rate-limited thread is not working) with
 T3's 2-second exit grace, suppressed when the thread is actionable, moved,
 pinned, settled or snoozed, and skipped when the run completed 60 seconds or
 more ago. Snooze is computed (`effective_snoozed`): a raised hand shows the
@@ -2811,6 +2813,19 @@ with "keep threads with a pull request" on, any thread with a stored link. It
 decides again under the thread's record lock just before the append, from the
 settings and link facts read there and then, so an explicit un-settle, a new
 message, a setting changed to Never or a watch started meanwhile always wins.
+Every input is serialized with that decision, not just re-read: the
+per-thread Never and every pull-request watch start take the record lock, a
+watch start refuses a thread that is already settled, the machine setting is
+read-locked from the decision through the append (a save waits for it), and
+settling ends the thread's watches before it lets go of the record. The
+settle hook only saves that, and removes watches itself only while the thread
+is still settled, so a watch started after the thread came back to Active is
+never ended by an earlier settle; a watch on a settled thread holds nothing.
+Stored links are not serialized: a link made while a settle is written
+leaves the same result as linking the settled thread right after, which is
+allowed. Background work also keeps a thread's worktree: a thread held by a
+watch or a working child counts as busy for worktree removal, from its
+lifecycle Working without the 2-second exit grace.
 A subagent child settles with its parent, in the same sweep at any depth, and
 never on its own clock. Settling on a merged or closed pull
 request is stored as a setting now but needs cached pull-request outcomes,

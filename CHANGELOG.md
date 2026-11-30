@@ -32,7 +32,11 @@ All notable changes to h4rn are recorded here. The format follows
   itself. Threads settle on their own after **7 days** without activity (was 24 hours), dated to
   when they went quiet; the daemon can be set to 1 to 90 days or Never, and to keep threads with
   a pull request. A thread waiting on a watched pull request or a subagent that is still
-  working stays in Working, and settles promptly once that work ends. Settling now waits while a
+  working stays in Working (unless its own run failed or hit a token or turn limit, which shows
+  as needing you), keeps its worktree from being cleared, and settles promptly once that work
+  ends. A settled thread no longer starts a pull-request watch, and changing the auto-settle
+  setting or starting a watch can no longer be undone by a settle that was already being
+  written. Settling now waits while a
   turn runs, an approval or question is open, or a message you typed is queued; it cancels
   queued automatic runs and stops that thread's pull-request watches as well as its guest link.
   A snooze is no longer cleared when a hand is raised: the thread shows up for the hand and goes
