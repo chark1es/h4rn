@@ -17,10 +17,17 @@ pub const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
 /// When bytes last arrived.
 pub struct Progress(Mutex<Instant>);
 
+impl Default for Progress {
+    /// Starts the clock now.
+    fn default() -> Self {
+        Self(Mutex::new(Instant::now()))
+    }
+}
+
 impl Progress {
     /// Starts the clock now.
     pub fn new() -> Self {
-        Self(Mutex::new(Instant::now()))
+        Self::default()
     }
 
     /// Records that bytes arrived.
