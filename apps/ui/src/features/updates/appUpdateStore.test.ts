@@ -14,7 +14,7 @@ import {
 
 function status(overrides: Partial<AppUpdateStatus> = {}): AppUpdateStatus {
   return {
-    current_version: "1.2.0",
+    current_version: "1.2.1",
     available: { version: "1.3.0", notes: null },
     checked_at_ms: 1_700_000_000_000,
     auto_check: true,
