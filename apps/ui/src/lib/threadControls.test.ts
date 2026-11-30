@@ -118,6 +118,17 @@ describe("thread controls", () => {
     expect(threadEffortChoices("opencode", [], ["low"])).toEqual(["low"]);
   });
 
+  it("falls back to an ACP agent's probed levels only when nothing more specific is known", () => {
+    expect(threadEffortChoices("acp", [], [], ["low", "high"])).toEqual(["low", "high"]);
+    expect(threadEffortChoices("acp", undefined, undefined, ["low"])).toEqual(["low"]);
+    // A live session and the model's own levels both win over the probe.
+    expect(threadEffortChoices("acp", ["max"], [], ["low"])).toEqual(["max"]);
+    expect(threadEffortChoices("acp", [], ["medium"], ["low"])).toEqual(["medium"]);
+    // Only a configured agent has a probe.
+    expect(threadEffortChoices("opencode", [], [], ["low"])).toEqual([]);
+    expect(threadEffortChoices("acp", [], [], [])).toEqual([]);
+  });
+
   it("offers fast mode only on Codex", () => {
     expect(fastSupported("codex")).toBe(true);
     expect(fastSupported("claude_code")).toBe(false);

@@ -20,13 +20,19 @@ import { Textarea } from "@/components/ui/textarea";
 import { AttachmentTray } from "@/features/attachments/AttachmentTray";
 import { FILE_ACCEPT } from "@/features/attachments/picker";
 import { useAttachmentDrafts, useAttachShortcut } from "@/features/attachments/use-attachments";
-import { acpModeChoices, acpModelChoices, acpPickerOptions } from "@/features/harnesses/acpForm";
+import {
+  acpEffortChoices,
+  acpModeChoices,
+  acpModelChoices,
+  acpPickerOptions,
+} from "@/features/harnesses/acpForm";
 import {
   probeAcpAgent,
   useAcpAgents,
   useHarnesses,
   useHarnessVersions,
 } from "@/features/harnesses/harnessStore";
+import { requestedEffort, useEffortChoice } from "@/features/models/effortChoice";
 import { ModelField } from "@/features/models/ModelField";
 import { useModelChoice } from "@/features/models/modelChoice";
 import { detectedModel, useHarnessModels } from "@/features/models/modelStore";
@@ -149,7 +155,6 @@ export function NewThreadDialog() {
   const [workspace, setWorkspace] = useState(DEFAULT_NEW_THREAD_WORKSPACE);
   const threadSettings = useThreadSettings();
   const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>(threadSettings.defaultPermissionMode);
-  const [reasoningEffort, setReasoningEffort] = useState<string>("default");
   const [fast, setFast] = useState(false);
   /** Run in a new checkout instead of the project's main folder. */
   const [worktreeEnabled, setWorktreeEnabled] = useState(false);
@@ -322,14 +327,16 @@ export function NewThreadDialog() {
   // Effort and fast belong to one harness: switching harnesses keeps a value
   // the new one offers and otherwise returns to its default.
   // The levels come from the chosen model as the harness listed it.
+  // A configured agent's probe names the thinking levels its session offered;
+  // they stand in when the chosen model reports none.
   const modelEfforts = detectedModel(detected, model.trim())?.efforts;
-  const efforts = threadEffortChoices(harness, undefined, modelEfforts);
+  const agentEfforts =
+    harness === "acp" ? acpEffortChoices(probe, probeFailed, selectedAgent?.efforts) : undefined;
+  const efforts = threadEffortChoices(harness, undefined, modelEfforts, agentEfforts);
+  const [reasoningEffort, setReasoningEffort] = useEffortChoice(efforts);
   const effortKey = efforts.join(",");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new set of levels is a new model or harness, whose fast tier is its own.
   useEffect(() => {
-    const offered = effortKey.split(",").filter(Boolean);
-    setReasoningEffort((current) =>
-      current === "default" || offered.includes(current) ? current : "default",
-    );
     setFast(false);
   }, [effortKey]);
   // Fast belongs to the chosen model: the threads on this host are the only
@@ -426,7 +433,7 @@ export function NewThreadDialog() {
       prompt: draft.text.trim(),
       attachments: attachments.attachments,
       runtimeMode,
-      reasoningEffort: reasoningEffort === "default" ? null : reasoningEffort,
+      reasoningEffort: requestedEffort(reasoningEffort),
       fast,
       worktree:
         worktreeEnabled && gitProject

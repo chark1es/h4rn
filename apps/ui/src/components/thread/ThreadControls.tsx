@@ -71,6 +71,7 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
     summary.harness,
     summary.reasoning_efforts ?? [],
     detectedModel(detected, summary.model)?.efforts,
+    agent?.efforts,
   );
   const fast = threadFastSupported(summary);
   const models = threadModelChoices(

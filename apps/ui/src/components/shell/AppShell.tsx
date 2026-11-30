@@ -49,9 +49,10 @@ import { GuestShareDialog } from "@/features/guest/GuestShareDialog";
 import { IdePane } from "@/features/ide/IdePane";
 import { McpApprovalCard } from "@/features/mcp/McpApprovalCard";
 import { ensureMcpEvents } from "@/features/mcp/store";
+import { DEFAULT_EFFORT, requestedEffort, useEffortChoice } from "@/features/models/effortChoice";
 import { modelLabel, useModelStatus } from "@/features/models/ModelField";
 import { useModelChoice } from "@/features/models/modelChoice";
-import { refreshModels, useHarnessModels } from "@/features/models/modelStore";
+import { detectedModel, refreshModels, useHarnessModels } from "@/features/models/modelStore";
 import { PreviewPanel } from "@/features/preview/PreviewPanel";
 import { AddProjectDialog } from "@/features/projects/AddProjectDialog";
 import { shortPath, useProjects } from "@/features/projects/store";
@@ -84,12 +85,16 @@ import {
 } from "@/lib/store/appStore";
 import { defaultThreadHostId, localOnlyHostOptions } from "@/lib/thread-hosts";
 import { activeThread } from "@/lib/thread-selection";
+import { effortLabel, threadEffortChoices } from "@/lib/threadControls";
 import { cn } from "@/lib/utils";
 
 const HARNESSES: HarnessKind[] = ["claude_code", "codex", "opencode", "antigravity"];
 
 /** The start screen's pickers share the compact Select trigger. */
 const START_CHIP = selectTriggerVariants({ size: "chip" });
+/** The start picker's thinking-level item values, apart from the model ids. */
+const EFFORT_ITEM = "effort:";
+
 export function InboxDetailEmpty() {
   const hosts = useApp((state) => state.hosts);
   const localHostId = useApp((state) => state.localHostId);
@@ -112,6 +117,14 @@ export function InboxDetailEmpty() {
   // list until the person picks one; a new host or harness starts over.
   const { model, pick: setModel } = useModelChoice(harness, null, `${host}|${harness}`);
   const detectedModels = useHarnessModels(harness);
+  // The chosen model's own thinking levels, as the harness listed it; a level
+  // the next model does not offer returns to the harness's default.
+  const efforts = threadEffortChoices(
+    harness,
+    undefined,
+    detectedModel(detectedModels, model.trim())?.efforts,
+  );
+  const [effort, setEffort] = useEffortChoice(efforts);
   /** The person chose to type a model id instead of picking one. */
   const [typedModel, setTypedModel] = useState(false);
   const modelStatus = useModelStatus(harness, null, harnessLabel(harness), model);
@@ -276,6 +289,7 @@ export function InboxDetailEmpty() {
       prompt: draft.text.trim(),
       attachments: attachments.attachments,
       runtimeMode: "approval_required",
+      reasoningEffort: requestedEffort(effort),
     });
     setStarting(false);
     if (ok) {
@@ -639,6 +653,9 @@ export function InboxDetailEmpty() {
                   >
                     {model ? modelLabel(model, detectedModels) : t("common:models.choose")}
                   </span>
+                  {model && effort !== DEFAULT_EFFORT ? (
+                    <span className="q-tctrl-quiet truncate">{effortLabel(effort)}</span>
+                  ) : null}
                   <ChevronDownIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
                 </MenuTrigger>
                 <MenuContent align="end" className="w-72">
@@ -674,6 +691,38 @@ export function InboxDetailEmpty() {
                     <MenuNote tone={modelStatus.line?.tone === "error" ? "danger" : undefined}>
                       {[modelStatus.line?.text, modelStatus.routed].filter(Boolean).join(" ")}
                     </MenuNote>
+                  ) : null}
+                  {efforts.length > 0 ? (
+                    <>
+                      <MenuSeparator />
+                      {/* The menu keys radio items by value across groups, and
+                          `default` is also the model alias: the levels get
+                          their own prefix so neither group answers for the
+                          other. */}
+                      <MenuRadioGroup
+                        value={`${EFFORT_ITEM}${effort}`}
+                        onValueChange={(next: string) => setEffort(next.slice(EFFORT_ITEM.length))}
+                      >
+                        <MenuGroupLabel>{t("composer:controls.effort")}</MenuGroupLabel>
+                        <MenuRadioItem
+                          value={`${EFFORT_ITEM}${DEFAULT_EFFORT}`}
+                          label={t("common:default")}
+                          closeOnSelect
+                        >
+                          {t("common:default")}
+                        </MenuRadioItem>
+                        {efforts.map((level) => (
+                          <MenuRadioItem
+                            key={level}
+                            value={`${EFFORT_ITEM}${level}`}
+                            label={effortLabel(level)}
+                            closeOnSelect
+                          >
+                            {effortLabel(level)}
+                          </MenuRadioItem>
+                        ))}
+                      </MenuRadioGroup>
+                    </>
                   ) : null}
                   <MenuSeparator />
                   <MenuItem icon={<TextCursorInputIcon />} onSelect={() => setTypedModel(true)}>

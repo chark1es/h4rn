@@ -14,7 +14,12 @@ const mock = vi.hoisted(() => ({
     setThreadReasoningEffort: vi.fn(async () => true),
     setThreadRuntimeMode: vi.fn(async () => true),
   },
-  agents: [] as { id: string; modes: { id: string }[]; models: { id: string }[] }[],
+  agents: [] as {
+    id: string;
+    modes: { id: string }[];
+    models: { id: string }[];
+    efforts?: string[];
+  }[],
 }));
 
 vi.mock("@/lib/store/appStore", () => ({
@@ -183,6 +188,18 @@ describe("ThreadControls", () => {
     // pretending the built-in four are available.
     expect(screen.queryByRole("menu", { name: "Permission mode" })).toBeNull();
     expect(screen.getByText(/the agent manages its own mode/)).toBeTruthy();
+  });
+
+  it("offers an agent's probed thinking levels before its session names any", () => {
+    mock.agents = [{ id: "demo", modes: [], models: [{ id: "m-1" }], efforts: ["low", "high"] }];
+    render(
+      <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "m-1" })} />,
+    );
+    fireEvent.click(screen.getByText("m-1"));
+    const levels = Array.from(
+      screen.getByLabelText("Reasoning effort").querySelectorAll('[role="option"]'),
+    ).map((row) => row.textContent);
+    expect(levels).toEqual(["Low", "High"]);
   });
 
   it("offers the agent's advertised modes and models in the composer", async () => {

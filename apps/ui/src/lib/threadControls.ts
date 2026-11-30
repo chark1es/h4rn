@@ -104,12 +104,15 @@ export function threadModeChoices(
  *
  * `modelEfforts` are the levels the harness CLI reported for the chosen model
  * when it listed its models (Claude Code's `supportedEffortLevels`, Codex's
- * `supportedReasoningEfforts`).
+ * `supportedReasoningEfforts`). `agentEfforts` are a configured ACP agent's
+ * thinking levels from its last probe, used only for `acp` when nothing more
+ * specific is known.
  */
 export function threadEffortChoices(
   harness: HarnessKind,
   advertised?: readonly string[],
   modelEfforts?: readonly string[],
+  agentEfforts?: readonly string[],
 ): string[] {
   // A live session's catalogue is the truth: a configured ACP agent names its
   // effort option at session start, and Codex may narrow the list per model.
@@ -120,6 +123,9 @@ export function threadEffortChoices(
   if (harness === "claude_code" || harness === "codex") {
     return HARNESS_THINKING[harness]?.levels ?? [];
   }
+  // A configured agent's probe named its thinking levels: the agent's own
+  // control, as the harness levels are for Claude Code and Codex.
+  if (harness === "acp" && agentEfforts && agentEfforts.length > 0) return [...agentEfforts];
   // OpenCode model variants and Antigravity's model-encoded thinking level are
   // not a thread-level effort control.
   return [];

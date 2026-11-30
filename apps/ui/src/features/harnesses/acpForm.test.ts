@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   ACP_ID_PATTERN,
   acpAgentSpecFromForm,
+  acpEffortChoices,
   acpModelChoices,
   acpPickerOptions,
   EMPTY_ACP_FORM,
@@ -164,6 +165,18 @@ describe("ACP model choices", () => {
     expect(acpModelChoices({ models: [] }, true, [{ id: "cached" }])).toEqual(["cached"]);
     // Nothing known yet is an empty list, not an invented model.
     expect(acpModelChoices(undefined, true, undefined)).toEqual([]);
+  });
+});
+
+describe("ACP thinking-level choices", () => {
+  it("uses a successful probe's levels, else the daemon's stored ones", () => {
+    expect(acpEffortChoices({ efforts: ["low", "high"] }, false, ["cached"])).toEqual([
+      "low",
+      "high",
+    ]);
+    expect(acpEffortChoices(undefined, false, ["cached"])).toEqual(["cached"]);
+    expect(acpEffortChoices({ efforts: [] }, true, ["cached"])).toEqual(["cached"]);
+    expect(acpEffortChoices(undefined, true, undefined)).toEqual([]);
   });
 });
 

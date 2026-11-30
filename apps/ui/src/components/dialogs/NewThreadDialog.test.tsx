@@ -700,6 +700,110 @@ describe("NewThreadDialog drafts", () => {
     });
   });
 
+  it("offers an ACP agent's stored thinking levels and starts with the one picked", async () => {
+    mock.createThread.mockResolvedValue(true);
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.agents = [
+      {
+        id: "demo",
+        name: "Demo agent",
+        command: "demo-agent",
+        env: {},
+        working_dir: { kind: "thread_workspace" },
+        installed: true,
+        models: [{ id: "demo-model", name: "Demo" }],
+        modes: [{ id: "default", name: "Default", description: null }],
+        efforts: ["low", "high"],
+        version: null,
+        path: "/usr/bin/demo-agent",
+      },
+    ];
+    // This device may not probe: the levels come from the daemon's stored
+    // result, and the listed model names none of its own.
+    mock.harness.probeErrors = { demo: "admin scope required" };
+    applyCatalog(
+      native("acp", [listed("default", "Default", true), listed("demo-model", "Demo")], "demo"),
+    );
+
+    render(<NewThreadDialog />);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+
+    const effort = await screen.findByRole("combobox", { name: "Reasoning effort: Default" });
+    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    const levels = (await screen.findAllByRole("option")).map((option) => option.textContent);
+    expect(levels).toEqual(["Default", "Low", "High"]);
+    fireEvent.click(screen.getByRole("option", { name: "High" }));
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Reasoning effort: High" })).toBeTruthy(),
+    );
+
+    fireEvent.change(textarea(), { target: { value: "think it through" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      harness: "acp",
+      agentId: "demo",
+      reasoningEffort: "high",
+    });
+  });
+
+  it("prefers a fresh probe's thinking levels over the stored ones", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.agents = [
+      {
+        id: "demo",
+        name: "Demo agent",
+        command: "demo-agent",
+        env: {},
+        working_dir: { kind: "thread_workspace" },
+        installed: true,
+        models: [],
+        modes: [],
+        efforts: ["low"],
+        version: null,
+        path: "/usr/bin/demo-agent",
+      },
+    ];
+    mock.harness.probes = {
+      demo: {
+        id: "demo",
+        installed: true,
+        version: null,
+        models: [{ id: "demo-model", name: "Demo" }],
+        modes: [],
+        efforts: ["minimal", "max"],
+        error: null,
+      },
+    };
+    applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
+
+    render(<NewThreadDialog />);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+
+    const effort = await screen.findByRole("combobox", { name: "Reasoning effort: Default" });
+    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    const levels = (await screen.findAllByRole("option")).map((option) => option.textContent);
+    expect(levels).toEqual(["Default", "Minimal", "Max"]);
+  });
+
   it("does not keep the Start-press flag after the pointer is cancelled", async () => {
     writeNewThreadDraft("host_a", "~/code/web", "web work");
     flushDrafts();
