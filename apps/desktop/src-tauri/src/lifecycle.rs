@@ -852,6 +852,7 @@ mod tests {
         // Recovery, on its own thread so a hang shows up as a timeout.
         let order = Arc::new(Mutex::new(Vec::new()));
         let (published_tx, published) = mpsc::channel();
+        let (reset_tx, reset_done) = mpsc::channel();
         let (relaunched_tx, relaunched) = mpsc::channel();
         let recovery = {
             let (quitting, gate, attempts, order) = (
@@ -875,6 +876,7 @@ mod tests {
                         let quitting = quitting.clone();
                         std::thread::spawn(move || {
                             attempts.lock().unwrap().reset();
+                            reset_tx.send(()).unwrap();
                             let relaunch = launch(quitting, gate, attempts, Box::new(|| 7)).join();
                             relaunched_tx.send(relaunch.unwrap()).unwrap();
                         });
@@ -887,6 +889,12 @@ mod tests {
             .expect("the failure is published while the launch is stuck");
         assert!(!recovery.join().unwrap(), "no quit was deferred");
         assert_eq!(*order.lock().unwrap(), ["restore", "publish", "restart"]);
+        // The restart's own reset takes the attempts' lock briefly; once it
+        // has, its launch waits at the gate behind the stuck one without
+        // holding them, so nothing may hold them now.
+        reset_done
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the restart resets the attempts while the launch is stuck");
         assert!(
             attempts.try_lock().is_ok(),
             "the stuck launch does not hold the spawn attempts"
