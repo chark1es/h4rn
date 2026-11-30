@@ -19,7 +19,7 @@ use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
 use crate::diagnostics;
 use crate::leftovers;
-use crate::lifecycle::{self, Quitting, Settle, SpawnGate};
+use crate::lifecycle::{self, Quitting, Settle, SpawnAttempts, SpawnGate};
 use crate::platform;
 use crate::shutdown::{self, StopOutcome, StopReport, StopTarget, UpdateStopError};
 
@@ -74,7 +74,7 @@ pub struct DaemonState {
     /// Admits a launch and settles it into `sidecar`; a stop waits there,
     /// bounded, before it looks (`lifecycle`).
     spawn_gate: SpawnGate,
-    spawn_attempted: AtomicBool,
+    spawn_attempts: Mutex<SpawnAttempts>,
     local_token: Mutex<Option<String>>,
 }
 
@@ -288,7 +288,7 @@ impl DaemonState {
     /// Lets the next `ensure_local` spawn the sidecar again, after an update
     /// install that failed stopped it.
     pub fn allow_respawn(&self) {
-        self.spawn_attempted.store(false, Ordering::SeqCst);
+        lock(&self.spawn_attempts).reset();
     }
 }
 
@@ -472,49 +472,127 @@ pub async fn bootstrap(app: AppHandle) {
 }
 
 /// Ensures something answers on the local daemon port.
+///
+/// A sidecar that exits before it answers (a daemon that was still shutting
+/// down held the data directory) is started again after a short backoff, a
+/// bounded number of times ([`SpawnAttempts`]).
 async fn ensure_local(app: &AppHandle) -> bool {
-    if is_healthy(LOCAL_PORT) {
-        return true;
+    loop {
+        if is_healthy(LOCAL_PORT) {
+            return true;
+        }
+        let Some(launch) = launch_local(app).await else {
+            return false;
+        };
+        match wait_for_start(app, launch).await {
+            Start::Healthy => return true,
+            Start::TimedOut => return false,
+            Start::Exited => {
+                let next = lock(&app.state::<DaemonState>().spawn_attempts).next_at();
+                let Some(next) = next else {
+                    diagnostics::warn("h4rnd exited before it answered; not starting it again");
+                    return false;
+                };
+                diagnostics::info("h4rnd exited before it answered; starting it again");
+                tokio::time::sleep_until(next.into()).await;
+            }
+        }
     }
+}
 
-    // While an update install or a quit is stopping the daemon, a page asking
-    // for endpoints must not start it again. The check and the registration
-    // are under the gate, so a stop that has begun either sees this sidecar
-    // or is seen by it; one that gave up waiting has this launch stop it.
-    // Off the async workers: the gate can wait on another launch.
+/// What a launch attempt did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Launch {
+    /// Nothing was started: one of ours is alive, or no attempt is due.
+    Skipped,
+    Started,
+    Failed,
+}
+
+/// How waiting for a start ended.
+enum Start {
+    Healthy,
+    /// Our sidecar exited (or did not start) without answering.
+    Exited,
+    TimedOut,
+}
+
+/// Starts the sidecar when an attempt is due. `None` while quitting or
+/// handing off to an installer.
+///
+/// While an update install or a quit is stopping the daemon, a page asking
+/// for endpoints must not start it again. The check and the registration are
+/// under the gate, so a stop that has begun either sees this sidecar or is
+/// seen by it; one that gave up waiting has this launch stop it. Off the
+/// async workers: the gate can wait on another launch.
+async fn launch_local(app: &AppHandle) -> Option<Launch> {
     let handle = app.clone();
-    let admitted = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<DaemonState>();
         let quitting = handle.state::<Quitting>();
         state.spawn_gate.spawn_if_allowed(
             &quitting,
-            || (!state.spawn_attempted.swap(true, Ordering::SeqCst)).then(|| spawn_local(&handle)),
+            || {
+                let running = lock(&state.sidecar)
+                    .as_ref()
+                    .is_some_and(|sidecar| !sidecar.has_exited());
+                lock(&state.spawn_attempts)
+                    .begin(Instant::now(), running)
+                    .then(|| spawn_local(&handle))
+            },
             |spawned, settle| settle_local(&state, spawned, settle),
         )
     })
     .await
     .ok()
-    .flatten();
-    if admitted.is_none() {
-        return false;
-    }
+    .flatten()
+}
 
-    wait_for_health(LOCAL_PORT, START_TIMEOUT).await
+/// Waits for the port to answer, giving up early when our sidecar exits.
+async fn wait_for_start(app: &AppHandle, launch: Launch) -> Start {
+    if launch == Launch::Failed {
+        return Start::Exited;
+    }
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        if is_healthy(LOCAL_PORT) {
+            return Start::Healthy;
+        }
+        let exited = lock(&app.state::<DaemonState>().sidecar)
+            .as_ref()
+            .is_some_and(StopTarget::has_exited);
+        if exited {
+            return Start::Exited;
+        }
+        if Instant::now() >= deadline {
+            return Start::TimedOut;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// Keeps a sidecar that `spawn_local` started, or stops it when a stop gave
 /// up waiting for it. Runs under the spawn gate.
-fn settle_local(state: &DaemonState, spawned: Option<Result<Sidecar, String>>, settle: Settle) {
+fn settle_local(
+    state: &DaemonState,
+    spawned: Option<Result<Sidecar, String>>,
+    settle: Settle,
+) -> Launch {
     match (spawned, settle) {
-        (None, _) => {}
-        (Some(Err(error)), _) => diagnostics::warn(&format!("could not start h4rnd: {error}")),
+        (None, _) => Launch::Skipped,
+        (Some(Err(error)), _) => {
+            diagnostics::warn(&format!("could not start h4rnd: {error}"));
+            Launch::Failed
+        }
         (Some(Ok(sidecar)), Settle::Keep) => {
             lock(&state.sidecar).replace(sidecar);
             diagnostics::info("started the bundled h4rnd sidecar");
+            Launch::Started
         }
         (Some(Ok(mut sidecar)), Settle::Stop) => {
             diagnostics::warn("h4rnd finished starting after the stop began; stopping it");
             sidecar.kill_in_background(true);
+            Launch::Skipped
         }
     }
 }
@@ -658,6 +736,7 @@ fn answers_within(port: u16, timeout: Duration) -> bool {
     }
 }
 
+#[cfg(windows)]
 async fn wait_for_health(port: u16, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {

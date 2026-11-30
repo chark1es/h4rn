@@ -13,6 +13,12 @@
 //! start. The updater's own relaunch goes ahead; if the install fails, the
 //! deferred quit is carried out instead of bringing the app back.
 //!
+//! A quit the shell asks for itself (tray Quit, closing the last window)
+//! stops the daemon before the app exits, not after: [`Quitting::on_exit_requested`].
+//! Tauri hands `RunEvent::Exit` to the single-instance plugin first, which
+//! lets go of its lock, so a stop that ran only then let a quick reopen
+//! start a second shell while the old daemon still held its data directory.
+//!
 //! Starting the sidecar and stopping it go through one [`SpawnGate`]: the
 //! "may it start?" check and the registration of the new process happen
 //! under it, and a stop waits there (until its deadline) for a launch in
@@ -21,7 +27,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const RUNNING: u8 = 0;
 /// A real quit is under way.
@@ -31,9 +37,33 @@ const HANDOFF: u8 = 2;
 /// As [`HANDOFF`], and the person asked to quit meanwhile.
 const HANDOFF_EXIT: u8 = 3;
 
+/// The daemon stop that runs before a quit: not started yet.
+const EXIT_STOP_PENDING: u8 = 0;
+/// Running off the main thread; it exits the app when it ends.
+const EXIT_STOP_RUNNING: u8 = 1;
+/// Done: the next exit request goes through.
+const EXIT_STOP_DONE: u8 = 2;
+
 /// The shell's quit and install state.
 #[derive(Default)]
-pub struct Quitting(AtomicU8);
+pub struct Quitting {
+    state: AtomicU8,
+    exit_stop: AtomicU8,
+}
+
+/// What `RunEvent::ExitRequested` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitStep {
+    /// Let the app exit.
+    Proceed,
+    /// Keep running until the install handoff ends; the quit is remembered.
+    Defer,
+    /// Hold the exit, stop the daemon off the main thread, call
+    /// [`Quitting::exit_stop_done`], then ask to exit again.
+    StopDaemonFirst,
+    /// Hold the exit: the stop that began earlier exits when it ends.
+    AwaitStop,
+}
 
 /// What to do with a quit request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,11 +87,11 @@ pub enum CloseAction {
 
 impl Quitting {
     fn transition(&self, step: impl Fn(u8) -> u8) -> (u8, u8) {
-        let mut current = self.0.load(Ordering::SeqCst);
+        let mut current = self.state.load(Ordering::SeqCst);
         loop {
             let next = step(current);
             match self
-                .0
+                .state
                 .compare_exchange(current, next, Ordering::SeqCst, Ordering::SeqCst)
             {
                 Ok(_) => return (current, next),
@@ -87,7 +117,7 @@ impl Quitting {
     /// Starts an install's handoff. Returns `false` when the shell is already
     /// quitting or another install is handing off.
     pub fn begin_handoff(&self) -> bool {
-        self.0
+        self.state
             .compare_exchange(RUNNING, HANDOFF, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
     }
@@ -103,9 +133,46 @@ impl Quitting {
         before == HANDOFF_EXIT
     }
 
+    /// An exit request from Tauri. `restart` is the updater's own relaunch
+    /// (`RESTART_EXIT_CODE`), which always goes ahead: the install stopped
+    /// the daemon already, and Tauri ignores a prevented restart anyway.
+    ///
+    /// Any other request is deferred during an install handoff. Otherwise the
+    /// first one stops the daemon before the app exits, while the
+    /// single-instance lock is still held; requests while that stop runs
+    /// wait for it, and the one it makes when done goes through.
+    pub fn on_exit_requested(&self, restart: bool) -> ExitStep {
+        if restart {
+            return ExitStep::Proceed;
+        }
+        if self.request_exit() == ExitRequest::Defer {
+            return ExitStep::Defer;
+        }
+        match self.exit_stop.compare_exchange(
+            EXIT_STOP_PENDING,
+            EXIT_STOP_RUNNING,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => ExitStep::StopDaemonFirst,
+            Err(EXIT_STOP_RUNNING) => ExitStep::AwaitStop,
+            Err(_) => ExitStep::Proceed,
+        }
+    }
+
+    /// The stop before the exit has ended; the next exit request proceeds.
+    pub fn exit_stop_done(&self) {
+        self.exit_stop.store(EXIT_STOP_DONE, Ordering::SeqCst);
+    }
+
+    /// Whether a real quit is under way (not an install handoff).
+    pub fn is_quitting(&self) -> bool {
+        self.state.load(Ordering::SeqCst) == QUITTING
+    }
+
     /// Whether the shell is quitting or handing off to an installer.
     pub fn is_set(&self) -> bool {
-        self.0.load(Ordering::SeqCst) != RUNNING
+        self.state.load(Ordering::SeqCst) != RUNNING
     }
 
     /// Whether the sidecar may be started: never while quitting or while an
@@ -118,7 +185,7 @@ impl Quitting {
     /// always closes (hiding would keep the process alive); during a handoff
     /// it hides the window and defers the quit.
     pub fn on_close_requested(&self, keep_in_tray: bool) -> CloseAction {
-        match self.0.load(Ordering::SeqCst) {
+        match self.state.load(Ordering::SeqCst) {
             HANDOFF | HANDOFF_EXIT => {
                 if self.request_exit() == ExitRequest::Defer {
                     CloseAction::HideUntilHandoffEnds
@@ -130,6 +197,61 @@ impl Quitting {
             _ if keep_in_tray => CloseAction::HideToTray,
             _ => CloseAction::Close,
         }
+    }
+}
+
+/// How many times the shell starts the sidecar on its own, in all.
+pub const MAX_SPAWN_ATTEMPTS: u32 = 3;
+
+/// The least time between two of those starts.
+pub const SPAWN_BACKOFF: Duration = Duration::from_secs(2);
+
+/// The shell's own attempts to start the sidecar.
+///
+/// Not one attempt for good: a sidecar can exit at once because a daemon
+/// that is still shutting down (a quit just before this launch) holds the
+/// data directory. A later attempt may start it then, but only a few, and
+/// spaced out, so a daemon that cannot run is not restarted in a loop.
+#[derive(Debug, Default)]
+pub struct SpawnAttempts {
+    made: u32,
+    last: Option<Instant>,
+}
+
+impl SpawnAttempts {
+    /// Whether to start the sidecar at `now`, counting the attempt if so.
+    /// `running`: a sidecar this shell started is still alive (perhaps still
+    /// starting up), so another must not start beside it.
+    pub fn begin(&mut self, now: Instant, running: bool) -> bool {
+        if running || self.made >= MAX_SPAWN_ATTEMPTS {
+            return false;
+        }
+        if self
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) < SPAWN_BACKOFF)
+        {
+            return false;
+        }
+        self.made += 1;
+        self.last = Some(now);
+        true
+    }
+
+    /// When the next attempt may begin; `None` when none is left.
+    pub fn next_at(&self) -> Option<Instant> {
+        if self.made >= MAX_SPAWN_ATTEMPTS {
+            return None;
+        }
+        Some(
+            self.last
+                .map_or_else(Instant::now, |last| last + SPAWN_BACKOFF),
+        )
+    }
+
+    /// Starts counting again: after an update install that stopped the
+    /// sidecar on purpose and then failed.
+    pub fn reset(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -532,6 +654,63 @@ mod tests {
         resume.send(()).unwrap();
         assert_eq!(reader.join().unwrap().as_deref(), Some("token"));
         assert!(gate.close(Instant::now()));
+    }
+
+    #[test]
+    fn a_quit_stops_the_daemon_before_the_app_exits() {
+        let state = Quitting::default();
+        assert_eq!(state.on_exit_requested(false), ExitStep::StopDaemonFirst);
+        assert!(state.is_quitting());
+        assert!(
+            !state.may_spawn_sidecar(),
+            "nothing starts it again meanwhile"
+        );
+        // Tray Quit again, or the last window closing, while it stops.
+        assert_eq!(state.on_exit_requested(false), ExitStep::AwaitStop);
+        state.exit_stop_done();
+        // The stop's own exit request.
+        assert_eq!(state.on_exit_requested(false), ExitStep::Proceed);
+    }
+
+    #[test]
+    fn the_updaters_restart_is_never_held() {
+        let state = Quitting::default();
+        assert!(state.begin_handoff());
+        assert_eq!(state.on_exit_requested(true), ExitStep::Proceed);
+        assert_eq!(state.on_exit_requested(false), ExitStep::Defer);
+        assert!(!state.is_quitting(), "a handoff is not a quit");
+    }
+
+    #[test]
+    fn a_quit_deferred_by_a_failed_install_still_stops_the_daemon_first() {
+        let state = Quitting::default();
+        assert!(state.begin_handoff());
+        assert_eq!(state.on_exit_requested(false), ExitStep::Defer);
+        assert!(state.handoff_failed());
+        assert_eq!(state.on_exit_requested(false), ExitStep::StopDaemonFirst);
+    }
+
+    #[test]
+    fn a_sidecar_that_exits_at_once_may_be_started_again_a_few_times() {
+        let start = Instant::now();
+        let mut attempts = SpawnAttempts::default();
+        assert!(attempts.begin(start, false));
+        assert!(
+            !attempts.begin(start + SPAWN_BACKOFF * 5, true),
+            "not beside one that still runs"
+        );
+        assert!(
+            !attempts.begin(start + Duration::from_millis(100), false),
+            "not before the backoff"
+        );
+        assert_eq!(attempts.next_at(), Some(start + SPAWN_BACKOFF));
+        assert!(attempts.begin(start + SPAWN_BACKOFF, false));
+        assert!(attempts.begin(start + SPAWN_BACKOFF * 2, false));
+        assert_eq!(attempts.next_at(), None, "bounded");
+        assert!(!attempts.begin(start + SPAWN_BACKOFF * 10, false));
+
+        attempts.reset();
+        assert!(attempts.begin(start + SPAWN_BACKOFF * 10, false));
     }
 
     #[test]

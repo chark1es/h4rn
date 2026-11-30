@@ -13,10 +13,12 @@
 //! 2. `daemon::bootstrap` starts the bundled `h4rnd` sidecar when nothing
 //!    answers on `127.0.0.1:47800`, reads its access token, and loads the UI
 //!    (index.html at the origin root) with `?daemon=<ws_url>&token=<token>`;
-//! 3. on exit, only the daemon this shell spawned is stopped: SIGTERM first,
-//!    then a bounded wait for it to exit and free its port (`shutdown`). An
-//!    exit request during an update's handoff to the installer is deferred
-//!    (`lifecycle`).
+//! 3. on quit, only the daemon this shell spawned is stopped: SIGTERM first,
+//!    then a bounded wait for it to exit and free its port (`shutdown`). The
+//!    stop runs when the exit is requested, before the single-instance lock
+//!    is let go, and again on `RunEvent::Exit` for exits that skip the
+//!    request. An exit request during an update's handoff to the installer
+//!    is deferred (`lifecycle`).
 
 mod commands;
 mod daemon;
@@ -39,6 +41,34 @@ pub use lifecycle::Quitting;
 pub use settings::{ShellSettings, ShellSettingsState, TrayAvailability};
 pub use updates::UpdateState;
 
+/// Stops the daemon on its own thread and then exits with `code`. Returns
+/// `false` when the thread could not start: the stop has then run here,
+/// bounded, and the exit can go ahead.
+fn stop_daemon_then_exit(handle: &tauri::AppHandle, code: i32) -> bool {
+    // The person asked to quit: the window goes now, the process follows
+    // within the stop budget.
+    if let Some(window) = handle.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    let app = handle.clone();
+    let spawned = std::thread::Builder::new()
+        .name("h4rn-quit".to_owned())
+        .spawn(move || {
+            app.state::<DaemonState>()
+                .stop_and_wait(std::time::Instant::now() + shutdown::QUIT_STOP_BUDGET);
+            app.state::<Quitting>().exit_stop_done();
+            app.exit(code);
+        });
+    if spawned.is_ok() {
+        return true;
+    }
+    handle
+        .state::<DaemonState>()
+        .stop_and_wait(std::time::Instant::now() + shutdown::QUIT_STOP_BUDGET);
+    handle.state::<Quitting>().exit_stop_done();
+    false
+}
+
 /// Build and run the desktop shell.
 pub fn run() {
     let app = tauri::Builder::default()
@@ -50,7 +80,11 @@ pub fn run() {
         // the deep-link plugin first, so `h4rn://` links opened while h4rn
         // runs reach the window that already exists.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            tray::show_main(app);
+            // A quit stopping the daemon has hidden the window; showing it
+            // again would only have it vanish when the stop ends.
+            if !app.state::<Quitting>().is_quitting() {
+                tray::show_main(app);
+            }
         }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
@@ -190,24 +224,37 @@ pub fn run() {
         .expect("error while building the h4rn desktop shell");
 
     app.run(|handle, event| match event {
-        // Window close, tray Quit or Cmd-Q while an update hands off to the
-        // installer: keep running until the installer has started, or the
-        // app would exit with the daemon stopped and no update applied. The
-        // updater's own relaunch (`RESTART_EXIT_CODE`) cannot be prevented
-        // and is not asked to be.
+        // Closing the last window or tray Quit. During an update's handoff
+        // to the installer the quit is deferred, or the app would exit with
+        // the daemon stopped and no update applied. Otherwise the daemon is
+        // stopped first, off the main thread, and the app exits once it is
+        // gone: by `RunEvent::Exit` the single-instance plugin has let go of
+        // its lock, and a quick reopen would start a second shell beside the
+        // old daemon. The updater's own relaunch (`RESTART_EXIT_CODE`) cannot
+        // be prevented and is not asked to be.
         RunEvent::ExitRequested { code, api, .. } => {
-            if code != Some(tauri::RESTART_EXIT_CODE)
-                && handle.state::<Quitting>().request_exit() == lifecycle::ExitRequest::Defer
-            {
-                diagnostics::info("deferring quit until the update handoff ends");
-                api.prevent_exit();
+            let restart = code == Some(tauri::RESTART_EXIT_CODE);
+            match handle.state::<Quitting>().on_exit_requested(restart) {
+                lifecycle::ExitStep::Proceed => {}
+                lifecycle::ExitStep::Defer => {
+                    diagnostics::info("deferring quit until the update handoff ends");
+                    api.prevent_exit();
+                }
+                lifecycle::ExitStep::AwaitStop => api.prevent_exit(),
+                lifecycle::ExitStep::StopDaemonFirst => {
+                    if stop_daemon_then_exit(handle, code.unwrap_or(0)) {
+                        api.prevent_exit();
+                    }
+                }
             }
         }
+        // Every exit ends here, including one that skipped the request
+        // (macOS's app-menu Quit goes straight to `Exit`). Bounded: a quit
+        // never waits more than a few seconds on h4rnd. When the stop above
+        // or an update install already ran, the sidecar is gone and this
+        // returns at once.
         RunEvent::Exit => {
             handle.state::<Quitting>().request_exit();
-            // Bounded: a quit never waits more than a few seconds on h4rnd.
-            // After an update install the sidecar is already gone and this
-            // returns at once.
             handle
                 .state::<DaemonState>()
                 .stop_and_wait(std::time::Instant::now() + shutdown::QUIT_STOP_BUDGET);
