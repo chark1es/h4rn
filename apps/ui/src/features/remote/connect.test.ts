@@ -23,6 +23,23 @@ vi.mock("@/lib/client/secure", () => ({
   ensureDeviceIdentity: async () => "device-identity",
 }));
 
+// Lets a test hold a credential write inside the secret store.
+const secretGate = vi.hoisted(() => ({ hold: null as Promise<void> | null, entered: 0 }));
+
+vi.mock("@/lib/platform/secrets", async (original) => {
+  const actual = await original<typeof import("@/lib/platform/secrets")>();
+  return {
+    ...actual,
+    setSecret: async (key: string, value: string) => {
+      if (secretGate.hold) {
+        secretGate.entered += 1;
+        await secretGate.hold;
+      }
+      return actual.setSecret(key, value);
+    },
+  };
+});
+
 vi.mock("@/lib/client/wasm", () => ({
   loadTransportWasm: async () => undefined,
 }));
@@ -295,13 +312,28 @@ describe("a session that ends while it is still writing", () => {
     expect((await readCredentials())?.tokens.refresh_token).toBe(["new", "refresh"].join("-"));
   });
 
-  it("clears a write that was already queued when sign-out came", async () => {
-    const { client, release, request } = await refreshingClient();
-    release();
-    await request;
-    // The refresh wrote first; the clear queued after it still wins.
-    client.close();
-    await clearCredentials();
+  it("clears a write that is still inside the store when sign-out comes", async () => {
+    const credentials = credentialsFor("old", Date.now() + 3_600_000);
+    await writeCredentials(credentials);
+    const client = new ConnectClient(credentials);
+    let release: () => void = () => undefined;
+    secretGate.entered = 0;
+    secretGate.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      const write = client.updateAccount(credentials.user, { id: "renamed" } as never);
+      // The write has passed the closed check and is blocked in the store.
+      await vi.waitFor(() => expect(secretGate.entered).toBe(1));
+      client.close();
+      const clear = clearCredentials();
+      secretGate.hold = null;
+      release();
+      await Promise.all([write, clear]);
+    } finally {
+      secretGate.hold = null;
+      release();
+    }
 
     expect(await readCredentials()).toBeNull();
   });

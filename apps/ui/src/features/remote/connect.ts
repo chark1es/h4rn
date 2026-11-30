@@ -216,6 +216,11 @@ async function randomNonce(): Promise<string> {
  * queues its clear. So a late write either lands before that clear and is
  * cleared with it, or sees the client closed and is skipped; it can never land
  * after the clear, nor over a newer sign-in's credentials.
+ *
+ * The cost: a secret-store call that never settles (a keychain prompt left
+ * open) holds up every later credential read and write for this page load.
+ * The store's own calls already turn failures into results, so only a true
+ * hang does this, and then nothing else could use the keychain either.
  */
 let credentialsQueue: Promise<unknown> = Promise.resolve();
 
@@ -346,10 +351,6 @@ export class ConnectClient {
 
   get tokens(): SessionTokens {
     return this.credentials.tokens;
-  }
-
-  async credentialsSnapshot(): Promise<RemoteCredentials> {
-    return this.credentials;
   }
 
   /**
