@@ -31,7 +31,9 @@ use crate::diagnostics;
 use crate::lifecycle::Quitting;
 use crate::shutdown::UpdateStopError;
 use crate::tray;
-use crate::update_machine::{self as machine, InstallRecord, Status, UpdateStatus};
+use crate::update_machine::{
+    self as machine, Action, InstallAdmission, InstallRecord, UpdateStatus,
+};
 
 /// Wait this long after launch so the window and daemon get the first seconds.
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);
@@ -50,13 +52,6 @@ pub const EVENT_STATE: &str = "h4rn://update-state";
 const CHECK_FAILED: &str = "The update server could not be reached.";
 const DOWNLOAD_FAILED: &str = "The update did not download.";
 const INSTALL_FAILED: &str = "The update could not be installed.";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
-    Check,
-    Download,
-    Install,
-}
 
 /// Shell-owned updater state.
 pub struct UpdateState {
@@ -189,70 +184,62 @@ async fn check_endpoint(app: &AppHandle) -> Result<Option<Update>, String> {
     }
 }
 
-/// One check. With `auto_download`, a newer release starts downloading in
-/// the background. A check while another action runs changes nothing.
-async fn run_check(app: &AppHandle, auto_download: bool) -> UpdateStatus {
-    {
-        let state = app.state::<UpdateState>();
-        let mut inner = state.lock();
-        if !inner.status.enabled || inner.action.is_some() || quitting(app) {
-            return inner.status.clone();
-        }
-        inner.action = Some(Action::Check);
+/// Takes the single action slot for `action`, unless another action runs,
+/// updates are off, or the app is quitting.
+fn admit(app: &AppHandle, action: Action) -> bool {
+    let state = app.state::<UpdateState>();
+    let mut inner = state.lock();
+    if !inner.status.enabled || inner.action.is_some() || quitting(app) {
+        return false;
     }
-    update_status(app, |status| machine::on_check_start(status, now_ms()));
+    inner.action = Some(action);
+    true
+}
 
+/// Frees the action slot and returns the state.
+fn release(app: &AppHandle) -> UpdateStatus {
+    let state = app.state::<UpdateState>();
+    let mut inner = state.lock();
+    inner.action = None;
+    inner.status.clone()
+}
+
+/// One check, run by whoever holds the action slot. Returns the offered
+/// release, if any.
+async fn check_held(app: &AppHandle) -> Option<Update> {
+    update_status(app, |status| machine::on_check_start(status, now_ms()));
     let outcome = check_endpoint(app).await;
     let checked_at = now_ms();
-    let status = {
+    let (status, offer) = {
         let state = app.state::<UpdateState>();
         let mut inner = state.lock();
-        inner.status = match outcome {
+        let offer = match outcome {
             Ok(Some(update)) => {
-                let next = offered(&inner.status, &update, checked_at);
-                inner.pending = Some(update);
-                next
+                inner.status = offered(&inner.status, &update, checked_at);
+                inner.pending = Some(update.clone());
+                Some(update)
             }
             Ok(None) => {
                 inner.pending = None;
-                machine::on_no_update(&inner.status, checked_at)
+                inner.status = machine::on_no_update(&inner.status, checked_at);
+                None
             }
             Err(error) => {
                 diagnostics::info(&format!("update check did not complete: {error}"));
-                machine::on_check_failure(&inner.status, CHECK_FAILED, checked_at)
+                inner.status = machine::on_check_failure(&inner.status, CHECK_FAILED, checked_at);
+                None
             }
         };
-        inner.action = None;
-        inner.status.clone()
+        (inner.status.clone(), offer)
     };
     emit(app, &status);
-
-    if auto_download && machine::can_download(&status) {
-        let handle = app.clone();
-        tauri::async_runtime::spawn(async move {
-            run_download(&handle).await;
-        });
-    }
-    status
+    offer
 }
 
-/// Downloads and verifies the offered release, keeping the bytes in memory.
-async fn run_download(app: &AppHandle) -> UpdateStatus {
-    let update = {
-        let state = app.state::<UpdateState>();
-        let mut inner = state.lock();
-        let ready = machine::can_download(&inner.status) && inner.action.is_none();
-        let update = inner.pending.clone().filter(|update| {
-            inner.status.available_version.as_deref() == Some(update.version.as_str())
-        });
-        match update {
-            Some(update) if ready && !quitting(app) => {
-                inner.action = Some(Action::Download);
-                update
-            }
-            _ => return inner.status.clone(),
-        }
-    };
+/// Downloads and verifies `update`, run by whoever holds the action slot,
+/// keeping the bytes in memory. Returns the version now ready; a download
+/// already here stays ready when this one fails.
+async fn download_held(app: &AppHandle, update: Update) -> Result<String, ()> {
     update_status(app, machine::on_download_start);
     diagnostics::info(&format!("downloading h4rn {}", update.version));
 
@@ -272,19 +259,20 @@ async fn run_download(app: &AppHandle) -> UpdateStatus {
         )
         .await;
 
-    let status = {
+    let (status, ready) = {
         let state = app.state::<UpdateState>();
         let mut inner = state.lock();
-        inner.status = match result {
+        let ready = match result {
             Ok(bytes) => {
                 diagnostics::info(&format!("downloaded h4rn {}", update.version));
-                let next = machine::on_download_complete(&inner.status, &update.version);
+                let version = update.version.clone();
+                inner.status = machine::on_download_complete(&inner.status, &version);
                 inner.download = Some(Downloaded {
-                    version: update.version.clone(),
+                    version: version.clone(),
                     update,
                     bytes,
                 });
-                next
+                Ok(version)
             }
             Err(error) => {
                 diagnostics::warn(&format!("update download failed: {error}"));
@@ -292,40 +280,117 @@ async fn run_download(app: &AppHandle) -> UpdateStatus {
                     .download
                     .as_ref()
                     .and_then(|download| download.update.body.clone());
-                machine::on_download_failure(&inner.status, DOWNLOAD_FAILED, retained_notes)
+                inner.status =
+                    machine::on_download_failure(&inner.status, DOWNLOAD_FAILED, retained_notes);
+                Err(())
             }
         };
-        inner.action = None;
-        inner.status.clone()
+        (inner.status.clone(), ready)
     };
     emit(app, &status);
+    ready
+}
+
+/// One check. With `auto_download`, a newer release starts downloading in
+/// the background. A check while another action runs changes nothing.
+async fn run_check(app: &AppHandle, auto_download: bool) -> UpdateStatus {
+    if !admit(app, Action::Check) {
+        return app.state::<UpdateState>().snapshot();
+    }
+    check_held(app).await;
+    let status = release(app);
+    if auto_download && machine::can_download(&status) {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            run_download(&handle).await;
+        });
+    }
     status
 }
 
-/// Stops the daemon, installs the downloaded bytes and relaunches.
-async fn install_downloaded(app: &AppHandle) -> UpdateStatus {
+/// Downloads the offered release, unless another action runs.
+async fn run_download(app: &AppHandle) -> UpdateStatus {
+    let update = {
+        let state = app.state::<UpdateState>();
+        let mut inner = state.lock();
+        let ready = machine::can_download(&inner.status) && inner.action.is_none();
+        let update = inner.pending.clone().filter(|update| {
+            inner.status.available_version.as_deref() == Some(update.version.as_str())
+        });
+        match update {
+            Some(update) if ready && !quitting(app) => {
+                inner.action = Some(Action::Download);
+                update
+            }
+            _ => return inner.status.clone(),
+        }
+    };
+    let _ = download_held(app, update).await;
+    release(app)
+}
+
+/// Reserves the install action and returns the version it is admitted for,
+/// or `None` when it was refused. A check that is landing gets a bounded
+/// wait, as in t3code.
+async fn reserve_install(app: &AppHandle, expected: Option<&str>) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + CHECK_TIMEOUT;
+    loop {
+        {
+            let state = app.state::<UpdateState>();
+            let mut inner = state.lock();
+            let ready = inner
+                .download
+                .as_ref()
+                .map(|download| download.version.clone());
+            match machine::admit_install(
+                &inner.status,
+                inner.action,
+                quitting(app),
+                ready.as_deref(),
+                expected,
+            ) {
+                InstallAdmission::Admitted(version) => {
+                    inner.action = Some(Action::Install);
+                    return Some(version);
+                }
+                InstallAdmission::Refused => return None,
+                InstallAdmission::Wait if tokio::time::Instant::now() >= deadline => {
+                    return None;
+                }
+                InstallAdmission::Wait => {}
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Stops the daemon, installs the bytes of `authorized` and relaunches. The
+/// caller holds the install action; it is released on every way out.
+async fn install_held(app: &AppHandle, authorized: &str) -> UpdateStatus {
     let downloaded = {
         let state = app.state::<UpdateState>();
         let mut inner = state.lock();
-        let matches = inner.download.as_ref().is_some_and(|download| {
-            inner.status.downloaded_version.as_deref() == Some(download.version.as_str())
-        });
-        if !machine::can_install(&inner.status) || inner.action.is_some() || !matches {
-            return inner.status.clone();
-        }
+        // Only bytes of the admitted version are installed, whatever ran
+        // in between.
+        let matches = inner.status.downloaded_version.as_deref() == Some(authorized)
+            && inner
+                .download
+                .as_ref()
+                .is_some_and(|download| download.version == authorized);
         // Start the handoff before anything is stopped: the tray stops
         // hiding the window, a quit is deferred until the installer has
         // started, background checks and new installs stand down, and nothing
         // starts the daemon again behind this install. A quit already under
         // way wins: nothing has been stopped or written yet.
-        if !app.state::<Quitting>().begin_handoff() {
+        if !matches || !app.state::<Quitting>().begin_handoff() {
+            inner.action = None;
             return inner.status.clone();
         }
         let Some(download) = inner.download.take() else {
             app.state::<Quitting>().handoff_failed();
+            inner.action = None;
             return inner.status.clone();
         };
-        inner.action = Some(Action::Install);
         download
     };
 
@@ -425,16 +490,6 @@ async fn recover_failed_install(
     status
 }
 
-/// Waits, bounded, for a check in flight to finish.
-async fn wait_for_check(app: &AppHandle) {
-    let deadline = tokio::time::Instant::now() + CHECK_TIMEOUT;
-    while app.state::<UpdateState>().lock().action == Some(Action::Check)
-        && tokio::time::Instant::now() < deadline
-    {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 /// Checks on launch and then every four hours while the toggle is on.
 pub fn spawn_background_checks(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
@@ -476,44 +531,28 @@ pub fn app_update_set_auto(app: AppHandle, enabled: bool) -> UpdateStatus {
 
 /// Restarts into the downloaded update.
 ///
-/// Re-checks first, as t3code's `installWithExpectedVersion` does: when a
-/// newer release appeared since the download, that one is downloaded and
-/// installed instead. `expected_version`, when given, must match the
-/// download the person was shown. Returns only when the install did not
-/// happen; the state then says why.
+/// Reserves the install first (single-flight), and only then reads the
+/// version it installs: the download the person was shown, which must match
+/// `expected_version` when the view sends one. Then re-checks under that
+/// reservation, as t3code's `installWithExpectedVersion` does: when a newer
+/// release appeared since the download, that one is downloaded and installed
+/// instead; if it fails to download, the admitted one is installed. Nothing
+/// else can touch the download meanwhile. Returns only when the install did
+/// not happen; the state then says why.
 #[tauri::command]
 pub async fn app_update_install(app: AppHandle, expected_version: Option<String>) -> UpdateStatus {
-    // A background check may be running; let it land first, as t3code does.
-    wait_for_check(&app).await;
-    let retained = app.state::<UpdateState>().snapshot();
-    let expected_matches = expected_version.is_none()
-        || retained.downloaded_version.as_deref() == expected_version.as_deref();
-    if quitting(&app) || !machine::can_install(&retained) || !expected_matches {
-        return retained;
-    }
-    let Some(downloaded_version) = retained.downloaded_version.clone() else {
-        return retained;
+    let Some(admitted) = reserve_install(&app, expected_version.as_deref()).await else {
+        return app.state::<UpdateState>().snapshot();
     };
 
-    let checked = run_check(&app, false).await;
-    if checked.status == Status::Available {
-        let newer = checked
-            .available_version
-            .as_deref()
-            .is_some_and(|version| machine::is_newer(version, &downloaded_version));
-        if newer {
-            let downloaded = run_download(&app).await;
-            if downloaded.status != Status::Downloaded {
-                return downloaded;
+    let mut authorized = admitted;
+    if let Some(update) = check_held(&app).await {
+        if machine::is_newer(&update.version, &authorized) {
+            if let Ok(version) = download_held(&app, update).await {
+                authorized = version;
             }
-        } else {
-            // A stale feed: keep the download the person was shown.
-            update_status(&app, |status| UpdateStatus {
-                checked_at: status.checked_at,
-                ..retained.clone()
-            });
         }
     }
 
-    install_downloaded(&app).await
+    install_held(&app, &authorized).await
 }

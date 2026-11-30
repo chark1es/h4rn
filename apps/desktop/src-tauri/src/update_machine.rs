@@ -347,6 +347,61 @@ pub fn can_download(state: &UpdateStatus) -> bool {
                 && state.error_context == Some(ErrorContext::Download)))
 }
 
+/// The updater action in flight. Check, download and install are
+/// single-flight: one at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Check,
+    Download,
+    Install,
+}
+
+/// The answer to "Restart to update".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallAdmission {
+    /// The install action is reserved for this version: the one whose bytes
+    /// are downloaded, which the person was shown.
+    Admitted(String),
+    /// A check is landing; ask again once it has.
+    Wait,
+    /// Not now: something else runs, nothing is ready, or the download is not
+    /// the version the person confirmed.
+    Refused,
+}
+
+/// Decides whether an install may reserve the single action slot.
+///
+/// Reserving comes first and the version is read under the same lock, so a
+/// background check cannot replace the download between the person's
+/// confirmation and the install. `ready` is the version of the bytes in
+/// memory; `expected` the version the view showed, when it sent one.
+pub fn admit_install(
+    state: &UpdateStatus,
+    in_flight: Option<Action>,
+    quitting: bool,
+    ready: Option<&str>,
+    expected: Option<&str>,
+) -> InstallAdmission {
+    if quitting {
+        return InstallAdmission::Refused;
+    }
+    match in_flight {
+        Some(Action::Check) => return InstallAdmission::Wait,
+        Some(_) => return InstallAdmission::Refused,
+        None => {}
+    }
+    let Some(ready) = ready else {
+        return InstallAdmission::Refused;
+    };
+    let shown = state.downloaded_version.as_deref() == Some(ready);
+    let confirmed = expected.is_none_or(|expected| expected == ready);
+    if can_install(state) && shown && confirmed {
+        InstallAdmission::Admitted(ready.to_owned())
+    } else {
+        InstallAdmission::Refused
+    }
+}
+
 /// Whether `candidate` is a newer version than `current`, by semver; two
 /// versions that do not parse are newer when they differ.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
@@ -545,6 +600,57 @@ mod tests {
             None,
             1
         )));
+    }
+
+    #[test]
+    fn an_install_waits_for_a_check_and_refuses_anything_else_in_flight() {
+        let ready = downloaded("1.3.0");
+        assert_eq!(
+            admit_install(&ready, Some(Action::Check), false, Some("1.3.0"), None),
+            InstallAdmission::Wait
+        );
+        for action in [Action::Download, Action::Install] {
+            assert_eq!(
+                admit_install(&ready, Some(action), false, Some("1.3.0"), None),
+                InstallAdmission::Refused
+            );
+        }
+        assert_eq!(
+            admit_install(&ready, None, true, Some("1.3.0"), None),
+            InstallAdmission::Refused,
+            "not while quitting"
+        );
+        assert_eq!(
+            admit_install(&ready, None, false, Some("1.3.0"), Some("1.3.0")),
+            InstallAdmission::Admitted("1.3.0".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_install_admits_only_the_version_the_person_confirmed() {
+        // A background check replaced the download after the person saw it.
+        let replaced = downloaded("1.4.0");
+        assert_eq!(
+            admit_install(&replaced, None, false, Some("1.4.0"), Some("1.3.0")),
+            InstallAdmission::Refused
+        );
+        // The state and the bytes in memory disagree.
+        assert_eq!(
+            admit_install(&downloaded("1.3.0"), None, false, Some("1.2.9"), None),
+            InstallAdmission::Refused
+        );
+        assert_eq!(
+            admit_install(&downloaded("1.3.0"), None, false, None, None),
+            InstallAdmission::Refused,
+            "no bytes"
+        );
+        let downloading =
+            on_download_start(&on_update_available(&downloaded("1.3.0"), "1.4.0", None, 1));
+        assert_eq!(
+            admit_install(&downloading, None, false, Some("1.3.0"), None),
+            InstallAdmission::Refused,
+            "not while a newer one downloads"
+        );
     }
 
     #[test]
