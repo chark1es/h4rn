@@ -756,6 +756,58 @@ describe("NewThreadDialog drafts", () => {
     });
   });
 
+  it("can start with an agent level that is literally named default", async () => {
+    mock.createThread.mockResolvedValue(true);
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.agents = [
+      {
+        id: "demo",
+        name: "Demo agent",
+        command: "demo-agent",
+        env: {},
+        working_dir: { kind: "thread_workspace" },
+        installed: true,
+        models: [],
+        modes: [{ id: "default", name: "Default", description: null }],
+        efforts: ["default", "high"],
+        version: null,
+        path: "/usr/bin/demo-agent",
+      },
+    ];
+    mock.harness.probeErrors = { demo: "admin scope required" };
+    applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
+
+    render(<NewThreadDialog />);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+
+    const effort = await screen.findByRole("combobox", { name: "Reasoning effort: Default" });
+    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    // The first "Default" sends nothing; the second is the agent's level.
+    const options = await screen.findAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual(["Default", "Default", "High"]);
+    const level = options[1];
+    if (!level) throw new Error("the agent's level is listed");
+    fireEvent.click(level);
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+
+    fireEvent.change(textarea(), { target: { value: "use the default level" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      harness: "acp",
+      reasoningEffort: "default",
+    });
+  });
+
   it("prefers a fresh probe's thinking levels over the stored ones", async () => {
     mock.state.hosts = { host_a: host("host_a", "atlas") };
     mock.state.localHostId = "host_a";

@@ -32,7 +32,11 @@ import {
   useHarnesses,
   useHarnessVersions,
 } from "@/features/harnesses/harnessStore";
-import { requestedEffort, useEffortChoice } from "@/features/models/effortChoice";
+import {
+  effortFromItemValue,
+  effortItemValue,
+  useEffortChoice,
+} from "@/features/models/effortChoice";
 import { ModelField } from "@/features/models/ModelField";
 import { useModelChoice } from "@/features/models/modelChoice";
 import { detectedModel, useHarnessModels } from "@/features/models/modelStore";
@@ -438,7 +442,7 @@ export function NewThreadDialog() {
       prompt: draft.text.trim(),
       attachments: attachments.attachments,
       runtimeMode,
-      reasoningEffort: requestedEffort(reasoningEffort),
+      reasoningEffort,
       fast,
       worktree:
         worktreeEnabled && gitProject
@@ -572,12 +576,15 @@ export function NewThreadDialog() {
                   id="new-thread-effort"
                   block
                   label={t("newThread.effort")}
-                  value={reasoningEffort}
+                  value={effortItemValue(reasoningEffort)}
                   options={[
-                    { value: "default", label: t("common:default") },
-                    ...efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
+                    { value: effortItemValue(null), label: t("common:default") },
+                    ...efforts.map((effort) => ({
+                      value: effortItemValue(effort),
+                      label: effortLabel(effort),
+                    })),
                   ]}
-                  onChange={setReasoningEffort}
+                  onChange={(value) => setReasoningEffort(effortFromItemValue(value))}
                 />
                 <FieldNote>{t("newThread.effortHint")}</FieldNote>
               </Field>

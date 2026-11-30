@@ -651,6 +651,42 @@ describe("inbox start composer thinking level", () => {
     });
   });
 
+  it("keeps models and levels apart even when an id looks like a level", async () => {
+    resetModelStoreForTests({
+      catalogs: {
+        claude_code: {
+          ...CLAUDE_LEVELS,
+          models: [
+            ...CLAUDE_LEVELS.models,
+            {
+              id: "level:high",
+              display_name: "Odd id",
+              description: null,
+              is_default: false,
+              efforts: [],
+            },
+          ],
+        },
+      },
+      loaded: true,
+    });
+    render(<InboxDetailEmpty />);
+    await waitFor(() => expect(taskBox().disabled).toBe(false));
+
+    openModelMenu();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "High" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Model" }).textContent).toContain("High"),
+    );
+    fireEvent.change(taskBox(), { target: { value: "levels are not models" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start thread" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalled());
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      model: "default",
+      reasoningEffort: "high",
+    });
+  });
+
   it("drops the level for a Claude model that has no effort control", async () => {
     render(<InboxDetailEmpty />);
     await waitFor(() => expect(taskBox().disabled).toBe(false));

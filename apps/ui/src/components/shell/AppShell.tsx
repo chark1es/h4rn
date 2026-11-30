@@ -49,7 +49,11 @@ import { GuestShareDialog } from "@/features/guest/GuestShareDialog";
 import { IdePane } from "@/features/ide/IdePane";
 import { McpApprovalCard } from "@/features/mcp/McpApprovalCard";
 import { ensureMcpEvents } from "@/features/mcp/store";
-import { DEFAULT_EFFORT, requestedEffort, useEffortChoice } from "@/features/models/effortChoice";
+import {
+  effortFromItemValue,
+  effortItemValue,
+  useEffortChoice,
+} from "@/features/models/effortChoice";
 import { modelLabel, useModelStatus } from "@/features/models/ModelField";
 import { useModelChoice } from "@/features/models/modelChoice";
 import { detectedModel, refreshModels, useHarnessModels } from "@/features/models/modelStore";
@@ -92,8 +96,11 @@ const HARNESSES: HarnessKind[] = ["claude_code", "codex", "opencode", "antigravi
 
 /** The start screen's pickers share the compact Select trigger. */
 const START_CHIP = selectTriggerVariants({ size: "chip" });
-/** The start picker's thinking-level item values, apart from the model ids. */
-const EFFORT_ITEM = "effort:";
+/**
+ * The start picker's model item values. The menu keys radio items by value
+ * across its groups, so models get a prefix the level items never carry.
+ */
+const MODEL_ITEM = "model:";
 
 export function InboxDetailEmpty() {
   const hosts = useApp((state) => state.hosts);
@@ -289,7 +296,7 @@ export function InboxDetailEmpty() {
       prompt: draft.text.trim(),
       attachments: attachments.attachments,
       runtimeMode: "approval_required",
-      reasoningEffort: requestedEffort(effort),
+      reasoningEffort: effort,
     });
     setStarting(false);
     if (ok) {
@@ -653,24 +660,24 @@ export function InboxDetailEmpty() {
                   >
                     {model ? modelLabel(model, detectedModels) : t("common:models.choose")}
                   </span>
-                  {model && effort !== DEFAULT_EFFORT ? (
+                  {model && effort !== null ? (
                     <span className="q-tctrl-quiet truncate">{effortLabel(effort)}</span>
                   ) : null}
                   <ChevronDownIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
                 </MenuTrigger>
                 <MenuContent align="end" className="w-72">
                   <MenuRadioGroup
-                    value={model}
+                    value={`${MODEL_ITEM}${model}`}
                     onValueChange={(next: string) => {
                       setTypedModel(false);
-                      setModel(next);
+                      setModel(next.slice(MODEL_ITEM.length));
                     }}
                   >
                     <MenuGroupLabel>{t("composer:controls.model")}</MenuGroupLabel>
                     {detectedModels.map((option) => (
                       <MenuRadioItem
                         key={option.id}
-                        value={option.id}
+                        value={`${MODEL_ITEM}${option.id}`}
                         label={option.display_name ?? option.id}
                         closeOnSelect
                       >
@@ -695,17 +702,13 @@ export function InboxDetailEmpty() {
                   {efforts.length > 0 ? (
                     <>
                       <MenuSeparator />
-                      {/* The menu keys radio items by value across groups, and
-                          `default` is also the model alias: the levels get
-                          their own prefix so neither group answers for the
-                          other. */}
                       <MenuRadioGroup
-                        value={`${EFFORT_ITEM}${effort}`}
-                        onValueChange={(next: string) => setEffort(next.slice(EFFORT_ITEM.length))}
+                        value={effortItemValue(effort)}
+                        onValueChange={(next: string) => setEffort(effortFromItemValue(next))}
                       >
                         <MenuGroupLabel>{t("composer:controls.effort")}</MenuGroupLabel>
                         <MenuRadioItem
-                          value={`${EFFORT_ITEM}${DEFAULT_EFFORT}`}
+                          value={effortItemValue(null)}
                           label={t("common:default")}
                           closeOnSelect
                         >
@@ -714,7 +717,7 @@ export function InboxDetailEmpty() {
                         {efforts.map((level) => (
                           <MenuRadioItem
                             key={level}
-                            value={`${EFFORT_ITEM}${level}`}
+                            value={effortItemValue(level)}
                             label={effortLabel(level)}
                             closeOnSelect
                           >
