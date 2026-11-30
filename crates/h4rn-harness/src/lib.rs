@@ -71,8 +71,8 @@ pub use codex::{
 };
 pub use fake::{
     EventInjector, FakeHarness, FakeModels, FakeSession, Gate, InterruptCount, McpInjection,
-    RewindSpecs, SendCount, SentPrompts, SessionCount, SessionMcp, SessionModels, SessionSettings,
-    SessionStarts, SettingChange, StartSpec, SteerCount, test_spec,
+    RewindSpecs, SendCount, SentPrompts, SessionCount, SessionEfforts, SessionMcp, SessionModels,
+    SessionSettings, SessionStarts, SettingChange, StartSpec, SteerCount, test_spec,
 };
 pub use homes::{HomeError, harness_home, home_variable, resolve_home};
 pub use opencode::{
@@ -244,6 +244,12 @@ pub enum HarnessEvent {
         /// Normalized tool-call state.
         tool_call: ToolCall,
     },
+    /// The session's own controls changed without a request from h4rn (an ACP
+    /// agent announced new options, such as other thinking levels).
+    ///
+    /// The daemon reads [`HarnessSession::controls`] again and publishes what
+    /// changed. Adapters whose controls only change on request never send it.
+    ControlsChanged,
     /// The agent published a plan, replacing any earlier one.
     Plan {
         /// Every step, in the agent's order.

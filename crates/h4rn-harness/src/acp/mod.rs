@@ -24,7 +24,9 @@ mod process;
 mod protocol;
 mod session;
 
-pub use client::{AcpClient, AcpClientConfig, AcpError, AcpEvent, PendingPrompt};
+pub use client::{
+    AcpClient, AcpClientConfig, AcpConfigSnapshot, AcpError, AcpEvent, PendingPrompt,
+};
 pub use protocol::{
     ACP_PROTOCOL_VERSION, AcpAuthMethod, AcpCommand, AcpContentChunk, AcpDiff, AcpLocation,
     AcpMcpServer, AcpMode, AcpModel, AcpPermissionOption, AcpPermissionRequest, AcpPromptResult,

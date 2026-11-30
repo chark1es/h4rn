@@ -319,7 +319,25 @@ pub enum AcpEvent {
     },
 }
 
-type PendingMap = Mutex<HashMap<String, oneshot::Sender<Result<Value, AcpError>>>>;
+/// A reply, with the reader sequence number of the frame that carried it.
+type Reply = Result<(u64, Value), AcpError>;
+
+type PendingMap = Mutex<HashMap<String, oneshot::Sender<Reply>>>;
+
+/// One full ACP v1 `configOptions` list, stamped with the reader sequence
+/// number of the frame that carried it.
+///
+/// The agent answers `session/set_config_option` and announces changes with
+/// `config_option_update`, each with the complete list. Comparing the stamps
+/// applies them in the order the agent wrote them, whichever path a caller
+/// sees first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AcpConfigSnapshot {
+    /// The reader's sequence number for the frame.
+    pub seq: u64,
+    /// The `configOptions` array.
+    pub config: Value,
+}
 
 struct OutgoingFrame {
     frame: Value,
@@ -335,7 +353,7 @@ struct OutgoingFrame {
 struct StartedCall {
     method: String,
     key: String,
-    receiver: oneshot::Receiver<Result<Value, AcpError>>,
+    receiver: oneshot::Receiver<Reply>,
     shared: Arc<Shared>,
 }
 
@@ -350,7 +368,7 @@ pub struct PendingPrompt {
 impl PendingPrompt {
     /// Waits for the turn result.
     pub async fn wait(self) -> Result<AcpPromptResult, AcpError> {
-        let value = self.started.wait(None).await?;
+        let (_, value) = self.started.wait(None).await?;
         Ok(AcpPromptResult::from_value(&value))
     }
 }
@@ -440,6 +458,12 @@ struct Shared {
     ///
     /// Advanced before a prompt frame is written; `0` while no prompt runs.
     prompt_generation: AtomicU64,
+    /// The sequence number of the last frame the reader parsed, in the order
+    /// the agent wrote them. Replies and notifications share it.
+    frame_seq: AtomicU64,
+    /// The newest option list a `config_option_update` announced, recorded by
+    /// the reader itself so it never waits behind the turn bridge.
+    config_update: Mutex<Option<AcpConfigSnapshot>>,
     server: Mutex<Option<AcpServerInfo>>,
     stderr: StderrRing,
     pid: Option<u32>,
@@ -789,6 +813,8 @@ impl AcpClient {
             forwarded,
             events_rx: Mutex::new(Some(events_rx)),
             prompt_generation: AtomicU64::new(0),
+            frame_seq: AtomicU64::new(0),
+            config_update: Mutex::new(None),
             server: Mutex::new(None),
             stderr,
             pid,
@@ -912,10 +938,11 @@ impl AcpClient {
             "cwd": cwd.display().to_string(),
             "mcpServers": mcp_servers.iter().map(|server| server.to_json()).collect::<Vec<_>>(),
         });
-        let result = self
-            .call("session/new", params, Some(SESSION_TIMEOUT))
+        let (seq, result) = self
+            .call_sequenced("session/new", params, Some(SESSION_TIMEOUT))
             .await?;
-        let info = AcpSessionInfo::from_value(&result, "");
+        let mut info = AcpSessionInfo::from_value(&result, "");
+        info.config_seq = seq;
         if info.session_id.is_empty() {
             return Err(AcpError::Protocol {
                 message: "session/new returned no sessionId".into(),
@@ -942,8 +969,10 @@ impl AcpClient {
             "cwd": cwd.display().to_string(),
             "mcpServers": mcp_servers.iter().map(|server| server.to_json()).collect::<Vec<_>>(),
         });
-        let result = self.call_consuming_replay("session/load", params).await?;
-        Ok(AcpSessionInfo::from_value(&result, session_id))
+        let (seq, result) = self.call_consuming_replay("session/load", params).await?;
+        let mut info = AcpSessionInfo::from_value(&result, session_id);
+        info.config_seq = seq;
+        Ok(info)
     }
 
     /// Runs one session call while discarding the history it replays.
@@ -957,13 +986,17 @@ impl AcpClient {
         &self,
         method: &'static str,
         params: Value,
-    ) -> Result<Value, AcpError> {
+    ) -> Result<(u64, Value), AcpError> {
         let mut receiver = lock(&self.shared.events_rx).take();
         let mut kept = Vec::new();
         let result = match receiver.as_mut() {
-            None => self.call(method, params, Some(SESSION_TIMEOUT)).await,
+            None => {
+                self.call_sequenced(method, params, Some(SESSION_TIMEOUT))
+                    .await
+            }
             Some(receiver) => {
-                let mut call = std::pin::pin!(self.call(method, params, Some(SESSION_TIMEOUT)));
+                let mut call =
+                    std::pin::pin!(self.call_sequenced(method, params, Some(SESSION_TIMEOUT)));
                 loop {
                     tokio::select! {
                         result = &mut call => break result,
@@ -1031,10 +1064,12 @@ impl AcpClient {
             "cwd": cwd.display().to_string(),
             "mcpServers": mcp_servers.iter().map(|server| server.to_json()).collect::<Vec<_>>(),
         });
-        let result = self
-            .call("session/resume", params, Some(SESSION_TIMEOUT))
+        let (seq, result) = self
+            .call_sequenced("session/resume", params, Some(SESSION_TIMEOUT))
             .await?;
-        Ok(AcpSessionInfo::from_value(&result, session_id))
+        let mut info = AcpSessionInfo::from_value(&result, session_id);
+        info.config_seq = seq;
+        Ok(info)
     }
 
     /// Sends one prompt and waits for the agent's turn result.
@@ -1098,23 +1133,34 @@ impl AcpClient {
     /// this method instead of the legacy `session/set_model` and
     /// `session/set_mode`.
     ///
-    /// Returns the reply's `configOptions`: per ACP v1 the agent answers with
-    /// the full updated option list, which can change other options (a model
-    /// switch often changes the thought-level values). `None` when the reply
-    /// carries no list.
+    /// Returns the reply's `configOptions` with the reply frame's sequence
+    /// number: per ACP v1 the agent answers with the full updated option list,
+    /// which can change other options (a model switch often changes the
+    /// thought-level values). `None` when the reply carries no list.
     pub async fn set_config_option(
         &self,
         session_id: &str,
         config_id: &str,
         value: &str,
-    ) -> Result<Option<Value>, AcpError> {
-        self.call(
-            "session/set_config_option",
-            json!({"sessionId": session_id, "configId": config_id, "value": value}),
-            Some(SESSION_TIMEOUT),
-        )
-        .await
-        .map(|result| field(&result, &["configOptions", "config_options"]).cloned())
+    ) -> Result<Option<AcpConfigSnapshot>, AcpError> {
+        let (seq, result) = self
+            .call_sequenced(
+                "session/set_config_option",
+                json!({"sessionId": session_id, "configId": config_id, "value": value}),
+                Some(SESSION_TIMEOUT),
+            )
+            .await?;
+        Ok(field(&result, &["configOptions", "config_options"])
+            .filter(|config| config.is_array())
+            .map(|config| AcpConfigSnapshot {
+                seq,
+                config: config.clone(),
+            }))
+    }
+
+    /// The newest option list a `config_option_update` announced, if any.
+    pub fn latest_config_update(&self) -> Option<AcpConfigSnapshot> {
+        lock(&self.shared.config_update).clone()
     }
 
     /// Closes the session (`session/close`).
@@ -1307,6 +1353,18 @@ impl AcpClient {
         params: Value,
         timeout: Option<Duration>,
     ) -> Result<Value, AcpError> {
+        self.call_sequenced(method, params, timeout)
+            .await
+            .map(|(_, result)| result)
+    }
+
+    /// [`Self::call`], also returning the reply frame's sequence number.
+    async fn call_sequenced(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<(u64, Value), AcpError> {
         let started = self.begin_call(method, params, false).await?;
         started.wait(timeout).await
     }
@@ -1505,7 +1563,7 @@ impl AcpClient {
 }
 
 impl StartedCall {
-    async fn wait(self, timeout: Option<Duration>) -> Result<Value, AcpError> {
+    async fn wait(self, timeout: Option<Duration>) -> Reply {
         let outcome = match timeout {
             Some(timeout) => match tokio::time::timeout(timeout, self.receiver).await {
                 Ok(outcome) => outcome,
@@ -1786,15 +1844,18 @@ where
                 }
             };
 
+            // One order for replies and notifications alike: the order the
+            // agent wrote them.
+            let seq = shared.frame_seq.fetch_add(1, Ordering::SeqCst) + 1;
             if let Some(method) = frame.get("method").and_then(Value::as_str) {
                 let method = method.to_string();
                 let params = frame.get("params").cloned().unwrap_or(Value::Null);
                 match frame.get("id").cloned() {
                     Some(id) => handle_inbound(&shared, id, &method, params).await,
-                    None => handle_notification(&shared, &method, params).await,
+                    None => handle_notification(&shared, seq, &method, params).await,
                 }
             } else if let Some(id) = frame.get("id") {
-                resolve_response(&shared, id.clone(), &frame);
+                resolve_response(&shared, seq, id.clone(), &frame);
             } else {
                 publish(
                     &shared,
@@ -1832,9 +1893,20 @@ where
     })
 }
 
-async fn handle_notification(shared: &Arc<Shared>, method: &str, params: Value) {
+async fn handle_notification(shared: &Arc<Shared>, seq: u64, method: &str, params: Value) {
     if method == "session/update" {
         if let Some((session_id, update)) = parse_session_update(&params) {
+            if let AcpUpdate::ConfigOptions { config } = &update
+                && config.is_array()
+            {
+                let mut latest = lock(&shared.config_update);
+                if latest.as_ref().is_none_or(|known| known.seq < seq) {
+                    *latest = Some(AcpConfigSnapshot {
+                        seq,
+                        config: config.clone(),
+                    });
+                }
+            }
             // Tag the update with the prompt it follows. The reader reads the
             // generation when it reads the frame, so an update read while no
             // prompt runs is tagged 0 and dropped by the bridge.
@@ -2025,7 +2097,7 @@ fn teardown_transport(shared: &Arc<Shared>, message: String) {
     }
 }
 
-fn resolve_response(shared: &Arc<Shared>, id: Value, frame: &Value) {
+fn resolve_response(shared: &Arc<Shared>, seq: u64, id: Value, frame: &Value) {
     let key = id_key(&id);
     let Some(sender) = lock(&shared.pending).remove(&key) else {
         return;
@@ -2041,7 +2113,7 @@ fn resolve_response(shared: &Arc<Shared>, id: Value, frame: &Value) {
             data: error.get("data").cloned(),
         })
     } else {
-        Ok(frame.get("result").cloned().unwrap_or(Value::Null))
+        Ok((seq, frame.get("result").cloned().unwrap_or(Value::Null)))
     };
     let _ = sender.send(outcome);
 }

@@ -9815,13 +9815,13 @@ impl ThreadManager {
                         ThreadSettingsChange::Fast(_) => started.fast = settings.fast,
                     }
                 }
-                if matches!(change, ThreadSettingsChange::Model(_)) {
-                    // A new model can advertise a different effort list, a
-                    // different catalogue or no fast tier; the summary must
-                    // show what the session now has, not the old model's.
-                    if let Some(controls) = switched_controls {
+                // Any switch can change what the session offers: a new model
+                // brings its own effort list, catalogue and fast tier, and an
+                // ACP agent can change its options after an effort or mode
+                // switch too. The summary shows what the session now has.
+                if let Some(controls) = switched_controls {
+                    if matches!(change, ThreadSettingsChange::Model(_)) {
                         record.meta.advertised_models = controls.models.clone().unwrap_or_default();
-                        record.advertised_efforts = controls.efforts;
                         // The session now runs the model this request chose,
                         // so its answer is recorded for that model, and its
                         // catalogue's answers for the others it lists.
@@ -9830,7 +9830,10 @@ impl ThreadManager {
                             controls.fast,
                             &controls.fast_by_model,
                         );
+                    } else if let Some(models) = controls.models.clone() {
+                        record.meta.advertised_models = models;
                     }
+                    record.advertised_efforts = controls.efforts;
                 }
             } else {
                 // The switch happened on a session a Send has since replaced,
@@ -15283,6 +15286,35 @@ impl Inner {
             }
 
             match event {
+                HarnessEvent::ControlsChanged => {
+                    // The agent changed what this session offers on its own
+                    // (an ACP `config_option_update`). Read the controls again
+                    // so the picker shows them; only this pump's live session
+                    // speaks for the thread. A session busy with a switch is
+                    // skipped: that switch reads the controls when it lands.
+                    let controls = if record.session.generation() == Some(generation) {
+                        record
+                            .live_session()
+                            .and_then(|session| session.try_lock().ok())
+                            .and_then(|session| session.controls())
+                    } else {
+                        None
+                    };
+                    let Some(controls) = controls else {
+                        continue;
+                    };
+                    let models = controls
+                        .models
+                        .clone()
+                        .unwrap_or_else(|| record.meta.advertised_models.clone());
+                    if record.advertised_efforts == controls.efforts
+                        && record.meta.advertised_models == models
+                    {
+                        continue;
+                    }
+                    record.advertised_efforts = controls.efforts;
+                    record.meta.advertised_models = models;
+                }
                 HarnessEvent::SessionStarted { session_id } => {
                     let fork_id = record.meta.thread_id.clone();
                     let release_copy = record
@@ -34115,6 +34147,85 @@ mod tests {
             vec!["gpt-a", "gpt-b"],
             "the model catalogue survives the in-place switch"
         );
+    }
+
+    #[tokio::test]
+    async fn an_in_place_effort_switch_readvertises_efforts() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, _settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_session_settings();
+        let (harness, efforts) = harness.with_session_efforts();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        // The switch itself changes what the session offers (an ACP agent's
+        // reply to an effort switch can carry a new list).
+        efforts.set(["low".to_string(), "max".to_string()]);
+        let summary = manager
+            .set_thread_reasoning_effort(&created.thread_id, Some("low".into()))
+            .await
+            .expect("switch the effort in place");
+        assert_eq!(
+            summary.reasoning_efforts,
+            vec!["low", "max"],
+            "the summary shows the list the session offers after the switch"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_that_changes_its_controls_republishes_them() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, injector) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut events = manager.subscribe();
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+        let before = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_ne!(before.reasoning_efforts, vec!["minimal"]);
+
+        // The agent changes its options on its own, between turns.
+        efforts.set(["minimal".to_string()]);
+        injector.emit(HarnessEvent::ControlsChanged);
+        let published = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match events.recv().await {
+                    Ok(WireEvent {
+                        event: Event::ThreadUpserted(summary),
+                        ..
+                    }) if summary.thread_id == created.thread_id
+                        && summary.reasoning_efforts == vec!["minimal"] =>
+                    {
+                        return summary;
+                    }
+                    Ok(_) => {}
+                    Err(error) => panic!("the event stream failed: {error:?}"),
+                }
+            }
+        })
+        .await
+        .expect("the new list is published");
+        assert_eq!(published.reasoning_efforts, vec!["minimal"]);
+        let stored = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(stored.reasoning_efforts, vec!["minimal"]);
     }
 
     /// Fixed effort levels a detected model list reports, keyed by model.

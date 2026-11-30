@@ -211,6 +211,10 @@ pub struct AcpSessionInfo {
     pub config_options: Value,
     /// The raw reply, for diagnostics.
     pub raw: Value,
+    /// The client's sequence number for the frame the option list came from
+    /// (the opening reply, a `set_config_option` reply or an update). A list
+    /// from an older frame is never applied over it. `0` when unknown.
+    pub config_seq: u64,
     /// Whether a legacy `models`/`modes` object wins over `configOptions`,
     /// kept so a later config refresh is read under the same precedence.
     legacy_first: bool,
@@ -234,7 +238,10 @@ impl AcpSessionInfo {
     /// exposes through `configOptions` is the one `session/set_config_option`
     /// expects, so that is the catalogue and config id to use.
     pub fn prefer_config_options(self) -> Self {
-        Self::parse(&self.raw, &self.session_id, false)
+        Self {
+            config_seq: self.config_seq,
+            ..Self::parse(&self.raw, &self.session_id, false)
+        }
     }
 
     fn parse(result: &Value, fallback_id: &str, legacy_first: bool) -> Self {
@@ -368,8 +375,21 @@ impl AcpSessionInfo {
             current_effort,
             config_options,
             raw: result.clone(),
+            config_seq: 0,
             legacy_first,
         }
+    }
+
+    /// Folds the option list from the frame with sequence number `seq`, unless
+    /// a list from the same or a newer frame is already applied. Returns
+    /// whether it was applied.
+    pub fn apply_config_at(&mut self, seq: u64, config: Value) -> bool {
+        if seq <= self.config_seq || !config.is_array() {
+            return false;
+        }
+        self.config_seq = seq;
+        self.apply_config_options(config);
+        true
     }
 
     /// Folds a fresh `configOptions` list into this session's catalogues.
