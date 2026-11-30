@@ -625,6 +625,8 @@ impl HarnessSession for AcpSession {
             // the next start cannot honour either.
             switch_effort: true,
             switch_fast: false,
+            // The option list this snapshot describes, in the agent's order.
+            version: info.config_seq,
         })
     }
 

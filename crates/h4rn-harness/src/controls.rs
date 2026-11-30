@@ -211,6 +211,12 @@ pub struct SessionControls {
     pub switch_effort: bool,
     /// Whether this session can switch its fast tier in place.
     pub switch_fast: bool,
+    /// Orders snapshots of one session's controls: a later snapshot never has
+    /// a lower version. The daemon reads controls from more than one task, and
+    /// keeps an older snapshot from replacing a newer one it already stored.
+    /// An ACP session reports the sequence of the option list it applied; an
+    /// adapter whose controls only change on request reports `0`.
+    pub version: u64,
 }
 
 impl Default for SessionControls {
@@ -229,6 +235,7 @@ impl Default for SessionControls {
             switch_model: false,
             switch_effort: false,
             switch_fast: false,
+            version: 0,
         }
     }
 }

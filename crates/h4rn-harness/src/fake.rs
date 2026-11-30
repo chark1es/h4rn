@@ -668,22 +668,32 @@ pub struct SessionModels(Arc<Mutex<Vec<String>>>);
 /// The effort list every session of this harness reports from now on, set by
 /// the test, so it can model an agent that changes its options on its own.
 #[derive(Clone, Debug, Default)]
-pub struct SessionEfforts(Arc<Mutex<Option<Vec<String>>>>);
+pub struct SessionEfforts(Arc<Mutex<(Option<Vec<String>>, u64)>>);
 
 impl SessionEfforts {
     /// Makes every session report `efforts` from its next `controls` call.
     pub fn set(&self, efforts: impl IntoIterator<Item = String>) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(efforts.into_iter().collect());
+        self.lock().0 = Some(efforts.into_iter().collect());
+    }
+
+    /// [`Self::set`], with the controls snapshot reporting `version`, so a test
+    /// can hand the daemon an older snapshot after a newer one.
+    pub fn set_versioned(&self, efforts: impl IntoIterator<Item = String>, version: u64) {
+        *self.lock() = (Some(efforts.into_iter().collect()), version);
     }
 
     fn get(&self) -> Option<Vec<String>> {
+        self.lock().0.clone()
+    }
+
+    fn version(&self) -> u64 {
+        self.lock().1
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Option<Vec<String>>, u64)> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
     }
 }
 
@@ -2229,6 +2239,10 @@ impl HarnessSession for FakeSession {
             switch_model: self.switchable,
             switch_effort: self.switchable,
             switch_fast: self.switchable,
+            version: self
+                .session_efforts
+                .as_ref()
+                .map_or(0, SessionEfforts::version),
         })
     }
 

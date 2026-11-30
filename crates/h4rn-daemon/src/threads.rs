@@ -1194,6 +1194,7 @@ struct SwitchSnapshot {
     state: ThreadState,
     session_settings: Option<ThreadSettings>,
     advertised_efforts: Option<Vec<String>>,
+    controls_version: u64,
     context_window: Option<u64>,
     /// The limit the switch clears, so a refused switch keeps its countdown.
     ///
@@ -1210,6 +1211,7 @@ impl SwitchSnapshot {
         record.state = self.state;
         record.session_settings = self.session_settings;
         record.advertised_efforts = self.advertised_efforts;
+        record.controls_version = self.controls_version;
         record.context_window = self.context_window;
         record.limit = self.limit;
     }
@@ -1316,6 +1318,10 @@ struct ThreadRecord {
     /// Effort values the live session advertised; `None` until a live
     /// session reports its controls, so an empty list can mean "no level".
     advertised_efforts: Option<Vec<String>>,
+    /// The version of the live session's controls snapshot last stored, so an
+    /// older snapshot read on another task never replaces a newer one. Reset
+    /// with the session.
+    controls_version: u64,
     /// The live session's tool token was dropped by a revoke.
     ///
     /// A harness session is handed its token once, at start, so it cannot be
@@ -1757,6 +1763,7 @@ fn is_held_lifecycle(event: &HarnessEvent) -> bool {
     matches!(
         event,
         HarnessEvent::SessionStarted { .. }
+            | HarnessEvent::ControlsChanged
             | HarnessEvent::ApprovalRequested { .. }
             | HarnessEvent::LimitHit { .. }
             | HarnessEvent::TurnCompleted { .. }
@@ -3193,6 +3200,7 @@ impl ThreadRecord {
             state: self.state.clone(),
             session_settings: self.session_settings.clone(),
             advertised_efforts: self.advertised_efforts.clone(),
+            controls_version: self.controls_version,
             context_window: self.context_window,
             limit: self.limit.clone(),
         }
@@ -3649,6 +3657,7 @@ impl ThreadRecord {
             }
         }
         self.advertised_efforts = None;
+        self.controls_version = 0;
         self.session_settings = None;
         // A fresh session mints a fresh tool token, so whatever this one had
         // is no longer owed.
@@ -3710,6 +3719,7 @@ impl ThreadRecord {
         );
         self.pump = None;
         self.advertised_efforts = None;
+        self.controls_version = 0;
         self.session_settings = None;
         // The session that had the dead token is gone; the next startup mints
         // a new one, so there is nothing left to restart for.
@@ -5402,6 +5412,7 @@ impl ThreadManager {
             resume_at: None,
             limit: None,
             advertised_efforts: None,
+            controls_version: 0,
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -5645,6 +5656,7 @@ impl ThreadManager {
             resume_at: None,
             limit: None,
             advertised_efforts: None,
+            controls_version: 0,
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -6145,6 +6157,7 @@ impl ThreadManager {
             resume_at: None,
             limit: None,
             advertised_efforts: None,
+            controls_version: 0,
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -9496,6 +9509,7 @@ impl ThreadManager {
             // service tiers, so the per-model answers go with the catalogue.
             record.meta.model_fast.clear();
             record.advertised_efforts = None;
+            record.controls_version = 0;
             record.context_window = None;
             let domain = vec![ThreadEvent::HarnessSwitched {
                 from,
@@ -9821,7 +9835,12 @@ impl ThreadManager {
                 // brings its own effort list, catalogue and fast tier, and an
                 // ACP agent can change its options after an effort or mode
                 // switch too. The summary shows what the session now has.
-                if let Some(controls) = switched_controls {
+                // The snapshot was read before this lock; a newer one an agent
+                // update stored meanwhile wins.
+                if let Some(controls) = switched_controls
+                    && controls.version >= record.controls_version
+                {
+                    record.controls_version = controls.version;
                     if matches!(change, ThreadSettingsChange::Model(_)) {
                         record.meta.advertised_models = controls.models.clone().unwrap_or_default();
                         // The session now runs the model this request chose,
@@ -10591,6 +10610,62 @@ impl ThreadManager {
 }
 
 impl Inner {
+    /// Stores what a live session reports about its controls, unless a newer
+    /// snapshot is already stored. Returns whether the record changed.
+    fn store_reported_controls(
+        &self,
+        record: &mut ThreadRecord,
+        controls: h4rn_harness::SessionControls,
+    ) -> bool {
+        if controls.version < record.controls_version {
+            return false;
+        }
+        record.controls_version = controls.version;
+        let models = controls
+            .models
+            .clone()
+            .unwrap_or_else(|| record.meta.advertised_models.clone());
+        let mut changed = false;
+        if record.advertised_efforts.as_ref() != Some(&controls.efforts)
+            || record.meta.advertised_models != models
+        {
+            record.advertised_efforts = Some(controls.efforts);
+            record.meta.advertised_models = models;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Reads a busy session's controls once its lock is free and stores them.
+    ///
+    /// The record is not held while waiting. A session that was replaced or
+    /// detached meanwhile no longer speaks for the thread, so its answer is
+    /// dropped.
+    async fn refresh_controls_when_free(
+        self: Arc<Self>,
+        handle: ThreadHandle,
+        generation: u64,
+        session: SharedSession,
+    ) {
+        let controls = session.lock().await.controls();
+        let Some(controls) = controls else {
+            return;
+        };
+        let mut record = handle.lock().await;
+        if record.session.generation() != Some(generation) || !record.session.is_live(&session) {
+            return;
+        }
+        if self.store_reported_controls(&mut record, controls)
+            && let Err(error) = self.emit(&mut record, Vec::new(), Vec::new()).await
+        {
+            tracing::error!(
+                thread_id = %record.meta.thread_id,
+                %error,
+                "failed to publish a session's changed controls"
+            );
+        }
+    }
+
     /// Starts one title attempt in the background, at most one per thread.
     ///
     /// The first-prompt title is already on the row; a generated title replaces
@@ -11679,6 +11754,7 @@ impl Inner {
                 resume_at: None,
                 limit: None,
                 advertised_efforts: None,
+                controls_version: 0,
                 mcp_token_revoked: false,
                 session_settings: None,
                 settings_lock: Arc::new(Mutex::new(())),
@@ -12879,6 +12955,7 @@ impl Inner {
                     .record_fast_answers(&described, controls.fast, &controls.fast_by_model);
             }
             record.advertised_efforts = controls.as_ref().map(|controls| controls.efforts.clone());
+            record.controls_version = controls.as_ref().map_or(0, |controls| controls.version);
             // A resumed session keeps the model the agent restored, which may
             // not be the id the thread asked for. Only reconcile when the model
             // this session was STARTED with is the agent's own default alias,
@@ -15289,30 +15366,35 @@ impl Inner {
                     // The agent changed what this session offers on its own
                     // (an ACP `config_option_update`). Read the controls again
                     // so the picker shows them; only this pump's live session
-                    // speaks for the thread. A session busy with a switch is
-                    // skipped: that switch reads the controls when it lands.
-                    let controls = if record.session.generation() == Some(generation) {
-                        record
-                            .live_session()
-                            .and_then(|session| session.try_lock().ok())
-                            .and_then(|session| session.controls())
-                    } else {
-                        None
+                    // speaks for the thread.
+                    if record.session.generation() != Some(generation) {
+                        continue;
+                    }
+                    let Some(live) = record.live_session().cloned() else {
+                        continue;
+                    };
+                    let controls = match live.try_lock() {
+                        Ok(session) => session.controls(),
+                        // Busy with a prompt or a switch: read them once it is
+                        // free, without holding this record meanwhile.
+                        Err(_) => {
+                            let inner = Arc::clone(&self);
+                            let handle = handle.clone();
+                            let busy = Arc::clone(&live);
+                            tokio::spawn(async move {
+                                inner
+                                    .refresh_controls_when_free(handle, generation, busy)
+                                    .await;
+                            });
+                            continue;
+                        }
                     };
                     let Some(controls) = controls else {
                         continue;
                     };
-                    let models = controls
-                        .models
-                        .clone()
-                        .unwrap_or_else(|| record.meta.advertised_models.clone());
-                    if record.advertised_efforts.as_ref() == Some(&controls.efforts)
-                        && record.meta.advertised_models == models
-                    {
+                    if !self.store_reported_controls(&mut record, controls) {
                         continue;
                     }
-                    record.advertised_efforts = Some(controls.efforts);
-                    record.meta.advertised_models = models;
                 }
                 HarnessEvent::SessionStarted { session_id } => {
                     let fork_id = record.meta.thread_id.clone();
@@ -34201,6 +34283,101 @@ mod tests {
             summary.reasoning_efforts_reported,
             "an empty list from a live session is a real answer"
         );
+    }
+
+    #[tokio::test]
+    async fn an_older_controls_snapshot_never_replaces_a_newer_one() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, injector) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        // An agent update stores a newer snapshot.
+        efforts.set_versioned(["low".to_string(), "max".to_string()], 5);
+        injector.emit(HarnessEvent::ControlsChanged);
+        wait_for_efforts(&manager, &created.thread_id, &["low", "max"]).await;
+
+        // A switch whose snapshot is older (read before that update landed)
+        // must not put the older catalogue back.
+        efforts.set_versioned(["low".to_string()], 3);
+        let summary = manager
+            .set_thread_reasoning_effort(&created.thread_id, Some("low".into()))
+            .await
+            .expect("switch the effort in place");
+        assert_eq!(summary.reasoning_efforts, vec!["low", "max"]);
+
+        // Neither may a late agent update.
+        injector.emit(HarnessEvent::ControlsChanged);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let stored = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(stored.reasoning_efforts, vec!["low", "max"]);
+    }
+
+    #[tokio::test]
+    async fn a_controls_change_while_the_session_is_busy_lands_after_it() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, injector) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        let live = manager
+            .inner
+            .handle(&created.thread_id)
+            .await
+            .expect("handle")
+            .lock()
+            .await
+            .live_session()
+            .cloned()
+            .expect("a live session");
+        // Hold the session as a prompt write or a switch would.
+        let busy = live.lock().await;
+        efforts.set(["minimal".to_string()]);
+        injector.emit(HarnessEvent::ControlsChanged);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let during = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_ne!(during.reasoning_efforts, vec!["minimal"]);
+
+        drop(busy);
+        wait_for_efforts(&manager, &created.thread_id, &["minimal"]).await;
+    }
+
+    /// Waits until the thread's summary offers `efforts`.
+    async fn wait_for_efforts(manager: &ThreadManager, thread_id: &ThreadId, efforts: &[&str]) {
+        for _ in 0..500 {
+            let summary = manager
+                .get_thread(thread_id, 0)
+                .await
+                .expect("summary")
+                .summary;
+            if summary.reasoning_efforts == efforts {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the summary never offered {efforts:?}");
     }
 
     #[tokio::test]

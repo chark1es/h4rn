@@ -788,6 +788,8 @@ impl HarnessSession for CodexSession {
             switch_model: true,
             switch_effort: true,
             switch_fast: true,
+            // Codex's controls change only on request.
+            version: 0,
         })
     }
 
