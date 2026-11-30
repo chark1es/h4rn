@@ -34742,6 +34742,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_model_chosen_during_startup_keeps_the_saved_level() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_model_efforts([
+                ("gpt-a".to_string(), vec!["low".to_string()]),
+                (
+                    "gpt-b".to_string(),
+                    vec!["low".to_string(), "high".to_string()],
+                ),
+            ])
+            .with_start_gate();
+        let (harness, sessions) = harness.with_session_count();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        request.model = "gpt-a".into();
+        request.reasoning_effort = Some("high".into());
+        let created = manager.create_thread(request).await.expect("create");
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+
+        // The person moves to gpt-b while the gpt-a session is still starting.
+        manager
+            .set_thread_model(&created.thread_id, "gpt-b".into())
+            .await
+            .expect("a model chosen during startup is recorded");
+        gate.release();
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        // The startup session's gpt-a list lacks `high`, but it describes a
+        // model the thread no longer selects: the level stays.
+        let summary = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(summary.model, "gpt-b");
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
     async fn a_switch_that_drops_the_saved_level_clears_it_for_the_next_start() {
         let workspace = tempfile::tempdir().expect("tempdir");
         let (harness, settings) = FakeHarness::new()
