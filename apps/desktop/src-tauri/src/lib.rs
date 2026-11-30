@@ -25,6 +25,7 @@ mod preview;
 mod settings;
 mod shutdown;
 mod tray;
+mod update_machine;
 mod updates;
 
 use tauri::{Manager, RunEvent};
@@ -75,7 +76,6 @@ pub fn run() {
         )
         .manage(DaemonState::default())
         .manage(Quitting::default())
-        .manage(UpdateState::default())
         .manage(preview::PreviewStore::default())
         // A prepared preview gets its own origin, because a `srcdoc` frame
         // would inherit this window's `script-src 'self'` policy.
@@ -95,14 +95,17 @@ pub fn run() {
             commands::keychain_delete,
             settings::shell_settings,
             settings::shell_set_keep_in_tray,
-            updates::app_update_status,
+            updates::app_update_state,
             updates::app_update_check,
+            updates::app_update_download,
             updates::app_update_set_auto,
             updates::app_update_install,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             diagnostics::init(&handle);
+            // Reads the install record, so it needs the app's paths.
+            app.manage(UpdateState::new(&handle));
 
             // The close button's behaviour has to be known before the UI
             // loads, so the shell reads it during setup and owns the file.

@@ -1597,6 +1597,7 @@ dependencies = [
  "getrandom 0.3.4",
  "keyring",
  "libc",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

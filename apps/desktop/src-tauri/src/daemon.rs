@@ -221,6 +221,12 @@ fn log_stop(what: &str, report: StopReport) {
     }
 }
 
+/// Starts the sidecar again after a failed update install stopped it.
+pub async fn restart_after_failed_install(app: &AppHandle) -> bool {
+    app.state::<DaemonState>().allow_respawn();
+    ensure_local(app).await
+}
+
 /// Builds the local endpoint, starting the sidecar when nothing answers.
 pub async fn local_endpoint(app: &AppHandle) -> DaemonEndpoint {
     let online = ensure_local(app).await;

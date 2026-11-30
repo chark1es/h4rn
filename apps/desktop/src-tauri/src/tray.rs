@@ -39,13 +39,29 @@ pub fn show_main(app: &AppHandle) {
     }
 }
 
+/// Brings the window and tray icon back after an update install that failed.
+///
+/// On Windows the updater plugin hides every window and drops the tray icon
+/// just before it starts the installer; if the installer then fails to start,
+/// the app keeps running and needs both again.
+pub fn restore(app: &AppHandle) {
+    if app.tray_by_id(TRAY_ID).is_none() {
+        if let Err(error) = create(app) {
+            crate::diagnostics::warn(&format!("could not restore the tray icon: {error}"));
+        }
+    }
+    show_main(app);
+}
+
+const TRAY_ID: &str = "h4rn";
+
 /// Adds the Open h4rn / Quit tray icon.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open h4rn", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
 
-    let mut builder = TrayIconBuilder::with_id("h4rn")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("h4rn")
         .menu(&menu)
         // A left click is "show me the app"; the menu is on the right click.
