@@ -838,6 +838,9 @@ struct Inner {
     /// A shortened release grace for tests.
     #[cfg(test)]
     fork_copy_grace_override: std::sync::Mutex<Option<Duration>>,
+    /// How many waiters a busy session's control changes started.
+    #[cfg(test)]
+    controls_waiters: AtomicUsize,
     /// How many source waits a broken copy left to the backstop (tests read
     /// it to prove the copy's own release, not the backstop, freed the source).
     #[cfg(test)]
@@ -1322,6 +1325,10 @@ struct ThreadRecord {
     /// older snapshot read on another task never replaces a newer one. Reset
     /// with the session.
     controls_version: u64,
+    /// Set while a task waits for the busy live session to re-read its
+    /// controls, so a burst of changes queues one waiter, not one each. A new
+    /// session gets a fresh flag.
+    controls_refresh_queued: Arc<AtomicBool>,
     /// The live session's tool token was dropped by a revoke.
     ///
     /// A harness session is handed its token once, at start, so it cannot be
@@ -1733,8 +1740,9 @@ const NO_SWITCH_GENERATION: u64 = u64::MAX;
 /// is far more than an adapter produces in the time one write takes, and a hold
 /// that overflows drops the newest counted event rather than growing without
 /// limit. Only lifecycle reports are exempt: a completion, a usage limit, a
-/// transport close/exit, an approval and a session-started report are naturally
-/// rare and never counted or dropped (`is_held_lifecycle`). A diagnostic
+/// transport close/exit, an approval, a session-started report and a
+/// controls-changed notice are naturally rare and never counted or dropped
+/// (`is_held_lifecycle`). A diagnostic
 /// `HarnessEvent::Error` is *not* exempt: the ACP bridge makes one from every
 /// unparseable stdout line, so an agent that floods garbage while the write is
 /// held counts against this same bound instead of growing the hold without
@@ -1755,9 +1763,9 @@ const ACCEPTED_WRITE_RETRY_MAX: std::time::Duration = std::time::Duration::from_
 /// Whether a harness event is a lifecycle report the hold must never drop.
 ///
 /// A completion, a usage limit, a transport close (the exit and status report),
-/// an approval hand or session started: each is naturally rare, and losing one
-/// would leave the turn active forever or hide the event that decides what a
-/// request means. Everything else, including a plain error diagnostic, is
+/// an approval hand, session started or a controls change: each is naturally
+/// rare, and losing one would leave the turn active forever, hide the event
+/// that decides what a request means, or leave the picker's levels stale. Everything else, including a plain error diagnostic, is
 /// counted against [`HELD_PROMOTED_EVENTS`].
 fn is_held_lifecycle(event: &HarnessEvent) -> bool {
     matches!(
@@ -3658,6 +3666,7 @@ impl ThreadRecord {
         }
         self.advertised_efforts = None;
         self.controls_version = 0;
+        self.controls_refresh_queued = Arc::new(AtomicBool::new(false));
         self.session_settings = None;
         // A fresh session mints a fresh tool token, so whatever this one had
         // is no longer owed.
@@ -3720,6 +3729,7 @@ impl ThreadRecord {
         self.pump = None;
         self.advertised_efforts = None;
         self.controls_version = 0;
+        self.controls_refresh_queued = Arc::new(AtomicBool::new(false));
         self.session_settings = None;
         // The session that had the dead token is gone; the next startup mints
         // a new one, so there is nothing left to restart for.
@@ -4426,6 +4436,8 @@ impl ThreadManager {
             fork_copy_grace_override: std::sync::Mutex::new(None),
             #[cfg(test)]
             fork_copy_backstop_fired: AtomicUsize::new(0),
+            #[cfg(test)]
+            controls_waiters: AtomicUsize::new(0),
             #[cfg(test)]
             fork_publish_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -5413,6 +5425,7 @@ impl ThreadManager {
             limit: None,
             advertised_efforts: None,
             controls_version: 0,
+            controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -5657,6 +5670,7 @@ impl ThreadManager {
             limit: None,
             advertised_efforts: None,
             controls_version: 0,
+            controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -6158,6 +6172,7 @@ impl ThreadManager {
             limit: None,
             advertised_efforts: None,
             controls_version: 0,
+            controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -9510,6 +9525,7 @@ impl ThreadManager {
             record.meta.model_fast.clear();
             record.advertised_efforts = None;
             record.controls_version = 0;
+            record.controls_refresh_queued = Arc::new(AtomicBool::new(false));
             record.context_window = None;
             let domain = vec![ThreadEvent::HarnessSwitched {
                 from,
@@ -10651,8 +10667,15 @@ impl Inner {
         handle: ThreadHandle,
         generation: u64,
         session: SharedSession,
+        queued: Arc<AtomicBool>,
     ) {
-        let controls = session.lock().await.controls();
+        let controls = {
+            let session = session.lock().await;
+            // Cleared before the read, so a change that lands after it queues
+            // another pass instead of being folded into this one unseen.
+            queued.store(false, Ordering::SeqCst);
+            session.controls()
+        };
         let Some(controls) = controls else {
             return;
         };
@@ -11798,6 +11821,7 @@ impl Inner {
                 limit: None,
                 advertised_efforts: None,
                 controls_version: 0,
+                controls_refresh_queued: Arc::new(AtomicBool::new(false)),
                 mcp_token_revoked: false,
                 session_settings: None,
                 settings_lock: Arc::new(Mutex::new(())),
@@ -12999,6 +13023,7 @@ impl Inner {
             }
             record.advertised_efforts = controls.as_ref().map(|controls| controls.efforts.clone());
             record.controls_version = controls.as_ref().map_or(0, |controls| controls.version);
+            record.controls_refresh_queued = Arc::new(AtomicBool::new(false));
             // A resumed session keeps the model the agent restored, which may
             // not be the id the thread asked for. Only reconcile when the model
             // this session was STARTED with is the agent's own default alias,
@@ -15419,16 +15444,24 @@ impl Inner {
                     let controls = match live.try_lock() {
                         Ok(session) => session.controls(),
                         // Busy with a prompt or a switch: read them once it is
-                        // free, without holding this record meanwhile.
+                        // free, without holding this record meanwhile. One
+                        // waiter covers a burst of changes.
                         Err(_) => {
-                            let inner = Arc::clone(&self);
-                            let handle = handle.clone();
-                            let busy = Arc::clone(&live);
-                            tokio::spawn(async move {
-                                inner
-                                    .refresh_controls_when_free(handle, generation, busy)
-                                    .await;
-                            });
+                            let queued = Arc::clone(&record.controls_refresh_queued);
+                            if !queued.swap(true, Ordering::SeqCst) {
+                                #[cfg(test)]
+                                self.controls_waiters.fetch_add(1, Ordering::SeqCst);
+                                let inner = Arc::clone(&self);
+                                let handle = handle.clone();
+                                let busy = Arc::clone(&live);
+                                tokio::spawn(async move {
+                                    inner
+                                        .refresh_controls_when_free(
+                                            handle, generation, busy, queued,
+                                        )
+                                        .await;
+                                });
+                            }
                             continue;
                         }
                     };
@@ -34475,6 +34508,43 @@ mod tests {
 
         drop(busy);
         wait_for_efforts(&manager, &created.thread_id, &["minimal"]).await;
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_changes_on_a_busy_session_queues_one_waiter() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, injector) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        let live = manager
+            .inner
+            .handle(&created.thread_id)
+            .await
+            .expect("handle")
+            .lock()
+            .await
+            .live_session()
+            .cloned()
+            .expect("a live session");
+        let busy = live.lock().await;
+        for round in 0..20 {
+            efforts.set([format!("level-{round}")]);
+            injector.send(HarnessEvent::ControlsChanged).await;
+        }
+        // Let the pump take the last one before the session frees up.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(manager.inner.controls_waiters.load(Ordering::SeqCst), 1);
+
+        drop(busy);
+        wait_for_efforts(&manager, &created.thread_id, &["level-19"]).await;
     }
 
     /// Waits until the thread's summary offers `efforts`.
