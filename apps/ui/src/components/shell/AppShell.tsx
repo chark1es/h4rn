@@ -85,7 +85,7 @@ import {
 } from "@/lib/store/appStore";
 import { defaultThreadHostId, localOnlyHostOptions } from "@/lib/thread-hosts";
 import { activeThread } from "@/lib/thread-selection";
-import { effortLabel, threadEffortChoices } from "@/lib/threadControls";
+import { effortLabel, modelEffortsOf, threadEffortChoices } from "@/lib/threadControls";
 import { cn } from "@/lib/utils";
 
 const HARNESSES: HarnessKind[] = ["claude_code", "codex", "opencode", "antigravity"];
@@ -122,7 +122,7 @@ export function InboxDetailEmpty() {
   const efforts = threadEffortChoices(
     harness,
     undefined,
-    detectedModel(detectedModels, model.trim())?.efforts,
+    modelEffortsOf(detectedModel(detectedModels, model.trim())),
   );
   const [effort, setEffort] = useEffortChoice(efforts);
   /** The person chose to type a model id instead of picking one. */

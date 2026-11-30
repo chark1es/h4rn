@@ -542,6 +542,14 @@ const CLAUDE_LEVELS: HarnessModelCatalog = {
       is_default: false,
       efforts: ["low", "high"],
     },
+    {
+      id: "model-plain",
+      display_name: "Model Plain",
+      description: null,
+      is_default: false,
+      efforts: [],
+      effort_unsupported: true,
+    },
   ],
 };
 
@@ -639,6 +647,35 @@ describe("inbox start composer thinking level", () => {
     await waitFor(() => expect(mock.createThread).toHaveBeenCalled());
     expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
       model: "model-a",
+      reasoningEffort: null,
+    });
+  });
+
+  it("drops the level for a Claude model that has no effort control", async () => {
+    render(<InboxDetailEmpty />);
+    await waitFor(() => expect(taskBox().disabled).toBe(false));
+    const trigger = () => screen.getByRole("button", { name: "Model" });
+
+    openModelMenu();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "High" }));
+    await waitFor(() => expect(trigger().textContent).toContain("High"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    openModelMenu();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Model Plain/ }));
+    await waitFor(() => expect(trigger().textContent).toContain("Model Plain"));
+    expect(trigger().textContent).not.toContain("High");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    openModelMenu();
+    await screen.findByRole("menuitemradio", { name: /Model Plain/ });
+    // No harness-wide levels stand in for the model's explicit "none".
+    expect(screen.queryByRole("group", { name: "Reasoning effort" })).toBeNull();
+
+    fireEvent.change(taskBox(), { target: { value: "no effort" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start thread" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalled());
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      model: "model-plain",
       reasoningEffort: null,
     });
   });

@@ -49,6 +49,7 @@ import { defaultThreadHostId, localOnlyHostOptions } from "@/lib/thread-hosts";
 import {
   effortLabel,
   isDefaultModelChoice,
+  modelEffortsOf,
   newThreadFastSupported,
   threadEffortChoices,
   threadModeChoices,
@@ -331,7 +332,7 @@ export function NewThreadDialog() {
   // A configured agent's probe names the levels of its session's default
   // model only: a fresh probe's answer (even an empty one), else the stored
   // one. A concrete model shows no level until a session reports its own.
-  const modelEfforts = detectedModel(detected, model.trim())?.efforts;
+  const modelEfforts = modelEffortsOf(detectedModel(detected, model.trim()));
   const agentEfforts =
     harness === "acp" && isDefaultModelChoice(model, detected)
       ? acpEffortChoices(probe, probeFailed, selectedAgent?.efforts)

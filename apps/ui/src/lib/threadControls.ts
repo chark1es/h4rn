@@ -104,7 +104,8 @@ export function threadModeChoices(
  *
  * `modelEfforts` are the levels the harness CLI reported for the chosen model
  * when it listed its models (Claude Code's `supportedEffortLevels`, Codex's
- * `supportedReasoningEfforts`).
+ * `supportedReasoningEfforts`); `null` when the CLI said the model has no
+ * effort control at all.
  *
  * A configured ACP agent is different: its probe describes only the session's
  * default model. `advertised` is its live session's catalogue, passed only once
@@ -116,13 +117,16 @@ export function threadModeChoices(
 export function threadEffortChoices(
   harness: HarnessKind,
   advertised?: readonly string[],
-  modelEfforts?: readonly string[],
+  modelEfforts?: readonly string[] | null,
   agentEfforts?: readonly string[],
 ): string[] {
   if (harness === "acp") {
     if (advertised) return [...advertised];
     return [...(agentEfforts ?? [])];
   }
+  // The CLI said this model has no effort control (see `modelEffortsOf`): no
+  // level, and no harness-wide fallback that would send one anyway.
+  if (modelEfforts === null) return [];
   // A live session's catalogue is the truth: Codex may narrow the list per
   // model.
   if (advertised && advertised.length > 0) return [...advertised];
@@ -135,6 +139,18 @@ export function threadEffortChoices(
   // OpenCode model variants and Antigravity's model-encoded thinking level are
   // not a thread-level effort control.
   return [];
+}
+
+/**
+ * The levels a detected model reports for {@link threadEffortChoices}: `null`
+ * when its CLI said it has no effort control, `undefined` for a model the list
+ * does not name.
+ */
+export function modelEffortsOf(
+  model: HarnessModel | undefined,
+): readonly string[] | null | undefined {
+  if (!model) return undefined;
+  return model.effort_unsupported ? null : model.efforts;
 }
 
 /**

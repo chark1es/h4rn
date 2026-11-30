@@ -22,6 +22,7 @@ import {
   effortLabel,
   isDefaultModelChoice,
   modeLabel,
+  modelEffortsOf,
   nonDefaultSettings,
   reportedEfforts,
   threadEffortChoices,
@@ -75,7 +76,7 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
   const efforts = threadEffortChoices(
     summary.harness,
     summary.harness === "acp" ? reportedEfforts(summary) : (summary.reasoning_efforts ?? []),
-    detectedModel(detected, summary.model)?.efforts,
+    modelEffortsOf(detectedModel(detected, summary.model)),
     isDefaultModelChoice(summary.model, detected) ? agent?.efforts : undefined,
   );
   const fast = threadFastSupported(summary);

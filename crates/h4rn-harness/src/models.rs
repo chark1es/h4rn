@@ -618,6 +618,7 @@ pub fn parse_claude_initialize(
             description: text(entry, "description"),
             is_default: false,
             efforts: claude_efforts(entry),
+            effort_unsupported: claude_effort_unsupported(entry),
         })
     }));
     let alias = models
@@ -632,6 +633,7 @@ pub fn parse_claude_initialize(
         }
         models[0].description = text(entry, "description");
         models[0].efforts = claude_efforts(entry);
+        models[0].effort_unsupported = claude_effort_unsupported(entry);
     }
     Some(Ok(models))
 }
@@ -641,10 +643,15 @@ pub fn parse_claude_initialize(
 /// An entry that says it has no effort control (`supportsEffort: false`)
 /// offers none, whatever else it lists.
 fn claude_efforts(entry: &Value) -> Vec<String> {
-    if entry.get("supportsEffort").and_then(Value::as_bool) == Some(false) {
+    if claude_effort_unsupported(entry) {
         return Vec::new();
     }
     strings(entry.get("supportedEffortLevels"))
+}
+
+/// Whether one Claude Code model entry says it has no effort control.
+fn claude_effort_unsupported(entry: &Value) -> bool {
+    entry.get("supportsEffort").and_then(Value::as_bool) == Some(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -786,6 +793,7 @@ pub fn parse_codex_models(result: &Value) -> (Vec<HarnessModel>, Option<String>)
                         description: text(entry, "description"),
                         is_default: entry.get("isDefault").and_then(Value::as_bool) == Some(true),
                         efforts: codex_efforts(entry),
+                        effort_unsupported: false,
                     })
                 })
                 .collect()
@@ -949,6 +957,7 @@ pub fn parse_opencode_models(output: &str) -> Vec<HarnessModel> {
             description: None,
             is_default: false,
             efforts: Vec::new(),
+            effort_unsupported: false,
         })
     });
     clean(models)
@@ -990,6 +999,7 @@ pub fn acp_models(models: &[crate::acp::AcpModel], current: Option<&str>) -> Vec
         description: model.description.clone(),
         is_default: false,
         efforts: Vec::new(),
+        effort_unsupported: false,
     }));
     with_default_alias(listed, current.filter(|id| !is_default_placeholder(id)))
 }
@@ -1013,6 +1023,7 @@ pub fn agent_models(
         description: None,
         is_default: false,
         efforts: Vec::new(),
+        effort_unsupported: false,
     }));
     let mut models = with_default_alias(listed, None);
     models[0].efforts = efforts
@@ -1053,10 +1064,11 @@ pub fn with_default_alias(
         None => "Default".to_owned(),
     };
     // The alias runs the model it resolves to, so it takes that model's
-    // effort levels when the CLI names it.
+    // effort levels (or its lack of an effort control) when the CLI names it.
     let efforts = target
         .map(|model| model.efforts.clone())
         .unwrap_or_default();
+    let effort_unsupported = target.is_some_and(|model| model.effort_unsupported);
     for model in &mut models {
         model.is_default = false;
     }
@@ -1068,6 +1080,7 @@ pub fn with_default_alias(
             description: None,
             is_default: true,
             efforts,
+            effort_unsupported,
         },
     );
     models
@@ -1295,6 +1308,43 @@ mod tests {
                 ("unsaid", vec![]),
             ]
         );
+        // Only the model that said it has no effort control is marked: one
+        // that said nothing about it keeps the harness's own levels.
+        let unsupported: Vec<&str> = models
+            .iter()
+            .filter(|model| model.effort_unsupported)
+            .map(|model| model.id.as_str())
+            .collect();
+        assert_eq!(unsupported, ["plain"]);
+
+        // The alias carries its model's answer too.
+        let value = claude_reply(json!([
+            {"value": "default", "displayName": "Default", "supportsEffort": false}
+        ]));
+        let models = parse_claude_initialize(&value, "r1")
+            .expect("matched")
+            .expect("models");
+        assert!(models[0].effort_unsupported);
+        let resolved = with_default_alias(
+            vec![HarnessModel {
+                id: "plain".into(),
+                display_name: None,
+                description: None,
+                is_default: false,
+                efforts: Vec::new(),
+                effort_unsupported: true,
+            }],
+            Some("plain"),
+        );
+        assert!(resolved[0].effort_unsupported);
+        // A false answer is not written, so older readers see the old shape.
+        let encoded = serde_json::to_value(&resolved[1]).expect("encode");
+        assert_eq!(encoded["effort_unsupported"], true);
+        let encoded = serde_json::to_value(&models[0]).expect("encode");
+        assert_eq!(encoded["effort_unsupported"], true);
+        let plain = with_default_alias(Vec::new(), None);
+        let encoded = serde_json::to_value(&plain[0]).expect("encode");
+        assert!(encoded.get("effort_unsupported").is_none());
 
         let (listed, _) = parse_codex_models(&json!({"data": [
             {"model": "m1", "isDefault": true, "supportedReasoningEfforts": [
@@ -1444,6 +1494,7 @@ mod tests {
             description: None,
             is_default: true,
             efforts: Vec::new(),
+            effort_unsupported: false,
         };
         let models = clean([model("a"), model("b")]);
         assert_eq!(defaults(&models), ["a"]);

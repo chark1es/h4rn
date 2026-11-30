@@ -924,6 +924,7 @@ fn proxy_model(model: &h4rn_protocol::ProxyModel) -> HarnessModel {
         // on its first model.
         is_default: false,
         efforts: Vec::new(),
+        effort_unsupported: false,
     }
 }
 

@@ -7,6 +7,7 @@ import {
   fastSupported,
   isDefaultModelChoice,
   modeLabel,
+  modelEffortsOf,
   newThreadFastSupported,
   nonDefaultSettings,
   reportedEfforts,
@@ -134,6 +135,27 @@ describe("thread controls", () => {
     expect(threadEffortChoices("acp", undefined, ["medium"], undefined)).toEqual([]);
     // Only a configured agent has a probe.
     expect(threadEffortChoices("opencode", [], [], ["low"])).toEqual([]);
+  });
+
+  it("offers no level for a model whose CLI says it has no effort control", () => {
+    const plain = {
+      id: "plain",
+      display_name: null,
+      description: null,
+      is_default: false,
+      efforts: [],
+      effort_unsupported: true,
+    };
+    expect(modelEffortsOf(plain)).toBeNull();
+    expect(modelEffortsOf({ ...plain, effort_unsupported: false, efforts: ["low"] })).toEqual([
+      "low",
+    ]);
+    expect(modelEffortsOf(undefined)).toBeUndefined();
+    // No harness-wide fallback, and not the live session's generic list.
+    expect(threadEffortChoices("claude_code", [], null)).toEqual([]);
+    expect(threadEffortChoices("claude_code", ["low", "high"], null)).toEqual([]);
+    // A model the CLI said nothing about keeps the harness's levels.
+    expect(threadEffortChoices("claude_code", [], undefined)).toContain("high");
   });
 
   it("knows the harness's default model and a reported catalogue", () => {

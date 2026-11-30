@@ -107,6 +107,7 @@ async fn the_cache_survives_a_restart_and_a_failed_probe_keeps_it() {
         description: None,
         is_default: false,
         efforts: Vec::new(),
+        effort_unsupported: false,
     }]);
     service.refresh(Some(HarnessKind::ClaudeCode), true);
     let ready = next_settled(&mut events).await;
@@ -874,6 +875,7 @@ fn model(id: &str, is_default: bool, efforts: &[&str]) -> HarnessModel {
         description: None,
         is_default,
         efforts: efforts.iter().map(|effort| (*effort).into()).collect(),
+        effort_unsupported: false,
     }
 }
 

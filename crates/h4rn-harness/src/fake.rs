@@ -988,6 +988,7 @@ impl Default for FakeModels {
                     description: None,
                     is_default: true,
                     efforts: vec!["low".into(), "high".into()],
+                    effort_unsupported: false,
                 },
                 h4rn_protocol::HarnessModel {
                     id: "fake-model".into(),
@@ -995,6 +996,7 @@ impl Default for FakeModels {
                     description: Some("Echoes every message".into()),
                     is_default: false,
                     efforts: vec!["low".into(), "high".into()],
+                    effort_unsupported: false,
                 },
             ]))),
             probes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
