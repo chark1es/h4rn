@@ -12,8 +12,14 @@
 //! exit between the daemon stop and the installer, and the update would never
 //! start. The updater's own relaunch goes ahead; if the install fails, the
 //! deferred quit is carried out instead of bringing the app back.
+//!
+//! Starting the sidecar and stopping it go through one [`SpawnGate`]: the
+//! "may it start?" check, the spawn and the registration of the new process
+//! happen under it, and a stop passes through it before it looks for
+//! processes. So a spawn can never slip in after a stop has looked.
 
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 const RUNNING: u8 = 0;
 /// A real quit is under way.
@@ -125,6 +131,37 @@ impl Quitting {
     }
 }
 
+/// Serializes starting the sidecar with stopping it.
+///
+/// Without it, a page asking for endpoints could pass the quitting check,
+/// pause, and spawn `h4rnd` after an update's stop had already listed and
+/// stopped every daemon: the installer would find the binary locked again.
+#[derive(Default)]
+pub struct SpawnGate(Mutex<()>);
+
+impl SpawnGate {
+    fn hold(&self) -> MutexGuard<'_, ()> {
+        self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Runs `spawn` only while `quitting` still allows a sidecar, holding the
+    /// gate from that check until `spawn` returns. `spawn` must register the
+    /// process where the stop will find it before it returns, and must not
+    /// block on anything slow. `None` when the sidecar may not start.
+    pub fn spawn_if_allowed<T>(&self, quitting: &Quitting, spawn: impl FnOnce() -> T) -> Option<T> {
+        let _held = self.hold();
+        quitting.may_spawn_sidecar().then(spawn)
+    }
+
+    /// Waits for a spawn that was admitted before the quit or handoff began
+    /// to finish registering. Call it after the state is set and before
+    /// looking for processes to stop: every later spawn sees the state and
+    /// stands down.
+    pub fn close(&self) {
+        drop(self.hold());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +221,58 @@ mod tests {
             CloseAction::HideUntilHandoffEnds
         );
         assert!(state.handoff_failed(), "the close is honoured afterwards");
+    }
+
+    #[test]
+    fn a_spawn_paused_after_its_check_registers_before_the_stop_looks() {
+        use std::sync::mpsc;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        let quitting = Arc::new(Quitting::default());
+        let gate = Arc::new(SpawnGate::default());
+        let registered = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let (entered_tx, entered) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel::<()>();
+
+        // A fake spawner that passed the check and pauses before it
+        // registers its process.
+        let spawner = {
+            let (quitting, gate, registered) = (quitting.clone(), gate.clone(), registered.clone());
+            std::thread::spawn(move || {
+                gate.spawn_if_allowed(&quitting, || {
+                    entered_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                    registered.lock().unwrap().push(4242);
+                })
+            })
+        };
+        entered.recv().unwrap();
+
+        // The update's stop begins meanwhile.
+        assert!(quitting.begin_handoff());
+        let (seen_tx, seen) = mpsc::channel();
+        let stopper = {
+            let (gate, registered) = (gate.clone(), registered.clone());
+            std::thread::spawn(move || {
+                gate.close();
+                seen_tx.send(registered.lock().unwrap().clone()).unwrap();
+            })
+        };
+        assert!(
+            seen.recv_timeout(Duration::from_millis(100)).is_err(),
+            "the stop must not look while a spawn is between check and registration"
+        );
+        resume.send(()).unwrap();
+        assert_eq!(
+            seen.recv().unwrap(),
+            [4242],
+            "the stop finds the new process"
+        );
+        assert_eq!(spawner.join().unwrap(), Some(()));
+        stopper.join().unwrap();
+
+        // Every spawn after the stop began stands down.
+        assert_eq!(gate.spawn_if_allowed(&quitting, || ()), None);
     }
 }

@@ -19,7 +19,7 @@ use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
 use crate::diagnostics;
 use crate::leftovers;
-use crate::lifecycle::Quitting;
+use crate::lifecycle::{Quitting, SpawnGate};
 use crate::platform;
 use crate::shutdown::{self, StopOutcome, StopReport, StopTarget, UpdateStopError};
 
@@ -71,6 +71,9 @@ pub enum EndpointKind {
 #[derive(Default)]
 pub struct DaemonState {
     sidecar: Mutex<Option<Sidecar>>,
+    /// Held from the "may it start?" check until the new sidecar is in
+    /// `sidecar`; a stop passes through it before it looks (`lifecycle`).
+    spawn_gate: SpawnGate,
     spawn_attempted: AtomicBool,
     local_token: Mutex<Option<String>>,
 }
@@ -201,6 +204,9 @@ impl DaemonState {
     /// A sidecar that did not exit stays in the state, so a later stop can
     /// still reach it.
     pub fn stop_and_wait(&self, deadline: Instant) -> Option<StopReport> {
+        // The caller set the quit or handoff state first; a spawn admitted
+        // before that registers before this looks, and none starts after.
+        self.spawn_gate.close();
         let mut sidecar = lock(&self.sidecar).take()?;
         let report = shutdown::stop_and_wait(
             &mut sidecar,
@@ -425,17 +431,21 @@ async fn ensure_local(app: &AppHandle) -> bool {
     }
 
     // While an update install or a quit is stopping the daemon, a page asking
-    // for endpoints must not start it again.
-    if !app.state::<Quitting>().may_spawn_sidecar() {
-        return false;
-    }
-
+    // for endpoints must not start it again. The check, the spawn and the
+    // registration are one step under the gate, so a stop that has begun
+    // either sees this sidecar or is seen by it.
     let state = app.state::<DaemonState>();
-    if !state.spawn_attempted.swap(true, Ordering::SeqCst) {
-        match spawn_local(app).await {
-            Ok(()) => diagnostics::info("started the bundled h4rnd sidecar"),
-            Err(error) => diagnostics::warn(&format!("could not start h4rnd: {error}")),
+    let quitting = app.state::<Quitting>();
+    let admitted = state.spawn_gate.spawn_if_allowed(&quitting, || {
+        if !state.spawn_attempted.swap(true, Ordering::SeqCst) {
+            match spawn_local(app) {
+                Ok(()) => diagnostics::info("started the bundled h4rnd sidecar"),
+                Err(error) => diagnostics::warn(&format!("could not start h4rnd: {error}")),
+            }
         }
+    });
+    if admitted.is_none() {
+        return false;
     }
 
     wait_for_health(LOCAL_PORT, START_TIMEOUT).await
@@ -443,7 +453,10 @@ async fn ensure_local(app: &AppHandle) -> bool {
 
 /// Spawns `h4rnd serve`, preferring the bundled sidecar and falling back to a
 /// daemon on `PATH` (a developer or a user who installed `h4rnd` themselves).
-async fn spawn_local(app: &AppHandle) -> Result<(), String> {
+///
+/// Synchronous, and registers the child before it returns: it runs under
+/// the spawn gate.
+fn spawn_local(app: &AppHandle) -> Result<(), String> {
     let shell = app.shell();
     let sidecar = shell
         .sidecar("h4rnd")
