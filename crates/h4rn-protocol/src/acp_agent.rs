@@ -84,6 +84,11 @@ pub struct AcpAgent {
     /// Modes from the last successful probe.
     #[serde(default)]
     pub modes: Vec<AcpAgentMode>,
+    /// Thinking levels (the ACP `thought_level` option's values) from the last
+    /// successful probe. They describe the session's default model; empty
+    /// when the agent exposes no thinking-level option.
+    #[serde(default)]
+    pub efforts: Vec<String>,
 }
 
 /// One model an agent advertised over ACP.

@@ -5404,6 +5404,7 @@ function mockAcpAgent(spec: AcpAgentSpec): AcpAgent {
     installed: false,
     models: [],
     modes: [],
+    efforts: [],
   };
 }
 

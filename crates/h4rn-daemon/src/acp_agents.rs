@@ -369,6 +369,7 @@ fn view(agent: &StoredAgent) -> AcpAgent {
         version: agent.version.clone(),
         models: agent.models.clone(),
         modes: agent.modes.clone(),
+        efforts: agent.efforts.clone(),
     }
 }
 
@@ -558,6 +559,7 @@ fn model_snapshot(agent: &StoredAgent) -> crate::harness_models::AgentSnapshot {
         id: agent.spec.id.clone(),
         installed: resolve_acp_command(&agent.spec.command).is_some(),
         models: agent.models.clone(),
+        efforts: agent.efforts.clone(),
         fingerprint: spec_fingerprint(&agent.spec),
     }
 }
@@ -693,12 +695,14 @@ mod tests {
                 name: "Default".into(),
                 description: None,
             }];
+            agents[0].efforts = vec!["low".into(), "high".into()];
         }
 
         let listed = service.list();
         assert_eq!(listed[0].version.as_deref(), Some("1.2.3"));
         assert_eq!(listed[0].models[0].id, "demo-model");
         assert_eq!(listed[0].modes[0].id, "default");
+        assert_eq!(listed[0].efforts, ["low", "high"]);
 
         // A command-line edit invalidates what the old command advertised.
         let mut next = spec("demo");
@@ -707,6 +711,7 @@ mod tests {
         assert!(updated.version.is_none());
         assert!(updated.models.is_empty());
         assert!(updated.modes.is_empty());
+        assert!(updated.efforts.is_empty());
     }
 
     #[test]

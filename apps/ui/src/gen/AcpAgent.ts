@@ -52,4 +52,10 @@ models: Array<AcpAgentModel>,
 /**
  * Modes from the last successful probe.
  */
-modes: Array<AcpAgentMode>, };
+modes: Array<AcpAgentMode>, 
+/**
+ * Thinking levels (the ACP `thought_level` option's values) from the last
+ * successful probe. They describe the session's default model; empty
+ * when the agent exposes no thinking-level option.
+ */
+efforts: Array<string>, };

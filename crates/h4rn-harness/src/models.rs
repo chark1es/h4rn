@@ -999,7 +999,14 @@ pub fn acp_models(models: &[crate::acp::AcpModel], current: Option<&str>) -> Vec
 /// It starts on the same `default` alias (the generic ACP adapter never calls
 /// `session/set_model` for it), so a thread follows the agent's own
 /// configuration unless the person picks a concrete model.
-pub fn agent_models(models: &[h4rn_protocol::AcpAgentModel]) -> Vec<HarnessModel> {
+///
+/// `efforts` are the thinking levels the probe's session offered. They
+/// describe the session's default model, so they go on the alias only; the
+/// agent said nothing about the other models' levels.
+pub fn agent_models(
+    models: &[h4rn_protocol::AcpAgentModel],
+    efforts: &[String],
+) -> Vec<HarnessModel> {
     let listed = clean(models.iter().map(|model| HarnessModel {
         id: model.id.clone(),
         display_name: Some(model.name.clone()).filter(|name| !name.trim().is_empty()),
@@ -1007,7 +1014,14 @@ pub fn agent_models(models: &[h4rn_protocol::AcpAgentModel]) -> Vec<HarnessModel
         is_default: false,
         efforts: Vec::new(),
     }));
-    with_default_alias(listed, None)
+    let mut models = with_default_alias(listed, None);
+    models[0].efforts = efforts
+        .iter()
+        .map(|effort| effort.trim())
+        .filter(|effort| !effort.is_empty())
+        .map(str::to_owned)
+        .collect();
+    models
 }
 
 // ---------------------------------------------------------------------------
@@ -1303,20 +1317,24 @@ mod tests {
 
     #[test]
     fn a_configured_agent_starts_on_the_default_alias() {
-        let models = agent_models(&[
-            h4rn_protocol::AcpAgentModel {
-                id: "one".into(),
-                name: "One".into(),
-            },
-            h4rn_protocol::AcpAgentModel {
-                id: "default".into(),
-                name: "Default".into(),
-            },
-            h4rn_protocol::AcpAgentModel {
-                id: "two".into(),
-                name: " ".into(),
-            },
-        ]);
+        let models = agent_models(
+            [
+                h4rn_protocol::AcpAgentModel {
+                    id: "one".into(),
+                    name: "One".into(),
+                },
+                h4rn_protocol::AcpAgentModel {
+                    id: "default".into(),
+                    name: "Default".into(),
+                },
+                h4rn_protocol::AcpAgentModel {
+                    id: "two".into(),
+                    name: " ".into(),
+                },
+            ]
+            .as_slice(),
+            &["low".to_owned(), " ".to_owned(), "high".to_owned()],
+        );
         assert_eq!(
             labels(&models),
             [
@@ -1325,6 +1343,10 @@ mod tests {
                 ("two", None, false),
             ]
         );
+        // The probe's levels describe the session's default model only.
+        assert_eq!(models[0].efforts, ["low", "high"]);
+        assert!(models[1].efforts.is_empty());
+        assert!(models[2].efforts.is_empty());
     }
 
     #[test]

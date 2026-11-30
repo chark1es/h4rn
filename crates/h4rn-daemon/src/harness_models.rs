@@ -62,6 +62,8 @@ pub struct AgentSnapshot {
     pub installed: bool,
     /// Models from its last successful probe.
     pub models: Vec<AcpAgentModel>,
+    /// Thinking levels its last successful probe's session offered.
+    pub efforts: Vec<String>,
     /// Identifies the configuration: a probe of another one says nothing
     /// about this one.
     pub fingerprint: String,
@@ -888,7 +890,7 @@ fn agent_view(state: &State, agent: &AgentSnapshot) -> HarnessModelCatalog {
         agent_id: Some(agent.id.clone()),
         status,
         models: if listed {
-            h4rn_harness::models::agent_models(&agent.models)
+            h4rn_harness::models::agent_models(&agent.models, &agent.efforts)
         } else {
             Vec::new()
         },
