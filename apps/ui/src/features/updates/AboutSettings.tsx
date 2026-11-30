@@ -116,14 +116,26 @@ export function AboutSettings() {
         <div className="ctl">
           <span className="q-mono q-muted">{update.currentVersion}</span>
           {ready ? (
-            <button
-              type="button"
-              className="q-btn primary"
-              disabled={pending !== null}
-              onClick={requestAppRestart}
-            >
-              {t("shell:update.restart")}
-            </button>
+            // A downloaded update keeps the manual check: a newer release
+            // may have shipped since, and the person may want to know.
+            <>
+              <button
+                type="button"
+                className="q-btn secondary"
+                disabled={!canCheck(update, pending)}
+                onClick={() => void checkForAppUpdates()}
+              >
+                {t("about.checkForUpdates")}
+              </button>
+              <button
+                type="button"
+                className="q-btn primary"
+                disabled={pending !== null}
+                onClick={requestAppRestart}
+              >
+                {t("shell:update.restart")}
+              </button>
+            </>
           ) : downloadFailed ? (
             <button
               type="button"
