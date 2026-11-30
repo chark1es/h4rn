@@ -11,13 +11,17 @@ import { ConnectClient, readCredentials } from "./connect";
 
 let cached: ConnectClient | null = null;
 let loading: Promise<ConnectClient | null> | null = null;
+// Bumped whenever the session is replaced or ended, so a load that started
+// before cannot install its client afterwards.
+let generation = 0;
 
 /** Loads the signed-in client, if this device has credentials. */
 export function loadConnectClient(): Promise<ConnectClient | null> {
   if (cached) return Promise.resolve(cached);
+  const started = generation;
   loading ??= (async () => {
     const credentials = await readCredentials();
-    if (!credentials) return null;
+    if (!credentials || started !== generation) return null;
     cached = new ConnectClient(credentials);
     return cached;
   })();
@@ -30,6 +34,8 @@ export function currentConnectClient(): ConnectClient | null {
 }
 
 export function setConnectClient(client: ConnectClient | null): void {
+  if (cached && cached !== client) cached.close?.();
+  generation += 1;
   cached = client;
   loading = client ? Promise.resolve(client) : null;
 }
@@ -42,6 +48,10 @@ export async function mintRelayUrlFor(machineId: string): Promise<string | null>
 }
 
 export function resetConnectSession(): void {
+  // A request or refresh still running on the old client must not write its
+  // credentials back after sign-out.
+  cached?.close?.();
+  generation += 1;
   cached = null;
   loading = null;
 }

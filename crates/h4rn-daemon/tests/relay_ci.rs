@@ -35,7 +35,7 @@ use h4rn_core::LifecycleSettings;
 use h4rn_daemon::config::Config;
 use h4rn_daemon::daemon::DaemonBuilder;
 use h4rn_daemon::mcp::McpService;
-use h4rn_daemon::remote::{ConnectClient, Credentials, TailscaleMode};
+use h4rn_daemon::remote::{ConnectClient, Credentials, ProofKey, TailscaleMode};
 use h4rn_daemon::threads::ThreadManagerOptions;
 use h4rn_harness::FakeHarness;
 use h4rn_mcp::session::McpScope;
@@ -179,7 +179,12 @@ async fn mint_login(
         token_type: issued.tokens.token_type,
     };
     credentials.save(data_dir).expect("persist credentials");
-    ConnectClient::new(data_dir, identity.clone()).expect("connect client")
+    ConnectClient::new(
+        data_dir,
+        identity.clone(),
+        ProofKey::ephemeral(identity.clone()),
+    )
+    .expect("connect client")
 }
 
 /// A relay connector that speaks h4rn-connect's JSON framing for one device.

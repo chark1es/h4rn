@@ -23,6 +23,23 @@ vi.mock("@/lib/client/secure", () => ({
   ensureDeviceIdentity: async () => "device-identity",
 }));
 
+// Lets a test hold a credential write inside the secret store.
+const secretGate = vi.hoisted(() => ({ hold: null as Promise<void> | null, entered: 0 }));
+
+vi.mock("@/lib/platform/secrets", async (original) => {
+  const actual = await original<typeof import("@/lib/platform/secrets")>();
+  return {
+    ...actual,
+    setSecret: async (key: string, value: string) => {
+      if (secretGate.hold) {
+        secretGate.entered += 1;
+        await secretGate.hold;
+      }
+      return actual.setSecret(key, value);
+    },
+  };
+});
+
 vi.mock("@/lib/client/wasm", () => ({
   loadTransportWasm: async () => undefined,
 }));
@@ -30,9 +47,12 @@ vi.mock("@/lib/client/wasm", () => ({
 import {
   base64UrlToHex,
   ConnectClient,
+  clearCredentials,
   listProviders,
   normalizeTokens,
+  readCredentials,
   requestTimeoutSignal,
+  writeCredentials,
 } from "./connect";
 import { remoteErrorText, toRemoteError } from "./remoteError";
 
@@ -217,5 +237,115 @@ describe("connect errors", () => {
     );
     const failure = await listProviders("http://relay.test").catch((error: unknown) => error);
     expect(toRemoteError(failure)).toEqual({ kind: "sent", text: "Slow down." });
+  });
+});
+
+describe("a session that ends while it is still writing", () => {
+  function credentialsFor(name: string, expiresAt: number) {
+    return {
+      connectUrl: "https://relay.test",
+      user: { id: "user-1", email: null, display_name: "Dev", avatar_url: null },
+      device: { id: name } as never,
+      tokens: {
+        access_token: [name, "access"].join("-"),
+        refresh_token: [name, "refresh"].join("-"),
+        expires_in: 3_600,
+        token_type: "Bearer",
+      },
+      expires_at: expiresAt,
+    };
+  }
+
+  /** A client whose next request refreshes, held until `release()`. */
+  async function refreshingClient() {
+    // Already expired, so the next request refreshes first.
+    const credentials = credentialsFor("old", 0);
+    await writeCredentials(credentials);
+    const client = new ConnectClient(credentials);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/v1/auth/refresh")) {
+          await gate;
+          return new Response(
+            JSON.stringify({
+              access_token: ["late", "access"].join("-"),
+              refresh_token: ["late", "refresh"].join("-"),
+              expires_in: 3_600,
+              token_type: "Bearer",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ user: { id: "user-1" }, devices: [] }), {
+          status: 200,
+        });
+      }),
+    );
+    return { client, release, request: client.me().catch(() => undefined) };
+  }
+
+  it("does not write cleared credentials back after sign-out", async () => {
+    const { client, release, request } = await refreshingClient();
+    // Sign-out (here, one forced by a revocation) lands while the refresh is
+    // still waiting for its answer.
+    client.close();
+    await clearCredentials();
+    release();
+    await request;
+
+    expect(await readCredentials()).toBeNull();
+  });
+
+  it("leaves a newer sign-in's credentials alone", async () => {
+    const { client, release, request } = await refreshingClient();
+    client.close();
+    await clearCredentials();
+    await writeCredentials(credentialsFor("new", Date.now() + 3_600_000));
+    release();
+    await request;
+
+    expect((await readCredentials())?.tokens.refresh_token).toBe(["new", "refresh"].join("-"));
+  });
+
+  it("clears a write that is still inside the store when sign-out comes", async () => {
+    const credentials = credentialsFor("old", Date.now() + 3_600_000);
+    await writeCredentials(credentials);
+    const client = new ConnectClient(credentials);
+    let release: () => void = () => undefined;
+    secretGate.entered = 0;
+    secretGate.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      const write = client.updateAccount(credentials.user, { id: "renamed" } as never);
+      // The write has passed the closed check and is blocked in the store.
+      await vi.waitFor(() => expect(secretGate.entered).toBe(1));
+      client.close();
+      const clear = clearCredentials();
+      secretGate.hold = null;
+      release();
+      await Promise.all([write, clear]);
+    } finally {
+      secretGate.hold = null;
+      release();
+    }
+
+    expect(await readCredentials()).toBeNull();
+  });
+
+  it("skips an account update after sign-out", async () => {
+    const credentials = credentialsFor("old", Date.now() + 3_600_000);
+    const client = new ConnectClient(credentials);
+    client.close();
+    await clearCredentials();
+
+    await client.updateAccount(credentials.user, { id: "renamed" } as never);
+
+    expect(await readCredentials()).toBeNull();
   });
 });

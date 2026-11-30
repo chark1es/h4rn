@@ -633,8 +633,10 @@
     "errors": {
       "callbackState": "A la respuesta del inicio de sesión le falta su parámetro state.",
       "denied": "Se denegó el inicio de sesión.",
+      "deviceRemoved": "Este dispositivo se quitó de tu cuenta. Vuelve a iniciar sesión para usarlo.",
       "expired": "Ese código ha caducado.",
       "noSignInWindow": "Esta aplicación no puede abrir una ventana de inicio de sesión.",
+      "revokedDuringSignIn": "Este dispositivo se quitó de tu cuenta mientras iniciabas sesión. Ya tiene una clave nueva, así que vuelve a iniciar sesión.",
       "status": "h4rn-connect respondió {{status}}."
     }
   },

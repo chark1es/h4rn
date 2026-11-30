@@ -28,7 +28,7 @@ use h4rn_core::LifecycleSettings;
 use h4rn_daemon::config::Config;
 use h4rn_daemon::daemon::DaemonBuilder;
 use h4rn_daemon::mcp::McpService;
-use h4rn_daemon::remote::{ConnectClient, TailscaleMode};
+use h4rn_daemon::remote::{ConnectClient, ProofKey, TailscaleMode};
 use h4rn_daemon::threads::ThreadManagerOptions;
 use h4rn_harness::FakeHarness;
 use h4rn_mcp::session::McpScope;
@@ -172,7 +172,8 @@ async fn login(
     machine_name: Option<&str>,
     orbit: &Orbit,
 ) -> ConnectClient {
-    let client = ConnectClient::new(data_dir, identity).expect("connect client");
+    let client = ConnectClient::new(data_dir, identity.clone(), ProofKey::ephemeral(identity))
+        .expect("connect client");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let base = base_url.to_string();
     let machine_name = machine_name.map(ToOwned::to_owned);

@@ -3,6 +3,16 @@
 All notable changes to h4rn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## Unreleased
+
+### Fixed
+
+- **A removed device can sign in again.** After a device was revoked, every later OrbitID sign-in
+  on it failed with "device was revoked; register a new key". The app and the daemon now replace
+  their sign-in key when connect revokes it, connect refuses a revoked key before the provider
+  page instead of after it, and a device removed from elsewhere is signed out with a clear message.
+  The daemon keeps its Noise key, so devices paired with it directly keep working.
+
 ## 1.2.1 — 2026-11-29
 
 A fix release for model selection and Settings. Model lists come from each harness and appear

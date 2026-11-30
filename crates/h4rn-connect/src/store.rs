@@ -683,6 +683,26 @@ impl Store {
         Ok(row)
     }
 
+    /// Whether this device has been revoked.
+    pub async fn device_is_revoked(&self, device_id: Uuid) -> Result<bool> {
+        device_revoked_in(&self.pool, device_id).await
+    }
+
+    /// Whether this proof key belongs to a revoked device.
+    ///
+    /// Sign-in start asks this so a client holding a revoked key is told before
+    /// the person goes through the provider, not after. Completion still
+    /// refuses the key on its own, so this is only the early answer.
+    pub async fn proof_key_revoked(&self, proof_public_key: &[u8]) -> Result<bool> {
+        let revoked: Option<bool> = sqlx::query_scalar(
+            "SELECT revoked_at IS NOT NULL FROM devices WHERE proof_public_key = $1",
+        )
+        .bind(proof_public_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(revoked.unwrap_or(false))
+    }
+
     /// Revokes a device, its sessions and every pairing. Returns the machines
     /// whose daemons must be told.
     ///
@@ -1764,6 +1784,12 @@ impl Store {
         .await?
         .ok_or_else(|| AppError::unauthorized("invalid_grant", "refresh token is invalid"))?;
 
+        // Checked first: whatever else is wrong with this token, a revoked
+        // device must be told so, or its client keeps the dead key.
+        if device_revoked_in(&mut *tx, current.device_id).await? {
+            tx.rollback().await.ok();
+            return Err(revoked_device_session_error());
+        }
         if current.revoked_at.is_some() || current.expires_at <= Utc::now() {
             tx.rollback().await.ok();
             return Err(AppError::unauthorized(
@@ -1933,6 +1959,9 @@ impl Store {
         .await?
         .ok_or_else(|| AppError::unauthorized("invalid_token", "session no longer exists"))?;
         if session.revoked_at.is_some() {
+            if device_revoked_in(&self.pool, session.device_id).await? {
+                return Err(revoked_device_session_error());
+            }
             return Err(AppError::unauthorized(
                 "session_revoked",
                 "session was revoked",
@@ -1950,10 +1979,7 @@ impl Store {
         }
         let device = self.device(device_id).await?;
         if device.revoked_at.is_some() {
-            return Err(AppError::unauthorized(
-                "device_revoked",
-                "device was revoked",
-            ));
+            return Err(revoked_device_session_error());
         }
         let user = self.user(user_id).await?;
         Ok(Authenticated {
@@ -2685,6 +2711,39 @@ impl Store {
     }
 }
 
+/// Whether a device has been revoked.
+///
+/// The device row decides, not a session's `revoke_reason`: a session ended
+/// earlier by sign-out or refresh reuse keeps its own reason when the device is
+/// revoked later, and its holder must still learn the device is gone.
+async fn device_revoked_in<'e, E>(executor: E, device_id: Uuid) -> Result<bool>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let revoked: Option<bool> =
+        sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM devices WHERE id = $1")
+            .bind(device_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(revoked.unwrap_or(false))
+}
+
+/// The answer to a token or refresh token whose device was revoked.
+///
+/// It names the cause rather than a generic `session_revoked` or
+/// `invalid_grant`, so the client knows its key will never be accepted again
+/// and replaces it instead of retrying or signing in with the same key.
+pub fn revoked_device_session_error() -> AppError {
+    AppError::unauthorized("device_revoked", "device was revoked")
+}
+
+/// The refusal for a proof key whose device was revoked. Sign-in start and
+/// completion share it so a client sees the same code either way and knows to
+/// generate a new key.
+pub fn revoked_key_error() -> AppError {
+    AppError::forbidden("device_revoked", "device was revoked; register a new key")
+}
+
 /// Inserts or reuses a device within a transaction.
 async fn upsert_device_in(
     tx: &mut Transaction<'_, Postgres>,
@@ -2708,10 +2767,7 @@ async fn upsert_device_in(
             ));
         }
         if device.revoked_at.is_some() {
-            return Err(AppError::forbidden(
-                "device_revoked",
-                "device was revoked; register a new key",
-            ));
+            return Err(revoked_key_error());
         }
         return sqlx::query_as::<_, DeviceRow>(
             "UPDATE devices SET name = $2, kind = $3,

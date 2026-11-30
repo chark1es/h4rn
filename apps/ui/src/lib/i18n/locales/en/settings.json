@@ -628,8 +628,10 @@
     "errors": {
       "callbackState": "The sign-in callback is missing its state.",
       "denied": "Sign-in was denied.",
+      "deviceRemoved": "This device was removed from your account. Sign in again to use it.",
       "expired": "That code expired.",
       "noSignInWindow": "This app cannot open a sign-in window.",
+      "revokedDuringSignIn": "This device was removed from your account while you were signing in. It has a new key now, so sign in again.",
       "status": "h4rn-connect answered {{status}}."
     }
   },
