@@ -393,40 +393,14 @@ pub async fn probe_acp_agent(agent: &AcpAgentSpec) -> AcpAgentProbe {
         }
     };
 
-    let exchange = async {
-        let info = client.initialize().await?;
-        probe.version = (!info.agent_version.trim().is_empty()).then(|| info.agent_version.clone());
-        // The picker must offer the catalogue a start will select from. A
-        // generic agent's v1 `configOptions` win over a legacy
-        // `models`/`modes` object it also publishes, exactly as at startup, so
-        // the probe reads the same catalogue the adapter uses.
-        let session = client
-            .new_session(&workspace, &[])
-            .await?
-            .prefer_config_options();
-        probe.models = session
-            .models
-            .iter()
-            .map(|model| AcpAgentModel {
-                id: model.model_id.clone(),
-                name: model.name.clone(),
-            })
-            .collect();
-        probe.modes = session
-            .modes
-            .iter()
-            .map(|mode| AcpAgentMode {
-                id: mode.id.clone(),
-                name: mode.name.clone(),
-                description: mode.description.clone(),
-            })
-            .collect();
-        probe.efforts = session.efforts.clone();
-        Ok::<(), crate::acp::AcpError>(())
-    };
     // A probe must not hang Settings: bound the whole exchange and kill the
     // process on expiry.
-    match tokio::time::timeout(std::time::Duration::from_secs(30), exchange).await {
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        read_probe(&client, &workspace, &mut probe),
+    )
+    .await
+    {
         Ok(Ok(())) => {}
         Ok(Err(error)) => probe.error = Some(error.to_string()),
         Err(_) => probe.error = Some("the agent did not answer within 30 seconds".into()),
@@ -436,11 +410,126 @@ pub async fn probe_acp_agent(agent: &AcpAgentSpec) -> AcpAgentProbe {
     probe
 }
 
+/// The handshake a probe runs: `initialize`, then a session whose catalogue
+/// fills `probe`.
+async fn read_probe(
+    client: &AcpClient,
+    workspace: &std::path::Path,
+    probe: &mut AcpAgentProbe,
+) -> Result<(), crate::acp::AcpError> {
+    let info = client.initialize().await?;
+    probe.version = (!info.agent_version.trim().is_empty()).then(|| info.agent_version.clone());
+    // The picker must offer the catalogue a start will select from. A
+    // generic agent's v1 `configOptions` win over a legacy
+    // `models`/`modes` object it also publishes, exactly as at startup, so
+    // the probe reads the same catalogue the adapter uses.
+    let mut session = client
+        .new_session(workspace, &[])
+        .await?
+        .prefer_config_options();
+    // An option list the agent announced after (or instead of) the reply's
+    // is newer, by the same rule a session start applies.
+    if let Some(update) = client.latest_config_update() {
+        session.apply_config_at(update.seq, update.config);
+    }
+    probe.models = session
+        .models
+        .iter()
+        .map(|model| AcpAgentModel {
+            id: model.model_id.clone(),
+            name: model.name.clone(),
+        })
+        .collect();
+    probe.modes = session
+        .modes
+        .iter()
+        .map(|mode| AcpAgentMode {
+            id: mode.id.clone(),
+            name: mode.name.clone(),
+            description: mode.description.clone(),
+        })
+        .collect();
+    probe.efforts = session.efforts.clone();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_probe_reports_the_levels_an_agent_announces() {
+        use serde_json::{Value, json};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client_write, agent_read) = tokio::io::duplex(64 * 1024);
+        let (mut agent_write, client_read) = tokio::io::duplex(64 * 1024);
+        let client = AcpClient::start_for_test(
+            AcpClientConfig::new("/usr/local/bin/fake-acp", workspace.path()),
+            client_read,
+            client_write,
+        );
+        let agent = tokio::spawn(async move {
+            let mut lines = BufReader::new(agent_read).lines();
+            let mut answer = async |frames: Vec<Value>| {
+                for frame in frames {
+                    let mut bytes = serde_json::to_vec(&frame).expect("encode");
+                    bytes.push(b'\n');
+                    agent_write.write_all(&bytes).await.expect("write");
+                }
+                agent_write.flush().await.expect("flush");
+            };
+            let next = |line: Option<String>| -> Value {
+                serde_json::from_str(&line.expect("a frame")).expect("json")
+            };
+            let initialize = next(lines.next_line().await.expect("read"));
+            answer(vec![
+                json!({"jsonrpc": "2.0", "id": initialize["id"], "result": {"protocolVersion": 1}}),
+            ])
+            .await;
+            let new_session = next(lines.next_line().await.expect("read"));
+            assert_eq!(new_session["method"], "session/new");
+            // The levels arrive as an announcement; the reply carries no list.
+            answer(vec![
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {"sessionId": "s-1", "update": {
+                        "sessionUpdate": "config_option_update",
+                        "configOptions": [{
+                            "id": "thought",
+                            "category": "thought_level",
+                            "type": "select",
+                            "currentValue": "low",
+                            "options": [{"value": "low"}, {"value": "max"}]
+                        }]
+                    }}
+                }),
+                json!({"jsonrpc": "2.0", "id": new_session["id"], "result": {"sessionId": "s-1"}}),
+            ])
+            .await;
+        });
+
+        let mut probe = AcpAgentProbe {
+            id: "demo".into(),
+            installed: true,
+            path: None,
+            version: None,
+            models: Vec::new(),
+            modes: Vec::new(),
+            efforts: Vec::new(),
+            error: None,
+        };
+        read_probe(&client, workspace.path(), &mut probe)
+            .await
+            .expect("the probe exchange");
+        agent.await.expect("agent");
+        assert_eq!(probe.efforts, vec!["low", "max"]);
+        client.kill();
+    }
 
     /// A source a test can edit while a resolved snapshot is still in use.
     #[derive(Default)]
