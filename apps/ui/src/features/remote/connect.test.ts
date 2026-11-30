@@ -223,21 +223,26 @@ describe("connect errors", () => {
   });
 });
 
-describe("a refresh that outlives sign-out", () => {
-  it("does not write the cleared credentials back", async () => {
-    const credentials = {
+describe("a session that ends while it is still writing", () => {
+  function credentialsFor(name: string, expiresAt: number) {
+    return {
       connectUrl: "https://relay.test",
       user: { id: "user-1", email: null, display_name: "Dev", avatar_url: null },
-      device: { id: "self" } as never,
+      device: { id: name } as never,
       tokens: {
-        access_token: ["old", "access"].join("-"),
-        refresh_token: ["old", "refresh"].join("-"),
+        access_token: [name, "access"].join("-"),
+        refresh_token: [name, "refresh"].join("-"),
         expires_in: 3_600,
         token_type: "Bearer",
       },
-      // Already expired, so the next request refreshes first.
-      expires_at: 0,
+      expires_at: expiresAt,
     };
+  }
+
+  /** A client whose next request refreshes, held until `release()`. */
+  async function refreshingClient() {
+    // Already expired, so the next request refreshes first.
+    const credentials = credentialsFor("old", 0);
     await writeCredentials(credentials);
     const client = new ConnectClient(credentials);
     let release: () => void = () => undefined;
@@ -251,8 +256,8 @@ describe("a refresh that outlives sign-out", () => {
           await gate;
           return new Response(
             JSON.stringify({
-              access_token: ["new", "access"].join("-"),
-              refresh_token: ["new", "refresh"].join("-"),
+              access_token: ["late", "access"].join("-"),
+              refresh_token: ["late", "refresh"].join("-"),
               expires_in: 3_600,
               token_type: "Bearer",
             }),
@@ -264,14 +269,50 @@ describe("a refresh that outlives sign-out", () => {
         });
       }),
     );
+    return { client, release, request: client.me().catch(() => undefined) };
+  }
 
-    const request = client.me().catch(() => undefined);
+  it("does not write cleared credentials back after sign-out", async () => {
+    const { client, release, request } = await refreshingClient();
     // Sign-out (here, one forced by a revocation) lands while the refresh is
     // still waiting for its answer.
     client.close();
     await clearCredentials();
     release();
     await request;
+
+    expect(await readCredentials()).toBeNull();
+  });
+
+  it("leaves a newer sign-in's credentials alone", async () => {
+    const { client, release, request } = await refreshingClient();
+    client.close();
+    await clearCredentials();
+    await writeCredentials(credentialsFor("new", Date.now() + 3_600_000));
+    release();
+    await request;
+
+    expect((await readCredentials())?.tokens.refresh_token).toBe(["new", "refresh"].join("-"));
+  });
+
+  it("clears a write that was already queued when sign-out came", async () => {
+    const { client, release, request } = await refreshingClient();
+    release();
+    await request;
+    // The refresh wrote first; the clear queued after it still wins.
+    client.close();
+    await clearCredentials();
+
+    expect(await readCredentials()).toBeNull();
+  });
+
+  it("skips an account update after sign-out", async () => {
+    const credentials = credentialsFor("old", Date.now() + 3_600_000);
+    const client = new ConnectClient(credentials);
+    client.close();
+    await clearCredentials();
+
+    await client.updateAccount(credentials.user, { id: "renamed" } as never);
 
     expect(await readCredentials()).toBeNull();
   });

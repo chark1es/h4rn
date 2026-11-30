@@ -485,10 +485,10 @@ describe("revoked while the store refreshes", () => {
     );
 
     expect(await refresh()).toBe(false);
-    await vi.waitFor(() => expect(keys.rotations).toHaveLength(1));
+    await vi.waitFor(() => expect(getRemoteState().error).toEqual({ kind: "deviceRemoved" }));
 
     expect(getRemoteState().phase).toBe("signed_out");
-    expect(getRemoteState().error).toEqual({ kind: "deviceRemoved" });
+    expect(keys.rotations).toHaveLength(1);
   });
 
   it("maps connect's device_revoked code wherever it is described", () => {

@@ -208,25 +208,44 @@ async function randomNonce(): Promise<string> {
     .replace(/=+$/, "");
 }
 
+/**
+ * Every read, write and clear of the stored credentials runs in order.
+ *
+ * A client decides whether to write inside this queue (see
+ * `ConnectClient.saveCredentials`), and sign-out closes the client before it
+ * queues its clear. So a late write either lands before that clear and is
+ * cleared with it, or sees the client closed and is skipped; it can never land
+ * after the clear, nor over a newer sign-in's credentials.
+ */
+let credentialsQueue: Promise<unknown> = Promise.resolve();
+
+function withCredentialsLock<T>(task: () => Promise<T>): Promise<T> {
+  const result = credentialsQueue.then(task);
+  credentialsQueue = result.catch(() => undefined);
+  return result;
+}
+
 /** Reads the persisted credentials, if this device is signed in. */
-export async function readCredentials(): Promise<RemoteCredentials | null> {
-  const raw = await getSecret(CREDENTIALS_KEY);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as RemoteCredentials;
-    if (!parsed.connectUrl || !parsed.tokens?.access_token) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
+export function readCredentials(): Promise<RemoteCredentials | null> {
+  return withCredentialsLock(async () => {
+    const raw = await getSecret(CREDENTIALS_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as RemoteCredentials;
+      if (!parsed.connectUrl || !parsed.tokens?.access_token) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  });
 }
 
-export async function writeCredentials(credentials: RemoteCredentials): Promise<void> {
-  await setSecret(CREDENTIALS_KEY, JSON.stringify(credentials));
+export function writeCredentials(credentials: RemoteCredentials): Promise<void> {
+  return withCredentialsLock(() => setSecret(CREDENTIALS_KEY, JSON.stringify(credentials)));
 }
 
-export async function clearCredentials(): Promise<void> {
-  await deleteSecret(CREDENTIALS_KEY);
+export function clearCredentials(): Promise<void> {
+  return withCredentialsLock(() => deleteSecret(CREDENTIALS_KEY));
 }
 
 async function publicJson<T>(
@@ -342,23 +361,33 @@ export class ConnectClient {
     this.closed = true;
   }
 
+  /**
+   * Stores this session's credentials unless the session has ended. The check
+   * runs inside the credential queue, which is what makes it safe against a
+   * sign-out (see `withCredentialsLock`).
+   */
+  private saveCredentials(): Promise<void> {
+    const credentials = this.credentials;
+    return withCredentialsLock(async () => {
+      if (this.closed) return;
+      await setSecret(CREDENTIALS_KEY, JSON.stringify(credentials));
+    });
+  }
+
   /** Persists the current credentials after a refresh or rotation. */
-  private async persist(): Promise<void> {
+  private persist(): Promise<void> {
     this.credentials = {
       ...this.credentials,
       tokens: this.credentials.tokens,
       expires_at: Date.now() + Math.max(0, Number(this.credentials.tokens.expires_in) - 30) * 1_000,
     };
-    if (this.closed) return;
-    await writeCredentials(this.credentials);
-    if (!this.closed) return;
-    // Signed out while the write was under way, so it may have landed after
-    // sign-out cleared the store. Undo it, but only if the stored entry is
-    // still ours: a new sign-in may have written its own since.
-    const stored = await readCredentials();
-    if (stored?.tokens.refresh_token === this.credentials.tokens.refresh_token) {
-      await clearCredentials();
-    }
+    return this.saveCredentials();
+  }
+
+  /** Updates the stored account and device, e.g. after a rename. */
+  updateAccount(user: ConnectUser, device: ConnectDevice): Promise<void> {
+    this.credentials = { ...this.credentials, user, device };
+    return this.saveCredentials();
   }
 
   private async proof(

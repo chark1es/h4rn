@@ -538,8 +538,10 @@ function forgetRevokedDevice(): Promise<void> {
   forgetting ??= (async () => {
     // Read before sign-out forgets the active machine.
     const machineIds = knownMachineIds();
-    await signOut();
+    // Rotate before signing out: once the store says signed out the person
+    // can start a sign-in, and that must already use the new key.
     await replaceDeviceKey(machineIds);
+    await signOut();
   })().finally(() => {
     forgetting = null;
   });
@@ -679,6 +681,8 @@ export async function refresh(): Promise<boolean> {
     });
     return true;
   } catch (error) {
+    // Same as above: a session that already ended has no error to show.
+    if (currentConnectClient() !== client) return false;
     patch({ error: describe(error) });
     return false;
   }
@@ -688,8 +692,8 @@ export async function refresh(): Promise<boolean> {
 async function persistAccount(user: ConnectUser, device: ConnectDevice): Promise<void> {
   const client = await loadConnectClient();
   if (!client) return;
-  const credentials = await client.credentialsSnapshot();
-  await writeCredentials({ ...credentials, user, device });
+  // Through the client, so a sign-out in the meantime skips the write.
+  await client.updateAccount(user, device);
 }
 
 // ---------------------------------------------------------------------------
