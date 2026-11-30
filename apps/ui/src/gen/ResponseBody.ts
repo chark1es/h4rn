@@ -167,7 +167,7 @@ daemon_timezone: string,
  * ADR-056's stored settlement, pins and order keys, with the
  * `SettleThread`, `PinThread`, `VisitThread` and related requests.
  */
-thread_lifecycle: number, } | { "type": "hosts", 
+thread_lifecycle?: number, } | { "type": "hosts", 
 /**
  * Reachable hosts.
  */

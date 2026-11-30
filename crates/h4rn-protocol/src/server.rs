@@ -171,6 +171,7 @@ pub enum ResponseBody {
         /// ADR-056's stored settlement, pins and order keys, with the
         /// `SettleThread`, `PinThread`, `VisitThread` and related requests.
         #[serde(default = "legacy_thread_lifecycle")]
+        #[ts(as = "Option<u32>", optional)]
         thread_lifecycle: u32,
     },
     /// Host list.

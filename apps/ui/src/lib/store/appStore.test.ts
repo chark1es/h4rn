@@ -29,6 +29,7 @@ import {
   loadThreads,
   moveQueuedMessage,
   noticeRewindFallback,
+  openThread,
   planRewind,
   rewindThread,
   sendMessage,
@@ -439,6 +440,73 @@ describe("manual placements", () => {
     unsubscribe();
 
     expect(seen).toEqual([]);
+  });
+});
+
+describe("stored lifecycle (ADR-056)", () => {
+  const sent = () => fake.request.mock.calls.map((call) => call[0] as { type: string });
+
+  beforeEach(() => {
+    fake.response.current = { type: "ack" };
+    fake.request.mockClear();
+  });
+
+  afterEach(() => {
+    store.setState({ ...getState(), threadLifecycle: 1 });
+  });
+
+  it("keeps the legacy requests for a daemon that speaks the three tabs", async () => {
+    store.setState({ ...getState(), threadLifecycle: 1 });
+    await setThreadTab("thread_old", "settled");
+    await settleThread("thread_old");
+    openThread("thread_old");
+    expect(sent().map((request) => request.type)).toEqual(["set_thread_tab", "set_thread_tab"]);
+  });
+
+  it("maps the old moves onto the stored commands and visits on open", async () => {
+    const state = getState();
+    store.setState({
+      ...state,
+      threadLifecycle: 2,
+      threads: {
+        ...state.threads,
+        thread_new: { ...threadSummary({ threadId: "thread_new", host: "atlas" }), pinned: false },
+      },
+    });
+    await setThreadTab("thread_new", "settled");
+    await setThreadTab("thread_new", "done");
+    await setThreadTab("thread_new", "working", true);
+    await setThreadTab("thread_new", "working", false);
+    await settleThread("thread_new");
+    await togglePin("thread_new");
+    openThread("thread_new");
+    expect(sent()).toEqual([
+      { type: "settle_thread", thread_id: "thread_new" },
+      { type: "unsettle_thread", thread_id: "thread_new", restore: false },
+      { type: "pin_thread", thread_id: "thread_new" },
+      { type: "unpin_thread", thread_id: "thread_new" },
+      { type: "settle_thread", thread_id: "thread_new" },
+      { type: "pin_thread", thread_id: "thread_new" },
+      { type: "visit_thread", thread_id: "thread_new" },
+    ]);
+  });
+
+  it("notes a stored settle as the person's placement", async () => {
+    store.setState({ ...getState(), threadLifecycle: 2 });
+    const seen: string[] = [];
+    const unsubscribe = onManualPlacement((threadId) => seen.push(threadId));
+    await settleThread("thread_placed_v2");
+    unsubscribe();
+    expect(seen).toEqual(["thread_placed_v2"]);
+  });
+
+  it("ignores a refused visit", async () => {
+    store.setState({ ...getState(), threadLifecycle: 2 });
+    fake.request.mockRejectedValueOnce(new Error("view-only device"));
+    const before = shownToasts().length;
+    expect(() => openThread("thread_view_only")).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(shownToasts().length).toBe(before);
   });
 });
 
