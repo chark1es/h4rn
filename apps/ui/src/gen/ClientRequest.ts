@@ -313,7 +313,7 @@ restore: boolean,
 /**
  * The value to restore when `restore` is set.
  */
-restore_unsettled_at: string | null, } | { "type": "pin_thread", 
+restore_unsettled_at?: string, } | { "type": "pin_thread", 
 /**
  * Thread to pin.
  */
@@ -322,7 +322,7 @@ thread_id: ThreadId,
  * Order inside Pinned (lowercase `a`-`z`, not ending in `a`);
  * `None` keeps the current key.
  */
-order_key: string | null, } | { "type": "unpin_thread", 
+order_key?: string, } | { "type": "unpin_thread", 
 /**
  * Thread to unpin.
  */

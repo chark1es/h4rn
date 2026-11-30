@@ -342,7 +342,7 @@ impl ThreadState {
         let at = event.at();
         let was_working = is_working(&self);
         self.last_event_at = at;
-        if !event.is_placement() {
+        if !event.is_placement() && !matches!(event, ThreadEvent::Visited { .. }) {
             self.last_activity = self.last_activity.max(at);
         }
         if event.is_placement() {
@@ -660,9 +660,9 @@ pub fn is_actionable(state: &ThreadState) -> bool {
 ///
 /// The grace holds a thread that just stopped working in the Working section
 /// so a continuation that starts moments later does not flap the row. It is
-/// suppressed when the thread is actionable, when its placement changed after
-/// it stopped, when it is pinned, settled or snoozed, and when the run it
-/// finished completed [`LifecycleSettings::stale_working_bypass`] or more ago.
+/// suppressed when the thread is actionable or paused by a limit, when its
+/// placement changed after it stopped, when it is pinned, settled or snoozed,
+/// and when the run it finished completed [`LifecycleSettings::stale_working_bypass`] or more ago.
 pub fn working_with_grace(
     state: &ThreadState,
     now: DateTime<Utc>,
@@ -674,7 +674,10 @@ pub fn working_with_grace(
     let Some(returned_at) = state.returned_at else {
         return false;
     };
+    // A limit pause is not a finished run that a continuation follows within
+    // seconds; it waits for its reset.
     if is_actionable(state)
+        || matches!(state.phase, Phase::RateLimited)
         || state.pinned()
         || state.is_settled()
         || effective_snoozed(state, now)

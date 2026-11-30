@@ -164,6 +164,26 @@ fn the_grace_is_suppressed_when_actionable_placed_or_excluded() {
 }
 
 #[test]
+fn a_limit_pause_gets_no_grace() {
+    let mut events = sent(1);
+    events.push(ThreadEvent::UsageLimitHit {
+        reset_at: Some(at(100)),
+        auto_resume: true,
+        at: at(10),
+    });
+    let state = state_after(&events);
+    assert_eq!(state.returned_at, Some(at(10)));
+    assert!(!working_with_grace(&state, ms(10_500), &settings()));
+}
+
+#[test]
+fn a_visit_is_not_activity() {
+    let state = state_after(&finished(1, 2)).apply(&ThreadEvent::Visited { at: at(50) });
+    assert_eq!(state.last_activity, at(2));
+    assert_eq!(state.last_event_at, at(50));
+}
+
+#[test]
 fn a_failed_turn_gets_no_grace() {
     let mut events = sent(1);
     events.push(ThreadEvent::TurnCompleted {

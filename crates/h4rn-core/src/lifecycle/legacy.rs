@@ -272,12 +272,10 @@ impl LegacyState {
             }
             ThreadEvent::PrWatchStarted { .. } => self.pr_watch = true,
             ThreadEvent::PrWatchStopped { .. } => self.pr_watch = false,
-            ThreadEvent::HarnessSwitched { .. } => {
-                if self.phase == LegacyPhase::RateLimited {
-                    self.phase = LegacyPhase::Idle;
-                    self.auto_resume = false;
-                    self.pending_failure = false;
-                }
+            ThreadEvent::HarnessSwitched { .. } if self.phase == LegacyPhase::RateLimited => {
+                self.phase = LegacyPhase::Idle;
+                self.auto_resume = false;
+                self.pending_failure = false;
             }
             _ => {}
         }

@@ -599,9 +599,11 @@ pub struct ThreadSummary {
     ///
     /// Flattened into the summary; every field defaults so an older daemon's
     /// summary still parses.
+    ///
+    /// Boxed so the summary (and the `ThreadUpserted` event) stays small.
     #[serde(flatten)]
     #[ts(flatten)]
-    pub lifecycle: ThreadLifecycleView,
+    pub lifecycle: Box<ThreadLifecycleView>,
     /// Last user-authored message or turn activity.
     pub last_activity: DateTime<Utc>,
     /// Current agent state.
@@ -733,7 +735,10 @@ pub struct ThreadLifecycleView {
     #[ts(optional)]
     pub auto_settle_disabled_at: Option<DateTime<Utc>>,
     /// Whether the thread is working now, including the 2-second exit grace.
+    ///
+    /// Optional in TypeScript: an older daemon does not send it.
     #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
     pub working: bool,
     /// The last message sent into the thread as the user role.
     #[serde(default)]
@@ -1164,7 +1169,7 @@ mod tests {
             queue_revision: 0,
             active_turn_id: None,
             steer: false,
-            lifecycle: ThreadLifecycleView::default(),
+            lifecycle: Box::default(),
         }
     }
 
@@ -1173,7 +1178,7 @@ mod tests {
         let at = Utc::now();
         let mut summary = summary_with(None, None);
         summary.tab = ThreadTab::Settled;
-        summary.lifecycle = ThreadLifecycleView {
+        *summary.lifecycle = ThreadLifecycleView {
             section: Some(ThreadSection::Settled),
             created_at: Some(at),
             settled_override: Some(SettledOverride::Settled),
@@ -1210,7 +1215,7 @@ mod tests {
             "unread": false
         });
         let summary: ThreadSummary = serde_json::from_value(json).expect("old JSON");
-        assert_eq!(summary.lifecycle, ThreadLifecycleView::default());
+        assert_eq!(*summary.lifecycle, ThreadLifecycleView::default());
     }
 
     #[test]

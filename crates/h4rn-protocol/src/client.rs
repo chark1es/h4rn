@@ -361,6 +361,7 @@ pub enum ClientRequest {
         restore: bool,
         /// The value to restore when `restore` is set.
         #[serde(default)]
+        #[ts(optional)]
         restore_unsettled_at: Option<DateTime<Utc>>,
     },
     /// Pin a thread. Pinning a settled thread makes it Active.
@@ -370,6 +371,7 @@ pub enum ClientRequest {
         /// Order inside Pinned (lowercase `a`-`z`, not ending in `a`);
         /// `None` keeps the current key.
         #[serde(default)]
+        #[ts(optional)]
         order_key: Option<String>,
     },
     /// Remove a thread's pin.

@@ -308,8 +308,10 @@ snoozed_at?: string,
 auto_settle_disabled_at?: string, 
 /**
  * Whether the thread is working now, including the 2-second exit grace.
+ *
+ * Optional in TypeScript: an older daemon does not send it.
  */
-working: boolean, 
+working?: boolean, 
 /**
  * The last message sent into the thread as the user role.
  */
