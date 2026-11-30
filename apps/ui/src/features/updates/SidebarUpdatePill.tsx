@@ -11,8 +11,8 @@ import {
   checkForAppUpdates,
   downloadAppUpdate,
   installAppUpdate,
+  localRunningThreadCount,
   requestAppRestart,
-  runningThreadCount,
   setRestartConfirming,
   startAppUpdates,
   useAppUpdate,
@@ -156,8 +156,9 @@ function PillBody({
 }
 
 /**
- * Asks before restarting while turns are running, since the restart stops the
- * daemon and every turn with it. Mounted once by the app shell, which also
+ * Asks before restarting while turns are running on this computer (or when
+ * that is unknown), since the restart stops the local daemon and every turn
+ * with it. Mounted once by the app shell, which also
  * connects the update store to the desktop shell.
  */
 export function AppUpdateRestartDialog() {
@@ -168,12 +169,16 @@ export function AppUpdateRestartDialog() {
   const confirming = useAppUpdate((view) => view.confirming);
   const version = useAppUpdate((view) => view.update?.downloadedVersion ?? null);
   if (!version) return null;
-  const count = confirming ? runningThreadCount() : 0;
+  const count = confirming ? localRunningThreadCount() : 0;
   return (
     <ConfirmDialog
       open={confirming}
       title={t("update.confirmTitle")}
-      description={t("update.confirmBody", { count, version })}
+      description={
+        count === null
+          ? t("update.confirmBodyUnknown", { version })
+          : t("update.confirmBody", { count, version })
+      }
       confirmLabel={t("update.confirmAction")}
       onOpenChange={setRestartConfirming}
       onConfirm={() => void installAppUpdate()}

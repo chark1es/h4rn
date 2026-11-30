@@ -172,6 +172,7 @@
     "confirmTitle": "Restart to update?",
     "confirmBody_one": "{{count, number}} thread is running. Restarting stops its turn, and h4rn comes back on {{version}}.",
     "confirmBody_other": "{{count, number}} threads are running. Restarting stops their turns, and h4rn comes back on {{version}}.",
+    "confirmBodyUnknown": "Running agents on this computer will stop, and h4rn comes back on {{version}}.",
     "confirmAction": "Restart"
   },
   "errors": {

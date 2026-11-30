@@ -23,7 +23,8 @@ All notable changes to h4rn are recorded here. The format follows
 - **Updates download in the background and wait for you.** A new release downloads on its own; a
   small capsule at the bottom of the sidebar shows the progress and then offers "Restart to
   update", with the release notes one click away. A toast says when the download is ready. Nothing
-  installs until you choose to restart, and h4rn asks first when turns are running. Before
+  installs until you choose to restart, and h4rn asks first when turns are running on this
+  computer, or when it can't tell (another machine is on screen). Before
   restarting it checks for an even newer release. If an update didn't install, the app says so from
   the moment it starts and offers a retry. A download that receives nothing for a minute fails and can be retried. Checks
   run 15 seconds after launch and then every 4 hours.

@@ -171,6 +171,7 @@
     "toastAction": "重启",
     "confirmTitle": "重启以更新？",
     "confirmBody_other": "有 {{count, number}} 个线程正在运行。重启会停止它们的轮次，h4rn 将以 {{version}} 重新启动。",
+    "confirmBodyUnknown": "这台电脑上正在运行的智能体将会停止，h4rn 将以 {{version}} 重新启动。",
     "confirmAction": "重启"
   },
   "errors": {

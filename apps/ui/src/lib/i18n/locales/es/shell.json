@@ -173,6 +173,7 @@
     "confirmBody_one": "{{count, number}} hilo está en ejecución. Al reiniciar se detiene su turno y h4rn vuelve con la versión {{version}}.",
     "confirmBody_many": "{{count, number}} hilos están en ejecución. Al reiniciar se detienen sus turnos y h4rn vuelve con la versión {{version}}.",
     "confirmBody_other": "{{count, number}} hilos están en ejecución. Al reiniciar se detienen sus turnos y h4rn vuelve con la versión {{version}}.",
+    "confirmBodyUnknown": "Los agentes en ejecución en este equipo se detendrán y h4rn volverá con la versión {{version}}.",
     "confirmAction": "Reiniciar"
   },
   "errors": {

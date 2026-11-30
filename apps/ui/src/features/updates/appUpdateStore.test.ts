@@ -5,11 +5,30 @@ import type { AppUpdateBridge, AppUpdateState } from "@/lib/platform/appUpdate";
 const pushToast = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/toast", () => ({ pushToast }));
 
-/** The threads the app store holds, as the restart check reads them. */
+/** What the restart check reads from the app store: the local daemon's threads. */
 const appThreads = vi.hoisted(() => ({
   current: {} as Record<string, { active_turn_id?: string }>,
+  status: "online",
+  loading: false,
 }));
-vi.mock("@/lib/store/appStore", () => ({ getState: () => ({ threads: appThreads.current }) }));
+vi.mock("@/lib/store/appStore", () => ({
+  getState: () => ({
+    threads: appThreads.current,
+    connection: { status: appThreads.status },
+    loadingThreads: appThreads.loading,
+  }),
+}));
+
+/** How the page connects: the desktop shell's loopback daemon unless a test switches. */
+const boot = vi.hoisted(() => ({ remote: false }));
+vi.mock("@/lib/client/config", () => ({
+  DEFAULT_WS_URL: "ws://127.0.0.1:47800/ws",
+  readBootConfig: () => ({
+    daemonUrl: boot.remote ? null : "ws://127.0.0.1:47800/ws",
+    remote: boot.remote,
+    secure: boot.remote,
+  }),
+}));
 
 /** The bridge `startAppUpdates` finds in the shell. */
 const platformBridge = vi.hoisted(() => ({ current: null as AppUpdateBridge | null }));
@@ -23,8 +42,10 @@ import {
   checkForAppUpdates,
   connectAppUpdateBridgeForTests,
   getAppUpdateView,
+  localRunningThreadCount,
   requestAppRestart,
   resetAppUpdateStoreForTests,
+  setRestartConfirming,
   startAppUpdates,
 } from "./appUpdateStore";
 
@@ -75,7 +96,10 @@ beforeEach(() => {
 
 afterEach(() => {
   appThreads.current = {};
+  appThreads.status = "online";
+  appThreads.loading = false;
   platformBridge.current = null;
+  boot.remote = false;
 });
 
 describe("app update store", () => {
@@ -116,6 +140,40 @@ describe("app update store", () => {
     applyUpdateState(downloaded);
     appThreads.current = { thr_idle: {}, thr_running: { active_turn_id: "turn_1" } };
 
+    requestAppRestart();
+    expect(getAppUpdateView().confirming).toBe(true);
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("asks first while another, idle machine is on screen", () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    // The page now shows a remote machine with nothing running; the turn on
+    // this computer is out of sight, but the update still stops it.
+    appThreads.current = { thr_remote_idle: {} };
+    boot.remote = true;
+
+    expect(localRunningThreadCount()).toBeNull();
+    requestAppRestart();
+    expect(getAppUpdateView().confirming).toBe(true);
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("asks when the local daemon's turns are not known yet", () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+
+    appThreads.status = "connecting";
+    expect(localRunningThreadCount()).toBeNull();
+    requestAppRestart();
+    expect(getAppUpdateView().confirming).toBe(true);
+
+    setRestartConfirming(false);
+    appThreads.status = "online";
+    appThreads.loading = true;
+    expect(localRunningThreadCount()).toBeNull();
     requestAppRestart();
     expect(getAppUpdateView().confirming).toBe(true);
     expect(active.install).not.toHaveBeenCalled();

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 
+import { DEFAULT_WS_URL, readBootConfig } from "@/lib/client/config";
 import { i18n } from "@/lib/i18n";
 import {
   type AppUpdateBridge,
@@ -20,7 +21,7 @@ export type AppUpdateView = {
   update: AppUpdateState | null;
   /** A command the person started and the shell has not answered yet. */
   pending: "check" | "download" | "install" | null;
-  /** The restart confirmation is open (only when threads are running). */
+  /** The restart confirmation is open (when turns may be running here). */
   confirming: boolean;
 };
 
@@ -151,18 +152,47 @@ export function installAppUpdate(): Promise<void> {
   return run("install", (active) => active.install(expected));
 }
 
-/** Threads whose turn is running here; a restart stops them. */
-export function runningThreadCount(): number {
-  return Object.values(getAppState().threads).filter((thread) => thread.active_turn_id).length;
+/** The local daemon's port: the one the desktop shell starts (`h4rnd serve`). */
+const LOCAL_DAEMON_PORT = "47800";
+
+/**
+ * Whether this page talks to this computer's daemon, the one the desktop
+ * shell started and an update restart stops: the plain loopback socket, not a
+ * remote or paired machine.
+ */
+function viewingLocalDaemon(): boolean {
+  const config = readBootConfig();
+  if (config.remote || config.secure) return false;
+  try {
+    const url = new URL(config.daemonUrl ?? DEFAULT_WS_URL);
+    const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+    return loopback && url.port === LOCAL_DAEMON_PORT;
+  } catch {
+    return false;
+  }
 }
 
 /**
- * "Restart to update": asks first only when a turn is running, because the
- * restart stops the daemon and every turn with it.
+ * Threads whose turn is running on this computer's daemon, which a restart
+ * stops whichever machine is on screen. `null` when that is unknown here: the
+ * page shows another machine, or the local daemon is not connected or has not
+ * listed its threads yet.
+ */
+export function localRunningThreadCount(): number | null {
+  if (!viewingLocalDaemon()) return null;
+  const state = getAppState();
+  if (state.connection.status !== "online" || state.loadingThreads) return null;
+  return Object.values(state.threads).filter((thread) => thread.active_turn_id).length;
+}
+
+/**
+ * "Restart to update": asks first unless no turn is running on this
+ * computer, because the restart stops the local daemon and every turn with
+ * it. When that cannot be known, it asks too.
  */
 export function requestAppRestart(): void {
   if (!bridge || view.pending) return;
-  if (runningThreadCount() > 0) {
+  if (localRunningThreadCount() !== 0) {
     patch({ confirming: true });
     return;
   }

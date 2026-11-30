@@ -171,6 +171,7 @@
     "toastAction": "再起動",
     "confirmTitle": "再起動してアップデートしますか？",
     "confirmBody_other": "{{count, number}} 件のスレッドが実行中です。再起動するとそのターンは停止し、h4rn は {{version}} で再起動します。",
+    "confirmBodyUnknown": "このコンピューターで実行中のエージェントは停止し、h4rn は {{version}} で再起動します。",
     "confirmAction": "再起動"
   },
   "errors": {

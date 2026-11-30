@@ -5,15 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLocalePreference } from "@/lib/i18n";
 import type { AppUpdateBridge, AppUpdateState } from "@/lib/platform/appUpdate";
+import { store } from "@/lib/store/appStore";
 
 vi.mock("@/lib/toast", () => ({ pushToast: vi.fn() }));
 
 import {
   applyUpdateState,
   connectAppUpdateBridgeForTests,
+  requestAppRestart,
   resetAppUpdateStoreForTests,
 } from "./appUpdateStore";
-import { SidebarUpdatePill } from "./SidebarUpdatePill";
+import { AppUpdateRestartDialog, SidebarUpdatePill } from "./SidebarUpdatePill";
 
 function state(overrides: Partial<AppUpdateState> = {}): AppUpdateState {
   return {
@@ -58,7 +60,17 @@ function pill(): string {
   return screen.getByRole("status").textContent ?? "";
 }
 
-beforeEach(() => resetAppUpdateStoreForTests());
+beforeEach(() => {
+  resetAppUpdateStoreForTests();
+  // The local daemon is connected and idle unless a test says otherwise.
+  const current = store.getState();
+  store.setState({
+    ...current,
+    connection: { ...current.connection, status: "online" },
+    loadingThreads: false,
+    threads: {},
+  });
+});
 
 afterEach(async () => {
   cleanup();
@@ -139,6 +151,20 @@ describe("SidebarUpdatePill", () => {
     expect(pill()).toBe("Update 1.1.0 didn't installRestart to update");
     fireEvent.click(screen.getByRole("button", { name: "Restart to update" }));
     expect(active.install).toHaveBeenCalledWith("1.1.0");
+  });
+
+  it("asks in neutral words when this computer's turns are unknown", () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(ready);
+    const current = store.getState();
+    store.setState({ ...current, connection: { ...current.connection, status: "offline" } });
+    render(<AppUpdateRestartDialog />);
+    act(() => requestAppRestart());
+    expect(
+      screen.getByText("Running agents on this computer will stop, and h4rn comes back on 1.1.0."),
+    ).toBeTruthy();
+    expect(active.install).not.toHaveBeenCalled();
   });
 
   it("words the not-installed notice in every language", async () => {
