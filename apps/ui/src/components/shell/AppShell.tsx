@@ -56,7 +56,7 @@ import { PreviewPanel } from "@/features/preview/PreviewPanel";
 import { AddProjectDialog } from "@/features/projects/AddProjectDialog";
 import { shortPath, useProjects } from "@/features/projects/store";
 import { useProxy, useProxyCatalog } from "@/features/proxy/proxyStore";
-import { AppUpdateNotice } from "@/features/updates/AppUpdateNotice";
+import { AppUpdateRestartDialog } from "@/features/updates/SidebarUpdatePill";
 import { UsagePage } from "@/features/usage/UsagePage";
 import type { HarnessKind } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
@@ -875,7 +875,7 @@ function ShellLayout() {
     return (
       <div className="q-app q-ph" style={{ flexDirection: "column", height: "100%", minHeight: 0 }}>
         {surface ? <OfflineBanner /> : null}
-        <AppUpdateNotice inline />
+        <AppUpdateRestartDialog />
         <McpApprovalCard />
         <div ref={viewRef} className="q-ph-content flex min-h-0 flex-1 flex-col">
           {ide ? (
@@ -940,7 +940,7 @@ function ShellLayout() {
         onWidth={setSidebarWidth}
       >
         {surface ? <OfflineBanner /> : null}
-        <AppUpdateNotice />
+        <AppUpdateRestartDialog />
         <McpApprovalCard />
         <ShellSplit
           side="end"

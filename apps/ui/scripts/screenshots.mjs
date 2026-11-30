@@ -298,26 +298,22 @@ const SHOTS = [
     name: "set-about",
     device: "desktop",
     path: "/settings/general?appupdate=1",
-    wait: "text=Check for updates",
+    wait: "text=Restart to update",
     settle: 1200,
-  },
-  {
-    name: "update-notice",
-    device: "desktop",
-    path: "/t/thr_a?appupdate=1",
-    wait: "text=is available",
-    settle: 2200,
   },
   {
     name: "update-downloading",
     device: "desktop",
     path: "/t/thr_a?appupdate=1",
-    wait: "text=is available",
-    settle: 2200,
-    action: async (page) => {
-      await page.getByRole("button", { name: "Restart to update" }).click();
-      await page.getByText(/(Downloading|Installing) h4rn/).waitFor({ timeout: 5_000 });
-    },
+    wait: "text=Downloading update",
+    settle: 300,
+  },
+  {
+    name: "update-ready",
+    device: "desktop",
+    path: "/t/thr_a?appupdate=1",
+    wait: "text=Restart to update",
+    settle: 600,
   },
   {
     name: "hosts-menu",

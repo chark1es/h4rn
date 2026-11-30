@@ -156,12 +156,23 @@
   },
   "update": {
     "unreachable": "无法连接更新服务器。",
-    "installFailed": "无法安装更新。",
-    "available": "<b>h4rn {{version}}</b> 已可用",
-    "downloading": "正在下载 h4rn {{version}}",
-    "installing": "<b>正在安装 h4rn {{version}}</b> · 即将重启",
+    "downloading": "正在下载更新…",
+    "downloadingPercent": "正在下载更新… {{percent}}",
+    "available": "h4rn {{version}} 已可用",
+    "ready": "h4rn {{version}} 已准备就绪",
     "restart": "重启以更新",
-    "later": "稍后"
+    "restarting": "正在重启以更新…",
+    "download": "下载",
+    "downloadFailed": "h4rn {{version}} 下载失败",
+    "installFailed": "h4rn {{version}} 安装失败",
+    "notApplied": "更新 {{version}} 未能安装",
+    "notesTitle": "h4rn {{version}} 的新内容",
+    "toastBody": "准备好后重启即可更新。",
+    "toastAction": "重启",
+    "confirmTitle": "重启以更新？",
+    "confirmBody_other": "有 {{count, number}} 个线程正在运行。重启会停止它们的轮次，h4rn 将以 {{version}} 重新启动。",
+    "confirmBodyUnknown": "这台电脑上正在运行的智能体将会停止，h4rn 将以 {{version}} 重新启动。",
+    "confirmAction": "重启"
   },
   "errors": {
     "notConnected": {

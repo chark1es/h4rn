@@ -5924,19 +5924,85 @@
 .q-harness-out .res.bad {
   color: var(--danger);
 }
-.q-update-notice .bar {
+/* The desktop update capsule above the sidebar footer (SidebarUpdatePill).
+   Neutral like a banner; only "Restart to update" carries the accent. The
+   button wraps under the text when a translation needs the room. */
+.q-upd {
   position: relative;
   flex: none;
-  width: 72px;
-  height: 4px;
-  border-radius: 4px;
-  background: var(--fill-2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-height: 36px;
+  margin: 0 8px 8px;
+  padding: 6px 6px 6px 10px;
+  border-radius: 8px;
+  background: var(--fill);
+  font-size: 12px;
+  color: var(--fg-2);
   overflow: hidden;
 }
-.q-update-notice .bar > span {
+.q-upd-ic {
+  display: inline-flex;
+  flex: none;
+  color: var(--fg-3);
+}
+.q-upd-tx {
+  flex: 1 1 0;
+  min-width: 96px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+button.q-upd-notes {
+  align-self: stretch;
+  margin: -2px 0;
+  padding: 0;
+  border-radius: 4px;
+  text-decoration: underline dotted var(--line-2);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+button.q-upd-notes:hover {
+  text-decoration-color: var(--fg-3);
+}
+.q-upd-btn {
+  flex: none;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.q-upd-bar {
   position: absolute;
-  inset: 0 auto 0 0;
+  inset: auto 0 0 0;
+  height: 2px;
+  background: var(--fill-2);
+}
+.q-upd-fill {
+  display: block;
+  height: 100%;
   background: var(--fg-3);
+  transition: width var(--duration-micro) var(--ease-enter);
+}
+.q-upd-pop-h {
+  margin-bottom: 6px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.q-upd-pop-b {
+  max-height: 240px;
+  overflow-y: auto;
+  white-space: pre-line;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+@media (prefers-reduced-motion: reduce) {
+  .q-upd-fill {
+    transition: none;
+  }
 }
 
 /* Sidebar projects: menu, sort, drag, and the Add project dialog. */

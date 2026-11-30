@@ -1504,12 +1504,40 @@ first authenticated record arrives, and `path_timeout_ms` after that.
 **Status:** Accepted
 
 Two things called "update" have different owners. The **desktop app** is replaced by the Tauri
-updater, so the shell owns the check, the six-hour timer, the download and the relaunch, and the
-view only renders `h4rn://update-checked` and `h4rn://update-progress`. A check that cannot run
-(no endpoint, the `__H4RN_UPDATER_PUBKEY__` development placeholder, offline) is logged and never
-shown: an update notice is a convenience, not an error. "Later" is a view-side snooze that the next
-check clears. The saved auto-check choice is the view's (`localStorage`), pushed to the shell at
-startup, and the shell waits 20 seconds before its first check so that choice arrives first.
+updater, so the shell owns the check, the four-hour timer, the download, stopping the daemon and the
+relaunch, following t3code's desktop updater. The shell keeps one state machine (`disabled`, `idle`,
+`checking`, `up-to-date`, `available`, `downloading`, `downloaded`, `error`) as pure reducers in
+`update_machine.rs`, and the view only renders the `h4rn://update-state` event. A found release
+downloads in the background; installing never starts on its own, and "Restart to update" in the
+sidebar is the person's choice. Installing reserves the single action slot first and reads the
+version under that reservation, re-checks (a newer release is downloaded and installed instead),
+then hands off: a quit asked for meanwhile is deferred until the installer has started, the sidecar
+gets SIGTERM and a bounded wait, and every process running this install's bundled `h4rnd`
+(identified by the OS's record of its executable, never its command line) is stopped. The
+installer runs only once that exit is verified, on Windows including that `h4rnd.exe` is no
+longer locked: there the plugin exits the process past `RunEvent::Exit`, and a running
+`h4rnd.exe` cannot be replaced. The lock is probed by opening the binary for exclusive writing,
+polled until the deadline (an image can take a moment to unmap, a scan can hold it briefly). A
+standard user cannot write a per-machine install, so there the probe cannot tell; the install then
+goes ahead on the process checks alone and logs it, because anything still holding the file runs
+in another session or as another user, which the shell can neither see nor stop, and that
+installer runs elevated and reports a locked file itself. `{fromVersion, targetVersion}` is written right before the
+installer starts, so the next launch can say an update did not apply; the view says so from
+startup, and its retry is a check (which downloads the update again). A failed install restarts
+the daemon and reports the error. Starting the sidecar and running the bundled binary for its token
+go through one spawn gate that a stop waits on, bounded by the stop's deadline; once a quit or a
+handoff has begun neither runs, and a launch that finishes after a stop gave up waiting stops its
+own process (an install is refused then, as retryable). A normal quit stops the daemon on
+`ExitRequested`, before the single-instance plugin lets go of its lock on `Exit`, and again on
+`Exit` for exits that skip the request. On macOS the app menu's Quit (Cmd-Q) is the shell's own
+item, not the predefined one that tao turns straight into `Exit`, so it takes the same path as tray
+Quit. A relaunch, a dock click or tray Open h4rn within that quit's stop (up to ~3.5 s) is ignored
+rather than showing a window that would vanish when the stop ends. The webview is not granted the updater plugin's own commands, so
+nothing installs without stopping the daemon. A check that cannot
+run (no endpoint, the `__H4RN_UPDATER_PUBKEY__` development placeholder makes the updater
+`disabled`, offline) is logged and stays out of the sidebar; Settings → About reports it. The saved
+auto-check choice is the view's (`localStorage`), pushed to the shell at startup, and the shell waits
+15 seconds before its first check so that choice arrives first.
 
 The **harness CLIs** are installation facts of a host, so the daemon owns them. It reads each CLI's
 version through the existing detection, asks the npm registry for the latest version of

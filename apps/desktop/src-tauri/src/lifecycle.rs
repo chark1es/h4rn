@@ -1,0 +1,961 @@
+//! Whether the shell is on its way out, and how a quit and an update install
+//! share that.
+//!
+//! An update install stops the daemon, hands the bundle to the installer and
+//! relaunches. While that runs nothing may undo it: the close button must not
+//! hide the window to the tray, background update checks must not start, a
+//! second install must not begin, and a page asking for daemon endpoints must
+//! not start the sidecar again. Every one of those reads this state.
+//!
+//! A quit the person asks for during that handoff (closing the window, tray
+//! Quit, Cmd-Q) is deferred rather than allowed: the shell would otherwise
+//! exit between the daemon stop and the installer, and the update would never
+//! start. The updater's own relaunch goes ahead; if the install fails, the
+//! deferred quit is carried out instead of bringing the app back.
+//!
+//! A quit the shell asks for itself (tray Quit, Cmd-Q, closing the last window)
+//! stops the daemon before the app exits, not after: [`Quitting::on_exit_requested`].
+//! Tauri hands `RunEvent::Exit` to the single-instance plugin first, which
+//! lets go of its lock, so a stop that ran only then let a quick reopen
+//! start a second shell while the old daemon still held its data directory.
+//!
+//! Starting the sidecar and stopping it go through one [`SpawnGate`]: the
+//! "may it start?" check and the registration of the new process happen
+//! under it, and a stop waits there (until its deadline) for a launch in
+//! between before it looks for processes. So a spawn can never slip in after
+//! a stop has looked: it is either seen by the stop, or stops itself.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+const RUNNING: u8 = 0;
+/// A real quit is under way.
+const QUITTING: u8 = 1;
+/// An update install is stopping the daemon and starting the installer.
+const HANDOFF: u8 = 2;
+/// As [`HANDOFF`], and the person asked to quit meanwhile.
+const HANDOFF_EXIT: u8 = 3;
+
+/// The daemon stop that runs before a quit: not started yet.
+const EXIT_STOP_PENDING: u8 = 0;
+/// Running off the main thread; it exits the app when it ends.
+const EXIT_STOP_RUNNING: u8 = 1;
+/// Done: the next exit request goes through.
+const EXIT_STOP_DONE: u8 = 2;
+
+/// The shell's quit and install state.
+#[derive(Default)]
+pub struct Quitting {
+    state: AtomicU8,
+    exit_stop: AtomicU8,
+}
+
+/// What `RunEvent::ExitRequested` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitStep {
+    /// Let the app exit.
+    Proceed,
+    /// Keep running until the install handoff ends; the quit is remembered.
+    Defer,
+    /// Hold the exit, stop the daemon off the main thread, call
+    /// [`Quitting::exit_stop_done`], then ask to exit again.
+    StopDaemonFirst,
+    /// Hold the exit: the stop that began earlier exits when it ends.
+    AwaitStop,
+}
+
+/// What to do with a quit request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitRequest {
+    /// Let the app exit.
+    Proceed,
+    /// Keep running until the install handoff ends; the quit is remembered.
+    Defer,
+}
+
+/// What the window's close button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseAction {
+    /// Close it for real.
+    Close,
+    /// Hide it to the tray and keep running.
+    HideToTray,
+    /// An install is handing off: hide it and quit once the handoff ends.
+    HideUntilHandoffEnds,
+}
+
+impl Quitting {
+    fn transition(&self, step: impl Fn(u8) -> u8) -> (u8, u8) {
+        let mut current = self.state.load(Ordering::SeqCst);
+        loop {
+            let next = step(current);
+            match self
+                .state
+                .compare_exchange(current, next, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return (current, next),
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    /// A quit the person or the OS asked for. Deferred while an install is
+    /// handing off; otherwise the shell is marked as quitting.
+    pub fn request_exit(&self) -> ExitRequest {
+        let (_, next) = self.transition(|state| match state {
+            RUNNING | QUITTING => QUITTING,
+            _ => HANDOFF_EXIT,
+        });
+        if next == HANDOFF_EXIT {
+            ExitRequest::Defer
+        } else {
+            ExitRequest::Proceed
+        }
+    }
+
+    /// Starts an install's handoff. Returns `false` when the shell is already
+    /// quitting or another install is handing off.
+    pub fn begin_handoff(&self) -> bool {
+        self.state
+            .compare_exchange(RUNNING, HANDOFF, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// Ends a handoff whose install failed. Returns `true` when a quit was
+    /// deferred meanwhile: the caller exits instead of restoring the app.
+    pub fn handoff_failed(&self) -> bool {
+        let (before, _) = self.transition(|state| match state {
+            HANDOFF_EXIT => QUITTING,
+            HANDOFF => RUNNING,
+            other => other,
+        });
+        before == HANDOFF_EXIT
+    }
+
+    /// An exit request from Tauri. `restart` is the updater's own relaunch
+    /// (`RESTART_EXIT_CODE`), which always goes ahead: the install stopped
+    /// the daemon already, and Tauri ignores a prevented restart anyway.
+    ///
+    /// Any other request is deferred during an install handoff. Otherwise the
+    /// first one stops the daemon before the app exits, while the
+    /// single-instance lock is still held; requests while that stop runs
+    /// wait for it, and the one it makes when done goes through.
+    pub fn on_exit_requested(&self, restart: bool) -> ExitStep {
+        if restart {
+            return ExitStep::Proceed;
+        }
+        if self.request_exit() == ExitRequest::Defer {
+            return ExitStep::Defer;
+        }
+        match self.exit_stop.compare_exchange(
+            EXIT_STOP_PENDING,
+            EXIT_STOP_RUNNING,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => ExitStep::StopDaemonFirst,
+            Err(EXIT_STOP_RUNNING) => ExitStep::AwaitStop,
+            Err(_) => ExitStep::Proceed,
+        }
+    }
+
+    /// The stop before the exit has ended; the next exit request proceeds.
+    pub fn exit_stop_done(&self) {
+        self.exit_stop.store(EXIT_STOP_DONE, Ordering::SeqCst);
+    }
+
+    /// Ends the handoff of an install that failed. Unless a quit was
+    /// deferred meanwhile, `restore` brings the window back, `publish`
+    /// reports the failure and frees the install action, and only then
+    /// `restart` starts the daemon again. `restart` must only start it, not
+    /// wait for it: it can wait on a launch that is still stuck in process
+    /// creation, and the action must not be held by that.
+    ///
+    /// Returns `true` when a quit was deferred: the failure is published and
+    /// the caller exits instead of bringing the app back.
+    pub fn end_failed_handoff(
+        &self,
+        restore: impl FnOnce(),
+        publish: impl FnOnce(),
+        restart: impl FnOnce(),
+    ) -> bool {
+        let exit_now = self.handoff_failed();
+        if !exit_now {
+            restore();
+        }
+        publish();
+        if !exit_now {
+            restart();
+        }
+        exit_now
+    }
+
+    /// Whether `RunEvent::Exit` still has to stop the daemon: not once the
+    /// stop before the exit has run. A sidecar that survived it would only
+    /// hold the exit for a second stop budget.
+    pub fn exit_stop_needed(&self) -> bool {
+        self.exit_stop.load(Ordering::SeqCst) != EXIT_STOP_DONE
+    }
+
+    /// Whether a real quit is under way (not an install handoff).
+    pub fn is_quitting(&self) -> bool {
+        self.state.load(Ordering::SeqCst) == QUITTING
+    }
+
+    /// Whether the shell is quitting or handing off to an installer.
+    pub fn is_set(&self) -> bool {
+        self.state.load(Ordering::SeqCst) != RUNNING
+    }
+
+    /// Whether the sidecar may be started: never while quitting or while an
+    /// install has stopped it on purpose.
+    pub fn may_spawn_sidecar(&self) -> bool {
+        !self.is_set()
+    }
+
+    /// What the close button does, given the tray setting. While quitting it
+    /// always closes (hiding would keep the process alive); during a handoff
+    /// it hides the window and defers the quit.
+    pub fn on_close_requested(&self, keep_in_tray: bool) -> CloseAction {
+        match self.state.load(Ordering::SeqCst) {
+            HANDOFF | HANDOFF_EXIT => {
+                if self.request_exit() == ExitRequest::Defer {
+                    CloseAction::HideUntilHandoffEnds
+                } else {
+                    CloseAction::Close
+                }
+            }
+            QUITTING => CloseAction::Close,
+            _ if keep_in_tray => CloseAction::HideToTray,
+            _ => CloseAction::Close,
+        }
+    }
+}
+
+/// How many times the shell starts the sidecar on its own, in all.
+pub const MAX_SPAWN_ATTEMPTS: u32 = 3;
+
+/// The least time between two of those starts.
+pub const SPAWN_BACKOFF: Duration = Duration::from_secs(2);
+
+/// The shell's own attempts to start the sidecar.
+///
+/// Not one attempt for good: a sidecar can exit at once because a daemon
+/// that is still shutting down (a quit just before this launch) holds the
+/// data directory. A later attempt may start it then, but only a few, and
+/// spaced out, so a daemon that cannot run is not restarted in a loop.
+#[derive(Debug, Default)]
+pub struct SpawnAttempts {
+    made: u32,
+    last: Option<Instant>,
+}
+
+impl SpawnAttempts {
+    /// Whether to start the sidecar at `now`, counting the attempt if so.
+    /// `running`: a sidecar this shell started is still alive (perhaps still
+    /// starting up), so another must not start beside it.
+    pub fn begin(&mut self, now: Instant, running: bool) -> bool {
+        if running || self.made >= MAX_SPAWN_ATTEMPTS {
+            return false;
+        }
+        if self
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) < SPAWN_BACKOFF)
+        {
+            return false;
+        }
+        self.made += 1;
+        self.last = Some(now);
+        true
+    }
+
+    /// When the next attempt may begin; `None` when none is left.
+    pub fn next_at(&self) -> Option<Instant> {
+        if self.made >= MAX_SPAWN_ATTEMPTS {
+            return None;
+        }
+        Some(
+            self.last
+                .map_or_else(Instant::now, |last| last + SPAWN_BACKOFF),
+        )
+    }
+
+    /// What a caller does after a launch that started nothing. `own_alive`:
+    /// a sidecar this shell started is still running (perhaps still starting
+    /// up, from another caller's launch).
+    pub fn after_skipped(&self, own_alive: bool) -> NotStarted {
+        if own_alive {
+            return NotStarted::Wait;
+        }
+        match self.next_at() {
+            Some(at) => NotStarted::RetryAt(at),
+            None => NotStarted::Offline,
+        }
+    }
+
+    /// Starts counting again: after an update install that stopped the
+    /// sidecar on purpose and then failed.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Starts the sidecar through `gate` when an attempt is due: `running` says
+/// whether one this shell started is alive, `spawn` creates the process and
+/// `settle` keeps or stops it ([`SpawnGate::spawn_if_allowed`]).
+///
+/// The attempts are counted before `spawn` and their lock is let go first:
+/// process creation can stall, and a failed install's restart resets them
+/// meanwhile.
+pub fn launch_if_due<T, R>(
+    gate: &SpawnGate,
+    quitting: &Quitting,
+    attempts: &Mutex<SpawnAttempts>,
+    running: impl FnOnce() -> bool,
+    spawn: impl FnOnce() -> T,
+    settle: impl FnOnce(Option<T>, Settle) -> R,
+) -> Option<R> {
+    gate.spawn_if_allowed(
+        quitting,
+        || {
+            let due = attempts
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .begin(Instant::now(), running());
+            due.then(spawn)
+        },
+        settle,
+    )
+}
+
+/// What to do after a launch that started nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotStarted {
+    /// One of ours is running: wait for it to answer.
+    Wait,
+    /// Nothing runs and an attempt is left: try again at this time.
+    RetryAt(Instant),
+    /// Nothing runs and no attempt is left: the daemon is offline, now.
+    Offline,
+}
+
+/// Serializes starting the sidecar with stopping it.
+///
+/// Without it, a page asking for endpoints could pass the quitting check,
+/// pause, and spawn `h4rnd` after an update's stop had already listed and
+/// stopped every daemon: the installer would find the binary locked again.
+///
+/// A launch is admitted under the gate, creates its process with the gate
+/// open (process creation can be slow, and a stop must never wait on it
+/// without a bound), and settles under the gate again. A stop that begins in
+/// between waits for the settle until its deadline ([`SpawnGate::close`]); if
+/// the time runs out first, the launch is told to stop what it started
+/// instead of keeping it ([`Settle::Stop`]).
+#[derive(Default)]
+pub struct SpawnGate {
+    state: Mutex<GateState>,
+    settled: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    /// A launch was admitted and has not settled yet.
+    in_flight: bool,
+    /// A stop stopped waiting for that launch before it settled.
+    abandoned: bool,
+}
+
+/// How an admitted launch ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settle {
+    /// Keep the process: register it where a stop will find it.
+    Keep,
+    /// A stop gave up waiting for this launch and has looked already: stop
+    /// the process instead of keeping it.
+    Stop,
+}
+
+/// Clears the in-flight mark if a launch unwinds before it settles, so the
+/// gate never stays shut.
+struct Launching<'a> {
+    gate: &'a SpawnGate,
+    settled: bool,
+}
+
+impl Drop for Launching<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            *self.gate.hold() = GateState::default();
+            self.gate.settled.notify_all();
+        }
+    }
+}
+
+impl SpawnGate {
+    fn hold(&self) -> MutexGuard<'_, GateState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Runs `launch` only while `quitting` still allows a sidecar, then
+    /// `settle` with its result under the gate. `settle` must register the
+    /// process where a stop will find it on [`Settle::Keep`], and stop it on
+    /// [`Settle::Stop`]. `None` when the sidecar may not start.
+    ///
+    /// Waits for a launch already in flight first. Never call it on the UI
+    /// thread: that wait is as long as process creation.
+    pub fn spawn_if_allowed<T, R>(
+        &self,
+        quitting: &Quitting,
+        launch: impl FnOnce() -> T,
+        settle: impl FnOnce(T, Settle) -> R,
+    ) -> Option<R> {
+        let mut state = self.hold();
+        while state.in_flight {
+            state = self
+                .settled
+                .wait(state)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+        if !quitting.may_spawn_sidecar() {
+            return None;
+        }
+        state.in_flight = true;
+        drop(state);
+
+        let mut launching = Launching {
+            gate: self,
+            settled: false,
+        };
+        let launched = launch();
+
+        let mut state = self.hold();
+        let how = if std::mem::take(&mut state.abandoned) {
+            Settle::Stop
+        } else {
+            Settle::Keep
+        };
+        let result = settle(launched, how);
+        state.in_flight = false;
+        launching.settled = true;
+        drop(state);
+        self.settled.notify_all();
+        Some(result)
+    }
+
+    /// Waits, until `deadline`, for a launch that was admitted before the
+    /// quit or handoff began to settle. Call it after the state is set and
+    /// before looking for processes to stop: every later launch sees the
+    /// state and stands down.
+    ///
+    /// `false` when the launch was still in flight at `deadline`. It will
+    /// stop its own process when it settles, but this stop could not see
+    /// it: an update must not install on that.
+    pub fn close(&self, deadline: Instant) -> bool {
+        let mut state = self.hold();
+        while state.in_flight {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                state.abandoned = true;
+                return false;
+            }
+            state = self
+                .settled
+                .wait_timeout(state, left)
+                .map(|(state, _)| state)
+                .unwrap_or_else(|poison| poison.into_inner().0);
+        }
+        true
+    }
+}
+
+/// A value read by running the bundled binary (its access token), from
+/// `cache` when it was read before.
+///
+/// Running the binary is a launch like starting the sidecar: on Windows it
+/// locks `h4rnd.exe` while it runs. So it goes through `gate`, and once a
+/// quit or an install handoff has begun it does not run at all: the cached
+/// value or `None`.
+pub fn cached_or_launch(
+    cache: &Mutex<Option<String>>,
+    gate: &SpawnGate,
+    quitting: &Quitting,
+    launch: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let cached = |cache: &Mutex<Option<String>>| {
+        cache
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    };
+    if let Some(value) = cached(cache) {
+        return Some(value);
+    }
+    let value = gate
+        .spawn_if_allowed(quitting, launch, |value, _| value)
+        .flatten()?;
+    Some(
+        cache
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get_or_insert(value)
+            .clone(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[test]
+    fn one_handoff_at_a_time_and_none_while_quitting() {
+        let state = Quitting::default();
+        assert!(!state.is_set());
+        assert!(state.begin_handoff());
+        assert!(!state.begin_handoff(), "a second install must not start");
+        assert!(state.is_set());
+        assert!(!state.handoff_failed());
+        assert!(!state.is_set(), "a failed install gives the app back");
+
+        assert_eq!(state.request_exit(), ExitRequest::Proceed);
+        assert!(!state.begin_handoff(), "no install once quitting");
+    }
+
+    #[test]
+    fn a_quit_during_the_handoff_is_deferred_then_carried_out() {
+        let state = Quitting::default();
+        assert!(state.begin_handoff());
+        assert_eq!(state.request_exit(), ExitRequest::Defer);
+        assert_eq!(state.request_exit(), ExitRequest::Defer);
+        assert!(state.handoff_failed(), "the failed install exits instead");
+        assert!(state.is_set());
+        assert_eq!(state.request_exit(), ExitRequest::Proceed);
+    }
+
+    #[test]
+    fn the_sidecar_is_not_respawned_while_quitting_or_handing_off() {
+        let state = Quitting::default();
+        assert!(state.may_spawn_sidecar());
+        assert!(state.begin_handoff());
+        assert!(!state.may_spawn_sidecar());
+        state.handoff_failed();
+        assert!(state.may_spawn_sidecar(), "a failed install restarts it");
+        state.request_exit();
+        assert!(!state.may_spawn_sidecar());
+    }
+
+    #[test]
+    fn close_to_tray_is_bypassed_while_quitting() {
+        let state = Quitting::default();
+        assert_eq!(state.on_close_requested(true), CloseAction::HideToTray);
+        assert_eq!(state.on_close_requested(false), CloseAction::Close);
+        state.request_exit();
+        assert_eq!(state.on_close_requested(true), CloseAction::Close);
+    }
+
+    #[test]
+    fn closing_during_the_handoff_hides_and_defers_the_quit() {
+        let state = Quitting::default();
+        assert!(state.begin_handoff());
+        assert_eq!(
+            state.on_close_requested(false),
+            CloseAction::HideUntilHandoffEnds
+        );
+        assert!(state.handoff_failed(), "the close is honoured afterwards");
+    }
+
+    /// A fake spawner admitted by `gate` that pauses between creating its
+    /// process (pid 4242) and settling. Returns the thread, a receiver that
+    /// fires once it is paused, and the sender that resumes it.
+    #[allow(clippy::type_complexity)]
+    fn paused_spawner(
+        quitting: &Arc<Quitting>,
+        gate: &Arc<SpawnGate>,
+        registered: &Arc<Mutex<Vec<u32>>>,
+        stopped: &Arc<Mutex<Vec<u32>>>,
+    ) -> (
+        std::thread::JoinHandle<Option<Settle>>,
+        mpsc::Receiver<()>,
+        mpsc::Sender<()>,
+    ) {
+        let (entered_tx, entered) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel::<()>();
+        let (quitting, gate) = (quitting.clone(), gate.clone());
+        let (registered, stopped) = (registered.clone(), stopped.clone());
+        let spawner = std::thread::spawn(move || {
+            gate.spawn_if_allowed(
+                &quitting,
+                || {
+                    entered_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                    4242
+                },
+                |pid, settle| {
+                    match settle {
+                        Settle::Keep => registered.lock().unwrap().push(pid),
+                        Settle::Stop => stopped.lock().unwrap().push(pid),
+                    }
+                    settle
+                },
+            )
+        });
+        (spawner, entered, resume)
+    }
+
+    #[test]
+    fn a_spawn_paused_after_its_check_registers_before_the_stop_looks() {
+        let quitting = Arc::new(Quitting::default());
+        let gate = Arc::new(SpawnGate::default());
+        let registered = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let stopped = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let (spawner, entered, resume) = paused_spawner(&quitting, &gate, &registered, &stopped);
+        entered.recv().unwrap();
+
+        // The update's stop begins meanwhile.
+        assert!(quitting.begin_handoff());
+        let (seen_tx, seen) = mpsc::channel();
+        let stopper = {
+            let (gate, registered) = (gate.clone(), registered.clone());
+            std::thread::spawn(move || {
+                let settled = gate.close(Instant::now() + Duration::from_secs(10));
+                seen_tx
+                    .send((settled, registered.lock().unwrap().clone()))
+                    .unwrap();
+            })
+        };
+        assert!(
+            seen.recv_timeout(Duration::from_millis(100)).is_err(),
+            "the stop must not look while a spawn is between check and registration"
+        );
+        resume.send(()).unwrap();
+        assert_eq!(
+            seen.recv().unwrap(),
+            (true, vec![4242]),
+            "the stop finds the new process"
+        );
+        assert_eq!(spawner.join().unwrap(), Some(Settle::Keep));
+        stopper.join().unwrap();
+        assert!(stopped.lock().unwrap().is_empty());
+
+        // Every spawn after the stop began stands down.
+        assert_eq!(gate.spawn_if_allowed(&quitting, || (), |(), _| ()), None);
+    }
+
+    #[test]
+    fn a_stop_waits_for_a_slow_spawn_only_until_its_deadline() {
+        let quitting = Arc::new(Quitting::default());
+        let gate = Arc::new(SpawnGate::default());
+        let registered = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let stopped = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let (spawner, entered, resume) = paused_spawner(&quitting, &gate, &registered, &stopped);
+        entered.recv().unwrap();
+
+        assert!(quitting.begin_handoff());
+        let started = Instant::now();
+        assert!(
+            !gate.close(started + Duration::from_millis(50)),
+            "a launch still in flight at the deadline is reported"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the stop does not wait past its deadline"
+        );
+
+        // The launch finishes after the stop has looked: it stops its
+        // process instead of registering it.
+        resume.send(()).unwrap();
+        assert_eq!(spawner.join().unwrap(), Some(Settle::Stop));
+        assert!(registered.lock().unwrap().is_empty());
+        assert_eq!(*stopped.lock().unwrap(), [4242]);
+
+        // The gate is open again for the next stop, and a failed install
+        // lets the sidecar start again, kept this time.
+        assert!(gate.close(Instant::now()));
+        quitting.handoff_failed();
+        assert_eq!(
+            gate.spawn_if_allowed(&quitting, || 7, |pid, settle| (pid, settle)),
+            Some((7, Settle::Keep))
+        );
+    }
+
+    #[test]
+    fn an_uncached_token_is_not_read_during_the_handoff() {
+        let quitting = Quitting::default();
+        let gate = SpawnGate::default();
+        let cache = Mutex::new(None);
+        let launches = std::cell::Cell::new(0);
+        let read = || {
+            launches.set(launches.get() + 1);
+            Some("token".to_owned())
+        };
+
+        assert!(quitting.begin_handoff());
+        assert_eq!(cached_or_launch(&cache, &gate, &quitting, read), None);
+        assert_eq!(launches.get(), 0, "the bundled binary must not run");
+
+        quitting.handoff_failed();
+        assert_eq!(
+            cached_or_launch(&cache, &gate, &quitting, read).as_deref(),
+            Some("token")
+        );
+        assert_eq!(launches.get(), 1);
+
+        // Once read, a quit still gets the token, without a launch.
+        quitting.request_exit();
+        assert_eq!(
+            cached_or_launch(&cache, &gate, &quitting, read).as_deref(),
+            Some("token")
+        );
+        assert_eq!(launches.get(), 1);
+    }
+
+    #[test]
+    fn a_token_read_in_flight_holds_the_stop_until_it_ends() {
+        let quitting = Arc::new(Quitting::default());
+        let gate = Arc::new(SpawnGate::default());
+        let (entered_tx, entered) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel::<()>();
+        let reader = {
+            let (quitting, gate) = (quitting.clone(), gate.clone());
+            std::thread::spawn(move || {
+                cached_or_launch(&Mutex::new(None), &gate, &quitting, || {
+                    entered_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                    Some("token".to_owned())
+                })
+            })
+        };
+        entered.recv().unwrap();
+        assert!(quitting.begin_handoff());
+        assert!(
+            !gate.close(Instant::now() + Duration::from_millis(30)),
+            "an install must not go ahead while `h4rnd token` may still run"
+        );
+        resume.send(()).unwrap();
+        assert_eq!(reader.join().unwrap().as_deref(), Some("token"));
+        assert!(gate.close(Instant::now()));
+    }
+
+    #[test]
+    fn a_quit_stops_the_daemon_before_the_app_exits() {
+        let state = Quitting::default();
+        assert_eq!(state.on_exit_requested(false), ExitStep::StopDaemonFirst);
+        assert!(state.is_quitting());
+        assert!(
+            !state.may_spawn_sidecar(),
+            "nothing starts it again meanwhile"
+        );
+        // Tray Quit again, or the last window closing, while it stops.
+        assert_eq!(state.on_exit_requested(false), ExitStep::AwaitStop);
+        state.exit_stop_done();
+        // The stop's own exit request.
+        assert_eq!(state.on_exit_requested(false), ExitStep::Proceed);
+        assert!(!state.exit_stop_needed(), "`Exit` does not stop it again");
+    }
+
+    #[test]
+    fn an_exit_that_skipped_the_request_still_stops_the_daemon() {
+        let state = Quitting::default();
+        assert!(state.exit_stop_needed());
+        // The updater's relaunch after an install.
+        assert!(state.begin_handoff());
+        assert_eq!(state.on_exit_requested(true), ExitStep::Proceed);
+        assert!(state.exit_stop_needed());
+    }
+
+    #[test]
+    fn the_updaters_restart_is_never_held() {
+        let state = Quitting::default();
+        assert!(state.begin_handoff());
+        assert_eq!(state.on_exit_requested(true), ExitStep::Proceed);
+        assert_eq!(state.on_exit_requested(false), ExitStep::Defer);
+        assert!(!state.is_quitting(), "a handoff is not a quit");
+    }
+
+    #[test]
+    fn a_quit_deferred_by_a_failed_install_still_stops_the_daemon_first() {
+        let state = Quitting::default();
+        assert!(state.begin_handoff());
+        assert_eq!(state.on_exit_requested(false), ExitStep::Defer);
+        assert!(state.handoff_failed());
+        assert_eq!(state.on_exit_requested(false), ExitStep::StopDaemonFirst);
+    }
+
+    #[test]
+    fn a_sidecar_that_exits_at_once_may_be_started_again_a_few_times() {
+        let start = Instant::now();
+        let mut attempts = SpawnAttempts::default();
+        assert!(attempts.begin(start, false));
+        assert!(
+            !attempts.begin(start + SPAWN_BACKOFF * 5, true),
+            "not beside one that still runs"
+        );
+        assert!(
+            !attempts.begin(start + Duration::from_millis(100), false),
+            "not before the backoff"
+        );
+        assert_eq!(attempts.next_at(), Some(start + SPAWN_BACKOFF));
+        assert!(attempts.begin(start + SPAWN_BACKOFF, false));
+        assert!(attempts.begin(start + SPAWN_BACKOFF * 2, false));
+        assert_eq!(attempts.next_at(), None, "bounded");
+        assert!(!attempts.begin(start + SPAWN_BACKOFF * 10, false));
+
+        attempts.reset();
+        assert!(attempts.begin(start + SPAWN_BACKOFF * 10, false));
+    }
+
+    #[test]
+    fn a_failed_install_frees_the_action_while_a_launch_is_stuck() {
+        let quitting = Arc::new(Quitting::default());
+        let gate = Arc::new(SpawnGate::default());
+        let attempts = Arc::new(Mutex::new(SpawnAttempts::default()));
+        let launch = |quitting: Arc<Quitting>,
+                      gate: Arc<SpawnGate>,
+                      attempts: Arc<Mutex<SpawnAttempts>>,
+                      spawn: Box<dyn FnOnce() -> u32 + Send>| {
+            std::thread::spawn(move || {
+                launch_if_due(
+                    &gate,
+                    &quitting,
+                    &attempts,
+                    || false,
+                    spawn,
+                    |pid, how| (pid, how),
+                )
+            })
+        };
+
+        // A launch admitted before the handoff stalls in process creation.
+        let (entered_tx, entered) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel::<()>();
+        let stuck = launch(
+            quitting.clone(),
+            gate.clone(),
+            attempts.clone(),
+            Box::new(move || {
+                entered_tx.send(()).unwrap();
+                resume_rx.recv().unwrap();
+                4242
+            }),
+        );
+        entered.recv().unwrap();
+
+        // The install's stop runs out of time on it.
+        assert!(quitting.begin_handoff());
+        assert!(!gate.close(Instant::now() + Duration::from_millis(30)));
+
+        // Recovery, on its own thread so a hang shows up as a timeout.
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (published_tx, published) = mpsc::channel();
+        let (reset_tx, reset_done) = mpsc::channel();
+        let (relaunched_tx, relaunched) = mpsc::channel();
+        let recovery = {
+            let (quitting, gate, attempts, order) = (
+                quitting.clone(),
+                gate.clone(),
+                attempts.clone(),
+                order.clone(),
+            );
+            let restart_order = order.clone();
+            std::thread::spawn(move || {
+                quitting.end_failed_handoff(
+                    || order.lock().unwrap().push("restore"),
+                    || {
+                        order.lock().unwrap().push("publish");
+                        published_tx.send(()).unwrap();
+                    },
+                    || {
+                        restart_order.lock().unwrap().push("restart");
+                        // Starts the daemon in the background, as the shell
+                        // does: reset the attempts, then launch.
+                        let quitting = quitting.clone();
+                        std::thread::spawn(move || {
+                            attempts.lock().unwrap().reset();
+                            reset_tx.send(()).unwrap();
+                            let relaunch = launch(quitting, gate, attempts, Box::new(|| 7)).join();
+                            relaunched_tx.send(relaunch.unwrap()).unwrap();
+                        });
+                    },
+                )
+            })
+        };
+        published
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the failure is published while the launch is stuck");
+        assert!(!recovery.join().unwrap(), "no quit was deferred");
+        assert_eq!(*order.lock().unwrap(), ["restore", "publish", "restart"]);
+        // The restart's own reset takes the attempts' lock briefly; once it
+        // has, its launch waits at the gate behind the stuck one without
+        // holding them, so nothing may hold them now.
+        reset_done
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the restart resets the attempts while the launch is stuck");
+        assert!(
+            attempts.try_lock().is_ok(),
+            "the stuck launch does not hold the spawn attempts"
+        );
+
+        // The stuck launch stops what it started; the restart then runs.
+        resume.send(()).unwrap();
+        assert_eq!(stuck.join().unwrap(), Some((Some(4242), Settle::Stop)));
+        assert_eq!(
+            relaunched.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Some((Some(7), Settle::Keep))
+        );
+    }
+
+    #[test]
+    fn a_failed_install_with_a_deferred_quit_exits_instead() {
+        let quitting = Quitting::default();
+        assert!(quitting.begin_handoff());
+        assert_eq!(quitting.request_exit(), ExitRequest::Defer);
+        let order = std::cell::RefCell::new(Vec::new());
+        assert!(quitting.end_failed_handoff(
+            || order.borrow_mut().push("restore"),
+            || order.borrow_mut().push("publish"),
+            || order.borrow_mut().push("restart"),
+        ));
+        assert_eq!(*order.borrow(), ["publish"]);
+    }
+
+    #[test]
+    fn a_launch_that_started_nothing_waits_only_for_a_running_sidecar() {
+        let start = Instant::now();
+        let mut attempts = SpawnAttempts::default();
+        assert!(attempts.begin(start, false));
+        assert_eq!(attempts.after_skipped(true), NotStarted::Wait);
+        assert_eq!(
+            attempts.after_skipped(false),
+            NotStarted::RetryAt(start + SPAWN_BACKOFF)
+        );
+        assert!(attempts.begin(start + SPAWN_BACKOFF, false));
+        assert!(attempts.begin(start + SPAWN_BACKOFF * 2, false));
+        // Every attempt used (or every spawn failed): offline at once, not
+        // after the start timeout.
+        assert_eq!(attempts.after_skipped(false), NotStarted::Offline);
+        assert_eq!(attempts.after_skipped(true), NotStarted::Wait);
+    }
+
+    #[test]
+    fn closing_an_idle_gate_does_not_wait() {
+        let gate = SpawnGate::default();
+        assert!(gate.close(Instant::now()));
+    }
+
+    #[test]
+    fn a_launch_that_panics_does_not_leave_the_gate_shut() {
+        let quitting = Quitting::default();
+        let gate = SpawnGate::default();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            gate.spawn_if_allowed(&quitting, || panic!("spawn failed"), |(), _| ())
+        }));
+        assert!(unwound.is_err());
+        assert!(gate.close(Instant::now()));
+        assert_eq!(gate.spawn_if_allowed(&quitting, || 1, |n, _| n), Some(1));
+    }
+}

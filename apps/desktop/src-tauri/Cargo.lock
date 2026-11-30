@@ -1596,6 +1596,8 @@ version = "1.2.1"
 dependencies = [
  "getrandom 0.3.4",
  "keyring",
+ "libc",
+ "semver",
  "serde",
  "serde_json",
  "tauri",
@@ -1609,6 +1611,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

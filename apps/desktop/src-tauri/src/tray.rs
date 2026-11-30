@@ -10,6 +10,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
 
+use crate::lifecycle::{CloseAction, Quitting};
 use crate::settings::{self, ShellSettingsState, TrayAvailability};
 
 /// What a dock click or second launch asks the shell to do.
@@ -29,8 +30,15 @@ pub fn reopen_action(_has_visible_windows: bool) -> Reveal {
     Reveal::ShowAndFocus
 }
 
-/// Brings the main window back from the tray.
+/// Brings the main window back from the tray: Open h4rn, a tray click, a
+/// second launch, a dock click.
+///
+/// Not while a quit is stopping the daemon: the quit hid the window, and
+/// showing it again would only have it vanish when the stop ends.
 pub fn show_main(app: &AppHandle) {
+    if app.state::<Quitting>().is_quitting() {
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -38,13 +46,29 @@ pub fn show_main(app: &AppHandle) {
     }
 }
 
+/// Brings the window and tray icon back after an update install that failed.
+///
+/// On Windows the updater plugin hides every window and drops the tray icon
+/// just before it starts the installer; if the installer then fails to start,
+/// the app keeps running and needs both again.
+pub fn restore(app: &AppHandle) {
+    if app.tray_by_id(TRAY_ID).is_none() {
+        if let Err(error) = create(app) {
+            crate::diagnostics::warn(&format!("could not restore the tray icon: {error}"));
+        }
+    }
+    show_main(app);
+}
+
+const TRAY_ID: &str = "h4rn";
+
 /// Adds the Open h4rn / Quit tray icon.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open h4rn", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
 
-    let mut builder = TrayIconBuilder::with_id("h4rn")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("h4rn")
         .menu(&menu)
         // A left click is "show me the app"; the menu is on the right click.
@@ -81,11 +105,20 @@ pub fn watch_window(app: &AppHandle) {
     let target = window.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
-            let state = handle.state::<ShellSettingsState>();
-            let tray = handle.state::<TrayAvailability>();
-            if settings::keep_in_tray(&state, &tray) {
-                api.prevent_close();
-                let _ = target.hide();
+            let keep_in_tray = settings::keep_in_tray(
+                &handle.state::<ShellSettingsState>(),
+                &handle.state::<TrayAvailability>(),
+            );
+            // A quit closes the window for real: hiding it to the tray would
+            // keep this process alive. During an update handoff the window
+            // is hidden instead and the quit waits for the installer, so the
+            // app cannot exit between stopping the daemon and installing.
+            match handle.state::<Quitting>().on_close_requested(keep_in_tray) {
+                CloseAction::Close => {}
+                CloseAction::HideToTray | CloseAction::HideUntilHandoffEnds => {
+                    api.prevent_close();
+                    let _ = target.hide();
+                }
             }
         }
     });

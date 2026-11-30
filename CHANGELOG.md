@@ -7,11 +7,33 @@ All notable changes to h4rn are recorded here. The format follows
 
 ### Fixed
 
+- **Updating h4rn no longer leaves the old daemon running.** On Windows the installer used to
+  start while the bundled `h4rnd` kept running, so the binary could not be replaced and the
+  relaunched app reconnected to the old daemon. The app now stops the daemon first (gracefully,
+  then forced after a few seconds), checks that it really exited, and only then installs; if it
+  could not stop it, the update waits and offers a retry. Quitting while the update hands off to
+  the installer waits for it instead of cancelling it. A normal quit also stops the daemon
+  gracefully instead of killing it, and never takes more than a few seconds. Quitting stops the
+  daemon before h4rn lets another copy start, so reopening it right away no longer starts a second
+  copy beside the old daemon, and a daemon that cannot start at once is tried again a few times.
+  If an install fails, the daemon starts again and the app keeps working.
+
 - **A removed device can sign in again.** After a device was revoked, every later OrbitID sign-in
   on it failed with "device was revoked; register a new key". The app and the daemon now replace
   their sign-in key when connect revokes it, connect refuses a revoked key before the provider
   page instead of after it, and a device removed from elsewhere is signed out with a clear message.
   The daemon keeps its Noise key, so devices paired with it directly keep working.
+
+### Changed
+
+- **Updates download in the background and wait for you.** A new release downloads on its own; a
+  small capsule at the bottom of the sidebar shows the progress and then offers "Restart to
+  update", with the release notes one click away. A toast says when the download is ready. Nothing
+  installs until you choose to restart, and h4rn asks first when turns are running on this
+  computer, or when it can't tell (another machine is on screen). Before
+  restarting it checks for an even newer release. If an update didn't install, the app says so from
+  the moment it starts and offers a retry. A download that receives nothing for a minute fails and can be retried. Checks
+  run 15 seconds after launch and then every 4 hours.
 
 ## 1.2.1 — 2026-11-29
 

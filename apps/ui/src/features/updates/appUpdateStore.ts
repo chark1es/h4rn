@@ -1,94 +1,97 @@
 import { useSyncExternalStore } from "react";
 
+import { DEFAULT_WS_URL, readBootConfig } from "@/lib/client/config";
 import { i18n } from "@/lib/i18n";
-
 import {
   type AppUpdateBridge,
-  type AppUpdateProgress,
-  type AppUpdateStatus,
+  type AppUpdateState,
   appUpdateBridge,
 } from "@/lib/platform/appUpdate";
+import { getState as getAppState, getClient } from "@/lib/store/appStore";
+import { pushToast } from "@/lib/toast";
+
+import { readyVersion } from "./appUpdateLogic";
 
 const AUTO_KEY = "h4rn.update.auto";
 
-export type AppUpdateState = {
-  /** The shell can update itself (desktop only). */
+export type AppUpdateView = {
+  /** The shell can update itself here (desktop only). */
   supported: boolean;
-  currentVersion: string | null;
-  availableVersion: string | null;
-  checkedAtMs: number | null;
-  autoCheck: boolean;
-  checking: boolean;
-  /** "Later" was pressed; stays true until the next check reports back. */
-  snoozed: boolean;
-  progress: AppUpdateProgress | null;
-  /** Why the last check failed; `appUpdateErrorText` words it. */
-  error: AppUpdateError | null;
+  /** The shell's last reported state. */
+  update: AppUpdateState | null;
+  /** A command the person started and the shell has not answered yet. */
+  pending: "check" | "download" | "install" | null;
+  /** The restart confirmation is open (when turns may be running here). */
+  confirming: boolean;
+  /**
+   * Turns running on this computer when the confirmation opened, as the
+   * local daemon reported them; `null` when it could not say.
+   */
+  runningCount: number | null;
 };
 
-/** The shell's own sentence, shown as sent, or the client's kind. */
-export type AppUpdateError = { kind: "sent"; text: string } | { kind: "unreachable" };
-
-/** The check failure in the active language; the shell's text is shown as sent. */
-export function appUpdateErrorText(error: AppUpdateError): string {
-  return error.kind === "sent" ? error.text : i18n.t("shell:update.unreachable");
-}
-
-const initialState: AppUpdateState = {
+const initialView: AppUpdateView = {
   supported: false,
-  currentVersion: null,
-  availableVersion: null,
-  checkedAtMs: null,
-  autoCheck: true,
-  checking: false,
-  snoozed: false,
-  progress: null,
-  error: null,
+  update: null,
+  pending: null,
+  confirming: false,
+  runningCount: null,
 };
 
 type Listener = () => void;
 
-let state = initialState;
+let view = initialView;
 let bridge: AppUpdateBridge | null = null;
 let started = false;
+/** The download already announced with a toast, so it is announced once. */
+let announced: string | null = null;
+/** A restart click is asking the local daemon what is running. */
+let checkingRestart = false;
 const listeners = new Set<Listener>();
 
-function patch(next: Partial<AppUpdateState>): void {
-  state = { ...state, ...next };
+function patch(next: Partial<AppUpdateView>): void {
+  view = { ...view, ...next };
   for (const listener of listeners) listener();
 }
 
-export function getAppUpdateState(): AppUpdateState {
-  return state;
+export function getAppUpdateView(): AppUpdateView {
+  return view;
 }
 
-export function useAppUpdate<T>(selector: (value: AppUpdateState) => T): T {
+export function useAppUpdate<T>(selector: (value: AppUpdateView) => T): T {
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    () => selector(state),
-    () => selector(state),
+    () => selector(view),
+    () => selector(view),
   );
 }
 
-/** The notice shows for an offered release the person has not snoozed. */
-export function noticeVisible(value: AppUpdateState): boolean {
-  return value.supported && value.availableVersion !== null && !value.snoozed;
-}
-
-/** Applies a status from the shell. A fresh report ends any snooze. */
-export function applyStatus(status: AppUpdateStatus): void {
-  patch({
-    currentVersion: status.current_version,
-    availableVersion: status.available?.version ?? null,
-    checkedAtMs: status.checked_at_ms,
-    autoCheck: status.auto_check,
-    error: status.error ? { kind: "sent", text: status.error } : null,
-    checking: false,
-    snoozed: false,
-  });
+/**
+ * Applies a state from the shell. The first time a download completes during
+ * this session, a toast offers the restart.
+ *
+ * Events and command replies can arrive out of order (a manual check's reply
+ * can land after the download it started already reported `downloaded`), so
+ * a state older than the one shown is dropped.
+ */
+export function applyUpdateState(next: AppUpdateState): void {
+  if (view.update && next.revision < view.update.revision) return;
+  const before = view.update ? readyVersion(view.update) : null;
+  patch({ update: next });
+  const ready = readyVersion(next);
+  if (view.supported && ready && ready !== before && ready !== announced) {
+    announced = ready;
+    pushToast({
+      title: i18n.t("shell:update.ready", { version: ready }),
+      description: i18n.t("shell:update.toastBody"),
+      variant: "info",
+      ttlMs: 12_000,
+      action: { label: i18n.t("shell:update.toastAction"), onClick: requestAppRestart },
+    });
+  }
 }
 
 function readStoredAuto(): boolean {
@@ -103,36 +106,142 @@ function readStoredAuto(): boolean {
 export async function startAppUpdates(): Promise<void> {
   if (started) return;
   started = true;
-  bridge = appUpdateBridge();
-  if (!bridge) return;
-  const active = bridge;
+  const active = await appUpdateBridge();
+  if (!active) return;
+  let unlisten: (() => void) | null = null;
   try {
-    const auto = readStoredAuto();
+    // Listen before asking for the state, so a state the shell emits while
+    // the reply is on its way is not lost. The revision orders the two: the
+    // older one is dropped. No toast until `supported` is set below.
+    unlisten = await active.onState(applyUpdateState);
     // The saved choice wins over the shell's default before its first check.
-    const status = await active.setAuto(auto);
+    const state = await active.setAuto(readStoredAuto());
+    bridge = active;
+    applyUpdateState(state);
+    // A download that finished before this page loaded is not news.
+    announced = view.update ? readyVersion(view.update) : null;
     patch({ supported: true });
-    applyStatus(status);
-    await active.onChecked(applyStatus);
-    await active.onProgress((progress) => patch({ progress }));
   } catch {
     // A shell without the updater commands behaves like a web build.
+    unlisten?.();
     bridge = null;
-    patch({ supported: false });
+    patch({ supported: false, update: null });
   }
 }
 
-export async function checkForAppUpdates(): Promise<void> {
-  if (!bridge) return;
-  patch({ checking: true });
+async function run(
+  action: "check" | "download" | "install",
+  call: (active: AppUpdateBridge) => Promise<AppUpdateState>,
+): Promise<void> {
+  if (!bridge || view.pending) return;
+  patch({ pending: action });
   try {
-    applyStatus(await bridge.check());
+    applyUpdateState(await call(bridge));
   } catch {
-    patch({ checking: false, error: { kind: "unreachable" } });
+    // The shell reports its own failures in the state; a failed call leaves
+    // the last state in place.
+  } finally {
+    patch({ pending: null });
   }
+}
+
+export function checkForAppUpdates(): Promise<void> {
+  return run("check", (active) => active.check());
+}
+
+/** Retries a failed download. */
+export function downloadAppUpdate(): Promise<void> {
+  return run("download", (active) => active.download());
+}
+
+/** Restarts into the downloaded update without asking. */
+export function installAppUpdate(): Promise<void> {
+  const expected = view.update?.downloadedVersion ?? undefined;
+  return run("install", (active) => active.install(expected));
+}
+
+/** How long the restart check waits for the local daemon's answer. */
+const RUNNING_QUERY_TIMEOUT_MS = 2_000;
+
+/**
+ * Whether this page talks to this computer's daemon, the one the desktop
+ * shell started and an update restart stops: the plain loopback socket on the
+ * default daemon port, not a remote or paired machine.
+ */
+function viewingLocalDaemon(): boolean {
+  const config = readBootConfig();
+  if (config.remote || config.secure) return false;
+  try {
+    const local = new URL(DEFAULT_WS_URL);
+    const url = new URL(config.daemonUrl ?? DEFAULT_WS_URL);
+    const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+    return loopback && url.port === local.port;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Turns running on this computer's daemon right now, which a restart stops
+ * whichever machine is on screen. Asks the daemon itself, subagent child
+ * threads included, rather than trusting the thread list on screen (a failed
+ * or partial load leaves that list empty). `null` when that is unknown: the
+ * page shows another machine, the local daemon is not connected, or it did
+ * not answer in time.
+ */
+export async function localRunningTurnCount(): Promise<number | null> {
+  if (!viewingLocalDaemon()) return null;
+  if (getAppState().connection.status !== "online") return null;
+  try {
+    const response = await getClient().request(
+      {
+        type: "list_threads",
+        filter: {
+          tabs: [],
+          host: null,
+          harness: null,
+          search: null,
+          include_snoozed: true,
+          include_children: true,
+        },
+      },
+      { timeoutMs: RUNNING_QUERY_TIMEOUT_MS },
+    );
+    if (response.type !== "threads") return null;
+    return response.threads.filter((thread) => thread.active_turn_id).length;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * "Restart to update": asks first unless the local daemon says no turn is
+ * running on this computer, because the restart stops it and every turn with
+ * it. When that cannot be known, it asks too.
+ */
+export async function requestAppRestart(): Promise<void> {
+  if (!bridge || view.pending || checkingRestart) return;
+  checkingRestart = true;
+  let count: number | null;
+  try {
+    count = await localRunningTurnCount();
+  } finally {
+    checkingRestart = false;
+  }
+  if (!bridge || view.pending) return;
+  if (count !== 0) {
+    patch({ confirming: true, runningCount: count });
+    return;
+  }
+  await installAppUpdate();
+}
+
+export function setRestartConfirming(open: boolean): void {
+  patch({ confirming: open });
 }
 
 export async function setAutoCheck(enabled: boolean): Promise<void> {
-  patch({ autoCheck: enabled });
+  if (view.update) patch({ update: { ...view.update, autoCheck: enabled } });
   try {
     window.localStorage.setItem(AUTO_KEY, enabled ? "on" : "off");
   } catch {
@@ -145,31 +254,18 @@ export async function setAutoCheck(enabled: boolean): Promise<void> {
   }
 }
 
-/** "Later": hide the notice until the next check reports back. */
-export function snoozeAppUpdate(): void {
-  patch({ snoozed: true });
-}
-
-export async function installAppUpdate(): Promise<void> {
-  if (!bridge || state.progress?.phase === "downloading") return;
-  patch({ progress: { phase: "downloading", downloaded: 0, total: null } });
-  try {
-    await bridge.install();
-  } catch {
-    // The shell also emits a `failed` progress with the sentence to show.
-    if (state.progress?.phase !== "failed") {
-      patch({
-        // The shell writes its own sentence in the same field and it is shown
-        // as sent; null is the client's own failure, worded by the notice.
-        progress: { phase: "failed", message: null },
-      });
-    }
-  }
+/** Test hook: connect a bridge without the shell. */
+export function connectAppUpdateBridgeForTests(next: AppUpdateBridge | null): void {
+  bridge = next;
+  started = true;
+  patch({ supported: next !== null });
 }
 
 export function resetAppUpdateStoreForTests(): void {
-  state = initialState;
+  view = initialView;
   bridge = null;
   started = false;
+  announced = null;
+  checkingRestart = false;
   for (const listener of listeners) listener();
 }
