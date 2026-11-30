@@ -160,24 +160,22 @@ export function installAppUpdate(): Promise<void> {
   return run("install", (active) => active.install(expected));
 }
 
-/** The local daemon's port: the one the desktop shell starts (`h4rnd serve`). */
-const LOCAL_DAEMON_PORT = "47800";
-
 /** How long the restart check waits for the local daemon's answer. */
 const RUNNING_QUERY_TIMEOUT_MS = 2_000;
 
 /**
  * Whether this page talks to this computer's daemon, the one the desktop
- * shell started and an update restart stops: the plain loopback socket, not a
- * remote or paired machine.
+ * shell started and an update restart stops: the plain loopback socket on the
+ * default daemon port, not a remote or paired machine.
  */
 function viewingLocalDaemon(): boolean {
   const config = readBootConfig();
   if (config.remote || config.secure) return false;
   try {
+    const local = new URL(DEFAULT_WS_URL);
     const url = new URL(config.daemonUrl ?? DEFAULT_WS_URL);
     const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-    return loopback && url.port === LOCAL_DAEMON_PORT;
+    return loopback && url.port === local.port;
   } catch {
     return false;
   }
