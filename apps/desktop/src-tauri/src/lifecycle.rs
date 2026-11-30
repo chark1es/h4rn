@@ -165,6 +165,32 @@ impl Quitting {
         self.exit_stop.store(EXIT_STOP_DONE, Ordering::SeqCst);
     }
 
+    /// Ends the handoff of an install that failed. Unless a quit was
+    /// deferred meanwhile, `restore` brings the window back, `publish`
+    /// reports the failure and frees the install action, and only then
+    /// `restart` starts the daemon again. `restart` must only start it, not
+    /// wait for it: it can wait on a launch that is still stuck in process
+    /// creation, and the action must not be held by that.
+    ///
+    /// Returns `true` when a quit was deferred: the failure is published and
+    /// the caller exits instead of bringing the app back.
+    pub fn end_failed_handoff(
+        &self,
+        restore: impl FnOnce(),
+        publish: impl FnOnce(),
+        restart: impl FnOnce(),
+    ) -> bool {
+        let exit_now = self.handoff_failed();
+        if !exit_now {
+            restore();
+        }
+        publish();
+        if !exit_now {
+            restart();
+        }
+        exit_now
+    }
+
     /// Whether a real quit is under way (not an install handoff).
     pub fn is_quitting(&self) -> bool {
         self.state.load(Ordering::SeqCst) == QUITTING
@@ -253,6 +279,34 @@ impl SpawnAttempts {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
+}
+
+/// Starts the sidecar through `gate` when an attempt is due: `running` says
+/// whether one this shell started is alive, `spawn` creates the process and
+/// `settle` keeps or stops it ([`SpawnGate::spawn_if_allowed`]).
+///
+/// The attempts are counted before `spawn` and their lock is let go first:
+/// process creation can stall, and a failed install's restart resets them
+/// meanwhile.
+pub fn launch_if_due<T, R>(
+    gate: &SpawnGate,
+    quitting: &Quitting,
+    attempts: &Mutex<SpawnAttempts>,
+    running: impl FnOnce() -> bool,
+    spawn: impl FnOnce() -> T,
+    settle: impl FnOnce(Option<T>, Settle) -> R,
+) -> Option<R> {
+    gate.spawn_if_allowed(
+        quitting,
+        || {
+            let due = attempts
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .begin(Instant::now(), running());
+            due.then(spawn)
+        },
+        settle,
+    )
 }
 
 /// Serializes starting the sidecar with stopping it.
@@ -711,6 +765,112 @@ mod tests {
 
         attempts.reset();
         assert!(attempts.begin(start + SPAWN_BACKOFF * 10, false));
+    }
+
+    #[test]
+    fn a_failed_install_frees_the_action_while_a_launch_is_stuck() {
+        let quitting = Arc::new(Quitting::default());
+        let gate = Arc::new(SpawnGate::default());
+        let attempts = Arc::new(Mutex::new(SpawnAttempts::default()));
+        let launch = |quitting: Arc<Quitting>,
+                      gate: Arc<SpawnGate>,
+                      attempts: Arc<Mutex<SpawnAttempts>>,
+                      spawn: Box<dyn FnOnce() -> u32 + Send>| {
+            std::thread::spawn(move || {
+                launch_if_due(
+                    &gate,
+                    &quitting,
+                    &attempts,
+                    || false,
+                    spawn,
+                    |pid, how| (pid, how),
+                )
+            })
+        };
+
+        // A launch admitted before the handoff stalls in process creation.
+        let (entered_tx, entered) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel::<()>();
+        let stuck = launch(
+            quitting.clone(),
+            gate.clone(),
+            attempts.clone(),
+            Box::new(move || {
+                entered_tx.send(()).unwrap();
+                resume_rx.recv().unwrap();
+                4242
+            }),
+        );
+        entered.recv().unwrap();
+
+        // The install's stop runs out of time on it.
+        assert!(quitting.begin_handoff());
+        assert!(!gate.close(Instant::now() + Duration::from_millis(30)));
+
+        // Recovery, on its own thread so a hang shows up as a timeout.
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (published_tx, published) = mpsc::channel();
+        let (relaunched_tx, relaunched) = mpsc::channel();
+        let recovery = {
+            let (quitting, gate, attempts, order) = (
+                quitting.clone(),
+                gate.clone(),
+                attempts.clone(),
+                order.clone(),
+            );
+            let restart_order = order.clone();
+            std::thread::spawn(move || {
+                quitting.end_failed_handoff(
+                    || order.lock().unwrap().push("restore"),
+                    || {
+                        order.lock().unwrap().push("publish");
+                        published_tx.send(()).unwrap();
+                    },
+                    || {
+                        restart_order.lock().unwrap().push("restart");
+                        // Starts the daemon in the background, as the shell
+                        // does: reset the attempts, then launch.
+                        let quitting = quitting.clone();
+                        std::thread::spawn(move || {
+                            attempts.lock().unwrap().reset();
+                            let relaunch = launch(quitting, gate, attempts, Box::new(|| 7)).join();
+                            relaunched_tx.send(relaunch.unwrap()).unwrap();
+                        });
+                    },
+                )
+            })
+        };
+        published
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the failure is published while the launch is stuck");
+        assert!(!recovery.join().unwrap(), "no quit was deferred");
+        assert_eq!(*order.lock().unwrap(), ["restore", "publish", "restart"]);
+        assert!(
+            attempts.try_lock().is_ok(),
+            "the stuck launch does not hold the spawn attempts"
+        );
+
+        // The stuck launch stops what it started; the restart then runs.
+        resume.send(()).unwrap();
+        assert_eq!(stuck.join().unwrap(), Some((Some(4242), Settle::Stop)));
+        assert_eq!(
+            relaunched.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Some((Some(7), Settle::Keep))
+        );
+    }
+
+    #[test]
+    fn a_failed_install_with_a_deferred_quit_exits_instead() {
+        let quitting = Quitting::default();
+        assert!(quitting.begin_handoff());
+        assert_eq!(quitting.request_exit(), ExitRequest::Defer);
+        let order = std::cell::RefCell::new(Vec::new());
+        assert!(quitting.end_failed_handoff(
+            || order.borrow_mut().push("restore"),
+            || order.borrow_mut().push("publish"),
+            || order.borrow_mut().push("restart"),
+        ));
+        assert_eq!(*order.borrow(), ["publish"]);
     }
 
     #[test]

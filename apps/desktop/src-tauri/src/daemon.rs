@@ -530,16 +530,16 @@ async fn launch_local(app: &AppHandle) -> Option<Launch> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<DaemonState>();
         let quitting = handle.state::<Quitting>();
-        state.spawn_gate.spawn_if_allowed(
+        lifecycle::launch_if_due(
+            &state.spawn_gate,
             &quitting,
+            &state.spawn_attempts,
             || {
-                let running = lock(&state.sidecar)
+                lock(&state.sidecar)
                     .as_ref()
-                    .is_some_and(|sidecar| !sidecar.has_exited());
-                lock(&state.spawn_attempts)
-                    .begin(Instant::now(), running)
-                    .then(|| spawn_local(&handle))
+                    .is_some_and(|sidecar| !sidecar.has_exited())
             },
+            || spawn_local(&handle),
             |spawned, settle| settle_local(&state, spawned, settle),
         )
     })

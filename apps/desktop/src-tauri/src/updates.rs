@@ -435,7 +435,7 @@ async fn install_held(app: &AppHandle, authorized: &str) -> UpdateStatus {
             "not installing h4rn {}: {error}",
             downloaded.version
         ));
-        return recover_failed_install(app, None, downloaded).await;
+        return recover_failed_install(app, None, downloaded);
     }
 
     // Written as late as possible, right before the installer: an app that
@@ -467,13 +467,18 @@ async fn install_held(app: &AppHandle, authorized: &str) -> UpdateStatus {
         }
         Err(error) => {
             diagnostics::warn(&format!("update install failed: {error}"));
-            recover_failed_install(app, record_path, downloaded).await
+            recover_failed_install(app, record_path, downloaded)
         }
     }
 }
 
 /// Puts the app back the way it was after an install that failed.
-async fn recover_failed_install(
+///
+/// The failure is published and the install action freed before the daemon
+/// restart starts, and the restart runs in the background: it can wait on a
+/// launch still stuck in process creation (the reason the stop timed out),
+/// and the person must be able to see the error and try again meanwhile.
+fn recover_failed_install(
     app: &AppHandle,
     record_path: Option<PathBuf>,
     downloaded: Downloaded,
@@ -481,31 +486,39 @@ async fn recover_failed_install(
     if let Some(path) = &record_path {
         machine::remove_install_record(path);
     }
-    // A quit asked for during the handoff was deferred; carry it out now
+    let mut published = None;
+    // A quit asked for during the handoff was deferred; it is carried out
     // instead of bringing the app back.
-    let exit_now = app.state::<Quitting>().handoff_failed();
-    if !exit_now {
+    let exit_now = app.state::<Quitting>().end_failed_handoff(
         // On Windows the plugin's before-exit hook already hid the window and
         // removed the tray icon before the installer failed to start.
-        tray::restore(app);
-        if !daemon::restart_after_failed_install(app).await {
-            diagnostics::warn("h4rnd did not come back after the failed update install");
-        }
-    }
-    let status = {
-        let state = app.state::<UpdateState>();
-        let mut inner = state.lock();
-        inner.download = Some(downloaded);
-        inner.apply(|status| machine::on_install_failure(status, INSTALL_FAILED));
-        inner.action = None;
-        inner.status.clone()
-    };
-    emit(app, &status);
+        || tray::restore(app),
+        || {
+            let status = {
+                let state = app.state::<UpdateState>();
+                let mut inner = state.lock();
+                inner.download = Some(downloaded);
+                inner.apply(|status| machine::on_install_failure(status, INSTALL_FAILED));
+                inner.action = None;
+                inner.status.clone()
+            };
+            emit(app, &status);
+            published = Some(status);
+        },
+        || {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if !daemon::restart_after_failed_install(&handle).await {
+                    diagnostics::warn("h4rnd did not come back after the failed update install");
+                }
+            });
+        },
+    );
     if exit_now {
         diagnostics::info("quitting as asked during the update handoff");
         app.exit(0);
     }
-    status
+    published.unwrap_or_else(|| app.state::<UpdateState>().snapshot())
 }
 
 /// Checks on launch and then every four hours while the toggle is on.
