@@ -13,20 +13,24 @@
 //! 2. `daemon::bootstrap` starts the bundled `h4rnd` sidecar when nothing
 //!    answers on `127.0.0.1:47800`, reads its access token, and loads the UI
 //!    (index.html at the origin root) with `?daemon=<ws_url>&token=<token>`;
-//! 3. on exit, only the daemon this shell spawned is stopped.
+//! 3. on exit, only the daemon this shell spawned is stopped: SIGTERM first,
+//!    then a bounded wait for it to exit and free its port (`shutdown`).
 
 mod commands;
 mod daemon;
 mod diagnostics;
+mod lifecycle;
 mod platform;
 mod preview;
 mod settings;
+mod shutdown;
 mod tray;
 mod updates;
 
 use tauri::{Manager, RunEvent};
 
 pub use daemon::DaemonState;
+pub use lifecycle::Quitting;
 pub use settings::{ShellSettings, ShellSettingsState, TrayAvailability};
 pub use updates::UpdateState;
 
@@ -70,6 +74,7 @@ pub fn run() {
                 .build(),
         )
         .manage(DaemonState::default())
+        .manage(Quitting::default())
         .manage(UpdateState::default())
         .manage(preview::PreviewStore::default())
         // A prepared preview gets its own origin, because a `srcdoc` frame
@@ -178,7 +183,15 @@ pub fn run() {
         .expect("error while building the h4rn desktop shell");
 
     app.run(|handle, event| match event {
-        RunEvent::Exit => handle.state::<DaemonState>().shutdown(),
+        RunEvent::Exit => {
+            handle.state::<Quitting>().begin();
+            // Bounded: a quit never waits more than a few seconds on h4rnd.
+            // After an update install the sidecar is already gone and this
+            // returns at once.
+            handle
+                .state::<DaemonState>()
+                .stop_and_wait(shutdown::QUIT_STOP_TIMEOUT);
+        }
         // A dock click on macOS with no visible window (or with one behind
         // other apps) is the same request as a second launch: show and focus
         // the window that "Keep running in tray" hid.

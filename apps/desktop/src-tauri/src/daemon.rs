@@ -9,7 +9,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -18,7 +18,9 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
 use crate::diagnostics;
+use crate::lifecycle::Quitting;
 use crate::platform;
+use crate::shutdown::{self, StopOutcome, StopReport, StopTarget};
 
 /// The local daemon's loopback port (`h4rnd serve` default).
 pub const LOCAL_PORT: u16 = 47800;
@@ -67,27 +69,155 @@ pub enum EndpointKind {
 /// Process and token state owned by the shell.
 #[derive(Default)]
 pub struct DaemonState {
-    sidecar: Mutex<Option<CommandChild>>,
+    sidecar: Mutex<Option<Sidecar>>,
     spawn_attempted: AtomicBool,
     local_token: Mutex<Option<String>>,
 }
 
-impl DaemonState {
-    /// Stops the daemon this shell started, if any.
-    ///
-    /// A daemon that was already answering at startup was not started by us and
-    /// is intentionally left running.
-    pub fn shutdown(&self) {
-        let child = lock(&self.sidecar).take();
-        let Some(child) = child else {
-            return;
-        };
-        match child.kill() {
-            Ok(()) => diagnostics::info("stopped the bundled h4rnd sidecar"),
-            Err(error) => diagnostics::warn(&format!(
-                "could not stop the bundled h4rnd sidecar: {error}"
-            )),
+/// The daemon process this shell spawned.
+struct Sidecar {
+    child: Option<CommandChild>,
+    pid: u32,
+    /// Set by the output drain when the process reports that it exited.
+    exited: Arc<AtomicBool>,
+}
+
+impl StopTarget for Sidecar {
+    #[cfg(unix)]
+    fn request_stop(&mut self) -> bool {
+        // Spawned with `set_process_group(true)`, so the pid leads a group
+        // that also holds the harness processes the daemon started. The
+        // daemon's `shutdown_signal` handles SIGTERM and ends them cleanly.
+        shutdown::signal_tree(self.pid, libc::SIGTERM);
+        true
+    }
+
+    #[cfg(not(unix))]
+    fn request_stop(&mut self) -> bool {
+        // Windows has no signal the GUI shell can send to a console-less
+        // child, and the daemon has no shutdown route; terminate its job.
+        false
+    }
+
+    fn has_exited(&self) -> bool {
+        if self.exited.load(Ordering::SeqCst) {
+            return true;
         }
+        #[cfg(unix)]
+        {
+            !shutdown::pid_alive(self.pid)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    fn force_stop(&mut self) {
+        if let Some(child) = self.child.take() {
+            // Kills the process group (POSIX) or job object (Windows), so the
+            // daemon's children go with it, and waits for the exit.
+            if let Err(error) = child.kill() {
+                diagnostics::warn(&format!("could not stop the h4rnd sidecar: {error}"));
+            }
+        }
+        self.exited.store(true, Ordering::SeqCst);
+    }
+
+    fn sweep(&mut self) {
+        // After a clean exit this only reaches group members left behind.
+        if let Some(child) = self.child.take() {
+            let _ = child.kill();
+        }
+    }
+}
+
+impl DaemonState {
+    /// Stops the daemon this shell started, if any, and waits up to `timeout`
+    /// for it to exit and for the loopback port to stop answering.
+    ///
+    /// SIGTERM first (Unix), so the daemon closes harness sessions and
+    /// terminals; forced only when the time runs out. A daemon that was
+    /// already answering at startup was not started by us and is left alone.
+    /// Both a normal quit (`RunEvent::Exit`) and an update install use this.
+    pub fn stop_and_wait(&self, timeout: Duration) -> Option<StopReport> {
+        let mut sidecar = lock(&self.sidecar).take()?;
+        let report = shutdown::stop_and_wait(
+            &mut sidecar,
+            &|| is_healthy(LOCAL_PORT),
+            timeout,
+            shutdown::STOP_POLL,
+        );
+        log_stop("the bundled h4rnd sidecar", report);
+        Some(report)
+    }
+
+    /// Stops every local daemon the installer would trip over, before an
+    /// update is installed.
+    ///
+    /// That is the sidecar this shell spawned and, in addition, any process
+    /// running this install's bundled `h4rnd` binary that this shell did not
+    /// spawn: a leftover from a crash or from an update that failed before
+    /// this fix. On Windows the installer cannot replace a running
+    /// `h4rnd.exe`, and anywhere the relaunched app would connect to that old
+    /// version. A daemon from somewhere else (installed with cargo, a system
+    /// service, a WSL distribution) is not part of this install and stays up.
+    pub fn stop_for_update(&self) {
+        let own_pid = lock(&self.sidecar).as_ref().map(|sidecar| sidecar.pid);
+        let stopped_own = self.stop_and_wait(shutdown::UPDATE_STOP_TIMEOUT).is_some();
+
+        let strays = shutdown::bundled_sidecar_path()
+            .map(|binary| shutdown::processes_running(&binary, own_pid))
+            .unwrap_or_default();
+        for pid in &strays {
+            let mut target = shutdown::PidTarget::new(*pid);
+            let report = shutdown::stop_and_wait(
+                &mut target,
+                &|| false,
+                shutdown::UPDATE_STOP_TIMEOUT,
+                shutdown::STOP_POLL,
+            );
+            log_stop(&format!("a leftover bundled h4rnd (pid {pid})"), report);
+        }
+
+        if !strays.is_empty() || stopped_own {
+            let released = shutdown::wait_for_port_release(
+                &|| is_healthy(LOCAL_PORT),
+                shutdown::UPDATE_STOP_TIMEOUT,
+                shutdown::STOP_POLL,
+            );
+            if !released {
+                diagnostics::warn(
+                    "a daemon still answers on the local port after stopping h4rnd; \
+                     it is not this install's sidecar and is left running",
+                );
+            }
+        }
+    }
+
+    /// Lets the next `ensure_local` spawn the sidecar again, after an update
+    /// install that failed stopped it.
+    pub fn allow_respawn(&self) {
+        self.spawn_attempted.store(false, Ordering::SeqCst);
+    }
+}
+
+fn log_stop(what: &str, report: StopReport) {
+    let how = match report.outcome {
+        StopOutcome::Graceful => "stopped",
+        StopOutcome::Forced => "force-stopped",
+        StopOutcome::StillRunning => "could not stop",
+    };
+    let port = if report.port_released {
+        ""
+    } else {
+        "; the local port still answers"
+    };
+    let line = format!("{how} {what}{port}");
+    if report.outcome == StopOutcome::StillRunning || !report.port_released {
+        diagnostics::warn(&line);
+    } else {
+        diagnostics::info(&line);
     }
 }
 
@@ -189,6 +319,12 @@ async fn ensure_local(app: &AppHandle) -> bool {
         return true;
     }
 
+    // While an update install or a quit is stopping the daemon, a page asking
+    // for endpoints must not start it again.
+    if app.state::<Quitting>().is_set() {
+        return false;
+    }
+
     let state = app.state::<DaemonState>();
     if !state.spawn_attempted.swap(true, Ordering::SeqCst) {
         match spawn_local(app).await {
@@ -225,15 +361,21 @@ async fn spawn_local(app: &AppHandle) -> Result<(), String> {
         }
     };
 
-    lock(&app.state::<DaemonState>().sidecar).replace(child);
-    tauri::async_runtime::spawn(drain(receiver));
+    let exited = Arc::new(AtomicBool::new(false));
+    let pid = child.pid();
+    lock(&app.state::<DaemonState>().sidecar).replace(Sidecar {
+        child: Some(child),
+        pid,
+        exited: exited.clone(),
+    });
+    tauri::async_runtime::spawn(drain(receiver, exited));
 
     Ok(())
 }
 
 /// Drains sidecar output so its pipes never fill, and forwards it to the shell
 /// log. The daemon never prints access tokens.
-async fn drain(mut receiver: tokio::sync::mpsc::Receiver<CommandEvent>) {
+async fn drain(mut receiver: tokio::sync::mpsc::Receiver<CommandEvent>, exited: Arc<AtomicBool>) {
     while let Some(event) = receiver.recv().await {
         match event {
             CommandEvent::Stdout(line) => {
@@ -246,12 +388,14 @@ async fn drain(mut receiver: tokio::sync::mpsc::Receiver<CommandEvent>) {
                 diagnostics::warn(&format!("h4rnd output error: {error}"));
             }
             CommandEvent::Terminated(payload) => {
+                exited.store(true, Ordering::SeqCst);
                 diagnostics::info(&format!("bundled h4rnd exited (code {:?})", payload.code));
                 return;
             }
             _ => {}
         }
     }
+    exited.store(true, Ordering::SeqCst);
 }
 
 /// Reads the local access token through `h4rnd token`, caching it for the

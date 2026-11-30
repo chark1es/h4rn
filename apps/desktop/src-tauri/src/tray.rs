@@ -10,6 +10,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
 
+use crate::lifecycle::Quitting;
 use crate::settings::{self, ShellSettingsState, TrayAvailability};
 
 /// What a dock click or second launch asks the shell to do.
@@ -81,6 +82,11 @@ pub fn watch_window(app: &AppHandle) {
     let target = window.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
+            // An update install or a quit closes the window for real; hiding
+            // it to the tray would keep this process alive.
+            if handle.state::<Quitting>().is_set() {
+                return;
+            }
             let state = handle.state::<ShellSettingsState>();
             let tray = handle.state::<TrayAvailability>();
             if settings::keep_in_tray(&state, &tray) {
