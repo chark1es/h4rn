@@ -516,7 +516,15 @@ async fn authorization_code_pkce_creates_user_identity_session_and_refresh_token
     assert_eq!(status, StatusCode::OK, "{me_body}");
     assert_eq!(me_body["user"]["id"], public.user_id);
     assert_eq!(me_body["user"]["email"], "ada@h4rn.test");
-    assert_eq!(me_body["devices"][0]["id"], public.device_id);
+    // The suite shares one OrbitID account, so earlier tests leave devices of
+    // their own on it; look this one up rather than assume it comes first.
+    let devices = me_body["devices"].as_array().expect("devices is an array");
+    assert!(
+        devices
+            .iter()
+            .any(|device| device["id"] == public.device_id.as_str()),
+        "{me_body}"
+    );
 
     let identity: (String, String, String) =
         sqlx::query_as("SELECT provider_id, issuer, subject FROM identities WHERE user_id = $1")
@@ -562,7 +570,15 @@ async fn authorization_code_pkce_creates_user_identity_session_and_refresh_token
     );
     let (status, me_body) = me(&state, confidential.seed, &confidential.access).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(me_body["devices"].as_array().unwrap().len(), 2);
+    // Both sign-ins landed on the one account. Other tests share it, so check
+    // for these two devices rather than an exact count.
+    let devices = me_body["devices"].as_array().expect("devices is an array");
+    for id in [&public.device_id, &confidential.device_id] {
+        assert!(
+            devices.iter().any(|device| device["id"] == id.as_str()),
+            "{me_body}"
+        );
+    }
 }
 
 #[tokio::test]
