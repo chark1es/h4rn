@@ -3,6 +3,31 @@
 All notable changes to h4rn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## 1.2.1 — 2026-11-29
+
+A fix release for model selection and Settings. Model lists come from each harness and appear
+instantly, and the Settings pages line up and show what they are doing. The daemon protocol
+version is still 1, and 1.2.0 clients keep working against a 1.2.1 daemon.
+
+### Fixed
+
+- **Models come from the harnesses, cached and instant.** The daemon asks every installed harness
+  (Claude Code, Codex, OpenCode, Antigravity and configured ACP agents) for its models at startup,
+  in parallel, and saves the lists to disk. Pickers no longer wait up to 12 s each time they open,
+  and a Refresh control probes again on demand. The hard-coded model table is gone.
+- **Every model picker starts on the harness's own Default,** labelled with the model it resolves
+  to. Default passes no model, so your harness config applies. Proxy-routed harnesses start on the
+  proxy catalogue's first model, and the proxy toggle's separate "Default model" setting is
+  removed.
+- **Settings pages line up.** They share one wider column. Switches, values and buttons sit at the
+  right edge. Narrow windows and phones get a stacked layout with tables shown as cards.
+- **Refresh, save and rename show progress.** Refresh buttons spin and confirm success. Worktrees,
+  Source control, Threads and Auto-resume share one Reset/Save bar. Renaming a device keeps the
+  row stable and handles a name that is too long.
+- **Device-code sign-in shows a QR code** with an expiry countdown, and Cancel now actually stops
+  polling, so a late approval can no longer sign the device in.
+- **The OrbitID authorize URL no longer requests `openid` twice.**
+
 ## 1.2.0 — 2026-11-28
 
 A release for the clients. The interface is rebuilt on one shared component set for desktop, web
