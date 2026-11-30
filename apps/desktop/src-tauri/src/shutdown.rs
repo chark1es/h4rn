@@ -187,7 +187,9 @@ pub fn run_bounded(command: &mut std::process::Command, deadline: Instant) -> bo
 /// The steps of the stop before an update install, as operations, so their
 /// order and the decision can be tested with fakes.
 pub trait UpdateStop {
-    /// Stops the sidecar this shell spawned; `None` when there is none.
+    /// Stops the sidecar this shell spawned; `None` when there is none. Waits
+    /// for the process only, not for the port: the port gets what is left
+    /// once every process is verified gone.
     fn stop_own(&mut self, deadline: Instant) -> Option<StopReport>;
     /// Live processes running this install's bundled daemon; an error when
     /// that cannot be told by the deadline.
@@ -197,6 +199,8 @@ pub trait UpdateStop {
     /// Whether a live process still holds the bundled binary (the Windows
     /// file lock); `None` when that cannot be told or does not apply.
     fn binary_in_use(&mut self) -> Option<bool>;
+    /// Whether something answers on the daemon's port. Must not block long.
+    fn port_answers(&self) -> bool;
 }
 
 /// Why the installer must not run yet. Every case is retryable: the app
@@ -234,6 +238,10 @@ pub struct UpdateStopped {
     pub own: Option<StopOutcome>,
     /// Pids of other processes running the bundled daemon that were stopped.
     pub leftovers: Vec<u32>,
+    /// Whether the port went quiet by the deadline. A listener that is still
+    /// there is not this install's daemon (every process running the bundled
+    /// binary is verified gone), so it does not block the install.
+    pub port_released: bool,
 }
 
 /// Stops everything of this install that the installer would trip over, and
@@ -249,9 +257,14 @@ pub struct UpdateStopped {
 /// 4. Verify: list again (a process may have started meanwhile) and check
 ///    the binary is free.
 /// 5. Decide.
+/// 6. Only then, with whatever time is left, wait for the port to go quiet.
+///    The process checks come first so a port held by some other daemon can
+///    never use up the budget they need; the port's answer is reported, not
+///    a reason to refuse.
 pub fn stop_for_update(
     ops: &mut dyn UpdateStop,
     deadline: Instant,
+    poll: Duration,
 ) -> Result<UpdateStopped, UpdateStopError> {
     let own = ops.stop_own(deadline).map(|report| report.outcome);
     if own == Some(StopOutcome::StillRunning) {
@@ -276,7 +289,12 @@ pub fn stop_for_update(
     if ops.binary_in_use() == Some(true) {
         return Err(UpdateStopError::BinaryInUse);
     }
-    Ok(UpdateStopped { own, leftovers })
+    let port_released = wait_for_port_release(&|| ops.port_answers(), deadline, poll);
+    Ok(UpdateStopped {
+        own,
+        leftovers,
+        port_released,
+    })
 }
 
 /// A daemon this shell did not spawn, known by its pid and verified to run
@@ -640,8 +658,11 @@ mod tests {
         listings: Vec<Result<Vec<u32>, String>>,
         survivors: Vec<u32>,
         in_use: Option<bool>,
+        /// A listener on the port that never goes away (another daemon).
+        foreign_port: bool,
         stopped: Vec<u32>,
         steps: Vec<&'static str>,
+        port_probes: Cell<u32>,
     }
 
     impl UpdateStop for FakeUpdateStop {
@@ -676,6 +697,11 @@ mod tests {
             self.steps.push("in-use");
             self.in_use
         }
+
+        fn port_answers(&self) -> bool {
+            self.port_probes.set(self.port_probes.get() + 1);
+            self.foreign_port
+        }
     }
 
     fn soon() -> Instant {
@@ -689,7 +715,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            stop_for_update(&mut ops, soon()),
+            stop_for_update(&mut ops, soon(), FAST),
             Err(UpdateStopError::SidecarSurvived)
         );
         assert_eq!(ops.steps, ["stop-own"]);
@@ -703,7 +729,7 @@ mod tests {
             listings: vec![Ok(vec![7]), Ok(Vec::new())],
             ..Default::default()
         };
-        let stopped = stop_for_update(&mut ops, soon()).unwrap();
+        let stopped = stop_for_update(&mut ops, soon(), FAST).unwrap();
         assert_eq!(ops.stopped, [7]);
         assert_eq!(stopped.leftovers, [7]);
         assert_eq!(
@@ -718,7 +744,7 @@ mod tests {
             listings: vec![Ok(vec![41, 42]), Ok(Vec::new())],
             ..Default::default()
         };
-        let stopped = stop_for_update(&mut ops, soon()).unwrap();
+        let stopped = stop_for_update(&mut ops, soon(), FAST).unwrap();
         assert_eq!(stopped.own, None);
         assert_eq!(stopped.leftovers, [41, 42]);
     }
@@ -732,7 +758,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            stop_for_update(&mut ops, soon()),
+            stop_for_update(&mut ops, soon(), FAST),
             Err(UpdateStopError::BundledSurvived(42))
         );
     }
@@ -745,7 +771,7 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            stop_for_update(&mut ops, soon()),
+            stop_for_update(&mut ops, soon(), FAST),
             Err(UpdateStopError::Unverified(_))
         ));
     }
@@ -758,7 +784,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            stop_for_update(&mut ops, soon()),
+            stop_for_update(&mut ops, soon(), FAST),
             Err(UpdateStopError::BundledSurvived(99))
         );
     }
@@ -771,7 +797,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            stop_for_update(&mut locked, soon()),
+            stop_for_update(&mut locked, soon(), FAST),
             Err(UpdateStopError::BinaryInUse)
         );
         let mut unknown = FakeUpdateStop {
@@ -779,6 +805,25 @@ mod tests {
             in_use: None,
             ..Default::default()
         };
-        assert!(stop_for_update(&mut unknown, soon()).is_ok());
+        assert!(stop_for_update(&mut unknown, soon(), FAST).is_ok());
+    }
+
+    #[test]
+    fn another_daemon_on_the_port_does_not_use_up_the_process_checks() {
+        // Our sidecar exited and a separately installed daemon took the
+        // port. The process checks still run, the port gets only what is
+        // left, and the foreign listener does not block the install.
+        let mut ops = FakeUpdateStop {
+            own: Some(StopOutcome::Graceful),
+            listings: vec![Ok(Vec::new()), Ok(Vec::new())],
+            foreign_port: true,
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let stopped = stop_for_update(&mut ops, in_(Duration::from_millis(60)), FAST).unwrap();
+        assert!(!stopped.port_released);
+        assert_eq!(ops.steps, ["stop-own", "find", "find", "in-use"]);
+        assert!(ops.port_probes.get() >= 1, "the port is still reported");
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 }

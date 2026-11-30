@@ -204,16 +204,21 @@ impl DaemonState {
     /// A sidecar that did not exit stays in the state, so a later stop can
     /// still reach it.
     pub fn stop_and_wait(&self, deadline: Instant) -> Option<StopReport> {
+        self.stop_sidecar(deadline, &local_port_answers)
+    }
+
+    /// [`DaemonState::stop_and_wait`], waiting on `port_answers` for the port.
+    fn stop_sidecar(
+        &self,
+        deadline: Instant,
+        port_answers: &dyn Fn() -> bool,
+    ) -> Option<StopReport> {
         // The caller set the quit or handoff state first; a spawn admitted
         // before that registers before this looks, and none starts after.
         self.spawn_gate.close();
         let mut sidecar = lock(&self.sidecar).take()?;
-        let report = shutdown::stop_and_wait(
-            &mut sidecar,
-            &local_port_answers,
-            deadline,
-            shutdown::STOP_POLL,
-        );
+        let report =
+            shutdown::stop_and_wait(&mut sidecar, port_answers, deadline, shutdown::STOP_POLL);
         log_stop("the bundled h4rnd sidecar", report);
         if report.outcome == StopOutcome::StillRunning {
             lock(&self.sidecar).get_or_insert(sidecar);
@@ -241,10 +246,8 @@ impl DaemonState {
             identity: leftovers::bundled_sidecar_path()
                 .map(|binary| leftovers::Identity::for_binary(&binary)),
         };
-        let stopped = shutdown::stop_for_update(&mut ops, deadline)?;
-        if (stopped.own.is_some() || !stopped.leftovers.is_empty())
-            && !shutdown::wait_for_port_release(&local_port_answers, deadline, shutdown::STOP_POLL)
-        {
+        let stopped = shutdown::stop_for_update(&mut ops, deadline, shutdown::STOP_POLL)?;
+        if !stopped.port_released {
             // Not this install's daemon: everything running the bundled
             // binary is verified gone. The installer can proceed.
             diagnostics::warn(
@@ -289,7 +292,10 @@ struct LiveUpdateStop<'a> {
 
 impl shutdown::UpdateStop for LiveUpdateStop<'_> {
     fn stop_own(&mut self, deadline: Instant) -> Option<StopReport> {
-        self.state.stop_and_wait(deadline)
+        // The process only: a daemon from elsewhere that took the port must
+        // not use up the time the process checks need. The port is waited
+        // on at the end, with what is left.
+        self.state.stop_sidecar(deadline, &|| false)
     }
 
     fn find_bundled(&mut self, deadline: Instant) -> Result<Vec<u32>, String> {
@@ -323,6 +329,10 @@ impl shutdown::UpdateStop for LiveUpdateStop<'_> {
         self.identity
             .as_ref()
             .and_then(|identity| leftovers::binary_in_use(identity.binary()))
+    }
+
+    fn port_answers(&self) -> bool {
+        local_port_answers()
     }
 }
 
