@@ -30,6 +30,7 @@ use crate::daemon::{self, DaemonState};
 use crate::diagnostics;
 use crate::lifecycle::Quitting;
 use crate::shutdown::UpdateStopError;
+use crate::stall;
 use crate::tray;
 use crate::update_machine::{
     self as machine, Action, InstallAdmission, InstallRecord, UpdateStatus,
@@ -248,25 +249,32 @@ async fn check_held(app: &AppHandle) -> Option<Update> {
 /// Downloads and verifies `update`, run by whoever holds the action slot,
 /// keeping the bytes in memory. Returns the version now ready; a download
 /// already here stays ready when this one fails.
+///
+/// A download that receives nothing for [`stall::DOWNLOAD_STALL`] fails like
+/// any other, so a dead connection cannot hold the action slot forever.
 async fn download_held(app: &AppHandle, update: Update) -> Result<String, ()> {
     update_status(app, machine::on_download_start);
     diagnostics::info(&format!("downloading h4rn {}", update.version));
 
     let mut received = 0_u64;
     let mut last_percent = Some(0);
-    let result = update
-        .download(
-            |chunk, total| {
-                received = received.saturating_add(chunk as u64);
-                let percent = machine::percent(received, total);
-                if percent != last_percent {
-                    last_percent = percent;
-                    update_status(app, |status| machine::on_download_progress(status, percent));
-                }
-            },
-            || {},
-        )
-        .await;
+    let progress = stall::Progress::new();
+    let download = update.download(
+        |chunk, total| {
+            progress.touch();
+            received = received.saturating_add(chunk as u64);
+            let percent = machine::percent(received, total);
+            if percent != last_percent {
+                last_percent = percent;
+                update_status(app, |status| machine::on_download_progress(status, percent));
+            }
+        },
+        || {},
+    );
+    let result = match stall::until_stalled(download, &progress, stall::DOWNLOAD_STALL).await {
+        Ok(downloaded) => downloaded.map_err(|error| error.to_string()),
+        Err(stalled) => Err(stalled.to_string()),
+    };
 
     let (status, ready) = {
         let state = app.state::<UpdateState>();

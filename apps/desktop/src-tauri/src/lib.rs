@@ -27,6 +27,7 @@ mod platform;
 mod preview;
 mod settings;
 mod shutdown;
+mod stall;
 mod tray;
 mod update_machine;
 mod updates;

@@ -34,6 +34,10 @@ tauri-plugin-updater = "2.13.1"
 tauri-plugin-window-state = "2.5.0"
 tokio = { version = "1.54.1", features = ["sync", "time", "net", "io-util"] }
 
+[dev-dependencies]
+# The stall watchdog's tests drive their own runtime.
+tokio = { version = "1.54.1", features = ["rt"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 

@@ -23,7 +23,8 @@ All notable changes to h4rn are recorded here. The format follows
   update", with the release notes one click away. A toast says when the download is ready. Nothing
   installs until you choose to restart, and h4rn asks first when turns are running. Before
   restarting it checks for an even newer release. If an update did not apply, the app says so and
-  offers a retry. Checks run 15 seconds after launch and then every 4 hours.
+  offers a retry. A download that receives nothing for a minute fails and can be retried. Checks
+  run 15 seconds after launch and then every 4 hours.
 
 ## 1.2.1 — 2026-11-29
 
