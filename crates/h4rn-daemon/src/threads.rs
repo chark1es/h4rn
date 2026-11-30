@@ -1207,6 +1207,7 @@ struct SwitchSnapshot {
     session_settings: Option<ThreadSettings>,
     advertised_efforts: Option<Vec<String>>,
     controls_version: u64,
+    model_change_pending: bool,
     context_window: Option<u64>,
     /// The limit the switch clears, so a refused switch keeps its countdown.
     ///
@@ -1224,6 +1225,7 @@ impl SwitchSnapshot {
         record.session_settings = self.session_settings;
         record.advertised_efforts = self.advertised_efforts;
         record.controls_version = self.controls_version;
+        record.model_change_pending = self.model_change_pending;
         record.context_window = self.context_window;
         record.limit = self.limit;
     }
@@ -3223,6 +3225,7 @@ impl ThreadRecord {
             session_settings: self.session_settings.clone(),
             advertised_efforts: self.advertised_efforts.clone(),
             controls_version: self.controls_version,
+            model_change_pending: self.model_change_pending,
             context_window: self.context_window,
             limit: self.limit.clone(),
         }
