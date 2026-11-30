@@ -437,6 +437,8 @@ pub struct FakeHarness {
     instances: Vec<String>,
     /// Whether a live session accepts in-place setting changes.
     switchable: bool,
+    /// Whether sessions report that a later start resumes them.
+    resumable: bool,
     /// A test-only count of sessions this harness shut down.
     shutdown_count: Option<ShutdownCount>,
     /// A test-only switch: prompts after the first `n` fail as a dead transport.
@@ -956,6 +958,7 @@ impl Default for FakeHarness {
             model_fast: BTreeMap::new(),
             instances: Vec::new(),
             switchable: true,
+            resumable: false,
             completion_gate: None,
             completion_gate_first_send: true,
             session_count: None,
@@ -1398,6 +1401,13 @@ impl FakeHarness {
     /// the settings log proves.
     pub fn with_unswitchable_settings(mut self) -> Self {
         self.switchable = false;
+        self
+    }
+
+    /// Reports every session as one a later start resumes, as an ACP agent
+    /// that can load or resume a session does.
+    pub fn with_resumable_sessions(mut self) -> Self {
+        self.resumable = true;
         self
     }
 
@@ -2034,6 +2044,7 @@ impl Harness for FakeHarness {
             model_fast: self.model_fast.clone(),
             current_model: spec.model.clone(),
             switchable: self.switchable,
+            resumable: self.resumable,
             primed,
             delay,
             send_gate: self
@@ -2111,6 +2122,8 @@ pub struct FakeSession {
     current_model: String,
     /// Whether this session accepts in-place setting changes.
     switchable: bool,
+    /// Whether this session reports that a later start resumes it.
+    resumable: bool,
     /// The daemon's first `send` is the input that started the scripted turn.
     primed: bool,
     /// Env-gated pause before an echo turn, for cancel-flow e2e tests.
@@ -2243,6 +2256,7 @@ impl HarnessSession for FakeSession {
                 .session_efforts
                 .as_ref()
                 .map_or(0, SessionEfforts::version),
+            resumes: self.resumable,
         })
     }
 

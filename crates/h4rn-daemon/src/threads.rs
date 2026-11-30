@@ -1208,6 +1208,7 @@ struct SwitchSnapshot {
     advertised_efforts: Option<Vec<String>>,
     controls_version: u64,
     model_change_pending: bool,
+    session_resumes: bool,
     context_window: Option<u64>,
     /// The limit the switch clears, so a refused switch keeps its countdown.
     ///
@@ -1226,6 +1227,7 @@ impl SwitchSnapshot {
         record.advertised_efforts = self.advertised_efforts;
         record.controls_version = self.controls_version;
         record.model_change_pending = self.model_change_pending;
+        record.session_resumes = self.session_resumes;
         record.context_window = self.context_window;
         record.limit = self.limit;
     }
@@ -1345,6 +1347,10 @@ struct ThreadRecord {
     /// catalogue describes the old model, so it is neither published nor used
     /// to accept a level. Reset with the session.
     model_change_pending: bool,
+    /// Whether the live session reported that a later start resumes it (an
+    /// ACP agent that can load or resume), keeping the model it was running.
+    /// Reset with the session.
+    session_resumes: bool,
     /// The live session's tool token was dropped by a revoke.
     ///
     /// A harness session is handed its token once, at start, so it cannot be
@@ -3226,6 +3232,7 @@ impl ThreadRecord {
             advertised_efforts: self.advertised_efforts.clone(),
             controls_version: self.controls_version,
             model_change_pending: self.model_change_pending,
+            session_resumes: self.session_resumes,
             context_window: self.context_window,
             limit: self.limit.clone(),
         }
@@ -3685,6 +3692,7 @@ impl ThreadRecord {
         self.controls_version = 0;
         self.controls_refresh_queued = Arc::new(AtomicBool::new(false));
         self.model_change_pending = false;
+        self.session_resumes = false;
         self.session_settings = None;
         // A fresh session mints a fresh tool token, so whatever this one had
         // is no longer owed.
@@ -3749,6 +3757,7 @@ impl ThreadRecord {
         self.controls_version = 0;
         self.controls_refresh_queued = Arc::new(AtomicBool::new(false));
         self.model_change_pending = false;
+        self.session_resumes = false;
         self.session_settings = None;
         // The session that had the dead token is gone; the next startup mints
         // a new one, so there is nothing left to restart for.
@@ -4315,6 +4324,17 @@ impl ThreadRecord {
         self.scheduled_limit = None;
         self.resume_at = None;
         self.meta.parked = None;
+    }
+
+    /// Whether a move to the agent's default alias may never reach it: ACP
+    /// has no way to select "the default" on resume, so a session this thread
+    /// resumes keeps the model it was running, and the default's levels say
+    /// nothing about it.
+    fn default_alias_unreachable(&self) -> bool {
+        self.meta.harness == HarnessKind::Acp
+            && h4rn_harness::models::is_default_placeholder(&self.meta.model)
+            && self.meta.resume_id.is_some()
+            && self.session_resumes
     }
 
     /// Whether the saved model and level are still the ones the live session
@@ -5480,6 +5500,7 @@ impl ThreadManager {
             controls_version: 0,
             controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             model_change_pending: false,
+            session_resumes: false,
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -5726,6 +5747,7 @@ impl ThreadManager {
             controls_version: 0,
             controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             model_change_pending: false,
+            session_resumes: false,
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -6229,6 +6251,7 @@ impl ThreadManager {
             controls_version: 0,
             controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             model_change_pending: false,
+            session_resumes: false,
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -9583,6 +9606,7 @@ impl ThreadManager {
             record.controls_version = 0;
             record.controls_refresh_queued = Arc::new(AtomicBool::new(false));
             record.model_change_pending = false;
+            record.session_resumes = false;
             record.context_window = None;
             let domain = vec![ThreadEvent::HarnessSwitched {
                 from,
@@ -9665,7 +9689,15 @@ impl ThreadManager {
         // session switched away from.
         let settings_lock = handle.lock().await.settings_lock.clone();
         let _settings = settings_lock.lock().await;
-        let (harness, mut settings, mut session, fast_by_model, agent_id, model_pending) = {
+        let (
+            harness,
+            mut settings,
+            mut session,
+            fast_by_model,
+            agent_id,
+            model_pending,
+            unreachable,
+        ) = {
             let record = handle.lock().await;
             (
                 record.meta.harness,
@@ -9674,6 +9706,7 @@ impl ThreadManager {
                 record.meta.model_fast.clone(),
                 record.meta.agent_id.clone(),
                 record.model_change_pending,
+                record.default_alias_unreachable(),
             )
         };
 
@@ -9714,6 +9747,11 @@ impl ThreadManager {
         // on the old session.
         if model_pending && let ThreadSettingsChange::Effort(Some(_)) = &change {
             if let Some(effort) = settings.reasoning_effort.as_deref() {
+                if unreachable {
+                    return Err(ManagerError::Unsupported(format!(
+                        "reasoning effort `{effort}`; the agent resumes this conversation on the model it was running, so the default model's levels are unknown until its session starts"
+                    )));
+                }
                 let offered = self.efforts_for(harness, agent_id.as_deref(), &settings.model);
                 if !offered
                     .iter()
@@ -9986,10 +10024,11 @@ impl ThreadManager {
                 if record.meta.harness == HarnessKind::Acp
                     && matches!(change, ThreadSettingsChange::Model(_))
                     && let Some(saved) = record.meta.reasoning_effort.clone()
-                    && !self
-                        .model_efforts(&record.meta)
-                        .iter()
-                        .any(|level| level.eq_ignore_ascii_case(&saved))
+                    && (record.default_alias_unreachable()
+                        || !self
+                            .model_efforts(&record.meta)
+                            .iter()
+                            .any(|level| level.eq_ignore_ascii_case(&saved)))
                 {
                     record.meta.reasoning_effort = None;
                     if let Some(started) = record.session_settings.as_mut() {
@@ -11950,6 +11989,7 @@ impl Inner {
                 controls_version: 0,
                 controls_refresh_queued: Arc::new(AtomicBool::new(false)),
                 model_change_pending: false,
+                session_resumes: false,
                 mcp_token_revoked: false,
                 session_settings: None,
                 settings_lock: Arc::new(Mutex::new(())),
@@ -13151,6 +13191,7 @@ impl Inner {
             }
             record.advertised_efforts = controls.as_ref().map(|controls| controls.efforts.clone());
             record.controls_version = controls.as_ref().map_or(0, |controls| controls.version);
+            let resumes = controls.as_ref().is_some_and(|controls| controls.resumes);
             record.controls_refresh_queued = Arc::new(AtomicBool::new(false));
             record.model_change_pending = false;
             // A resumed session keeps the model the agent restored, which may
@@ -13177,6 +13218,7 @@ impl Inner {
             // settings; a later change it cannot switch in place is what
             // `detach_stale_session` notices.
             record.session_settings = Some(started_settings);
+            record.session_resumes = resumes;
             // A model chosen while this session was starting is not the one it
             // runs. Like a model change a running turn deferred, its levels
             // are not this thread's: they are not published, and a level is
@@ -34913,6 +34955,72 @@ mod tests {
             .await
             .expect_err("only m-1 is known to offer high");
         assert!(refused.to_string().contains("m-2"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_resuming_agent_treats_the_default_aliass_levels_as_unknown() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, _settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_resumable_sessions()
+            .with_session_settings();
+        let (harness, completion) = harness.with_later_completion_gate();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        // The probe says the default offers `high`, but a resumed session
+        // keeps the model it was running, so that says nothing about it.
+        manager.set_reported_efforts(Arc::new(AgentLevels(vec![
+            "low".to_string(),
+            "high".to_string(),
+        ])));
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        wait_for_idle(&manager, &thread_id).await;
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+        manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect("m-2 offers high");
+        manager
+            .send_message(&thread_id, "long turn".into(), Vec::new())
+            .await
+            .expect("send");
+        {
+            let handle = manager.inner.handle(&thread_id).await.expect("handle");
+            assert!(
+                handle.lock().await.meta.resume_id.is_some(),
+                "the thread will resume its session"
+            );
+        }
+
+        let summary = manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        assert_eq!(
+            summary.reasoning_effort, None,
+            "the target's levels are unknown"
+        );
+        let refused = manager
+            .set_thread_reasoning_effort(&thread_id, Some("low".into()))
+            .await
+            .expect_err("the default's levels are unknown on a resuming agent");
+        assert!(refused.to_string().contains("resumes"), "{refused}");
+
+        completion.release();
+        wait_for_idle(&manager, &thread_id).await;
     }
 
     #[tokio::test]

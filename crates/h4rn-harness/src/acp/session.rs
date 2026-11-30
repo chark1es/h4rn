@@ -622,6 +622,7 @@ impl HarnessSession for AcpSession {
             switch_fast: false,
             // The option list this snapshot describes, in the agent's order.
             version: info.config_seq,
+            resumes: self.capabilities.supports_load() || self.capabilities.supports_resume(),
         })
     }
 
@@ -2465,6 +2466,10 @@ mod tests {
             Some("m-restored"),
             "the session says which model it is really running"
         );
+        assert!(
+            controls.resumes,
+            "an agent that loads sessions resumes this one"
+        );
         session.shutdown().await.expect("shutdown");
     }
 
@@ -2714,6 +2719,10 @@ mod tests {
         assert_eq!(
             session.controls().expect("controls").efforts,
             vec!["low", "medium", "high"]
+        );
+        assert!(
+            !session.controls().expect("controls").resumes,
+            "an agent without load or resume starts afresh"
         );
         session.set_model("m2").await.expect("switch model");
         agent.await.expect("agent");

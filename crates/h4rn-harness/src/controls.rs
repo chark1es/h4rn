@@ -217,6 +217,10 @@ pub struct SessionControls {
     /// An ACP session reports the sequence of the option list it applied; an
     /// adapter whose controls only change on request reports `0`.
     pub version: u64,
+    /// Whether a later start with this session's id continues it (an ACP
+    /// agent that can load or resume a session), and so keeps the model it
+    /// was running rather than starting on the agent's default.
+    pub resumes: bool,
 }
 
 impl Default for SessionControls {
@@ -236,6 +240,7 @@ impl Default for SessionControls {
             switch_effort: false,
             switch_fast: false,
             version: 0,
+            resumes: false,
         }
     }
 }
