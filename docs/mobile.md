@@ -201,8 +201,12 @@ trusted differently from a typed one.
   MagicDNS and CGNAT/Tailscale candidates work; see
   [Cleartext candidates on mobile](#cleartext-candidates-on-mobile) above. `wss://` remains
   the relay's transport and adds defence in depth there, not a requirement for direct paths.
-- **Icons and id.** `dev.h4rn.app`, product name `h4rn`, scaffold icons, min SDK 26, target SDK
-  37.
+- **Icons and id.** `dev.h4rn.app`, product name `h4rn`, min SDK 26, target SDK 37. The
+  launcher icons (`mipmap-*`, an adaptive icon on the `#0D1017` tile) and the white
+  notification icon (`drawable-*/ic_stat_h4rn.png`) live in the overlay under
+  `apps/mobile/native/android/app/src/main/res/`. iOS takes its AppIcon set from
+  `apps/mobile/src-tauri/icons/ios/` through `scripts/mobile-ios-icons.sh`, run after every
+  `tauri ios init`. Every icon is generated from the SVGs in `design/brand/`.
 
 ## Agent alerts
 

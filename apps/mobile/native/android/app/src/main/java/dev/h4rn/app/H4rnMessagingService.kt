@@ -98,7 +98,7 @@ class H4rnMessagingService : FirebaseMessagingService() {
     val words = ResourceAlertWords(this)
     val text = if (live) content.liveBody(words) else content.displayBody(words)
     val builder = NotificationCompat.Builder(this, PushContent.CHANNEL_ID)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_stat_h4rn)
       .setContentTitle(content.displayTitle(words))
       .setContentText(text)
       .setPriority(NotificationCompat.PRIORITY_HIGH)

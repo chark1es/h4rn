@@ -338,6 +338,8 @@ jobs:
         env:
           APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
         run: scripts/mobile-ios-notifications.sh
+      - name: Use the h4rn app icon
+        run: scripts/mobile-ios-icons.sh
       - name: Compile for the simulator (also verifies the Swift Keychain plugin)
         run: bun run --cwd apps/mobile tauri ios build --debug --ci --target aarch64-sim
       - name: Write the App Store Connect API key
