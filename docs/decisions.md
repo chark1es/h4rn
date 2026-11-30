@@ -2777,7 +2777,9 @@ then Pinned, then Working, then Active. A new or never-run thread is Active.
 
 What is still derived is the live part, and the daemon derives it so the
 TypeScript stays view-only (ADR-001): Working is T3's predicate (a running or
-queued turn with no raised hand; a rate-limited thread is not working) with
+queued turn with no raised hand, or background work the thread waits on: a
+watched pull request or a subagent child that is still working, unless the
+last turn failed; a rate-limited thread is not working) with
 T3's 2-second exit grace, suppressed when the thread is actionable, moved,
 pinned, settled or snoozed, and skipped when the run completed 60 seconds or
 more ago. Snooze is computed (`effective_snoozed`): a raised hand shows the
@@ -2787,21 +2789,30 @@ and pull-request watch wakes are sent as automatic messages and do not.
 Unread means a turn completed after the last visit.
 
 Settlement follows T3's rules. A manual settle is refused while a turn runs,
-an approval or question waits, or a typed message is queued; it clears the
-pin, both order keys and the snooze, turns off limit auto-resume, and tells
+an approval or question waits, or a typed message is queued; it cancels
+queued automatic messages (a scheduled fire or watch wake that arrived during
+a turn), clears the pin, both order keys and the snooze, turns off limit
+auto-resume, and tells
 the settle hooks, which end the guest link (ADR-044) and stop pull-request
-watches. A daemon sweep runs every minute and right after a turn ends, a
-thread settles or a setting changes. It settles a top-level thread after
+watches. One deviation: a prompt parked behind a limit pause refuses the
+settle whatever sent it, because it belongs to a turn already recorded that
+only its schedule delivers, and h4rn does not track its source. A daemon
+sweep runs every minute and right after a turn ends, a thread settles, a
+setting changes or a watch or working child stops holding a thread. It settles a top-level thread after
 **7 days** without activity by default (1 to 90 days, or Never, machine-wide;
 per-project overrides can follow, as T3 has them), with `settled_at`
 backdated to the activity anchor: the latest user message and run times,
 floored at creation and moved later by an early snooze wake or a passed snooze
 timer. It skips threads with any override, a pin, Never, a raised hand, a
-running or queued turn, a limit pause, a watch or an effective snooze, and,
+running or queued turn, a limit pause with auto-resume armed (a limit with
+no reset or a cancelled resume settles like any idle thread), background
+work, a watch or an effective snooze, and,
 with "keep threads with a pull request" on, any thread with a stored link. It
-decides again under the thread's record lock just before the append, so an
-explicit un-settle or a new message always wins. A subagent child settles with
-its parent and never on its own clock. Settling on a merged or closed pull
+decides again under the thread's record lock just before the append, from the
+settings and link facts read there and then, so an explicit un-settle, a new
+message, a setting changed to Never or a watch started meanwhile always wins.
+A subagent child settles with its parent, in the same sweep at any depth, and
+never on its own clock. Settling on a merged or closed pull
 request is stored as a setting now but needs cached pull-request outcomes,
 which a later change adds. An import lands Settled at its last activity and a
 fork lands Active.
@@ -2826,7 +2837,9 @@ Old Done threads become Active, unread if they were never acknowledged.
 working, Settled if settled, otherwise Done), `pinned` and `unread`;
 `ThreadFilter.tabs` filters on that projection, and `SetThreadTab` maps onto
 the new commands (Settled settles without the preconditions and marks the
-thread visited, Done un-settles, Working pins or unpins). `Hello` reports
+thread visited, Done sets the explicit Active override unless it is already
+there, Working pins or unpins). Pinning an already-pinned thread keeps its
+order key, as in T3; moving it is a pin reorder. `Hello` reports
 `thread_lifecycle: 2`, so a new client sends the new requests only to a daemon
 that understands them. **Downgrading is unsupported**: an older daemon cannot
 decode the new event types in the log.
