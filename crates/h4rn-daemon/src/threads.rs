@@ -196,6 +196,13 @@ pub trait SettleHook: Send + Sync {
 pub trait LinkFactsSource: Send + Sync {
     /// Whether the thread has a stored link, and whether it is watched.
     async fn link_facts(&self, thread_id: &ThreadId) -> h4rn_core::LinkFacts;
+
+    /// Whether a pull request is watched for the thread right now.
+    ///
+    /// A cheap read of the live watch registry: the tick asks it for every
+    /// thread, because a watch is background work that keeps a thread
+    /// Working (T3 Code's `backgroundWorkHoldsCompletion`).
+    fn is_watched(&self, thread_id: &ThreadId) -> bool;
 }
 
 /// How often the auto-settle sweep runs without a nudge (T3 Code sweeps every
@@ -829,6 +836,10 @@ struct Inner {
     /// Pauses a fork between appending its copy and publishing its summary.
     #[cfg(test)]
     fork_publish_pause: std::sync::Mutex<Option<Arc<ForkPublishPause>>>,
+    /// Pauses the auto-settle sweep after a thread passed the cheap check and
+    /// before the decision made under its record lock.
+    #[cfg(test)]
+    sweep_pause: std::sync::Mutex<Option<Arc<ForkPublishPause>>>,
     /// Pauses a restart between inspecting a thread and detaching its session.
     ///
     /// Test-only: this is the window a Send can claim the session in, and the
@@ -4380,6 +4391,8 @@ impl ThreadManager {
             #[cfg(test)]
             fork_publish_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
+            sweep_pause: std::sync::Mutex::new(None),
+            #[cfg(test)]
             restart_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
             settings_pause: std::sync::Mutex::new(None),
@@ -7036,6 +7049,7 @@ impl ThreadManager {
                             ceiling,
                             grant: grant.clone(),
                             item_id: item_id.clone(),
+                            automatic,
                         };
                         let claim_index = record.meta.queued.len() as u32;
                         record.meta.claimed.push(QueuedClaim {
@@ -7336,6 +7350,7 @@ impl ThreadManager {
                 ceiling,
                 grant,
                 item_id,
+                automatic,
             });
             record.note_queue_change();
             domain.push(ThreadEvent::MessageReceived { source, at: now });
@@ -7437,6 +7452,7 @@ impl ThreadManager {
                 ceiling,
                 grant,
                 item_id,
+                automatic,
             });
             let front = record.meta.queued.remove(0);
             record.note_queue_change();
@@ -7571,6 +7587,7 @@ impl ThreadManager {
                 // therefore reads as accepted from its transcript item, never
                 // from a claim staged before the append.
                 item_id: None,
+                automatic,
             },
             index: claim_index,
             turn_id: turn_id.clone(),
@@ -8020,8 +8037,14 @@ impl ThreadManager {
                 .inner
                 .release_armed_limit(&mut record, false, &mut domain);
             self.inner.cancel_released_limit(thread_id, released).await;
+            // The row's own source: an automatic prompt the person pushed
+            // ahead is still automatic, so it does not end a snooze.
             domain.push(ThreadEvent::MessageReceived {
-                source: h4rn_core::MessageSource::User,
+                source: if message.automatic {
+                    h4rn_core::MessageSource::Automatic
+                } else {
+                    h4rn_core::MessageSource::User
+                },
                 at: now,
             });
             let item = Item::Message {
@@ -8855,7 +8878,8 @@ impl ThreadManager {
     ///
     /// Mapped onto ADR-056: Settled settles without the preconditions (the
     /// old move could settle anything) and marks the thread visited, Done
-    /// un-settles, and Working pins or unpins.
+    /// un-settles (an explicit Active override, so the sweep leaves the
+    /// thread alone), and Working pins or unpins.
     pub async fn set_thread_tab(
         &self,
         thread_id: &ThreadId,
@@ -8867,8 +8891,12 @@ impl ThreadManager {
             ThreadTab::Done => {
                 let handle = self.inner.handle(thread_id).await?;
                 let mut record = handle.lock().await;
-                if !record.state.is_settled() {
-                    // Nothing to bring back; the old move only placed it.
+                // The old client asked for the thread to stay out of
+                // Settled, so it gets the explicit Active override; without
+                // it the next sweep could settle the thread right after the
+                // move. An override that already says Active has nothing to
+                // add.
+                if record.state.settled_override == Some(h4rn_protocol::SettledOverride::Active) {
                     return Ok(record.summary(&self.inner.options.settings, self.now()));
                 }
                 let domain = vec![ThreadEvent::Unsettled {
@@ -8940,7 +8968,14 @@ impl ThreadManager {
                     }
                     Some(h4rn_core::SettleRefusal::Running) => Some("a turn is running"),
                     None if record.active.is_some() && !paused => Some("a turn is running"),
-                    None if !record.meta.queued.is_empty() || record.meta.parked.is_some() => {
+                    // A message the person typed is theirs to send or
+                    // remove; an automatic one is cancelled below (T3 Code).
+                    // A parked prompt is refused whatever sent it: it is the
+                    // prompt of a turn already recorded, which only its
+                    // schedule delivers.
+                    None if record.meta.queued.iter().any(|row| !row.automatic)
+                        || record.meta.parked.is_some() =>
+                    {
                         Some("a message is waiting to be sent")
                     }
                     None => None,
@@ -8956,6 +8991,15 @@ impl ThreadManager {
             }
             let now = self.now();
             let mut domain = Vec::new();
+            // Automatic queued runs (a scheduled fire or a watch wake that
+            // arrived while a turn ran) are cancelled, as T3 Code cancels
+            // them: settling puts the thread away. The legacy move keeps
+            // them, as it keeps every other queued row.
+            let previous_queue = record.meta.queued.clone();
+            if !legacy && record.meta.queued.iter().any(|row| row.automatic) {
+                record.meta.queued.retain(|row| !row.automatic);
+                record.note_queue_change();
+            }
             // A settled thread is put away: limit auto-resume would only
             // bring it back. A parked prompt (only reachable through the
             // legacy move) keeps its schedule so it is never stranded.
@@ -8990,7 +9034,17 @@ impl ThreadManager {
             if legacy {
                 domain.push(ThreadEvent::Visited { at: now });
             }
-            let (summary, _) = self.inner.emit(&mut record, domain, Vec::new()).await?;
+            let (summary, _) = match self.inner.emit(&mut record, domain, Vec::new()).await {
+                Ok(emitted) => emitted,
+                Err(error) => {
+                    // Nothing was stored, so the cancelled rows come back.
+                    if record.meta.queued.len() != previous_queue.len() {
+                        record.meta.queued = previous_queue;
+                        record.note_queue_change();
+                    }
+                    return Err(error);
+                }
+            };
             summary
         };
         self.inner.fire_settle_hooks(thread_id).await;
@@ -17237,11 +17291,12 @@ impl Inner {
     ///
     /// A top-level thread settles after the configured days of inactivity,
     /// with `settled_at` backdated to its last activity. A subagent child
-    /// settles with its parent. Each decision is made again under the
-    /// thread's record lock right before the append, so a message, pin or
-    /// explicit un-settle that landed in between always wins.
+    /// settles with its parent, in the same sweep however deep it is. The
+    /// decision is made again under the thread's record lock right before
+    /// the append, from settings and link facts read there and then, so a
+    /// message, pin, explicit un-settle, a setting changed to Never or a
+    /// watch started while the sweep ran always wins.
     async fn sweep_settlement(&self) {
-        let settings = self.lifecycle_settings_store().get().await;
         let handles: Vec<(String, ThreadHandle)> = {
             let threads = self.threads.lock().await;
             threads
@@ -17266,7 +17321,31 @@ impl Inner {
                 handle.clone(),
             ));
         }
-        ordered.sort_by_key(|(_, parent, _)| parent.is_some());
+        // Parents before children at every depth: a grandchild is judged
+        // only after its parent had its chance to settle with the
+        // grandparent in this same pass.
+        let parents: HashMap<String, String> = ordered
+            .iter()
+            .filter_map(|(id, parent, _)| {
+                parent
+                    .as_ref()
+                    .map(|parent| (id.as_str().to_owned(), parent.as_str().to_owned()))
+            })
+            .collect();
+        let depth = |id: &str| {
+            let mut depth = 0usize;
+            let mut current = id;
+            // Bounded by the thread count, so a corrupt cycle cannot spin.
+            while let Some(parent) = parents.get(current) {
+                depth += 1;
+                if depth > parents.len() {
+                    break;
+                }
+                current = parent;
+            }
+            depth
+        };
+        ordered.sort_by_cached_key(|(id, _, _)| depth(id.as_str()));
         let known: HashSet<&str> = handles.iter().map(|(id, _)| id.as_str()).collect();
         for (thread_id, parent, handle) in &ordered {
             if self.closed.load(Ordering::Relaxed) {
@@ -17287,6 +17366,7 @@ impl Inner {
             // A cheap check first, so links are read only for a thread that
             // would otherwise settle.
             {
+                let settings = self.lifecycle_settings_store().get().await;
                 let record = handle.lock().await;
                 let now = self.now();
                 let maybe = if child_of_settled {
@@ -17308,13 +17388,17 @@ impl Inner {
                     continue;
                 }
             }
-            let links = self.link_facts(&thread_id).await;
+            #[cfg(test)]
+            self.pause_sweep().await;
             let settled = {
-                // Decided again under the record lock that the append holds:
-                // a message, pin, new turn or explicit un-settle that landed
-                // since the cheap check always wins (T3 Code's snapshot
-                // check).
+                // Decided again under the record lock that the append holds,
+                // from every input read now (T3 Code's snapshot check): a
+                // message, pin, new turn or explicit un-settle that landed
+                // since the cheap check, a setting changed to Never, or a
+                // watch started meanwhile all keep the thread.
                 let mut record = handle.lock().await;
+                let settings = self.lifecycle_settings_store().get().await;
+                let links = self.link_facts(&thread_id).await;
                 let now = self.now();
                 let settled_at = if child_of_settled {
                     h4rn_core::is_auto_settlement_candidate(&record.state, links, now)
@@ -17346,6 +17430,74 @@ impl Inner {
         }
     }
 
+    /// Waits at the sweep's decision gate when a test installed one.
+    #[cfg(test)]
+    async fn pause_sweep(&self) {
+        let pause = self
+            .sweep_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(pause) = pause {
+            pause.appended.notify_one();
+            pause.resume.notified().await;
+        }
+    }
+
+    /// Works out which threads background work holds (ADR-056): a watched
+    /// pull request, or a subagent child that is itself working, at any
+    /// depth. Read one record lock at a time.
+    async fn background_work(&self, handles: &[ThreadHandle]) -> HashSet<String> {
+        struct Node {
+            id: String,
+            parent: Option<String>,
+            idle_working: bool,
+            held_working: bool,
+        }
+        let source = self.link_facts.get();
+        let mut held: HashSet<String> = HashSet::new();
+        let mut nodes = Vec::with_capacity(handles.len());
+        for handle in handles {
+            let record = handle.lock().await;
+            let id = record.meta.thread_id.as_str().to_owned();
+            if source.is_some_and(|source| source.is_watched(&record.meta.thread_id)) {
+                held.insert(id.clone());
+            }
+            nodes.push(Node {
+                parent: record
+                    .meta
+                    .parent_thread_id
+                    .as_ref()
+                    .map(|parent| parent.as_str().to_owned()),
+                idle_working: h4rn_core::is_working_with_background(&record.state, false),
+                held_working: h4rn_core::is_working_with_background(&record.state, true),
+                id,
+            });
+        }
+        // A working child holds its parent; a child held by its own child or
+        // watch is working too, so repeat until nothing changes (at most the
+        // lineage depth).
+        loop {
+            let mut changed = false;
+            for node in &nodes {
+                let Some(parent) = &node.parent else {
+                    continue;
+                };
+                let working = if held.contains(&node.id) {
+                    node.held_working
+                } else {
+                    node.idle_working
+                };
+                if working && held.insert(parent.clone()) {
+                    changed = true;
+                }
+            }
+            if !changed {
+                return held;
+            }
+        }
+    }
+
     async fn tick(self: &Arc<Self>) {
         if self.resync_pending.load(Ordering::Relaxed) && self.resync_retry_due() {
             // The startup read failed; retry before firing anything that would
@@ -17366,12 +17518,20 @@ impl Inner {
         let after_restart = self
             .settle_hooks_after_restart
             .swap(false, Ordering::Relaxed);
+        let background = self.background_work(&handles).await;
 
         for handle in handles {
             if self.closed.load(Ordering::Relaxed) {
                 return;
             }
             let mut record = handle.lock().await;
+            let held = background.contains(record.meta.thread_id.as_str());
+            // A watch or child that ended releases the thread: sweep now so
+            // a thread its last watch held settles promptly, not a minute
+            // later.
+            if record.state.set_background_work(held, self.now()) && !held {
+                self.request_settlement_sweep();
+            }
             let summary = record.summary(&self.options.settings, self.now());
             if after_restart && record.state.is_settled() {
                 settled.push(summary.thread_id.clone());
@@ -21049,6 +21209,7 @@ mod tests {
                     ceiling: None,
                     grant: None,
                     item_id: None,
+                    automatic: false,
                 });
         }
         let refused = manager
@@ -21076,6 +21237,7 @@ mod tests {
                     ceiling: None,
                     grant: None,
                     item_id: None,
+                    automatic: false,
                 },
                 index: 0,
                 turn_id: created.turn_id.clone(),
@@ -34553,6 +34715,7 @@ mod tests {
                     ceiling: None,
                     grant: None,
                     item_id: None,
+                    automatic: false,
                 });
         }
 
@@ -37002,6 +37165,7 @@ mod tests {
                 ceiling: None,
                 grant: None,
                 item_id: None,
+                automatic: false,
             },
             index: 0,
             turn_id: TurnId::new_uuid_v7(),
@@ -37193,6 +37357,7 @@ mod tests {
                 ceiling: None,
                 grant: None,
                 item_id: None,
+                automatic: false,
             },
             index: 0,
             turn_id: TurnId::new_uuid_v7(),
@@ -37273,6 +37438,7 @@ mod tests {
                 ceiling: None,
                 grant: None,
                 item_id: None,
+                automatic: false,
             },
             index: 0,
             turn_id: TurnId::new_uuid_v7(),
@@ -41640,6 +41806,7 @@ mod tests {
                     ceiling: None,
                     grant: None,
                     item_id: None,
+                    automatic: false,
                 },
                 index: 0,
                 turn_id: second.turn_id.clone(),
@@ -45997,6 +46164,7 @@ mod tests {
             ceiling: None,
             grant: None,
             item_id: None,
+            automatic: false,
         });
         let refusal = manager
             .switch_thread_harness(&created.thread_id, switch_request(HarnessKind::Codex))

@@ -348,6 +348,15 @@ pub struct StoredQueuedMessage {
     /// and recovery can still answer the guest from the journal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<String>,
+    /// Sent by h4rn on the owner's behalf (a scheduled fire or a pull-request
+    /// watch wake), not typed by the person (ADR-056).
+    ///
+    /// A promoted or sent-now row records its message with this source, so it
+    /// never ends a snooze; and settling cancels these rows instead of
+    /// refusing, as T3 Code cancels automatic queued runs. Rows written
+    /// before this field are the person's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
 }
 
 /// One message taken from the queue to steer into a running turn.

@@ -71,13 +71,15 @@ impl ThreadLifecycleSettingsStore {
                     .await
                     .map_err(|error| error.to_string())?;
             }
-            let temp = path.with_extension("json.tmp");
-            tokio::fs::write(&temp, bytes)
-                .await
-                .map_err(|error| error.to_string())?;
-            tokio::fs::rename(&temp, path)
-                .await
-                .map_err(|error| error.to_string())?;
+            // The same save every small settings file uses: a unique temp
+            // name, synced, renamed over the old file, and removed on error.
+            let target = path.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::text_generation::write_atomic(&target, &bytes)
+            })
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| format!("could not save {}: {error}", path.display()))?;
         }
         *value = settings;
         Ok(settings)
@@ -137,6 +139,42 @@ pub fn lifecycle_v2_events(
 mod tests {
     use super::*;
     use h4rn_protocol::{HarnessKind, HostId, ThreadId, TurnStatus};
+
+    #[tokio::test]
+    async fn settings_save_twice_over_an_existing_file_and_leave_no_temp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("nested").join("thread-lifecycle.json");
+        let store = ThreadLifecycleSettingsStore::load(path.clone()).await;
+        let first = ThreadLifecycleSettings {
+            auto_settle_after_days: Some(3),
+            ..ThreadLifecycleSettings::default()
+        };
+        store.set(first).await.expect("first save");
+        let second = ThreadLifecycleSettings {
+            auto_settle_after_days: None,
+            keep_pull_requests: true,
+            ..ThreadLifecycleSettings::default()
+        };
+        store
+            .set(second)
+            .await
+            .expect("save over the existing file");
+        assert_eq!(store.get().await, second);
+        assert_eq!(
+            ThreadLifecycleSettingsStore::load(path.clone())
+                .await
+                .get()
+                .await,
+            second,
+            "the second save is what a restart reads"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().expect("parent"))
+            .expect("read dir")
+            .map(|entry| entry.expect("entry").file_name())
+            .filter(|name| name != "thread-lifecycle.json")
+            .collect();
+        assert!(leftovers.is_empty(), "no temp files: {leftovers:?}");
+    }
 
     fn at(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(1_700_000_000 + seconds, 0).unwrap()

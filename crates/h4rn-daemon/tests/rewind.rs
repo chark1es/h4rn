@@ -2156,6 +2156,10 @@ async fn a_finished_subagent_with_a_background_task_blocks_the_restore() {
                 watched: *thread_id == self.0,
             }
         }
+
+        fn is_watched(&self, thread_id: &h4rn_protocol::ThreadId) -> bool {
+            *thread_id == self.0
+        }
     }
     drop(fixture.manager);
     let reopened = open_manager(

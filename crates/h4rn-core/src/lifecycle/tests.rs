@@ -1074,8 +1074,9 @@ fn literal_pre_adr_056_journal_rows_replay_with_their_new_meaning() {
     assert_eq!(done.last_turn_completed_at, Some(at(2)));
     assert!(is_unread(&done));
 
-    let settled =
-        replay(&[r#"{"type":"manual_move","tab":"settled","pinned":false,"at":"2023-11-14T22:13:25Z"}"#]);
+    let settled = replay(&[
+        r#"{"type":"manual_move","tab":"settled","pinned":false,"at":"2023-11-14T22:13:25Z"}"#,
+    ]);
     assert!(settled.is_settled());
     assert_eq!(settled.settled_at, Some(at(5)));
     assert_eq!(settled.last_visited_at, Some(at(5)), "and visited");
@@ -1094,10 +1095,14 @@ fn literal_pre_adr_056_journal_rows_replay_with_their_new_meaning() {
     assert_eq!(reopened.unsettled_at, Some(at(6)));
     assert_eq!(section_at(&reopened, at(10)), ThreadSection::Active);
 
-    let pinned =
-        replay(&[r#"{"type":"manual_move","tab":"working","pinned":true,"at":"2023-11-14T22:13:27Z"}"#]);
+    let pinned = replay(&[
+        r#"{"type":"manual_move","tab":"working","pinned":true,"at":"2023-11-14T22:13:27Z"}"#,
+    ]);
     assert_eq!(pinned.pinned_at, Some(at(7)));
-    assert!(pinned.legacy_pin, "temporary until the migration or the next turn");
+    assert!(
+        pinned.legacy_pin,
+        "temporary until the migration or the next turn"
+    );
     assert_eq!(section_at(&pinned, at(10)), ThreadSection::Pinned);
     let next_turn = pinned.apply(&old_row(
         r#"{"type":"turn_started","at":"2023-11-14T22:13:28Z"}"#,

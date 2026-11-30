@@ -1906,8 +1906,12 @@ impl crate::threads::LinkFactsSource for PrLinkService {
         };
         h4rn_core::LinkFacts {
             has_link,
-            watched: self.is_watched(thread_id),
+            watched: PrLinkService::is_watched(self, thread_id),
         }
+    }
+
+    fn is_watched(&self, thread_id: &ThreadId) -> bool {
+        PrLinkService::is_watched(self, thread_id)
     }
 }
 
@@ -2422,6 +2426,46 @@ mod tests {
             .await
             .expect("link");
         service.watch(thread_id, &repo(), 7).await.expect("watch");
+    }
+
+    /// Settling one thread ends only its own watch, and the auto-settle facts
+    /// follow: the settled thread stops reading as watched (but keeps its
+    /// link), while another thread watching the same PR keeps its watch.
+    #[tokio::test]
+    async fn settling_one_thread_ends_only_its_watch_and_its_link_facts_follow() {
+        use crate::threads::{LinkFactsSource, SettleHook};
+
+        let (service, _source, sink) = service().await;
+        let settled = thread("th_settled");
+        let other = thread("th_other");
+        let unlinked = thread("th_unlinked");
+        watched(&service, &sink, &settled).await;
+        watched(&service, &sink, &other).await;
+        sink.add(&unlinked);
+
+        let facts = LinkFactsSource::link_facts(&*service, &settled).await;
+        assert!(facts.has_link && facts.watched);
+        assert!(LinkFactsSource::is_watched(&*service, &settled));
+        assert_eq!(
+            LinkFactsSource::link_facts(&*service, &unlinked).await,
+            h4rn_core::LinkFacts::default()
+        );
+
+        SettleHook::settled(&*service, &settled).await;
+
+        let facts = LinkFactsSource::link_facts(&*service, &settled).await;
+        assert!(facts.has_link, "settling keeps the link");
+        assert!(!facts.watched, "settling ends the settled thread's watch");
+        assert!(!LinkFactsSource::is_watched(&*service, &settled));
+        let facts = LinkFactsSource::link_facts(&*service, &other).await;
+        assert!(
+            facts.watched,
+            "the other thread on the same PR keeps watching"
+        );
+        assert!(service.is_watched(&other));
+        // Idempotent, as every settle hook must be.
+        SettleHook::settled(&*service, &settled).await;
+        assert!(service.is_watched(&other));
     }
 
     #[tokio::test]

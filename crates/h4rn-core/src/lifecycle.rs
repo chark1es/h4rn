@@ -672,6 +672,14 @@ impl ThreadState {
 /// rate-limited thread is not working even with auto-resume armed, and a
 /// thread that never ran is not working either: it is Active.
 pub fn is_working(state: &ThreadState) -> bool {
+    is_working_with_background(state, state.background_work)
+}
+
+/// [`is_working`] as it would read if `background` were the live
+/// background-work fact. The daemon uses it to work out, before it records
+/// anything, whether a child's own background work keeps it (and so its
+/// parent) working.
+pub fn is_working_with_background(state: &ThreadState, background: bool) -> bool {
     if state.pending_approval || state.pending_question || state.pending_guest_requests > 0 {
         return false;
     }
@@ -679,7 +687,7 @@ pub fn is_working(state: &ThreadState) -> bool {
         Phase::Queued | Phase::Running => true,
         Phase::RateLimited | Phase::AwaitingApproval => false,
         Phase::Idle | Phase::Completed { .. } => {
-            state.background_work && state.last_turn_status != Some(TurnStatus::Failed)
+            background && state.last_turn_status != Some(TurnStatus::Failed)
         }
     }
 }

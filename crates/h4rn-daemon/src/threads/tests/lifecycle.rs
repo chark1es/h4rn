@@ -693,3 +693,590 @@ async fn a_legacy_journal_migrates_to_stored_settlement_once() {
     );
     again.shutdown().await;
 }
+
+/// Link facts a test can change while the manager runs.
+#[derive(Default)]
+struct TestLinks {
+    watched: std::sync::Mutex<HashSet<String>>,
+}
+
+impl TestLinks {
+    fn watch(&self, thread_id: &ThreadId) {
+        self.watched
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(thread_id.as_str().to_owned());
+    }
+
+    fn unwatch(&self, thread_id: &ThreadId) {
+        self.watched
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(thread_id.as_str());
+    }
+}
+
+#[async_trait::async_trait]
+impl LinkFactsSource for TestLinks {
+    async fn link_facts(&self, thread_id: &ThreadId) -> h4rn_core::LinkFacts {
+        let watched = self.is_watched(thread_id);
+        h4rn_core::LinkFacts {
+            has_link: watched,
+            watched,
+        }
+    }
+
+    fn is_watched(&self, thread_id: &ThreadId) -> bool {
+        self.watched
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(thread_id.as_str())
+    }
+}
+
+async fn clocked_manager(host: &HostId) -> (ThreadManager, Arc<ManualClock>) {
+    let clock = Arc::new(ManualClock::new());
+    let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::in_memory().await.expect("journal"));
+    let manager = open_test_manager_with_clock(
+        FakeHarness::new(),
+        host.clone(),
+        journal,
+        Some(Arc::clone(&clock) as Arc<dyn Clock>),
+    )
+    .await;
+    (manager, clock)
+}
+
+fn queued_row(text: &str, automatic: bool) -> crate::journal::StoredQueuedMessage {
+    crate::journal::StoredQueuedMessage {
+        message: QueuedMessage {
+            message_id: QueuedMessageId::new_uuid_v7(),
+            text: text.into(),
+            attachments: Vec::new(),
+            queued_at: Utc::now(),
+            steerable: false,
+            delivery_unknown: false,
+        },
+        ceiling: None,
+        grant: None,
+        item_id: None,
+        automatic,
+    }
+}
+
+#[tokio::test]
+async fn a_watched_pull_request_keeps_a_thread_working_and_its_end_sweeps_at_once() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let links = Arc::new(TestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "pr").await;
+    // Past the exit grace.
+    clock.advance(chrono::TimeDelta::seconds(3));
+    manager.inner.tick().await;
+    let summary = manager.thread_summary(&thread_id).await.expect("summary");
+    assert!(!summary.lifecycle.working);
+
+    // A watch is background work: the finished thread stays Working.
+    links.watch(&thread_id);
+    manager.inner.tick().await;
+    let summary = manager.thread_summary(&thread_id).await.expect("summary");
+    assert!(summary.lifecycle.working, "the watch holds the thread");
+    assert_eq!(
+        summary.lifecycle.section,
+        Some(h4rn_protocol::ThreadSection::Working)
+    );
+    assert_eq!(summary.tab, ThreadTab::Working);
+
+    // Days pass; the watch keeps it out of the sweep.
+    clock.advance(chrono::TimeDelta::days(8));
+    manager.inner.tick().await;
+    assert!(!state_of(&manager, &thread_id).await.is_settled());
+
+    // The watch ends. The very next tick sweeps (no minute's wait), so the
+    // thread its last watch held settles at once.
+    links.unwatch(&thread_id);
+    manager.inner.tick().await;
+    let state = state_of(&manager, &thread_id).await;
+    assert!(!state.background_work);
+    assert!(state.is_settled(), "released by its last watch, it settles");
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_working_subagent_child_keeps_its_parents_working_at_any_depth() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let mut events = manager.subscribe();
+    let parent = finished_thread(&manager, &mut events, workspace.path(), &host, "parent").await;
+    let mut child_request = new_thread(host.clone(), workspace.path(), "child");
+    child_request.parent_thread_id = Some(parent.clone());
+    let child = manager
+        .create_thread(child_request)
+        .await
+        .expect("child")
+        .thread_id;
+    assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+    let mut grandchild_request = new_thread(host.clone(), workspace.path(), "grandchild");
+    grandchild_request.parent_thread_id = Some(child.clone());
+    let grandchild = manager
+        .create_thread(grandchild_request)
+        .await
+        .expect("grandchild")
+        .thread_id;
+    assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+
+    // The grandchild is running again (its turn is what the subagent
+    // roster in T3 would list).
+    let handle = manager.inner.handle(&grandchild).await.expect("handle");
+    {
+        let mut record = handle.lock().await;
+        let at = manager.now();
+        record.state = record.state.clone().apply(&ThreadEvent::TurnStarted { at });
+    }
+    manager.inner.tick().await;
+    for (name, id) in [("child", &child), ("parent", &parent)] {
+        let summary = manager.thread_summary(id).await.expect("summary");
+        assert!(
+            summary.lifecycle.working,
+            "the {name} waits on the grandchild"
+        );
+    }
+    // Held, the top-level thread never settles however long it waits.
+    clock.advance(chrono::TimeDelta::days(8));
+    manager.inner.sweep_settlement().await;
+    assert!(!state_of(&manager, &parent).await.is_settled());
+
+    {
+        let mut record = handle.lock().await;
+        let at = manager.now();
+        record.state = record.state.clone().apply(&ThreadEvent::TurnCompleted {
+            status: TurnStatus::Completed,
+            at,
+        });
+    }
+    manager.inner.tick().await;
+    for id in [&child, &parent] {
+        let state = state_of(&manager, id).await;
+        assert!(!state.background_work);
+        assert!(!h4rn_core::is_working(&state));
+    }
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_grandchild_settles_in_the_same_sweep_as_its_grandparent() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let manager = open_test_manager(FakeHarness::new(), host.clone()).await;
+    let mut events = manager.subscribe();
+    let root = finished_thread(&manager, &mut events, workspace.path(), &host, "root").await;
+    let mut parent_id = root.clone();
+    let mut lineage = Vec::new();
+    // Several generations, so a visit order that ignored depth would leave
+    // at least one descendant for the next sweep.
+    for depth in 0..4 {
+        let mut request = new_thread(host.clone(), workspace.path(), &format!("depth {depth}"));
+        request.parent_thread_id = Some(parent_id.clone());
+        let id = manager
+            .create_thread(request)
+            .await
+            .expect("child")
+            .thread_id;
+        assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+        lineage.push(id.clone());
+        parent_id = id;
+    }
+    manager.settle_thread(&root).await.expect("settle root");
+    manager.inner.sweep_settlement().await;
+    for (depth, id) in lineage.iter().enumerate() {
+        assert!(
+            state_of(&manager, id).await.is_settled(),
+            "the descendant at depth {depth} settles in the same sweep"
+        );
+    }
+    manager.shutdown().await;
+}
+
+/// Installs the sweep's decision gate and runs one sweep in the background.
+async fn sweep_paused_at_decision(
+    manager: &ThreadManager,
+) -> (Arc<ForkPublishPause>, tokio::task::JoinHandle<()>) {
+    let pause = Arc::new(ForkPublishPause::default());
+    *manager
+        .inner
+        .sweep_pause
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&pause));
+    let inner = Arc::clone(&manager.inner);
+    let sweep = tokio::spawn(async move { inner.sweep_settlement().await });
+    tokio::time::timeout(Duration::from_secs(10), pause.appended.notified())
+        .await
+        .expect("the sweep reached its decision");
+    (pause, sweep)
+}
+
+#[tokio::test]
+async fn a_setting_changed_to_never_mid_sweep_keeps_the_thread() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let hook = Arc::new(RecordingHook::default());
+    manager.set_settle_hook(Arc::clone(&hook) as Arc<dyn SettleHook>);
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "idle").await;
+    clock.advance(chrono::TimeDelta::days(8));
+
+    let (pause, sweep) = sweep_paused_at_decision(&manager).await;
+    manager
+        .set_thread_lifecycle_settings(h4rn_protocol::ThreadLifecycleSettings {
+            auto_settle_after_days: None,
+            ..Default::default()
+        })
+        .await
+        .expect("never");
+    pause.resume.notify_one();
+    sweep.await.expect("sweep");
+    assert!(
+        !state_of(&manager, &thread_id).await.is_settled(),
+        "the decision reads the setting as it is now"
+    );
+    assert!(hook.seen().is_empty());
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_watch_started_mid_sweep_keeps_the_thread_and_its_watch() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let links = Arc::new(TestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let hook = Arc::new(RecordingHook::default());
+    manager.set_settle_hook(Arc::clone(&hook) as Arc<dyn SettleHook>);
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "idle").await;
+    clock.advance(chrono::TimeDelta::days(8));
+
+    let (pause, sweep) = sweep_paused_at_decision(&manager).await;
+    links.watch(&thread_id);
+    pause.resume.notify_one();
+    sweep.await.expect("sweep");
+    assert!(!state_of(&manager, &thread_id).await.is_settled());
+    assert!(
+        hook.seen().is_empty(),
+        "no settle hook ran, so the new watch was not cancelled"
+    );
+    assert!(links.is_watched(&thread_id));
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_old_clients_done_move_keeps_the_sweep_away() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "old").await;
+
+    // An old client moves a thread that is not settled to Done.
+    let summary = manager
+        .set_thread_tab(&thread_id, ThreadTab::Done, false)
+        .await
+        .expect("done");
+    assert_eq!(
+        summary.lifecycle.settled_override,
+        Some(h4rn_protocol::SettledOverride::Active)
+    );
+    let unsettled_at = state_of(&manager, &thread_id).await.unsettled_at;
+    assert!(unsettled_at.is_some());
+    clock.advance(chrono::TimeDelta::days(30));
+    manager.inner.sweep_settlement().await;
+    assert!(
+        !state_of(&manager, &thread_id).await.is_settled(),
+        "the explicit Active override keeps the sweep away"
+    );
+
+    // Moving it to Done again adds nothing.
+    clock.advance(chrono::TimeDelta::minutes(1));
+    manager
+        .set_thread_tab(&thread_id, ThreadTab::Done, false)
+        .await
+        .expect("done again");
+    assert_eq!(
+        state_of(&manager, &thread_id).await.unsettled_at,
+        unsettled_at
+    );
+
+    // From Settled it comes back to Active, as before.
+    manager.settle_thread(&thread_id).await.expect("settle");
+    manager
+        .set_thread_tab(&thread_id, ThreadTab::Done, false)
+        .await
+        .expect("done from settled");
+    let state = state_of(&manager, &thread_id).await;
+    assert_eq!(
+        state.settled_override,
+        Some(h4rn_protocol::SettledOverride::Active)
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn settle_refuses_a_typed_queued_message_and_cancels_automatic_ones() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (harness, gate) = FakeHarness::new().with_send_gate();
+    let manager = open_test_manager(harness, host.clone()).await;
+    let hook = Arc::new(RecordingHook::default());
+    manager.set_settle_hook(Arc::clone(&hook) as Arc<dyn SettleHook>);
+    let mut events = manager.subscribe();
+    let created = manager
+        .create_thread(new_thread(host.clone(), workspace.path(), "hold"))
+        .await
+        .expect("create");
+    let thread_id = created.thread_id;
+
+    // A message typed while the turn runs waits in the queue; settling is
+    // refused and changes nothing.
+    manager
+        .send_message(&thread_id, "typed while running".into(), Vec::new())
+        .await
+        .expect("queue");
+    let before = manager.thread_summary(&thread_id).await.expect("summary");
+    let refused = manager
+        .settle_thread(&thread_id)
+        .await
+        .expect_err("refused while running with a typed message queued");
+    assert!(matches!(refused, ManagerError::Conflict(_)), "{refused:?}");
+    assert_eq!(
+        manager.thread_summary(&thread_id).await.expect("summary"),
+        before,
+        "a refused settle changes nothing"
+    );
+    gate.release();
+    assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+    assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+
+    // Idle, with a typed row the person still has to send: refused, and the
+    // reason names the message.
+    let handle = manager.inner.handle(&thread_id).await.expect("handle");
+    handle
+        .lock()
+        .await
+        .meta
+        .queued
+        .push(queued_row("typed", false));
+    let before = manager.thread_summary(&thread_id).await.expect("summary");
+    let refused = manager
+        .settle_thread(&thread_id)
+        .await
+        .expect_err("a typed message is queued");
+    assert!(
+        matches!(&refused, ManagerError::Conflict(message) if message.contains("a message is waiting to be sent")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        manager.thread_summary(&thread_id).await.expect("summary"),
+        before
+    );
+    assert_eq!(handle.lock().await.meta.queued.len(), 1);
+    assert!(hook.seen().is_empty());
+
+    // Only automatic rows: they are cancelled and the thread settles.
+    handle.lock().await.meta.queued = vec![queued_row("watch wake", true)];
+    manager.settle_thread(&thread_id).await.expect("settle");
+    assert!(handle.lock().await.meta.queued.is_empty(), "cancelled");
+    assert!(state_of(&manager, &thread_id).await.is_settled());
+    let restored = manager
+        .inner
+        .journal
+        .list_threads()
+        .await
+        .expect("threads")
+        .into_iter()
+        .find(|meta| meta.thread_id == thread_id)
+        .expect("row");
+    assert!(restored.queued.is_empty(), "the cancel is stored");
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn steering_an_automatic_queued_row_keeps_the_snooze() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let (harness, steers) = FakeHarness::with_events(running_script())
+        .with_kind(HarnessKind::Codex)
+        .with_steer_count();
+    let host = HostId::new("host_test");
+    let manager = open_test_manager(harness, host.clone()).await;
+    let mut events = manager.subscribe();
+    let mut request = new_thread(host, workspace.path(), "first");
+    request.harness = HarnessKind::Codex;
+    let created = manager.create_thread(request).await.expect("create");
+    wait_for_running_turn(&mut events).await;
+    let until = manager.now() + chrono::TimeDelta::hours(1);
+    manager
+        .snooze(&created.thread_id, Some(until))
+        .await
+        .expect("snooze");
+
+    // A scheduled fire lands while the turn runs: its row is automatic.
+    let queued = manager
+        .send_automatic_message(
+            &created.thread_id,
+            "scheduled fire".into(),
+            Vec::new(),
+            None,
+            None,
+        )
+        .await
+        .expect("queue");
+    let message_id = queued.queued_message_id.expect("queued id");
+    let handle = manager
+        .inner
+        .handle(&created.thread_id)
+        .await
+        .expect("handle");
+    assert!(
+        handle
+            .lock()
+            .await
+            .meta
+            .queued
+            .iter()
+            .all(|row| row.automatic),
+        "the row remembers it was automatic"
+    );
+
+    // The person steers it into the running turn. It is still automatic, so
+    // the snooze stays.
+    manager
+        .queue_message(
+            &created.thread_id,
+            &message_id,
+            QueueAction::Steer {
+                turn_id: Some(created.turn_id.clone()),
+            },
+        )
+        .await
+        .expect("steer");
+    assert_eq!(steers.get(), 1);
+    let state = state_of(&manager, &created.thread_id).await;
+    assert_eq!(
+        state.snoozed_until,
+        Some(until),
+        "an automatic row never ends a snooze"
+    );
+    assert_eq!(state.last_snooze_wake_at, None);
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn settle_turns_off_an_armed_limit_resume() {
+    use h4rn_harness::HarnessEvent;
+
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let reset_at = chrono::Utc::now() + chrono::Duration::minutes(5);
+    let (harness, harness_events) = FakeHarness::new().with_event_injector();
+    let (harness, completion) = harness.with_later_completion_gate();
+    let host = HostId::new("host_test");
+    let manager = open_test_manager(harness, host.clone()).await;
+    let meter = Arc::new(h4rn_meter::MeterHub::in_memory().await.expect("meter"));
+    manager.set_meter(Arc::clone(&meter));
+    let mut events = manager.subscribe();
+    let created = manager
+        .create_thread(new_thread(host, workspace.path(), "first"))
+        .await
+        .expect("create");
+    assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+    manager
+        .send_message(&created.thread_id, "second".into(), Vec::new())
+        .await
+        .expect("send");
+    // A message queued behind the turn keeps the limit with the turn that
+    // hit it (the person removes it again before settling).
+    let third = manager
+        .send_message(&created.thread_id, "third".into(), Vec::new())
+        .await
+        .expect("queue third")
+        .queued_message_id
+        .expect("queued");
+
+    // The turn ends on a usage limit with a known reset: auto-resume arms.
+    let handle = manager
+        .inner
+        .handle(&created.thread_id)
+        .await
+        .expect("thread handle");
+    let (session, pump) = {
+        let mut record = handle.lock().await;
+        (
+            record.live_session().cloned().expect("a live session"),
+            record.pump.take().expect("this session's pump"),
+        )
+    };
+    session
+        .lock()
+        .await
+        .shutdown()
+        .await
+        .expect("close the fake session");
+    drop(session);
+    harness_events.emit(HarnessEvent::TurnCompleted {
+        status: TurnStatus::Completed,
+        usage: Usage::default(),
+    });
+    harness_events.emit(HarnessEvent::LimitHit {
+        reset_at: Some(reset_at),
+        auto_resume: true,
+    });
+    tokio::time::timeout(Duration::from_secs(5), pump)
+        .await
+        .expect("the pump ends with the completion")
+        .expect("the pump task did not panic");
+    let _ = next_turn_completion(&mut events).await;
+    let schedules = meter.schedules().await.expect("schedules");
+    assert_eq!(schedules.len(), 1, "the limit armed a resume");
+    assert_eq!(
+        manager
+            .thread_summary(&created.thread_id)
+            .await
+            .expect("summary")
+            .agent_state,
+        AgentState::Scheduled
+    );
+
+    manager
+        .queue_message(&created.thread_id, &third, QueueAction::Remove)
+        .await
+        .expect("remove the typed message");
+    manager
+        .settle_thread(&created.thread_id)
+        .await
+        .expect("a limit pause can settle");
+    let schedules = meter.schedules().await.expect("schedules");
+    assert!(
+        schedules
+            .iter()
+            .all(|schedule| schedule.state != h4rn_protocol::ResumeState::Scheduled),
+        "the resume is cancelled: {schedules:?}"
+    );
+    {
+        let record = handle.lock().await;
+        assert!(record.scheduled_limit.is_none());
+        assert!(
+            record
+                .state
+                .usage_limit
+                .as_ref()
+                .is_none_or(|limit| !limit.auto_resume),
+            "auto-resume is off"
+        );
+        assert!(record.state.is_settled());
+    }
+    completion.release();
+    manager.shutdown().await;
+}
