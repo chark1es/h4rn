@@ -1531,7 +1531,8 @@ own process (an install is refused then, as retryable). A normal quit stops the 
 `ExitRequested`, before the single-instance plugin lets go of its lock on `Exit`, and again on
 `Exit` for exits that skip the request. On macOS the app menu's Quit (Cmd-Q) is the shell's own
 item, not the predefined one that tao turns straight into `Exit`, so it takes the same path as tray
-Quit. The webview is not granted the updater plugin's own commands, so
+Quit. A relaunch, a dock click or tray Open h4rn within that quit's stop (up to ~3.5 s) is ignored
+rather than showing a window that would vanish when the stop ends. The webview is not granted the updater plugin's own commands, so
 nothing installs without stopping the daemon. A check that cannot
 run (no endpoint, the `__H4RN_UPDATER_PUBKEY__` development placeholder makes the updater
 `disabled`, offline) is logged and stays out of the sidebar; Settings → About reports it. The saved

@@ -30,8 +30,15 @@ pub fn reopen_action(_has_visible_windows: bool) -> Reveal {
     Reveal::ShowAndFocus
 }
 
-/// Brings the main window back from the tray.
+/// Brings the main window back from the tray: Open h4rn, a tray click, a
+/// second launch, a dock click.
+///
+/// Not while a quit is stopping the daemon: the quit hid the window, and
+/// showing it again would only have it vanish when the stop ends.
 pub fn show_main(app: &AppHandle) {
+    if app.state::<Quitting>().is_quitting() {
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();

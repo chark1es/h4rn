@@ -116,12 +116,9 @@ pub fn run() {
         // The plugin's `deep-link` feature hands the second launch's argv to
         // the deep-link plugin first, so `h4rn://` links opened while h4rn
         // runs reach the window that already exists.
+        // Ignored while a quit is stopping the daemon (`tray::show_main`).
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            // A quit stopping the daemon has hidden the window; showing it
-            // again would only have it vanish when the stop ends.
-            if !app.state::<Quitting>().is_quitting() {
-                tray::show_main(app);
-            }
+            tray::show_main(app);
         }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
@@ -306,10 +303,8 @@ pub fn run() {
         RunEvent::Reopen {
             has_visible_windows,
             ..
-        } => {
-            if tray::reopen_action(has_visible_windows) == tray::Reveal::ShowAndFocus {
-                tray::show_main(handle);
-            }
+        } if tray::reopen_action(has_visible_windows) == tray::Reveal::ShowAndFocus => {
+            tray::show_main(handle);
         }
         _ => {}
     });
