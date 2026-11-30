@@ -1,7 +1,7 @@
 //! Thread lifecycle, placement and durable event logs.
 //!
 //! `h4rn-core` is the behaviour both the daemon and the view share: the
-//! Working / Done / Settled state machine of ADR-004 and the append-only event
+//! stored-settlement thread lifecycle of ADR-056 and the append-only event
 //! log of ADR-003. It contains no UI and no transport code.
 
 #![deny(missing_docs)]
@@ -10,8 +10,11 @@ pub mod lifecycle;
 pub mod store;
 
 pub use lifecycle::{
-    DEFAULT_AUTO_SETTLE, DEFAULT_STALE_BYPASS, DEFAULT_WORKING_EXIT_GRACE, LifecycleSettings,
-    ManualOverride, MessageSource, Phase, Placement, ThreadEvent, ThreadState, UsageLimit,
-    apply_all, is_snoozed, needs_attention, placement, tab_for,
+    DEFAULT_STALE_BYPASS, DEFAULT_WORKING_EXIT_GRACE, LifecycleSettings, LinkFacts, MessageSource,
+    Phase, QUEUED_TURN_START_GRACE, SettleRefusal, ThreadEvent, ThreadState, UnsnoozeReason,
+    UsageLimit, apply_all, can_snooze, effective_snoozed, has_queued_turn_start, inactivity_anchor,
+    is_actionable, is_auto_settlement_candidate, is_snoozed, is_unread, is_valid_order_key,
+    is_working, needs_attention, raised_hand_while_snoozed, resolve_auto_settlement_at, section,
+    settle_refusal, tab_for, working_with_grace,
 };
 pub use store::{EventStore, InMemoryEventStore, SqliteEventStore, StoreError, StoredEvent};

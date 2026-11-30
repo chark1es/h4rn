@@ -1,36 +1,51 @@
-//! Thread lifecycle: the pure state machine of ADR-004.
+//! Thread lifecycle: the stored-settlement model of ADR-056.
 //!
-//! Working / Done / Settled are derived from facts, not from where the user
-//! last dragged a row, except for a manual override that sticks until the next
-//! turn starts. The functions here are pure so the daemon and the client can
-//! share exactly one predicate set, and so clock-skew behaviour is testable.
+//! Settlement, pins and list order are stored facts in the thread's event log,
+//! the way T3 Code stores them: a thread is Settled because a `settled` event
+//! says so, not because a clock says so at read time. What *is* derived is the
+//! live part: whether the thread is working (with a 2-second exit grace),
+//! whether its snooze is in effect, whether it is unread, and which section of
+//! the list it belongs in. The functions here are pure so the daemon decides
+//! once and every client renders the same answer (ADR-001), and so clock-skew
+//! behaviour is testable.
+//!
+//! The pre-ADR-056 predicate lives in [`legacy`], used only by the one-time
+//! journal migration.
 
 use chrono::{DateTime, Duration, Utc};
-use h4rn_protocol::{AgentState, HarnessKind, ThreadTab, TurnStatus};
+use h4rn_protocol::{
+    AgentState, HarnessKind, SettledOverride, ThreadLifecycleSettings, ThreadSection, ThreadTab,
+    TurnStatus,
+};
 use serde::{Deserialize, Serialize};
 
-/// How long a thread may sit idle before it settles automatically.
-pub const DEFAULT_AUTO_SETTLE: Duration = Duration::hours(24);
-/// A turn that just ended stays in Working for this long to avoid a flap.
-pub const DEFAULT_WORKING_EXIT_GRACE: Duration = Duration::seconds(2);
-/// A client whose clock is this far ahead must not be shown a stale grace.
-pub const DEFAULT_STALE_BYPASS: Duration = Duration::seconds(60);
+pub mod legacy;
 
-/// Tunables shared by the daemon and the client.
+/// A thread that stopped working stays Working for this long (T3 Code's
+/// `WORKING_EXIT_GRACE_MS`), so a continuation that starts moments later does
+/// not flap the row.
+pub const DEFAULT_WORKING_EXIT_GRACE: Duration = Duration::seconds(2);
+/// A run that completed this long ago gets no exit grace (T3's
+/// `STALE_EXIT_MS`).
+pub const DEFAULT_STALE_BYPASS: Duration = Duration::seconds(60);
+/// A user message this recent with no run after it counts as a queued turn
+/// start (T3's `QUEUED_TURN_START_GRACE_MS`).
+pub const QUEUED_TURN_START_GRACE: Duration = Duration::minutes(2);
+/// The longest order key the daemon stores.
+pub const MAX_ORDER_KEY_LEN: usize = 64;
+
+/// Timings shared by the daemon and its tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LifecycleSettings {
-    /// Idle period after which a thread auto-settles (default 24 h).
-    pub auto_settle_after: Duration,
-    /// Time a just-finished turn remains in Working (default 2 s).
+    /// Time a thread that stopped working remains in Working (default 2 s).
     pub working_exit_grace: Duration,
-    /// Age after which the exit grace is considered stale (default 60 s).
+    /// Age of a run completion after which the grace is skipped (default 60 s).
     pub stale_working_bypass: Duration,
 }
 
 impl Default for LifecycleSettings {
     fn default() -> Self {
         Self {
-            auto_settle_after: DEFAULT_AUTO_SETTLE,
             working_exit_grace: DEFAULT_WORKING_EXIT_GRACE,
             stale_working_bypass: DEFAULT_STALE_BYPASS,
         }
@@ -38,13 +53,7 @@ impl Default for LifecycleSettings {
 }
 
 impl LifecycleSettings {
-    /// Settings with a different auto-settle window (per-project override).
-    pub fn with_auto_settle(mut self, after: Duration) -> Self {
-        self.auto_settle_after = after;
-        self
-    }
-
-    /// Settings with a different post-turn grace.
+    /// Settings with a different exit grace.
     pub fn with_working_exit_grace(mut self, grace: Duration) -> Self {
         self.working_exit_grace = grace;
         self
@@ -57,16 +66,16 @@ impl LifecycleSettings {
     }
 }
 
-/// The observable phase of a thread.
+/// The observable phase of a thread's runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// No turn is active; the thread has no outstanding work.
+    /// No turn is active.
     Idle,
-    /// A turn is waiting behind another run.
+    /// A turn is waiting to start.
     Queued,
     /// A turn is streaming or executing tools.
     Running,
-    /// The harness raised an approval hand.
+    /// The harness raised an approval or question hand.
     AwaitingApproval,
     /// The last turn completed (successfully or not).
     Completed {
@@ -84,17 +93,6 @@ impl Phase {
     }
 }
 
-/// A manual placement chosen by the user (ADR-004).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ManualOverride {
-    /// Destination tab.
-    pub tab: ThreadTab,
-    /// Whether the row is pinned in Working.
-    pub pinned: bool,
-    /// When the user made the move.
-    pub set_at: DateTime<Utc>,
-}
-
 /// Usage-limit state, including whether auto-resume is armed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageLimit {
@@ -104,37 +102,76 @@ pub struct UsageLimit {
     pub auto_resume: bool,
 }
 
-/// Everything the placement predicate needs to know about one thread.
+/// Everything the lifecycle needs to know about one thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadState {
     /// Current phase.
     pub phase: Phase,
     /// Agent state for the orb/static-glyph mapping.
     pub agent_state: AgentState,
-    /// A hand-set placement, cleared when the next turn starts.
-    pub manual: Option<ManualOverride>,
-    /// Whether the user acknowledged the last finished turn.
-    pub acknowledged: bool,
-    /// Snooze expiry; a snoozed thread is outside all three tabs.
+    /// When the thread was created.
+    pub created_at: DateTime<Utc>,
+    /// The stored settlement decision; `None` follows the automatic rules.
+    pub settled_override: Option<SettledOverride>,
+    /// When the thread settled.
+    pub settled_at: Option<DateTime<Utc>>,
+    /// When the thread last came back from Settled.
+    pub unsettled_at: Option<DateTime<Utc>>,
+    /// When the thread was pinned.
+    pub pinned_at: Option<DateTime<Utc>>,
+    /// Order inside Pinned.
+    pub pin_order_key: Option<String>,
+    /// Order inside Active.
+    pub active_order_key: Option<String>,
+    /// A pin replayed from a pre-ADR-056 `ManualMove`: it keeps its old
+    /// meaning and ends at the next turn, unless the migration made it
+    /// durable.
+    pub legacy_pin: bool,
+    /// Stored snooze expiry; kept while a raised hand shows the thread early.
     pub snoozed_until: Option<DateTime<Utc>>,
-    /// When the current snooze was requested.
+    /// When the current snooze was set.
     pub snoozed_at: Option<DateTime<Utc>>,
-    /// Last user-authored message or turn activity.
-    pub last_activity: DateTime<Utc>,
-    /// Last user-authored message, specifically.
-    pub last_user_activity: DateTime<Utc>,
-    /// Last event observed for this thread.
-    pub last_event_at: DateTime<Utc>,
+    /// When a snooze last ended early (by the person, a message or an answer).
+    pub last_snooze_wake_at: Option<DateTime<Utc>>,
+    /// Set while this thread's auto-settle is Never.
+    pub auto_settle_disabled_at: Option<DateTime<Utc>>,
+    /// When the person last opened the thread.
+    pub last_visited_at: Option<DateTime<Utc>>,
+    /// Last message sent into the thread as the user role, typed or automatic.
+    pub last_user_message_at: Option<DateTime<Utc>>,
+    /// Last message the person typed.
+    pub last_user_authored_at: Option<DateTime<Utc>>,
+    /// When the last turn was requested.
+    pub last_turn_requested_at: Option<DateTime<Utc>>,
+    /// When the last turn started.
+    pub last_turn_started_at: Option<DateTime<Utc>>,
     /// When the last turn completed.
     pub last_turn_completed_at: Option<DateTime<Utc>>,
+    /// When the thread last stopped working; set inside [`Self::apply`] so a
+    /// replay gives the same value.
+    pub returned_at: Option<DateTime<Utc>>,
+    /// When the thread's placement (pin, settlement, snooze, order) last
+    /// changed, by anyone. A change during the exit grace ends the grace.
+    pub placement_changed_at: Option<DateTime<Utc>>,
+    /// When the person last placed the thread by hand.
+    pub user_placed_at: Option<DateTime<Utc>>,
+    /// Newest activity (messages, turns, hands); placement changes and
+    /// visits never move it.
+    pub last_activity: DateTime<Utc>,
+    /// Last event observed for this thread, of any kind.
+    pub last_event_at: DateTime<Utc>,
     /// Last turn outcome.
     pub last_turn_status: Option<TurnStatus>,
     /// An approval is waiting.
     pub pending_approval: bool,
     /// A question is waiting.
     pub pending_question: bool,
-    /// A failure is waiting to be acknowledged.
+    /// When the waiting question was asked.
+    pub question_asked_at: Option<DateTime<Utc>>,
+    /// A failure is waiting to be seen.
     pub pending_failure: bool,
+    /// When the newest failure happened.
+    pub failure_at: Option<DateTime<Utc>>,
     /// Guest messages waiting for the owner to send or dismiss (ADR-044).
     pub pending_guest_requests: u32,
     /// Ids of the requests counted above.
@@ -145,12 +182,10 @@ pub struct ThreadState {
     pub guest_requests: std::collections::BTreeSet<String>,
     /// The host disappeared while work was active.
     pub host_unreachable: bool,
+    /// When the host was lost.
+    pub host_lost_at: Option<DateTime<Utc>>,
     /// Usage-limit state.
     pub usage_limit: Option<UsageLimit>,
-    /// A linked branch merged or PR closed.
-    pub link_closed: bool,
-    /// A PR/branch is being watched, which holds settlement.
-    pub pr_watch: bool,
     /// Number of turns started in this thread.
     pub turn_count: u32,
 }
@@ -161,33 +196,52 @@ impl ThreadState {
         Self {
             phase: Phase::Idle,
             agent_state: AgentState::Idle,
-            manual: None,
-            acknowledged: false,
+            created_at: at,
+            settled_override: None,
+            settled_at: None,
+            unsettled_at: None,
+            pinned_at: None,
+            pin_order_key: None,
+            active_order_key: None,
+            legacy_pin: false,
             snoozed_until: None,
             snoozed_at: None,
-            last_activity: at,
-            last_user_activity: at,
-            last_event_at: at,
+            last_snooze_wake_at: None,
+            auto_settle_disabled_at: None,
+            last_visited_at: None,
+            last_user_message_at: None,
+            last_user_authored_at: None,
+            last_turn_requested_at: None,
+            last_turn_started_at: None,
             last_turn_completed_at: None,
+            returned_at: None,
+            placement_changed_at: None,
+            user_placed_at: None,
+            last_activity: at,
+            last_event_at: at,
             last_turn_status: None,
             pending_approval: false,
             pending_question: false,
+            question_asked_at: None,
             pending_failure: false,
+            failure_at: None,
             pending_guest_requests: 0,
             guest_requests: std::collections::BTreeSet::new(),
             host_unreachable: false,
+            host_lost_at: None,
             usage_limit: None,
-            link_closed: false,
-            pr_watch: false,
             turn_count: 0,
         }
     }
 
-    /// Whether a Working pin is set.
+    /// Whether the thread is pinned.
     pub fn pinned(&self) -> bool {
-        self.manual
-            .as_ref()
-            .is_some_and(|manual| manual.tab == ThreadTab::Working && manual.pinned)
+        self.pinned_at.is_some()
+    }
+
+    /// Whether the stored settlement says Settled.
+    pub fn is_settled(&self) -> bool {
+        self.settled_override == Some(SettledOverride::Settled)
     }
 
     /// The best agent state after a temporarily unreachable host returns.
@@ -218,38 +272,125 @@ impl ThreadState {
         }
     }
 
+    /// A message or a new turn clears any stored override, as T3 does: a
+    /// settled thread that gets work is Active again.
+    fn clear_override(&mut self, at: DateTime<Utc>) {
+        if self.is_settled() {
+            self.settled_at = None;
+            self.unsettled_at = Some(at);
+        }
+        self.settled_override = None;
+    }
+
+    fn settle(&mut self, settled_at: DateTime<Utc>) {
+        self.settled_override = Some(SettledOverride::Settled);
+        self.settled_at = Some(settled_at);
+        self.unsettled_at = None;
+        self.pinned_at = None;
+        self.pin_order_key = None;
+        self.legacy_pin = false;
+        self.active_order_key = None;
+        self.snoozed_until = None;
+        self.snoozed_at = None;
+    }
+
+    fn unsettle(&mut self, unsettled_at: Option<DateTime<Utc>>) {
+        self.settled_override = Some(SettledOverride::Active);
+        self.settled_at = None;
+        self.unsettled_at = unsettled_at;
+    }
+
+    fn pin(&mut self, order_key: Option<String>, at: DateTime<Utc>, legacy: bool) {
+        if self.pinned_at.is_none() {
+            self.pinned_at = Some(at);
+            self.legacy_pin = legacy;
+        } else if !legacy {
+            // A durable pin of a legacy pin makes it durable; a legacy move
+            // never weakens a durable pin.
+            self.legacy_pin = false;
+        }
+        if order_key.is_some() {
+            self.pin_order_key = order_key;
+        }
+        if self.is_settled() {
+            self.unsettle(Some(at));
+        }
+        self.snoozed_until = None;
+        self.snoozed_at = None;
+    }
+
+    fn unpin(&mut self) {
+        self.pinned_at = None;
+        self.pin_order_key = None;
+        self.legacy_pin = false;
+    }
+
+    fn unsnooze(&mut self, at: DateTime<Utc>) {
+        if self.snoozed_until.is_some() {
+            self.last_snooze_wake_at = Some(at);
+        }
+        self.snoozed_until = None;
+        self.snoozed_at = None;
+    }
+
+    fn visit(&mut self, at: DateTime<Utc>) {
+        self.last_visited_at = Some(self.last_visited_at.map_or(at, |seen| seen.max(at)));
+    }
+
     /// Applies one event.
     pub fn apply(mut self, event: &ThreadEvent) -> Self {
         let at = event.at();
+        let was_working = is_working(&self);
         self.last_event_at = at;
-        self.last_activity = self.last_activity.max(at);
+        if !event.is_placement() {
+            self.last_activity = self.last_activity.max(at);
+        }
+        if event.is_placement() {
+            self.placement_changed_at = Some(at);
+            if event.is_user_placement() {
+                self.user_placed_at = Some(at);
+            }
+        }
 
         match event {
             ThreadEvent::TurnQueued { at } => {
                 self.phase = Phase::Queued;
                 self.agent_state = AgentState::Queued;
-                self.acknowledged = false;
                 self.pending_failure = false;
-                self.last_activity = *at;
+                self.last_turn_requested_at = Some(*at);
+                self.clear_override(*at);
             }
             ThreadEvent::TurnStarted { at } => {
                 self.phase = Phase::Running;
                 self.agent_state = AgentState::Thinking;
-                self.acknowledged = false;
                 self.pending_approval = false;
                 self.pending_question = false;
                 self.pending_failure = false;
                 self.host_unreachable = false;
                 self.usage_limit = None;
-                self.link_closed = false;
-                self.manual = None;
                 self.turn_count = self.turn_count.saturating_add(1);
-                self.last_activity = *at;
+                // A turn that started without a queued request was requested
+                // when it started.
+                let requested_for_this_turn =
+                    self.last_turn_requested_at.is_some_and(|requested| {
+                        self.last_turn_started_at
+                            .is_none_or(|previous| requested >= previous)
+                    });
+                if !requested_for_this_turn {
+                    self.last_turn_requested_at = Some(*at);
+                }
+                self.last_turn_started_at = Some(*at);
+                self.clear_override(*at);
+                // A pin made before ADR-056 kept its old meaning: the next
+                // turn ends it.
+                if self.legacy_pin {
+                    self.unpin();
+                }
             }
             ThreadEvent::AgentStateChanged { state, .. } => {
                 self.agent_state = *state;
             }
-            ThreadEvent::Rewound { removed_turns, at } => {
+            ThreadEvent::Rewound { removed_turns, .. } => {
                 self.turn_count = self.turn_count.saturating_sub(*removed_turns);
                 self.phase = Phase::Completed {
                     status: TurnStatus::Completed,
@@ -259,14 +400,11 @@ impl ThreadState {
                 self.pending_question = false;
                 self.pending_failure = false;
                 self.usage_limit = None;
-                self.last_activity = *at;
             }
-            ThreadEvent::ApprovalRequested { at } => {
+            ThreadEvent::ApprovalRequested { .. } => {
                 self.phase = Phase::AwaitingApproval;
                 self.agent_state = AgentState::AwaitingApproval;
                 self.pending_approval = true;
-                self.acknowledged = false;
-                self.last_activity = *at;
             }
             ThreadEvent::ApprovalResolved { .. } => {
                 self.pending_approval = false;
@@ -279,15 +417,17 @@ impl ThreadState {
                 self.phase = Phase::AwaitingApproval;
                 self.agent_state = AgentState::AwaitingApproval;
                 self.pending_question = true;
-                self.acknowledged = false;
-                self.last_activity = *at;
+                self.question_asked_at = Some(*at);
             }
-            ThreadEvent::QuestionAnswered { .. } => {
+            ThreadEvent::QuestionAnswered { at } => {
                 self.pending_question = false;
                 if matches!(self.phase, Phase::AwaitingApproval) {
                     self.phase = Phase::Running;
                     self.agent_state = AgentState::Thinking;
                 }
+                // Answering is the person acting on the thread: it ends a
+                // snooze, as in T3.
+                self.unsnooze(*at);
             }
             ThreadEvent::TurnCompleted { status, at } => {
                 self.phase = Phase::Completed { status: *status };
@@ -298,21 +438,22 @@ impl ThreadState {
                     | TurnStatus::TokenLimit
                     | TurnStatus::TurnLimit => AgentState::Error,
                 };
-                self.acknowledged = false;
                 self.pending_approval = false;
                 self.pending_question = false;
                 self.pending_failure = matches!(
                     status,
                     TurnStatus::Failed | TurnStatus::TokenLimit | TurnStatus::TurnLimit
                 );
+                if self.pending_failure {
+                    self.failure_at = Some(*at);
+                }
                 self.last_turn_completed_at = Some(*at);
                 self.last_turn_status = Some(*status);
-                self.last_activity = *at;
             }
             ThreadEvent::UsageLimitHit {
                 reset_at,
                 auto_resume,
-                at,
+                ..
             } => {
                 self.phase = Phase::RateLimited;
                 self.agent_state = if *auto_resume {
@@ -324,9 +465,7 @@ impl ThreadState {
                     reset_at: *reset_at,
                     auto_resume: *auto_resume,
                 });
-                self.acknowledged = false;
                 self.pending_failure = false;
-                self.last_activity = *at;
             }
             ThreadEvent::LimitAutoResumeSet { auto_resume, .. } => {
                 if let Some(limit) = &mut self.usage_limit {
@@ -340,20 +479,18 @@ impl ThreadState {
                     };
                 }
             }
-            ThreadEvent::LimitResumeReleased { at } => {
+            ThreadEvent::LimitResumeReleased { .. } => {
                 // The pause's turn was already recorded and counted; it starts
                 // running now, so only the phase and the limit clear.
                 self.phase = Phase::Running;
                 self.agent_state = AgentState::Thinking;
                 self.usage_limit = None;
                 self.pending_failure = false;
-                self.acknowledged = false;
-                self.last_activity = *at;
             }
             ThreadEvent::HostLost { at } => {
                 self.host_unreachable = true;
+                self.host_lost_at = Some(*at);
                 self.agent_state = AgentState::Unreachable;
-                self.last_activity = *at;
             }
             ThreadEvent::HostRestored { .. } => {
                 self.host_unreachable = false;
@@ -361,92 +498,93 @@ impl ThreadState {
             }
             ThreadEvent::FailureRaised { at } => {
                 self.pending_failure = true;
+                self.failure_at = Some(*at);
                 self.agent_state = AgentState::Error;
-                self.last_activity = *at;
             }
-            ThreadEvent::MessageReceived { source, at } => {
-                self.last_activity = *at;
-                if *source == MessageSource::User {
-                    self.last_user_activity = *at;
-                    self.acknowledged = false;
+            ThreadEvent::MessageReceived { source, at } => match source {
+                MessageSource::User => {
+                    self.last_user_message_at = Some(*at);
+                    self.last_user_authored_at = Some(*at);
+                    // Only a message the person wrote ends a snooze.
+                    self.unsnooze(*at);
+                    self.clear_override(*at);
                 }
-                if *source == MessageSource::Guest {}
-            }
-            ThreadEvent::GuestRequestAdded { request_id, at } => {
+                MessageSource::Automatic | MessageSource::Subagent => {
+                    self.last_user_message_at = Some(*at);
+                    self.clear_override(*at);
+                }
+                // A guest's message waits as a request; the request count is
+                // what raises the hand.
+                MessageSource::Guest => {}
+            },
+            ThreadEvent::GuestRequestAdded { request_id, .. } => {
                 if self.guest_requests.insert(request_id.clone()) {
                     self.pending_guest_requests = self.pending_guest_requests.saturating_add(1);
                 }
-                self.acknowledged = false;
-                self.last_activity = *at;
             }
-            ThreadEvent::GuestRequestRemoved { request_id, at } => {
+            ThreadEvent::GuestRequestRemoved { request_id, .. } => {
                 if self.guest_requests.remove(request_id) {
                     self.pending_guest_requests = self.pending_guest_requests.saturating_sub(1);
                 }
-                self.last_activity = *at;
             }
-            ThreadEvent::ManualMove { tab, pinned, at } => {
-                self.manual = Some(ManualOverride {
-                    tab: *tab,
-                    pinned: *pinned && *tab == ThreadTab::Working,
-                    set_at: *at,
-                });
-                match tab {
-                    ThreadTab::Settled => self.acknowledged = true,
-                    ThreadTab::Done | ThreadTab::Working => self.acknowledged = false,
+            // Legacy placement events keep decoding with the meanings ADR-056
+            // records.
+            ThreadEvent::ManualMove { tab, pinned, at } => match tab {
+                ThreadTab::Settled => {
+                    self.settle(*at);
+                    self.visit(*at);
                 }
-                if *tab == ThreadTab::Working {
-                    self.pending_failure = false;
-                }
-            }
-            ThreadEvent::Acknowledge { .. } => {
-                if !self.phase.is_active() && !self.pending_approval {
-                    self.acknowledged = true;
-                    self.pending_failure = false;
-                    self.pending_question = false;
-                    if self
-                        .manual
-                        .as_ref()
-                        .is_some_and(|m| m.tab != ThreadTab::Working)
-                    {
-                        self.manual = None;
+                ThreadTab::Done => {
+                    if self.is_settled() {
+                        self.unsettle(Some(*at));
+                    }
+                    if self.legacy_pin {
+                        self.unpin();
                     }
                 }
+                ThreadTab::Working => {
+                    self.pending_failure = false;
+                    if *pinned {
+                        self.pin(None, *at, true);
+                    } else {
+                        if self.is_settled() {
+                            self.unsettle(Some(*at));
+                        }
+                        if self.legacy_pin {
+                            self.unpin();
+                        }
+                    }
+                }
+            },
+            ThreadEvent::Acknowledge { at } => {
+                self.visit(*at);
+                if !self.phase.is_active() && !self.pending_approval {
+                    self.pending_failure = false;
+                }
             }
-            ThreadEvent::Reopen { .. } => {
-                self.acknowledged = false;
-                self.manual = None;
-                self.link_closed = false;
+            ThreadEvent::Reopen { at } => {
+                self.unsettle(Some(*at));
                 self.pending_failure = false;
             }
-            ThreadEvent::Snooze { until, at } => {
-                self.snoozed_until = *until;
-                self.snoozed_at = until.map(|_| *at);
-            }
-            ThreadEvent::Wake { .. } => {
-                self.snoozed_until = None;
-                self.snoozed_at = None;
-            }
-            ThreadEvent::BranchMerged { at } | ThreadEvent::PrClosed { at } => {
-                self.link_closed = true;
-                self.pr_watch = false;
-                self.acknowledged = true;
-                self.last_activity = *at;
-            }
-            ThreadEvent::PrWatchStarted { .. } => {
-                self.pr_watch = true;
-            }
-            ThreadEvent::PrWatchStopped { .. } => {
-                self.pr_watch = false;
-            }
+            ThreadEvent::Snooze { until, at } => match until {
+                Some(until) => {
+                    self.snoozed_until = Some(*until);
+                    self.snoozed_at = Some(*at);
+                }
+                None => self.unsnooze(*at),
+            },
+            ThreadEvent::Wake { at } => self.unsnooze(*at),
+            ThreadEvent::Unsnoozed { at, .. } => self.unsnooze(*at),
+            ThreadEvent::BranchMerged { .. }
+            | ThreadEvent::PrClosed { .. }
+            | ThreadEvent::PrWatchStarted { .. }
+            | ThreadEvent::PrWatchStopped { .. } => {}
             // A harness switch lands between turns. It changes which provider
-            // runs next, never the thread's placement, so only the shared
-            // activity clock above moves.
+            // runs next, never the thread's placement.
             ThreadEvent::HarnessSwitched { .. } => {
                 // A limit belonged to the provider the thread just left. The
                 // new harness has its own account and reset, so the old
-                // countdown must not keep the thread paused (or show in the
-                // sidebar and the phone inbox) after the switch.
+                // countdown must not keep the thread paused after the switch.
                 if matches!(self.phase, Phase::RateLimited) {
                     self.phase = Phase::Idle;
                     self.agent_state = AgentState::Idle;
@@ -454,214 +592,381 @@ impl ThreadState {
                     self.pending_failure = false;
                 }
             }
+            ThreadEvent::Settled { settled_at, .. } => self.settle(*settled_at),
+            ThreadEvent::Unsettled {
+                restore,
+                restore_unsettled_at,
+                at,
+            } => {
+                let unsettled_at = if *restore {
+                    *restore_unsettled_at
+                } else {
+                    Some(*at)
+                };
+                self.unsettle(unsettled_at);
+            }
+            ThreadEvent::Pinned { order_key, at } => self.pin(order_key.clone(), *at, false),
+            ThreadEvent::Unpinned { .. } => self.unpin(),
+            ThreadEvent::PinReordered { order_key, .. } => {
+                if self.pinned() {
+                    self.pin_order_key = Some(order_key.clone());
+                }
+            }
+            ThreadEvent::ActiveReordered { order_key, .. } => {
+                if !self.pinned() && !self.is_settled() {
+                    self.active_order_key = Some(order_key.clone());
+                }
+            }
+            ThreadEvent::AutoSettleSet { enabled, at } => {
+                self.auto_settle_disabled_at = if *enabled { None } else { Some(*at) };
+            }
+            ThreadEvent::Visited { at } => self.visit(*at),
         }
 
-        // A raised hand always wins over a stale snooze (ADR-004): run
-        // completion deliberately does not wake a snoozed thread, but a new
-        // approval, question, subagent request, guest message or failure does.
-        if event.wakes_snooze() {
-            self.snoozed_until = None;
-            self.snoozed_at = None;
+        if was_working && !is_working(&self) {
+            self.returned_at = Some(at);
         }
-
         self
     }
 }
 
-/// Where a thread is shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Placement {
-    /// One of the three tabs.
-    Tab(ThreadTab),
-    /// Hidden in the Snoozed section; resumes to this tab when it wakes.
-    Snoozed {
-        /// Wake time.
-        until: DateTime<Utc>,
-        /// Tab the thread returns to.
-        resumes_to: ThreadTab,
-    },
-}
-
-impl Placement {
-    /// The underlying tab, even when snoozed.
-    pub fn tab(self) -> ThreadTab {
-        match self {
-            Self::Tab(tab) => tab,
-            Self::Snoozed { resumes_to, .. } => resumes_to,
-        }
-    }
-
-    /// Whether this placement hides the thread from the three tabs.
-    pub fn is_snoozed(self) -> bool {
-        matches!(self, Self::Snoozed { .. })
-    }
-}
-
-/// The pure placement function of ADR-004.
+/// Whether a thread is working: a turn is running or queued, and no hand is
+/// raised (T3's `isThreadWorking`).
 ///
-/// Priority order: manual override, linked-branch settlement, auto-settle,
-/// active work, limit handling, host loss, post-turn grace, then the terminal
-/// Done/Settled split.
-pub fn placement(
+/// A rate-limited thread is not working even with auto-resume armed, and a
+/// thread that never ran is not working either: it is Active.
+pub fn is_working(state: &ThreadState) -> bool {
+    if state.pending_approval || state.pending_question || state.pending_guest_requests > 0 {
+        return false;
+    }
+    matches!(state.phase, Phase::Queued | Phase::Running)
+}
+
+/// Whether the thread asks the person for something right now.
+pub fn is_actionable(state: &ThreadState) -> bool {
+    state.pending_approval
+        || state.pending_question
+        || state.pending_failure
+        || state.pending_guest_requests > 0
+        || state.host_unreachable
+        || (matches!(state.phase, Phase::RateLimited)
+            && state
+                .usage_limit
+                .as_ref()
+                .is_none_or(|limit| !limit.auto_resume))
+}
+
+/// Working, including T3's 2-second exit grace.
+///
+/// The grace holds a thread that just stopped working in the Working section
+/// so a continuation that starts moments later does not flap the row. It is
+/// suppressed when the thread is actionable, when its placement changed after
+/// it stopped, when it is pinned, settled or snoozed, and when the run it
+/// finished completed [`LifecycleSettings::stale_working_bypass`] or more ago.
+pub fn working_with_grace(
     state: &ThreadState,
     now: DateTime<Utc>,
     settings: &LifecycleSettings,
-) -> Placement {
-    let tab = base_tab(state, now, settings);
-    if let Some(until) = state.snoozed_until {
-        if until > now {
-            return Placement::Snoozed {
-                until,
-                resumes_to: tab,
-            };
-        }
-        // An expired snooze is simply not snoozed; no event is required.
+) -> bool {
+    if is_working(state) {
+        return true;
     }
-    Placement::Tab(tab)
+    let Some(returned_at) = state.returned_at else {
+        return false;
+    };
+    if is_actionable(state)
+        || state.pinned()
+        || state.is_settled()
+        || effective_snoozed(state, now)
+        || state
+            .placement_changed_at
+            .is_some_and(|changed| changed >= returned_at)
+    {
+        return false;
+    }
+    if state
+        .last_turn_completed_at
+        .is_some_and(|completed| now - completed >= settings.stale_working_bypass)
+    {
+        return false;
+    }
+    // A clock behind the return time reads as zero elapsed: the row must not
+    // flicker out of Working because of skew.
+    let elapsed = (now - returned_at).max(Duration::zero());
+    elapsed < settings.working_exit_grace
 }
 
-/// Returns the tab a thread belongs in, ignoring snooze visibility.
-pub fn tab_for(state: &ThreadState, now: DateTime<Utc>, settings: &LifecycleSettings) -> ThreadTab {
-    placement(state, now, settings).tab()
+/// Whether a hand went up that shows a snoozed thread early (T3's
+/// `threadRaisedHandWhileSnoozed`).
+///
+/// An approval or a waiting guest message always does. A question does only
+/// when it was asked after the snooze (snoozing an open question means "ask me
+/// later"). A failure does only when it is newer than the snooze. A run
+/// completing never does.
+pub fn raised_hand_while_snoozed(state: &ThreadState) -> bool {
+    let after_snooze = |at: Option<DateTime<Utc>>| match (state.snoozed_at, at) {
+        (None, _) | (_, None) => true,
+        (Some(snoozed_at), Some(at)) => at > snoozed_at,
+    };
+    if state.pending_approval || state.pending_guest_requests > 0 {
+        return true;
+    }
+    if state.pending_question && after_snooze(state.question_asked_at) {
+        return true;
+    }
+    if state.pending_failure && after_snooze(state.failure_at) {
+        return true;
+    }
+    state.host_unreachable && after_snooze(state.host_lost_at)
 }
 
-/// Whether the thread is currently snoozed.
+/// Whether the stored snooze is in effect at `now` (T3's `effectiveSnoozed`).
+///
+/// The stored snooze is never erased by a raised hand: once the hand is dealt
+/// with, the thread goes back to Snoozed until its time.
+pub fn effective_snoozed(state: &ThreadState, now: DateTime<Utc>) -> bool {
+    match state.snoozed_until {
+        Some(until) if until > now => !raised_hand_while_snoozed(state),
+        _ => false,
+    }
+}
+
+/// Alias of [`effective_snoozed`] kept for readers that only ask "hidden?".
 pub fn is_snoozed(state: &ThreadState, now: DateTime<Utc>) -> bool {
-    state.snoozed_until.is_some_and(|until| until > now)
+    effective_snoozed(state, now)
 }
 
-/// Whether a thread is raising a hand that the user must answer.
+/// Whether a user message is waiting for its turn to start (T3's
+/// `hasQueuedTurnStart`), bounded both ways by
+/// [`QUEUED_TURN_START_GRACE`] so a skewed or failed start cannot hold the
+/// thread forever.
+pub fn has_queued_turn_start(state: &ThreadState, now: DateTime<Utc>) -> bool {
+    if matches!(state.phase, Phase::Queued) {
+        return true;
+    }
+    let Some(message_at) = state.last_user_message_at else {
+        return false;
+    };
+    if (now - message_at).abs() > QUEUED_TURN_START_GRACE {
+        return false;
+    }
+    [
+        state.last_turn_requested_at,
+        state.last_turn_started_at,
+        state.last_turn_completed_at,
+    ]
+    .into_iter()
+    .flatten()
+    .all(|at| at < message_at)
+}
+
+/// Whether the person may snooze the thread now (T3's `canSnooze`).
+///
+/// Refused while an approval or a guest message waits (either would wake it
+/// at once) and while a turn is about to start. An open question may be
+/// snoozed: that means "ask me later".
+pub fn can_snooze(state: &ThreadState, now: DateTime<Utc>) -> bool {
+    !state.pending_approval
+        && state.pending_guest_requests == 0
+        && !has_queued_turn_start(state, now)
+}
+
+/// Why a manual settle is refused (T3's settle preconditions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettleRefusal {
+    /// A turn is running or queued.
+    Running,
+    /// An approval is waiting.
+    ApprovalPending,
+    /// A blocking question is waiting.
+    QuestionPending,
+}
+
+/// The lifecycle half of the settle preconditions; the daemon adds the
+/// queued-message check it alone can see.
+pub fn settle_refusal(state: &ThreadState) -> Option<SettleRefusal> {
+    if state.pending_approval {
+        Some(SettleRefusal::ApprovalPending)
+    } else if state.pending_question {
+        Some(SettleRefusal::QuestionPending)
+    } else if state.phase.is_active() {
+        Some(SettleRefusal::Running)
+    } else {
+        None
+    }
+}
+
+/// What the daemon knows about a thread's pull-request links.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkFacts {
+    /// The thread has at least one stored pull-request link.
+    pub has_link: bool,
+    /// A pull request or branch is being watched for this thread.
+    pub watched: bool,
+}
+
+/// Whether the sweep may consider the thread at all (T3's
+/// `isAutoSettlementCandidate`).
+pub fn is_auto_settlement_candidate(
+    state: &ThreadState,
+    links: LinkFacts,
+    now: DateTime<Utc>,
+) -> bool {
+    state.settled_override.is_none()
+        && state.pinned_at.is_none()
+        && state.auto_settle_disabled_at.is_none()
+        && !state.pending_approval
+        && !state.pending_question
+        && state.pending_guest_requests == 0
+        && !state.phase.is_active()
+        && !matches!(state.phase, Phase::RateLimited)
+        && !links.watched
+        && !has_queued_turn_start(state, now)
+        && !effective_snoozed(state, now)
+}
+
+/// The moment inactivity is measured from (T3's `threadActivityAtMs`, then
+/// pushed later by a snooze that ended).
+///
+/// The latest of the last user-role message and the last turn's request,
+/// start and completion, floored at the thread's creation; then the later of
+/// that, the last early snooze wake, and a snooze timer that already passed.
+pub fn inactivity_anchor(state: &ThreadState, now: DateTime<Utc>) -> DateTime<Utc> {
+    let activity = [
+        state.last_user_message_at,
+        state.last_turn_requested_at,
+        state.last_turn_started_at,
+        state.last_turn_completed_at,
+    ]
+    .into_iter()
+    .flatten()
+    .fold(state.created_at, DateTime::max);
+    let timer_wake = state.snoozed_until.filter(|until| *until <= now);
+    [state.last_snooze_wake_at, timer_wake]
+        .into_iter()
+        .flatten()
+        .fold(activity, DateTime::max)
+}
+
+/// When the sweep should settle the thread, or `None` (T3's
+/// `resolveAutoSettlementAt`, inactivity part).
+///
+/// The answer is backdated to [`inactivity_anchor`], so the Settled list sorts
+/// by when the thread actually went quiet.
+pub fn resolve_auto_settlement_at(
+    state: &ThreadState,
+    links: LinkFacts,
+    now: DateTime<Utc>,
+    settings: &ThreadLifecycleSettings,
+) -> Option<DateTime<Utc>> {
+    if !is_auto_settlement_candidate(state, links, now) {
+        return None;
+    }
+    if settings.keep_pull_requests && links.has_link {
+        return None;
+    }
+    let days = settings.auto_settle_after_days?;
+    let anchor = inactivity_anchor(state, now);
+    (anchor < now - Duration::days(i64::from(days))).then_some(anchor)
+}
+
+/// Whether a turn finished after the person last opened the thread.
+pub fn is_unread(state: &ThreadState) -> bool {
+    match (state.last_turn_completed_at, state.last_visited_at) {
+        (Some(completed), Some(visited)) => completed > visited,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// The section the thread belongs in (T3's sidebar precedence).
+pub fn section(
+    state: &ThreadState,
+    now: DateTime<Utc>,
+    settings: &LifecycleSettings,
+) -> ThreadSection {
+    if effective_snoozed(state, now) {
+        ThreadSection::Snoozed
+    } else if state.is_settled() {
+        ThreadSection::Settled
+    } else if state.pinned() {
+        ThreadSection::Pinned
+    } else if working_with_grace(state, now, settings) {
+        ThreadSection::Working
+    } else {
+        ThreadSection::Active
+    }
+}
+
+/// The legacy tab for clients written before ADR-056: Working when working,
+/// Settled when settled, otherwise Done.
+pub fn tab_for(state: &ThreadState, now: DateTime<Utc>, settings: &LifecycleSettings) -> ThreadTab {
+    if working_with_grace(state, now, settings) {
+        ThreadTab::Working
+    } else if state.is_settled() {
+        ThreadTab::Settled
+    } else {
+        ThreadTab::Done
+    }
+}
+
+/// Whether a thread is raising a hand, or finished work the person has not
+/// seen and has not put away.
 pub fn needs_attention(
     state: &ThreadState,
     now: DateTime<Utc>,
     settings: &LifecycleSettings,
 ) -> bool {
-    if state.pending_approval || state.pending_question || state.pending_failure {
+    if is_actionable(state) {
         return true;
     }
-    if state.pending_guest_requests > 0 {
-        return true;
-    }
-    if state.host_unreachable {
-        return true;
-    }
-    if let Some(limit) = &state.usage_limit {
-        if matches!(state.phase, Phase::RateLimited) && !limit.auto_resume {
-            return true;
-        }
-    }
-    tab_for(state, now, settings) == ThreadTab::Done && !state.acknowledged
+    is_unread(state) && !state.is_settled() && !working_with_grace(state, now, settings)
 }
 
-fn base_tab(state: &ThreadState, now: DateTime<Utc>, settings: &LifecycleSettings) -> ThreadTab {
-    if let Some(manual) = &state.manual {
-        return manual.tab;
-    }
-    if state.link_closed {
-        return ThreadTab::Settled;
-    }
-    if !holds_settlement(state, now) && is_auto_settle_due(state, now, settings) {
-        return ThreadTab::Settled;
-    }
-    if state.host_unreachable && (state.phase.is_active() || state.last_turn_completed_at.is_none())
-    {
-        return ThreadTab::Working;
-    }
-
-    match &state.phase {
-        Phase::Queued | Phase::Running | Phase::AwaitingApproval => ThreadTab::Working,
-        Phase::RateLimited => {
-            let auto_resume = state
-                .usage_limit
-                .as_ref()
-                .is_some_and(|limit| limit.auto_resume);
-            if auto_resume {
-                ThreadTab::Working
-            } else {
-                ThreadTab::Done
-            }
-        }
-        Phase::Completed { .. } => {
-            if state.acknowledged {
-                ThreadTab::Settled
-            } else if in_working_exit_grace(state, now, settings) {
-                ThreadTab::Working
-            } else {
-                ThreadTab::Done
-            }
-        }
-        Phase::Idle => {
-            if state.acknowledged {
-                ThreadTab::Settled
-            } else {
-                ThreadTab::Working
-            }
-        }
-    }
-}
-
-fn in_working_exit_grace(
-    state: &ThreadState,
-    now: DateTime<Utc>,
-    settings: &LifecycleSettings,
-) -> bool {
-    let Some(completed_at) = state.last_turn_completed_at else {
-        return false;
-    };
-    // Clamp negative elapsed values: a client whose clock is behind must not
-    // flicker the row out of Working.
-    let elapsed = (now - completed_at).max(Duration::zero());
-    let stale = (now - state.last_event_at) > settings.stale_working_bypass;
-    elapsed <= settings.working_exit_grace && !stale
-}
-
-fn is_auto_settle_due(
-    state: &ThreadState,
-    now: DateTime<Utc>,
-    settings: &LifecycleSettings,
-) -> bool {
-    let elapsed = (now - state.last_activity).max(Duration::zero());
-    elapsed >= settings.auto_settle_after
-}
-
-fn holds_settlement(state: &ThreadState, now: DateTime<Utc>) -> bool {
-    state.phase.is_active()
-        || state.pending_approval
-        || state.pending_question
-        || state.pending_failure
-        || state.pending_guest_requests > 0
-        || state.host_unreachable
-        || state.pr_watch
-        || is_snoozed(state, now)
-        || state.pinned()
-        || state
-            .usage_limit
-            .as_ref()
-            .is_some_and(|limit| limit.auto_resume && matches!(state.phase, Phase::RateLimited))
+/// Whether `key` is a valid fractional order key: lowercase `a`-`z`, not
+/// ending in `a` (no room would be left before it), at most
+/// [`MAX_ORDER_KEY_LEN`] long. Matches T3's `isValidPinOrderKey`.
+pub fn is_valid_order_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_ORDER_KEY_LEN
+        && key.bytes().all(|byte| byte.is_ascii_lowercase())
+        && !key.ends_with('a')
 }
 
 /// Where a message came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageSource {
-    /// The thread's owner.
+    /// The thread's owner typed it.
     User,
     /// A linked guest or another account.
     Guest,
-    /// A child subagent reporting progress.
+    /// A child subagent reporting progress (logs before ADR-056; new reports
+    /// are [`Self::Automatic`]).
     Subagent,
+    /// Sent on the owner's behalf by h4rn: a scheduled fire, a pull-request
+    /// watch wake or a subagent report. It does not end a snooze.
+    Automatic,
+}
+
+/// Why a snooze ended early.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnsnoozeReason {
+    /// The person woke it.
+    User,
 }
 
 /// An append to a thread's lifecycle log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ThreadEvent {
-    /// A turn was queued behind another run.
+    /// A turn was requested and waits to start.
     TurnQueued {
         /// Event time.
         at: DateTime<Utc>,
     },
-    /// A turn started; this also clears a manual override.
+    /// A turn started; this also clears a stored settlement override.
     TurnStarted {
         /// Event time.
         at: DateTime<Utc>,
@@ -688,8 +993,8 @@ pub enum ThreadEvent {
     },
     /// An earlier prompt was edited: this many turns left the conversation.
     ///
-    /// The thread is finished again rather than left Working. It keeps the tab
-    /// the person placed it in; a rewind never moves a thread by itself.
+    /// The thread is finished again rather than left Working. A rewind never
+    /// moves a thread between sections by itself.
     Rewound {
         /// Turns removed, including the edited one.
         removed_turns: u32,
@@ -711,7 +1016,7 @@ pub enum ThreadEvent {
         /// Event time.
         at: DateTime<Utc>,
     },
-    /// A question was answered.
+    /// A question was answered; this ends a snooze.
     QuestionAnswered {
         /// Event time.
         at: DateTime<Utc>,
@@ -764,7 +1069,8 @@ pub enum ThreadEvent {
         /// Event time.
         at: DateTime<Utc>,
     },
-    /// A message arrived from a user, guest or subagent.
+    /// A message arrived from the owner, a guest, or h4rn on the owner's
+    /// behalf.
     MessageReceived {
         /// Who sent it.
         source: MessageSource,
@@ -785,7 +1091,11 @@ pub enum ThreadEvent {
         /// Event time.
         at: DateTime<Utc>,
     },
-    /// The user moved the thread by hand.
+    /// Legacy (ADR-004): the user moved the thread by hand.
+    ///
+    /// Replayed as ADR-056 records: Settled settles and marks the thread
+    /// visited; Done un-settles a settled thread; Working with `pinned` pins
+    /// until the next turn starts.
     ManualMove {
         /// Destination tab.
         tab: ThreadTab,
@@ -794,45 +1104,119 @@ pub enum ThreadEvent {
         /// Event time.
         at: DateTime<Utc>,
     },
-    /// The user acknowledged a finished turn.
+    /// Legacy (ADR-004): replayed as a visit.
     Acknowledge {
         /// Event time.
         at: DateTime<Utc>,
     },
-    /// The user reopened a settled thread.
+    /// Legacy (ADR-004): replayed as an un-settle.
     Reopen {
         /// Event time.
         at: DateTime<Utc>,
     },
     /// The user snoozed the thread.
     Snooze {
-        /// Wake time; `None` clears the snooze.
+        /// Wake time; `None` ends the snooze.
         until: Option<DateTime<Utc>>,
         /// Event time.
         at: DateTime<Utc>,
     },
-    /// The snooze was cleared explicitly.
+    /// The snooze was ended explicitly.
     Wake {
         /// Event time.
         at: DateTime<Utc>,
     },
-    /// A linked branch merged.
+    /// Legacy: never written; no change on replay.
     BranchMerged {
         /// Event time.
         at: DateTime<Utc>,
     },
-    /// A linked PR closed without merging.
+    /// Legacy: never written; no change on replay.
     PrClosed {
         /// Event time.
         at: DateTime<Utc>,
     },
-    /// Watching a PR or branch started, holding settlement.
+    /// Legacy: never written; no change on replay.
     PrWatchStarted {
         /// Event time.
         at: DateTime<Utc>,
     },
-    /// Watching a PR or branch stopped.
+    /// Legacy: never written; no change on replay.
     PrWatchStopped {
+        /// Event time.
+        at: DateTime<Utc>,
+    },
+    /// The thread settled (ADR-056).
+    ///
+    /// Clears the pin, both order keys and the snooze.
+    Settled {
+        /// When it counts as settled; the sweep backdates this to the
+        /// thread's last activity.
+        settled_at: DateTime<Utc>,
+        /// Written by the auto-settle sweep.
+        #[serde(default)]
+        auto: bool,
+        /// Written by the one-time `lifecycle_v2` migration.
+        #[serde(default)]
+        migrated: bool,
+        /// Event time.
+        at: DateTime<Utc>,
+    },
+    /// The person brought the thread back from Settled.
+    Unsettled {
+        /// Restore `unsettled_at` to `restore_unsettled_at` (an Undo) instead
+        /// of stamping the event time.
+        #[serde(default)]
+        restore: bool,
+        /// The value to restore when `restore` is set.
+        #[serde(default)]
+        restore_unsettled_at: Option<DateTime<Utc>>,
+        /// Event time.
+        at: DateTime<Utc>,
+    },
+    /// The thread was pinned. Pinning a settled thread makes it Active.
+    Pinned {
+        /// Order inside Pinned; `None` keeps the current key.
+        #[serde(default)]
+        order_key: Option<String>,
+        /// Event time.
+        at: DateTime<Utc>,
+    },
+    /// The pin was removed.
+    Unpinned {
+        /// Event time.
+        at: DateTime<Utc>,
+    },
+    /// A pinned thread moved inside Pinned.
+    PinReordered {
+        /// New order key.
+        order_key: String,
+        /// Event time.
+        at: DateTime<Utc>,
+    },
+    /// An Active thread moved inside Active.
+    ActiveReordered {
+        /// New order key.
+        order_key: String,
+        /// Event time.
+        at: DateTime<Utc>,
+    },
+    /// This thread's auto-settle was set to Follow (`enabled`) or Never.
+    AutoSettleSet {
+        /// Follow the machine settings.
+        enabled: bool,
+        /// Event time.
+        at: DateTime<Utc>,
+    },
+    /// The snooze ended early.
+    Unsnoozed {
+        /// Why.
+        reason: UnsnoozeReason,
+        /// Event time.
+        at: DateTime<Utc>,
+    },
+    /// The person opened the thread.
+    Visited {
         /// Event time.
         at: DateTime<Utc>,
     },
@@ -869,24 +1253,66 @@ impl ThreadEvent {
             | Self::BranchMerged { at }
             | Self::PrClosed { at }
             | Self::PrWatchStarted { at }
-            | Self::PrWatchStopped { at } => *at,
+            | Self::PrWatchStopped { at }
+            | Self::Settled { at, .. }
+            | Self::Unsettled { at, .. }
+            | Self::Pinned { at, .. }
+            | Self::Unpinned { at }
+            | Self::PinReordered { at, .. }
+            | Self::ActiveReordered { at, .. }
+            | Self::AutoSettleSet { at, .. }
+            | Self::Unsnoozed { at, .. }
+            | Self::Visited { at } => *at,
         }
     }
 
-    /// Whether this event is a raised hand that wakes a snoozed thread.
-    pub fn wakes_snooze(&self) -> bool {
+    /// Whether the event was added by ADR-056 (an older daemon cannot decode
+    /// it, which is why downgrading is unsupported).
+    pub fn is_lifecycle_v2(&self) -> bool {
         matches!(
             self,
-            Self::ApprovalRequested { .. }
-                | Self::QuestionAsked { .. }
-                | Self::FailureRaised { .. }
-                | Self::HostLost { .. }
-                | Self::MessageReceived {
-                    source: MessageSource::Guest | MessageSource::Subagent,
-                    ..
-                }
-                | Self::GuestRequestAdded { .. }
+            Self::Settled { .. }
+                | Self::Unsettled { .. }
+                | Self::Pinned { .. }
+                | Self::Unpinned { .. }
+                | Self::PinReordered { .. }
+                | Self::ActiveReordered { .. }
+                | Self::AutoSettleSet { .. }
+                | Self::Unsnoozed { .. }
+                | Self::Visited { .. }
         )
+    }
+
+    /// Whether the event only places the thread (never counts as activity).
+    pub fn is_placement(&self) -> bool {
+        matches!(
+            self,
+            Self::ManualMove { .. }
+                | Self::Acknowledge { .. }
+                | Self::Reopen { .. }
+                | Self::Snooze { .. }
+                | Self::Wake { .. }
+                | Self::BranchMerged { .. }
+                | Self::PrClosed { .. }
+                | Self::PrWatchStarted { .. }
+                | Self::PrWatchStopped { .. }
+        ) || (self.is_lifecycle_v2() && !matches!(self, Self::Visited { .. }))
+    }
+
+    /// Whether the event is the person placing the thread by hand.
+    fn is_user_placement(&self) -> bool {
+        match self {
+            Self::Settled { auto, migrated, .. } => !auto && !migrated,
+            Self::AutoSettleSet { .. } | Self::Unsnoozed { .. } => false,
+            Self::ManualMove { .. }
+            | Self::Reopen { .. }
+            | Self::Unsettled { .. }
+            | Self::Pinned { .. }
+            | Self::Unpinned { .. }
+            | Self::PinReordered { .. }
+            | Self::ActiveReordered { .. } => true,
+            _ => false,
+        }
     }
 }
 
@@ -896,737 +1322,4 @@ pub fn apply_all(state: ThreadState, events: &[ThreadEvent]) -> ThreadState {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn at(seconds: i64) -> DateTime<Utc> {
-        DateTime::from_timestamp(1_700_000_000 + seconds, 0).unwrap()
-    }
-
-    fn settings() -> LifecycleSettings {
-        LifecycleSettings::default()
-    }
-
-    fn state_after(events: &[ThreadEvent]) -> ThreadState {
-        apply_all(ThreadState::new(at(0)), events)
-    }
-
-    fn tab(state: &ThreadState, now: DateTime<Utc>) -> ThreadTab {
-        tab_for(state, now, &settings())
-    }
-
-    #[test]
-    fn a_rewind_finishes_the_thread_without_leaving_it_unread() {
-        let state = state_after(&[
-            ThreadEvent::TurnStarted { at: at(1) },
-            ThreadEvent::TurnCompleted {
-                status: h4rn_protocol::TurnStatus::Completed,
-                at: at(2),
-            },
-            ThreadEvent::Rewound {
-                removed_turns: 1,
-                at: at(3),
-            },
-        ]);
-        assert_eq!(state.turn_count, 0);
-        assert_eq!(state.agent_state, AgentState::Done);
-        assert!(!state.acknowledged, "Done still asks the person to resend");
-        assert!(!state.pending_failure);
-        // The ordinary post-turn grace may still hold the row in Working for a
-        // moment; once it passes, the thread is Done and asks to be resent.
-        assert_eq!(tab(&state, at(10)), ThreadTab::Done);
-    }
-
-    #[test]
-    fn new_thread_starts_in_working_then_settles_after_24h() {
-        let state = ThreadState::new(at(0));
-        assert_eq!(tab(&state, at(0)), ThreadTab::Working);
-        assert_eq!(tab(&state, at(24 * 3600 - 1)), ThreadTab::Working);
-        assert_eq!(tab(&state, at(24 * 3600)), ThreadTab::Settled);
-    }
-
-    #[test]
-    fn queued_and_running_are_working() {
-        let queued = state_after(&[ThreadEvent::TurnQueued { at: at(1) }]);
-        assert_eq!(queued.phase, Phase::Queued);
-        assert_eq!(queued.agent_state, AgentState::Queued);
-        assert_eq!(tab(&queued, at(1)), ThreadTab::Working);
-
-        let running = queued.apply(&ThreadEvent::TurnStarted { at: at(2) });
-        assert_eq!(running.phase, Phase::Running);
-        assert_eq!(running.agent_state, AgentState::Thinking);
-        assert_eq!(tab(&running, at(2)), ThreadTab::Working);
-        assert_eq!(running.turn_count, 1);
-    }
-
-    #[test]
-    fn completed_turn_stays_working_for_the_grace_then_becomes_done() {
-        let state = state_after(&[
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Completed,
-                at: at(10),
-            },
-        ]);
-        assert_eq!(state.agent_state, AgentState::Done);
-        assert_eq!(tab(&state, at(11)), ThreadTab::Working);
-        assert_eq!(tab(&state, at(12)), ThreadTab::Working);
-        assert_eq!(
-            tab(&state, at(12) + Duration::milliseconds(1)),
-            ThreadTab::Done
-        );
-        assert!(needs_attention(&state, at(20), &settings()));
-    }
-
-    #[test]
-    fn limit_completed_turns_need_attention_then_settle() {
-        for status in [TurnStatus::TokenLimit, TurnStatus::TurnLimit] {
-            let state = state_after(&[
-                ThreadEvent::TurnQueued { at: at(1) },
-                ThreadEvent::TurnStarted { at: at(2) },
-                ThreadEvent::TurnCompleted { status, at: at(10) },
-            ]);
-            assert_eq!(state.phase, Phase::Completed { status }, "{status:?}");
-            assert_eq!(state.agent_state, AgentState::Error, "{status:?}");
-            assert!(state.pending_failure, "{status:?} raises a hand");
-            assert!(
-                needs_attention(&state, at(20), &settings()),
-                "{status:?} is something the person must act on"
-            );
-            assert_eq!(tab(&state, at(11)), ThreadTab::Working, "{status:?}");
-            assert_eq!(tab(&state, at(400)), ThreadTab::Done, "{status:?}");
-            assert_eq!(state.last_turn_status, Some(status), "{status:?}");
-        }
-    }
-
-    #[test]
-    fn stale_bypass_disables_a_long_grace() {
-        let tuned = LifecycleSettings::default()
-            .with_working_exit_grace(Duration::seconds(30))
-            .with_stale_bypass(Duration::seconds(5));
-        let state = state_after(&[
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Completed,
-                at: at(10),
-            },
-        ]);
-        // 6 s after the completion, but 7 s after the last event: stale.
-        assert_eq!(
-            tab_for(&state, at(16), &tuned),
-            ThreadTab::Done,
-            "the stale bypass must beat the configured grace"
-        );
-        // Within the stale window, the grace still applies.
-        assert_eq!(tab_for(&state, at(13), &tuned), ThreadTab::Working);
-    }
-
-    #[test]
-    fn clock_skew_does_not_flicker_out_of_working() {
-        let state = state_after(&[
-            ThreadEvent::TurnQueued { at: at(10) },
-            ThreadEvent::TurnStarted { at: at(11) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Completed,
-                at: at(10),
-            },
-        ]);
-        // The client clock is behind the completion timestamp.
-        assert_eq!(tab(&state, at(8)), ThreadTab::Working);
-    }
-
-    #[test]
-    fn acknowledge_moves_done_to_settled() {
-        let state = state_after(&[
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Completed,
-                at: at(3),
-            },
-        ]);
-        assert_eq!(tab(&state, at(10)), ThreadTab::Done);
-        let acknowledged = state.apply(&ThreadEvent::Acknowledge { at: at(11) });
-        assert!(acknowledged.acknowledged);
-        assert_eq!(tab(&acknowledged, at(11)), ThreadTab::Settled);
-    }
-
-    #[test]
-    fn acknowledge_is_ignored_while_a_turn_is_active() {
-        let state = state_after(&[
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-        ]);
-        let after = state.apply(&ThreadEvent::Acknowledge { at: at(3) });
-        assert!(!after.acknowledged);
-        assert_eq!(tab(&after, at(3)), ThreadTab::Working);
-    }
-
-    #[test]
-    fn manual_moves_win_until_the_next_turn_starts() {
-        for destination in [ThreadTab::Working, ThreadTab::Done, ThreadTab::Settled] {
-            let state = ThreadState::new(at(0)).apply(&ThreadEvent::ManualMove {
-                tab: destination,
-                pinned: destination == ThreadTab::Working,
-                at: at(1),
-            });
-            assert_eq!(tab(&state, at(2)), destination, "{destination:?}");
-
-            let started = state.apply(&ThreadEvent::TurnStarted { at: at(3) });
-            assert!(started.manual.is_none(), "a new turn clears the override");
-            assert_eq!(tab(&started, at(3)), ThreadTab::Working);
-        }
-    }
-
-    #[test]
-    fn a_working_pin_holds_an_idle_thread_and_settlement() {
-        let state = ThreadState::new(at(0)).apply(&ThreadEvent::ManualMove {
-            tab: ThreadTab::Working,
-            pinned: true,
-            at: at(1),
-        });
-        assert!(state.pinned());
-        assert_eq!(tab(&state, at(30 * 3600)), ThreadTab::Working);
-    }
-
-    #[test]
-    fn manual_done_clears_acknowledgement_and_settled_sets_it() {
-        let done = ThreadState::new(at(0)).apply(&ThreadEvent::ManualMove {
-            tab: ThreadTab::Done,
-            pinned: false,
-            at: at(1),
-        });
-        assert!(!done.acknowledged);
-
-        let settled = done.apply(&ThreadEvent::ManualMove {
-            tab: ThreadTab::Settled,
-            pinned: false,
-            at: at(2),
-        });
-        assert!(settled.acknowledged);
-    }
-
-    #[test]
-    fn manual_settle_beats_a_running_turn() {
-        let state = state_after(&[
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-        ])
-        .apply(&ThreadEvent::ManualMove {
-            tab: ThreadTab::Settled,
-            pinned: false,
-            at: at(3),
-        });
-        assert_eq!(tab(&state, at(3)), ThreadTab::Settled);
-    }
-
-    #[test]
-    fn snooze_hides_a_thread_and_expiry_returns_it() {
-        let state = ThreadState::new(at(0)).apply(&ThreadEvent::Snooze {
-            until: Some(at(100)),
-            at: at(1),
-        });
-        let snoozed_placement = placement(&state, at(50), &settings());
-        assert!(snoozed_placement.is_snoozed());
-        assert_eq!(snoozed_placement.tab(), ThreadTab::Working);
-        assert!(is_snoozed(&state, at(50)));
-        assert!(!is_snoozed(&state, at(101)));
-        assert_eq!(
-            placement(&state, at(101), &settings()),
-            Placement::Tab(ThreadTab::Working)
-        );
-    }
-
-    #[test]
-    fn run_completion_does_not_wake_a_snoozed_thread() {
-        let state = state_after(&[
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-            ThreadEvent::Snooze {
-                until: Some(at(100)),
-                at: at(3),
-            },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Completed,
-                at: at(4),
-            },
-            ThreadEvent::AgentStateChanged {
-                state: AgentState::Editing,
-                at: at(5),
-            },
-        ]);
-        assert!(is_snoozed(&state, at(6)));
-        assert!(placement(&state, at(6), &settings()).is_snoozed());
-    }
-
-    #[test]
-    fn raised_hands_wake_a_snoozed_thread() {
-        for event in [
-            ThreadEvent::ApprovalRequested { at: at(10) },
-            ThreadEvent::QuestionAsked { at: at(10) },
-            ThreadEvent::FailureRaised { at: at(10) },
-            ThreadEvent::MessageReceived {
-                source: MessageSource::Guest,
-                at: at(10),
-            },
-            ThreadEvent::MessageReceived {
-                source: MessageSource::Subagent,
-                at: at(10),
-            },
-        ] {
-            let snoozed = ThreadState::new(at(0)).apply(&ThreadEvent::Snooze {
-                until: Some(at(100)),
-                at: at(1),
-            });
-            let woken = snoozed.apply(&event);
-            assert!(!is_snoozed(&woken, at(10)), "{event:?} should wake snooze");
-        }
-    }
-
-    #[test]
-    fn a_guest_request_raises_a_hand_until_it_is_answered() {
-        let waiting = ThreadState::new(at(0)).apply(&ThreadEvent::GuestRequestAdded {
-            request_id: "greq_1".into(),
-            at: at(1),
-        });
-        assert_eq!(waiting.pending_guest_requests, 1);
-        assert!(needs_attention(&waiting, at(2), &settings()));
-        assert!(holds_settlement(&waiting, at(2)));
-
-        let snoozed = waiting.clone().apply(&ThreadEvent::Snooze {
-            until: Some(at(100)),
-            at: at(3),
-        });
-        let sent = snoozed.clone().apply(&ThreadEvent::GuestRequestRemoved {
-            request_id: "greq_1".into(),
-            at: at(4),
-        });
-        assert_eq!(sent.pending_guest_requests, 0);
-        assert!(!needs_attention(&sent, at(5), &settings()));
-        assert!(is_snoozed(&sent, at(5)));
-
-        let two = waiting.apply(&ThreadEvent::GuestRequestAdded {
-            request_id: "greq_2".into(),
-            at: at(3),
-        });
-        assert_eq!(two.pending_guest_requests, 2);
-        // Resolving the same request twice is one removal, so a recovered
-        // event after a crash cannot clear another guest's hand.
-        let one = two
-            .clone()
-            .apply(&ThreadEvent::GuestRequestRemoved {
-                request_id: "greq_1".into(),
-                at: at(4),
-            })
-            .apply(&ThreadEvent::GuestRequestRemoved {
-                request_id: "greq_1".into(),
-                at: at(5),
-            });
-        assert_eq!(one.pending_guest_requests, 1);
-        assert!(one.guest_requests.contains("greq_2"));
-    }
-
-    #[test]
-    fn a_guest_request_wakes_a_snoozed_thread() {
-        let snoozed = ThreadState::new(at(0)).apply(&ThreadEvent::Snooze {
-            until: Some(at(100)),
-            at: at(1),
-        });
-        let woken = snoozed.apply(&ThreadEvent::GuestRequestAdded {
-            request_id: "greq_1".into(),
-            at: at(2),
-        });
-        assert!(!is_snoozed(&woken, at(2)));
-    }
-
-    #[test]
-    fn a_guest_message_while_snoozed_wakes_but_a_user_message_does_not() {
-        let snoozed = ThreadState::new(at(0)).apply(&ThreadEvent::Snooze {
-            until: Some(at(100)),
-            at: at(1),
-        });
-        let user = snoozed.clone().apply(&ThreadEvent::MessageReceived {
-            source: MessageSource::User,
-            at: at(2),
-        });
-        assert!(is_snoozed(&user, at(2)));
-
-        let guest = snoozed.apply(&ThreadEvent::MessageReceived {
-            source: MessageSource::Guest,
-            at: at(2),
-        });
-        assert!(!is_snoozed(&guest, at(2)));
-    }
-
-    #[test]
-    fn wake_and_snooze_none_clear_the_snooze() {
-        let snoozed = ThreadState::new(at(0)).apply(&ThreadEvent::Snooze {
-            until: Some(at(100)),
-            at: at(1),
-        });
-        assert!(!is_snoozed(
-            &snoozed.clone().apply(&ThreadEvent::Wake { at: at(2) }),
-            at(2)
-        ));
-        assert!(!is_snoozed(
-            &snoozed.clone().apply(&ThreadEvent::Snooze {
-                until: None,
-                at: at(2)
-            }),
-            at(2)
-        ));
-    }
-
-    #[test]
-    fn auto_settle_is_held_by_approvals_questions_failures_and_watches() {
-        let base = state_after(&[
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Completed,
-                at: at(3),
-            },
-        ]);
-        let long_after = at(3 + 24 * 3600 + 1);
-        assert_eq!(tab(&base, long_after), ThreadTab::Settled);
-
-        for event in [
-            ThreadEvent::ApprovalRequested { at: at(4) },
-            ThreadEvent::QuestionAsked { at: at(4) },
-        ] {
-            let held = base.clone().apply(&event);
-            assert_eq!(
-                tab(&held, long_after),
-                ThreadTab::Working,
-                "{event:?} must hold settlement in Working"
-            );
-        }
-
-        // A failure or a PR watch after completion holds settlement, but the
-        // terminal turn is already Done (ADR-004) rather than bouncing back to
-        // Working.
-        for event in [
-            ThreadEvent::FailureRaised { at: at(4) },
-            ThreadEvent::PrWatchStarted { at: at(4) },
-        ] {
-            let held = base.clone().apply(&event);
-            assert_eq!(
-                tab(&held, long_after),
-                ThreadTab::Done,
-                "{event:?} must hold settlement without auto-settling"
-            );
-        }
-    }
-
-    #[test]
-    fn auto_settle_is_held_by_a_queued_turn_and_a_scheduled_resume() {
-        let queued = ThreadState::new(at(0)).apply(&ThreadEvent::TurnQueued { at: at(1) });
-        assert_eq!(tab(&queued, at(24 * 3600 + 2)), ThreadTab::Working);
-
-        let limited = ThreadState::new(at(0)).apply(&ThreadEvent::UsageLimitHit {
-            reset_at: Some(at(100)),
-            auto_resume: true,
-            at: at(1),
-        });
-        assert_eq!(tab(&limited, at(24 * 3600 + 2)), ThreadTab::Working);
-    }
-
-    #[test]
-    fn auto_settle_is_held_by_a_snooze() {
-        let state = ThreadState::new(at(0)).apply(&ThreadEvent::Snooze {
-            until: Some(at(48 * 3600)),
-            at: at(1),
-        });
-        assert!(placement(&state, at(24 * 3600 + 2), &settings()).is_snoozed());
-    }
-
-    #[test]
-    fn rate_limit_maps_to_working_or_done_by_auto_resume() {
-        let armed = ThreadState::new(at(0)).apply(&ThreadEvent::UsageLimitHit {
-            reset_at: Some(at(100)),
-            auto_resume: true,
-            at: at(1),
-        });
-        assert_eq!(armed.agent_state, AgentState::Scheduled);
-        assert_eq!(tab(&armed, at(2)), ThreadTab::Working);
-
-        let manual = ThreadState::new(at(0)).apply(&ThreadEvent::UsageLimitHit {
-            reset_at: Some(at(100)),
-            auto_resume: false,
-            at: at(1),
-        });
-        assert_eq!(tab(&manual, at(2)), ThreadTab::Done);
-        assert!(needs_attention(&manual, at(2), &settings()));
-
-        let cancelled = armed.apply(&ThreadEvent::LimitAutoResumeSet {
-            auto_resume: false,
-            at: at(3),
-        });
-        assert_eq!(tab(&cancelled, at(3)), ThreadTab::Done);
-    }
-
-    #[test]
-    fn host_loss_keeps_active_work_in_working_and_attention() {
-        let lost = state_after(&[
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-            ThreadEvent::HostLost { at: at(3) },
-        ]);
-        assert!(lost.host_unreachable);
-        assert_eq!(lost.agent_state, AgentState::Unreachable);
-        assert_eq!(tab(&lost, at(4)), ThreadTab::Working);
-        assert!(needs_attention(&lost, at(4), &settings()));
-
-        let restored = lost.apply(&ThreadEvent::HostRestored { at: at(5) });
-        assert!(!restored.host_unreachable);
-        assert_eq!(restored.agent_state, AgentState::Thinking);
-        assert_eq!(tab(&restored, at(5)), ThreadTab::Working);
-    }
-
-    #[test]
-    fn releasing_a_parked_turn_runs_it_without_counting_a_new_turn() {
-        let parked = state_after(&[
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-            ThreadEvent::UsageLimitHit {
-                reset_at: Some(at(100)),
-                auto_resume: true,
-                at: at(3),
-            },
-        ]);
-        assert_eq!(parked.turn_count, 1);
-
-        let released = parked.apply(&ThreadEvent::LimitResumeReleased { at: at(4) });
-        assert_eq!(released.phase, Phase::Running);
-        assert_eq!(released.agent_state, AgentState::Thinking);
-        assert_eq!(released.usage_limit, None);
-        assert_eq!(
-            released.turn_count, 1,
-            "the released prompt is the turn already recorded, not a new one"
-        );
-        assert_eq!(tab(&released, at(4)), ThreadTab::Working);
-    }
-
-    #[test]
-    fn cancelling_auto_resume_returns_to_rate_limited() {
-        let armed = ThreadState::new(at(0)).apply(&ThreadEvent::UsageLimitHit {
-            reset_at: Some(at(100)),
-            auto_resume: true,
-            at: at(1),
-        });
-        let cancelled = armed.apply(&ThreadEvent::LimitAutoResumeSet {
-            auto_resume: false,
-            at: at(2),
-        });
-        assert_eq!(cancelled.agent_state, AgentState::RateLimited);
-    }
-
-    #[test]
-    fn host_restore_restores_the_phase_specific_agent_state() {
-        let idle = ThreadState::new(at(0))
-            .apply(&ThreadEvent::HostLost { at: at(1) })
-            .apply(&ThreadEvent::HostRestored { at: at(2) });
-        assert_eq!(idle.agent_state, AgentState::Idle);
-
-        let done = state_after(&[
-            ThreadEvent::TurnStarted { at: at(1) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Completed,
-                at: at(2),
-            },
-            ThreadEvent::HostLost { at: at(3) },
-            ThreadEvent::HostRestored { at: at(4) },
-        ]);
-        assert_eq!(done.agent_state, AgentState::Done);
-    }
-
-    #[test]
-    fn failed_turn_is_done_until_acknowledged() {
-        let state = state_after(&[
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Failed,
-                at: at(3),
-            },
-        ]);
-        assert_eq!(state.agent_state, AgentState::Error);
-        assert_eq!(tab(&state, at(10)), ThreadTab::Done);
-        assert!(needs_attention(&state, at(10), &settings()));
-
-        let acked = state.apply(&ThreadEvent::Acknowledge { at: at(11) });
-        assert_eq!(tab(&acked, at(11)), ThreadTab::Settled);
-        assert!(!acked.pending_failure);
-    }
-
-    #[test]
-    fn interrupted_turn_is_done() {
-        let state = state_after(&[
-            ThreadEvent::TurnStarted { at: at(1) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Interrupted,
-                at: at(2),
-            },
-        ]);
-        assert_eq!(tab(&state, at(10)), ThreadTab::Done);
-    }
-
-    #[test]
-    fn linked_branch_merge_settles_and_a_new_turn_reopens() {
-        let done = state_after(&[
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Completed,
-                at: at(3),
-            },
-        ]);
-        let merged = done.clone().apply(&ThreadEvent::BranchMerged { at: at(4) });
-        assert_eq!(tab(&merged, at(10)), ThreadTab::Settled);
-
-        let reopened = merged.apply(&ThreadEvent::TurnStarted { at: at(11) });
-        assert!(!reopened.link_closed);
-        assert_eq!(tab(&reopened, at(11)), ThreadTab::Working);
-
-        let closed = done.apply(&ThreadEvent::PrClosed { at: at(4) });
-        assert_eq!(tab(&closed, at(10)), ThreadTab::Settled);
-    }
-
-    #[test]
-    fn reopen_moves_settled_back_to_done() {
-        let settled = state_after(&[
-            ThreadEvent::TurnStarted { at: at(1) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Completed,
-                at: at(2),
-            },
-            ThreadEvent::Acknowledge { at: at(3) },
-        ]);
-        assert_eq!(tab(&settled, at(3)), ThreadTab::Settled);
-
-        let reopened = settled.apply(&ThreadEvent::Reopen { at: at(4) });
-        assert_eq!(tab(&reopened, at(10)), ThreadTab::Done);
-    }
-
-    #[test]
-    fn approval_resolution_returns_to_running() {
-        let state = state_after(&[
-            ThreadEvent::TurnStarted { at: at(1) },
-            ThreadEvent::ApprovalRequested { at: at(2) },
-        ]);
-        assert_eq!(state.phase, Phase::AwaitingApproval);
-        assert_eq!(state.agent_state, AgentState::AwaitingApproval);
-        assert_eq!(tab(&state, at(2)), ThreadTab::Working);
-        assert!(needs_attention(&state, at(2), &settings()));
-
-        let resolved = state.apply(&ThreadEvent::ApprovalResolved { at: at(3) });
-        assert_eq!(resolved.phase, Phase::Running);
-        assert!(!resolved.pending_approval);
-        assert_eq!(tab(&resolved, at(3)), ThreadTab::Working);
-    }
-
-    #[test]
-    fn question_resolution_keeps_running() {
-        let state = state_after(&[
-            ThreadEvent::TurnStarted { at: at(1) },
-            ThreadEvent::QuestionAsked { at: at(2) },
-        ]);
-        assert!(state.pending_question);
-        let resolved = state.apply(&ThreadEvent::QuestionAnswered { at: at(3) });
-        assert!(!resolved.pending_question);
-        assert_eq!(resolved.phase, Phase::Running);
-    }
-
-    #[test]
-    fn agent_state_events_do_not_change_placement() {
-        let state = state_after(&[
-            ThreadEvent::TurnStarted { at: at(1) },
-            ThreadEvent::AgentStateChanged {
-                state: AgentState::Editing,
-                at: at(2),
-            },
-        ]);
-        assert_eq!(state.agent_state, AgentState::Editing);
-        assert_eq!(tab(&state, at(2)), ThreadTab::Working);
-    }
-
-    #[test]
-    fn replay_is_deterministic() {
-        let events = vec![
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-            ThreadEvent::ApprovalRequested { at: at(3) },
-            ThreadEvent::ApprovalResolved { at: at(4) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Completed,
-                at: at(5),
-            },
-        ];
-        let once = apply_all(ThreadState::new(at(0)), &events);
-        let twice = apply_all(ThreadState::new(at(0)), &events);
-        assert_eq!(once, twice);
-        assert_eq!(once.turn_count, 1);
-    }
-
-    #[test]
-    fn every_event_keeps_the_thread_in_exactly_one_placement() {
-        let events = vec![
-            ThreadEvent::TurnQueued { at: at(1) },
-            ThreadEvent::TurnStarted { at: at(2) },
-            ThreadEvent::ApprovalRequested { at: at(3) },
-            ThreadEvent::ApprovalResolved { at: at(4) },
-            ThreadEvent::QuestionAsked { at: at(5) },
-            ThreadEvent::QuestionAnswered { at: at(6) },
-            ThreadEvent::UsageLimitHit {
-                reset_at: Some(at(50)),
-                auto_resume: true,
-                at: at(7),
-            },
-            ThreadEvent::LimitAutoResumeSet {
-                auto_resume: false,
-                at: at(8),
-            },
-            ThreadEvent::HostLost { at: at(9) },
-            ThreadEvent::HostRestored { at: at(10) },
-            ThreadEvent::FailureRaised { at: at(11) },
-            ThreadEvent::TurnCompleted {
-                status: TurnStatus::Failed,
-                at: at(12),
-            },
-            ThreadEvent::Acknowledge { at: at(13) },
-            ThreadEvent::Reopen { at: at(14) },
-            ThreadEvent::Snooze {
-                until: Some(at(100)),
-                at: at(15),
-            },
-            ThreadEvent::Wake { at: at(16) },
-            ThreadEvent::BranchMerged { at: at(17) },
-            ThreadEvent::PrWatchStarted { at: at(18) },
-            ThreadEvent::PrWatchStopped { at: at(19) },
-            ThreadEvent::PrClosed { at: at(20) },
-            ThreadEvent::ManualMove {
-                tab: ThreadTab::Working,
-                pinned: false,
-                at: at(21),
-            },
-            ThreadEvent::MessageReceived {
-                source: MessageSource::Guest,
-                at: at(22),
-            },
-            ThreadEvent::AgentStateChanged {
-                state: AgentState::Searching,
-                at: at(23),
-            },
-        ];
-
-        let mut state = ThreadState::new(at(0));
-        for event in events {
-            state = state.apply(&event);
-            let placement = placement(&state, event.at(), &settings());
-            // A placement is always a tab, possibly wrapped in Snoozed.
-            let _: ThreadTab = placement.tab();
-        }
-    }
-}
+mod tests;

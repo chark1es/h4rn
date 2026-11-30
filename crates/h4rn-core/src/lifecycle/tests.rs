@@ -1,0 +1,1055 @@
+//! Lifecycle tests: T3 Code's cases ported to the daemon's pure functions,
+//! the legacy replay mapping, and clock-skew sweeps.
+
+use super::*;
+
+fn at(seconds: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(1_700_000_000 + seconds, 0).unwrap()
+}
+
+fn ms(millis: i64) -> DateTime<Utc> {
+    at(0) + Duration::milliseconds(millis)
+}
+
+const DAY: i64 = 24 * 3600;
+
+fn settings() -> LifecycleSettings {
+    LifecycleSettings::default()
+}
+
+fn auto(days: Option<u8>) -> ThreadLifecycleSettings {
+    ThreadLifecycleSettings {
+        auto_settle_after_days: days,
+        ..ThreadLifecycleSettings::default()
+    }
+}
+
+fn state_after(events: &[ThreadEvent]) -> ThreadState {
+    apply_all(ThreadState::new(at(0)), events)
+}
+
+fn sent(at_s: i64) -> Vec<ThreadEvent> {
+    vec![
+        ThreadEvent::MessageReceived {
+            source: MessageSource::User,
+            at: at(at_s),
+        },
+        ThreadEvent::TurnQueued { at: at(at_s) },
+        ThreadEvent::TurnStarted { at: at(at_s) },
+    ]
+}
+
+fn finished(start: i64, end: i64) -> Vec<ThreadEvent> {
+    let mut events = sent(start);
+    events.push(ThreadEvent::TurnCompleted {
+        status: TurnStatus::Completed,
+        at: at(end),
+    });
+    events
+}
+
+fn section_at(state: &ThreadState, now: DateTime<Utc>) -> ThreadSection {
+    section(state, now, &settings())
+}
+
+// ---- Working ---------------------------------------------------------------
+
+#[test]
+fn a_new_thread_is_active_not_working() {
+    let state = ThreadState::new(at(0));
+    assert!(!is_working(&state));
+    assert_eq!(section_at(&state, at(0)), ThreadSection::Active);
+    assert_eq!(tab_for(&state, at(0), &settings()), ThreadTab::Done);
+    assert!(!is_unread(&state));
+}
+
+#[test]
+fn queued_and_running_turns_are_working() {
+    let queued = state_after(&[ThreadEvent::TurnQueued { at: at(1) }]);
+    assert!(is_working(&queued));
+    let running = queued.apply(&ThreadEvent::TurnStarted { at: at(2) });
+    assert!(is_working(&running));
+    assert_eq!(section_at(&running, at(2)), ThreadSection::Working);
+    assert_eq!(tab_for(&running, at(2), &settings()), ThreadTab::Working);
+    assert_eq!(running.turn_count, 1);
+}
+
+#[test]
+fn raised_hands_are_not_working() {
+    for event in [
+        ThreadEvent::ApprovalRequested { at: at(2) },
+        ThreadEvent::QuestionAsked { at: at(2) },
+        ThreadEvent::GuestRequestAdded {
+            request_id: "greq_1".into(),
+            at: at(2),
+        },
+    ] {
+        let mut events = sent(1);
+        events.push(event.clone());
+        let state = state_after(&events);
+        assert!(!is_working(&state), "{event:?}");
+        assert!(is_actionable(&state), "{event:?}");
+        assert_eq!(
+            section_at(&state, at(2)),
+            ThreadSection::Active,
+            "{event:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rate_limited_thread_is_not_working_even_with_auto_resume() {
+    for auto_resume in [true, false] {
+        let mut events = sent(1);
+        events.push(ThreadEvent::UsageLimitHit {
+            reset_at: Some(at(100)),
+            auto_resume,
+            at: at(2),
+        });
+        let state = state_after(&events);
+        assert!(!is_working(&state), "auto_resume {auto_resume}");
+        assert_eq!(is_actionable(&state), !auto_resume);
+    }
+}
+
+#[test]
+fn the_exit_grace_holds_working_for_two_seconds() {
+    let state = state_after(&finished(1, 10));
+    assert_eq!(state.returned_at, Some(at(10)));
+    assert!(working_with_grace(&state, at(10), &settings()));
+    assert!(working_with_grace(&state, ms(11_999), &settings()));
+    assert!(!working_with_grace(&state, at(12), &settings()));
+    assert_eq!(section_at(&state, at(11)), ThreadSection::Working);
+    assert_eq!(section_at(&state, at(13)), ThreadSection::Active);
+    assert_eq!(tab_for(&state, at(13), &settings()), ThreadTab::Done);
+}
+
+#[test]
+fn the_grace_is_suppressed_when_actionable_placed_or_excluded() {
+    let base = finished(1, 10);
+    let suppressors: Vec<ThreadEvent> = vec![
+        ThreadEvent::FailureRaised { at: at(10) },
+        ThreadEvent::GuestRequestAdded {
+            request_id: "greq_1".into(),
+            at: at(10),
+        },
+        ThreadEvent::Pinned {
+            order_key: None,
+            at: at(10),
+        },
+        ThreadEvent::Settled {
+            settled_at: at(10),
+            auto: false,
+            migrated: false,
+            at: at(10),
+        },
+        ThreadEvent::Snooze {
+            until: Some(at(500)),
+            at: at(10),
+        },
+        ThreadEvent::ActiveReordered {
+            order_key: "m".into(),
+            at: at(10),
+        },
+    ];
+    for suppressor in suppressors {
+        let mut events = base.clone();
+        events.push(suppressor.clone());
+        let state = state_after(&events);
+        assert!(
+            !working_with_grace(&state, ms(10_500), &settings()),
+            "{suppressor:?} must end the grace"
+        );
+    }
+}
+
+#[test]
+fn a_failed_turn_gets_no_grace() {
+    let mut events = sent(1);
+    events.push(ThreadEvent::TurnCompleted {
+        status: TurnStatus::Failed,
+        at: at(10),
+    });
+    let state = state_after(&events);
+    assert!(!working_with_grace(&state, ms(10_500), &settings()));
+    assert!(needs_attention(&state, ms(10_500), &settings()));
+}
+
+#[test]
+fn the_stale_bypass_is_measured_from_run_completion() {
+    let tuned = settings()
+        .with_working_exit_grace(Duration::seconds(120))
+        .with_stale_bypass(Duration::seconds(60));
+    let state = state_after(&finished(1, 10));
+    assert!(working_with_grace(&state, at(69), &tuned));
+    assert!(
+        !working_with_grace(&state, at(70), &tuned),
+        "a run that completed 60 s ago gets no grace"
+    );
+}
+
+#[test]
+fn clock_skew_never_flickers_a_returned_thread_out_of_working() {
+    let state = state_after(&finished(1, 10));
+    // A clock anywhere behind the return reads as zero elapsed.
+    for behind in 0..=600 {
+        let now = at(10) - Duration::milliseconds(behind * 100);
+        assert!(
+            working_with_grace(&state, now, &settings()),
+            "{behind}00 ms behind must stay Working"
+        );
+        assert_eq!(section_at(&state, now), ThreadSection::Working);
+    }
+    // And a clock ahead never shows a grace longer than configured.
+    for ahead in 0..=600 {
+        let now = at(10) + Duration::milliseconds(ahead * 100);
+        let expected = Duration::milliseconds(ahead * 100) < DEFAULT_WORKING_EXIT_GRACE;
+        assert_eq!(working_with_grace(&state, now, &settings()), expected);
+    }
+}
+
+#[test]
+fn clock_skew_never_hides_a_snooze_early_or_holds_it_late() {
+    let state = ThreadState::new(at(0)).apply(&ThreadEvent::Snooze {
+        until: Some(at(100)),
+        at: at(1),
+    });
+    for offset in -100..=100 {
+        let now = at(100) + Duration::seconds(offset);
+        assert_eq!(
+            effective_snoozed(&state, now),
+            offset < 0,
+            "offset {offset}"
+        );
+    }
+}
+
+#[test]
+fn returned_at_replays_to_the_same_value() {
+    let events = finished(1, 10);
+    let once = state_after(&events);
+    let twice = state_after(&events);
+    assert_eq!(once, twice);
+    assert_eq!(once.returned_at, Some(at(10)));
+}
+
+// ---- Stored settlement ------------------------------------------------------
+
+#[test]
+fn settle_clears_pin_keys_and_snooze_and_the_next_message_unsettles() {
+    let state = state_after(&[
+        ThreadEvent::Pinned {
+            order_key: Some("m".into()),
+            at: at(1),
+        },
+        ThreadEvent::Snooze {
+            until: Some(at(500)),
+            at: at(2),
+        },
+        ThreadEvent::Settled {
+            settled_at: at(3),
+            auto: false,
+            migrated: false,
+            at: at(3),
+        },
+    ]);
+    assert!(state.is_settled());
+    assert_eq!(state.settled_at, Some(at(3)));
+    assert_eq!(state.pinned_at, None);
+    assert_eq!(state.pin_order_key, None);
+    assert_eq!(state.active_order_key, None);
+    assert_eq!(state.snoozed_until, None);
+    assert_eq!(section_at(&state, at(4)), ThreadSection::Settled);
+    assert_eq!(tab_for(&state, at(4), &settings()), ThreadTab::Settled);
+
+    let woken = apply_all(state, &sent(10));
+    assert_eq!(woken.settled_override, None);
+    assert_eq!(woken.settled_at, None);
+    assert_eq!(woken.unsettled_at, Some(at(10)));
+}
+
+#[test]
+fn an_automatic_message_also_clears_the_override() {
+    let state = state_after(&[ThreadEvent::Settled {
+        settled_at: at(1),
+        auto: true,
+        migrated: false,
+        at: at(1),
+    }])
+    .apply(&ThreadEvent::MessageReceived {
+        source: MessageSource::Automatic,
+        at: at(5),
+    });
+    assert_eq!(state.settled_override, None);
+    assert_eq!(state.unsettled_at, Some(at(5)));
+}
+
+#[test]
+fn unsettle_marks_active_and_can_restore_unsettled_at() {
+    let settled = state_after(&[ThreadEvent::Settled {
+        settled_at: at(1),
+        auto: false,
+        migrated: false,
+        at: at(1),
+    }]);
+    let unsettled = settled.clone().apply(&ThreadEvent::Unsettled {
+        restore: false,
+        restore_unsettled_at: None,
+        at: at(5),
+    });
+    assert_eq!(unsettled.settled_override, Some(SettledOverride::Active));
+    assert_eq!(unsettled.unsettled_at, Some(at(5)));
+    assert_eq!(unsettled.settled_at, None);
+
+    let undone = settled.apply(&ThreadEvent::Unsettled {
+        restore: true,
+        restore_unsettled_at: None,
+        at: at(5),
+    });
+    assert_eq!(undone.unsettled_at, None);
+}
+
+#[test]
+fn placement_by_the_person_is_named_but_the_sweep_is_not() {
+    let by_hand = state_after(&[ThreadEvent::Settled {
+        settled_at: at(1),
+        auto: false,
+        migrated: false,
+        at: at(1),
+    }]);
+    assert_eq!(by_hand.user_placed_at, Some(at(1)));
+    let by_sweep = state_after(&[ThreadEvent::Settled {
+        settled_at: at(1),
+        auto: true,
+        migrated: false,
+        at: at(1),
+    }]);
+    assert_eq!(by_sweep.user_placed_at, None);
+    assert_eq!(by_sweep.placement_changed_at, Some(at(1)));
+}
+
+// ---- Pins and order keys ----------------------------------------------------
+
+#[test]
+fn a_pin_is_durable_across_turns() {
+    let mut events = vec![ThreadEvent::Pinned {
+        order_key: Some("m".into()),
+        at: at(1),
+    }];
+    events.extend(finished(2, 3));
+    events.extend(finished(4, 5));
+    let state = state_after(&events);
+    assert_eq!(state.pinned_at, Some(at(1)));
+    assert_eq!(state.pin_order_key.as_deref(), Some("m"));
+    assert_eq!(section_at(&state, at(100)), ThreadSection::Pinned);
+}
+
+#[test]
+fn pinning_keeps_pinned_at_promotes_settled_and_clears_snooze() {
+    let state = state_after(&[
+        ThreadEvent::Pinned {
+            order_key: None,
+            at: at(1),
+        },
+        ThreadEvent::Pinned {
+            order_key: Some("c".into()),
+            at: at(2),
+        },
+    ]);
+    assert_eq!(
+        state.pinned_at,
+        Some(at(1)),
+        "an existing pin keeps its time"
+    );
+    assert_eq!(state.pin_order_key.as_deref(), Some("c"));
+
+    let settled = state_after(&[
+        ThreadEvent::Snooze {
+            until: Some(at(500)),
+            at: at(1),
+        },
+        ThreadEvent::Settled {
+            settled_at: at(2),
+            auto: false,
+            migrated: false,
+            at: at(2),
+        },
+        ThreadEvent::Snooze {
+            until: Some(at(500)),
+            at: at(3),
+        },
+        ThreadEvent::Pinned {
+            order_key: None,
+            at: at(4),
+        },
+    ]);
+    assert_eq!(settled.settled_override, Some(SettledOverride::Active));
+    assert_eq!(settled.unsettled_at, Some(at(4)));
+    assert_eq!(settled.snoozed_until, None);
+    assert_eq!(section_at(&settled, at(5)), ThreadSection::Pinned);
+}
+
+#[test]
+fn unpin_and_reorder_follow_t3() {
+    let pinned = state_after(&[ThreadEvent::Pinned {
+        order_key: Some("m".into()),
+        at: at(1),
+    }]);
+    let reordered = pinned.clone().apply(&ThreadEvent::PinReordered {
+        order_key: "f".into(),
+        at: at(2),
+    });
+    assert_eq!(reordered.pin_order_key.as_deref(), Some("f"));
+    let unpinned = reordered.apply(&ThreadEvent::Unpinned { at: at(3) });
+    assert_eq!(unpinned.pinned_at, None);
+    assert_eq!(unpinned.pin_order_key, None);
+
+    // An active reorder of a pinned thread is ignored on replay; the daemon
+    // refuses it before it is written.
+    let ignored = pinned.apply(&ThreadEvent::ActiveReordered {
+        order_key: "q".into(),
+        at: at(4),
+    });
+    assert_eq!(ignored.active_order_key, None);
+
+    let active = ThreadState::new(at(0)).apply(&ThreadEvent::ActiveReordered {
+        order_key: "q".into(),
+        at: at(1),
+    });
+    assert_eq!(active.active_order_key.as_deref(), Some("q"));
+    // Pinning and snoozing keep the active key; settling clears it.
+    let kept = active
+        .clone()
+        .apply(&ThreadEvent::Pinned {
+            order_key: None,
+            at: at(2),
+        })
+        .apply(&ThreadEvent::Snooze {
+            until: Some(at(500)),
+            at: at(3),
+        });
+    assert_eq!(kept.active_order_key.as_deref(), Some("q"));
+    let settled = active.apply(&ThreadEvent::Settled {
+        settled_at: at(4),
+        auto: false,
+        migrated: false,
+        at: at(4),
+    });
+    assert_eq!(settled.active_order_key, None);
+}
+
+#[test]
+fn order_keys_are_validated_like_t3() {
+    for valid in ["b", "m", "zz", "abc"] {
+        assert!(is_valid_order_key(valid), "{valid}");
+    }
+    for invalid in [
+        "",
+        "a",
+        "ba",
+        "B",
+        "m1",
+        "m-",
+        &"m".repeat(MAX_ORDER_KEY_LEN + 1),
+    ] {
+        assert!(!is_valid_order_key(invalid), "{invalid}");
+    }
+}
+
+// ---- Snooze -----------------------------------------------------------------
+
+fn snoozed() -> ThreadState {
+    ThreadState::new(at(0)).apply(&ThreadEvent::Snooze {
+        until: Some(at(1000)),
+        at: at(10),
+    })
+}
+
+#[test]
+fn snooze_hides_until_its_time_and_expiry_needs_no_event() {
+    let state = snoozed();
+    assert!(effective_snoozed(&state, at(500)));
+    assert_eq!(section_at(&state, at(500)), ThreadSection::Snoozed);
+    assert!(!effective_snoozed(&state, at(1000)));
+    assert_eq!(section_at(&state, at(1001)), ThreadSection::Active);
+}
+
+#[test]
+fn a_raised_hand_shows_the_thread_but_keeps_the_stored_snooze() {
+    let raised = snoozed().apply(&ThreadEvent::ApprovalRequested { at: at(20) });
+    assert!(!effective_snoozed(&raised, at(30)));
+    assert_eq!(
+        raised.snoozed_until,
+        Some(at(1000)),
+        "the snooze stays stored"
+    );
+
+    let answered = raised.apply(&ThreadEvent::ApprovalResolved { at: at(40) });
+    assert!(
+        effective_snoozed(&answered, at(50)),
+        "once the hand is dealt with the thread is snoozed again"
+    );
+}
+
+#[test]
+fn only_a_new_question_wakes_a_snooze() {
+    let asked_before = ThreadState::new(at(0))
+        .apply(&ThreadEvent::QuestionAsked { at: at(5) })
+        .apply(&ThreadEvent::Snooze {
+            until: Some(at(1000)),
+            at: at(10),
+        });
+    assert!(
+        effective_snoozed(&asked_before, at(20)),
+        "snoozing an open question means ask me later"
+    );
+    let asked_after = snoozed().apply(&ThreadEvent::QuestionAsked { at: at(20) });
+    assert!(!effective_snoozed(&asked_after, at(30)));
+}
+
+#[test]
+fn only_a_failure_newer_than_the_snooze_wakes_it() {
+    let mut events = finished(1, 5);
+    events[3] = ThreadEvent::TurnCompleted {
+        status: TurnStatus::Failed,
+        at: at(5),
+    };
+    events.push(ThreadEvent::Snooze {
+        until: Some(at(1000)),
+        at: at(10),
+    });
+    let old_failure = state_after(&events);
+    assert!(effective_snoozed(&old_failure, at(20)));
+    let new_failure = old_failure.apply(&ThreadEvent::FailureRaised { at: at(20) });
+    assert!(!effective_snoozed(&new_failure, at(30)));
+}
+
+#[test]
+fn a_guest_message_wakes_and_a_run_completion_does_not() {
+    let guest = snoozed().apply(&ThreadEvent::GuestRequestAdded {
+        request_id: "greq_1".into(),
+        at: at(20),
+    });
+    assert!(!effective_snoozed(&guest, at(30)));
+
+    let mut events = sent(1);
+    events.push(ThreadEvent::Snooze {
+        until: Some(at(1000)),
+        at: at(2),
+    });
+    events.push(ThreadEvent::TurnCompleted {
+        status: TurnStatus::Completed,
+        at: at(3),
+    });
+    assert!(effective_snoozed(&state_after(&events), at(4)));
+}
+
+#[test]
+fn only_a_user_message_or_an_answer_unsnoozes() {
+    let automatic = snoozed().apply(&ThreadEvent::MessageReceived {
+        source: MessageSource::Automatic,
+        at: at(20),
+    });
+    assert!(effective_snoozed(&automatic, at(30)));
+    assert_eq!(automatic.last_snooze_wake_at, None);
+
+    let user = snoozed().apply(&ThreadEvent::MessageReceived {
+        source: MessageSource::User,
+        at: at(20),
+    });
+    assert!(!effective_snoozed(&user, at(30)));
+    assert_eq!(user.snoozed_until, None);
+    assert_eq!(user.last_snooze_wake_at, Some(at(20)));
+
+    let answered = snoozed()
+        .apply(&ThreadEvent::QuestionAsked { at: at(20) })
+        .apply(&ThreadEvent::QuestionAnswered { at: at(30) });
+    assert_eq!(answered.snoozed_until, None);
+    assert_eq!(answered.last_snooze_wake_at, Some(at(30)));
+}
+
+#[test]
+fn wake_snooze_none_and_unsnoozed_all_end_it() {
+    for event in [
+        ThreadEvent::Wake { at: at(20) },
+        ThreadEvent::Snooze {
+            until: None,
+            at: at(20),
+        },
+        ThreadEvent::Unsnoozed {
+            reason: UnsnoozeReason::User,
+            at: at(20),
+        },
+    ] {
+        let woken = snoozed().apply(&event);
+        assert!(!effective_snoozed(&woken, at(30)), "{event:?}");
+        assert_eq!(woken.last_snooze_wake_at, Some(at(20)), "{event:?}");
+    }
+}
+
+#[test]
+fn can_snooze_refuses_approvals_guests_and_queued_starts() {
+    assert!(can_snooze(&ThreadState::new(at(0)), at(1)));
+    let approval = state_after(&[ThreadEvent::ApprovalRequested { at: at(1) }]);
+    assert!(!can_snooze(&approval, at(2)));
+    let guest = state_after(&[ThreadEvent::GuestRequestAdded {
+        request_id: "greq_1".into(),
+        at: at(1),
+    }]);
+    assert!(!can_snooze(&guest, at(2)));
+    let queued = state_after(&[ThreadEvent::TurnQueued { at: at(1) }]);
+    assert!(!can_snooze(&queued, at(2)));
+    let question = state_after(&[ThreadEvent::QuestionAsked { at: at(1) }]);
+    assert!(can_snooze(&question, at(2)), "a question may wait");
+    let running = state_after(&sent(1));
+    assert!(
+        can_snooze(&running, at(2)),
+        "T3 lets a running thread snooze"
+    );
+}
+
+#[test]
+fn a_queued_turn_start_is_bounded_both_ways() {
+    let message = state_after(&[ThreadEvent::MessageReceived {
+        source: MessageSource::User,
+        at: at(100),
+    }]);
+    assert!(has_queued_turn_start(&message, at(100)));
+    assert!(has_queued_turn_start(&message, at(100 + 120)));
+    assert!(!has_queued_turn_start(&message, at(100 + 121)));
+    assert!(!has_queued_turn_start(&message, at(100 - 121)));
+    let started = apply_all(message, &[ThreadEvent::TurnStarted { at: at(101) }]);
+    assert!(!has_queued_turn_start(&started, at(102)));
+}
+
+// ---- Auto-settle ------------------------------------------------------------
+
+#[test]
+fn the_sweep_settles_after_n_days_backdated_to_the_anchor() {
+    let state = state_after(&finished(10, 20));
+    let links = LinkFacts::default();
+    assert_eq!(
+        resolve_auto_settlement_at(&state, links, at(20 + 7 * DAY), &auto(Some(7))),
+        None,
+        "exactly N days is not yet over"
+    );
+    assert_eq!(
+        resolve_auto_settlement_at(&state, links, at(21 + 7 * DAY), &auto(Some(7))),
+        Some(at(20))
+    );
+    assert_eq!(
+        resolve_auto_settlement_at(&state, links, at(21 + DAY), &auto(Some(1))),
+        Some(at(20))
+    );
+    assert_eq!(
+        resolve_auto_settlement_at(&state, links, at(1000 * DAY), &auto(None)),
+        None,
+        "Never never settles"
+    );
+}
+
+#[test]
+fn the_inactivity_anchor_ignores_placement_and_visits() {
+    let mut events = finished(10, 20);
+    events.push(ThreadEvent::Visited { at: at(500) });
+    events.push(ThreadEvent::AutoSettleSet {
+        enabled: true,
+        at: at(600),
+    });
+    events.push(ThreadEvent::AgentStateChanged {
+        state: AgentState::Idle,
+        at: at(700),
+    });
+    let state = state_after(&events);
+    assert_eq!(inactivity_anchor(&state, at(800)), at(20));
+}
+
+#[test]
+fn the_anchor_is_floored_at_creation_and_moved_by_snooze_wakes() {
+    let new = ThreadState::new(at(5));
+    assert_eq!(inactivity_anchor(&new, at(10)), at(5));
+
+    let early_wake = state_after(&finished(10, 20)).apply(&ThreadEvent::Snooze {
+        until: Some(at(10_000)),
+        at: at(30),
+    });
+    let woken = early_wake.clone().apply(&ThreadEvent::Wake { at: at(40) });
+    assert_eq!(inactivity_anchor(&woken, at(50)), at(40));
+
+    // A snooze timer that already passed counts as a wake at its time.
+    assert_eq!(inactivity_anchor(&early_wake, at(20_000)), at(10_000));
+    assert_eq!(inactivity_anchor(&early_wake, at(5_000)), at(20));
+}
+
+#[test]
+fn candidates_follow_t3s_rules() {
+    let idle = state_after(&finished(1, 2));
+    let now = at(30 * DAY);
+    let links = LinkFacts::default();
+    assert!(is_auto_settlement_candidate(&idle, links, now));
+
+    let blocked: Vec<(&str, ThreadState)> = vec![
+        (
+            "settled",
+            idle.clone().apply(&ThreadEvent::Settled {
+                settled_at: at(3),
+                auto: false,
+                migrated: false,
+                at: at(3),
+            }),
+        ),
+        (
+            "explicitly active",
+            idle.clone().apply(&ThreadEvent::Unsettled {
+                restore: false,
+                restore_unsettled_at: None,
+                at: at(3),
+            }),
+        ),
+        (
+            "pinned",
+            idle.clone().apply(&ThreadEvent::Pinned {
+                order_key: None,
+                at: at(3),
+            }),
+        ),
+        (
+            "never",
+            idle.clone().apply(&ThreadEvent::AutoSettleSet {
+                enabled: false,
+                at: at(3),
+            }),
+        ),
+        (
+            "approval",
+            idle.clone()
+                .apply(&ThreadEvent::ApprovalRequested { at: at(3) }),
+        ),
+        (
+            "question",
+            idle.clone()
+                .apply(&ThreadEvent::QuestionAsked { at: at(3) }),
+        ),
+        (
+            "guest",
+            idle.clone().apply(&ThreadEvent::GuestRequestAdded {
+                request_id: "greq_1".into(),
+                at: at(3),
+            }),
+        ),
+        (
+            "running",
+            idle.clone().apply(&ThreadEvent::TurnStarted { at: at(3) }),
+        ),
+        (
+            "rate limited",
+            idle.clone().apply(&ThreadEvent::UsageLimitHit {
+                reset_at: None,
+                auto_resume: true,
+                at: at(3),
+            }),
+        ),
+        (
+            "snoozed",
+            idle.clone().apply(&ThreadEvent::Snooze {
+                until: Some(at(40 * DAY)),
+                at: at(3),
+            }),
+        ),
+    ];
+    for (name, state) in blocked {
+        assert!(!is_auto_settlement_candidate(&state, links, now), "{name}");
+        assert_eq!(
+            resolve_auto_settlement_at(&state, links, now, &auto(Some(1))),
+            None,
+            "{name}"
+        );
+    }
+    let watched = LinkFacts {
+        has_link: true,
+        watched: true,
+    };
+    assert!(!is_auto_settlement_candidate(&idle, watched, now));
+}
+
+#[test]
+fn keep_pull_requests_blocks_inactivity_settling_for_linked_threads() {
+    let idle = state_after(&finished(1, 2));
+    let now = at(30 * DAY);
+    let linked = LinkFacts {
+        has_link: true,
+        watched: false,
+    };
+    assert!(resolve_auto_settlement_at(&idle, linked, now, &auto(Some(7))).is_some());
+    let keep = ThreadLifecycleSettings {
+        keep_pull_requests: true,
+        ..auto(Some(7))
+    };
+    assert_eq!(resolve_auto_settlement_at(&idle, linked, now, &keep), None);
+    assert!(resolve_auto_settlement_at(&idle, LinkFacts::default(), now, &keep).is_some());
+}
+
+#[test]
+fn a_failed_thread_still_settles_after_inactivity() {
+    let mut events = sent(1);
+    events.push(ThreadEvent::TurnCompleted {
+        status: TurnStatus::Failed,
+        at: at(2),
+    });
+    let state = state_after(&events);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, LinkFacts::default(), at(8 * DAY), &auto(Some(7))),
+        Some(at(2))
+    );
+}
+
+// ---- Unread -----------------------------------------------------------------
+
+#[test]
+fn unread_comes_from_visits() {
+    let done = state_after(&finished(1, 2));
+    assert!(is_unread(&done));
+    assert!(needs_attention(&done, at(10), &settings()));
+    let seen = done.apply(&ThreadEvent::Visited { at: at(3) });
+    assert!(!is_unread(&seen));
+    assert!(!needs_attention(&seen, at(10), &settings()));
+    let again = apply_all(seen, &finished(4, 5));
+    assert!(is_unread(&again));
+}
+
+// ---- Legacy replay ----------------------------------------------------------
+
+#[test]
+fn legacy_manual_moves_replay_as_adr_056_records() {
+    let settled = state_after(&[ThreadEvent::ManualMove {
+        tab: ThreadTab::Settled,
+        pinned: false,
+        at: at(5),
+    }]);
+    assert!(settled.is_settled());
+    assert_eq!(settled.settled_at, Some(at(5)));
+    assert_eq!(settled.last_visited_at, Some(at(5)));
+
+    let reopened = settled.clone().apply(&ThreadEvent::ManualMove {
+        tab: ThreadTab::Done,
+        pinned: false,
+        at: at(6),
+    });
+    assert_eq!(reopened.settled_override, Some(SettledOverride::Active));
+    let untouched = ThreadState::new(at(0)).apply(&ThreadEvent::ManualMove {
+        tab: ThreadTab::Done,
+        pinned: false,
+        at: at(6),
+    });
+    assert_eq!(untouched.settled_override, None);
+
+    let pinned = ThreadState::new(at(0)).apply(&ThreadEvent::ManualMove {
+        tab: ThreadTab::Working,
+        pinned: true,
+        at: at(7),
+    });
+    assert!(pinned.pinned() && pinned.legacy_pin);
+    let started = pinned.apply(&ThreadEvent::TurnStarted { at: at(8) });
+    assert!(!started.pinned(), "a legacy pin ends at the next turn");
+
+    let durable = ThreadState::new(at(0))
+        .apply(&ThreadEvent::ManualMove {
+            tab: ThreadTab::Working,
+            pinned: true,
+            at: at(7),
+        })
+        .apply(&ThreadEvent::Pinned {
+            order_key: None,
+            at: at(8),
+        })
+        .apply(&ThreadEvent::TurnStarted { at: at(9) });
+    assert_eq!(
+        durable.pinned_at,
+        Some(at(7)),
+        "the migration's pin is durable"
+    );
+
+    let acknowledged = state_after(&finished(1, 2)).apply(&ThreadEvent::Acknowledge { at: at(3) });
+    assert_eq!(acknowledged.last_visited_at, Some(at(3)));
+    assert!(!acknowledged.is_settled());
+
+    let reopen = settled.apply(&ThreadEvent::Reopen { at: at(9) });
+    assert_eq!(reopen.settled_override, Some(SettledOverride::Active));
+
+    let mut events = finished(1, 2);
+    events.extend([
+        ThreadEvent::BranchMerged { at: at(3) },
+        ThreadEvent::PrClosed { at: at(4) },
+        ThreadEvent::PrWatchStarted { at: at(5) },
+        ThreadEvent::PrWatchStopped { at: at(6) },
+    ]);
+    let ignored = state_after(&events);
+    assert_eq!(ignored.settled_override, None);
+    assert_eq!(ignored.last_activity, at(2));
+}
+
+#[test]
+fn every_event_round_trips_through_json() {
+    let events = vec![
+        ThreadEvent::Settled {
+            settled_at: at(1),
+            auto: true,
+            migrated: true,
+            at: at(2),
+        },
+        ThreadEvent::Unsettled {
+            restore: true,
+            restore_unsettled_at: Some(at(1)),
+            at: at(2),
+        },
+        ThreadEvent::Pinned {
+            order_key: Some("m".into()),
+            at: at(2),
+        },
+        ThreadEvent::Unpinned { at: at(2) },
+        ThreadEvent::PinReordered {
+            order_key: "m".into(),
+            at: at(2),
+        },
+        ThreadEvent::ActiveReordered {
+            order_key: "m".into(),
+            at: at(2),
+        },
+        ThreadEvent::AutoSettleSet {
+            enabled: false,
+            at: at(2),
+        },
+        ThreadEvent::Unsnoozed {
+            reason: UnsnoozeReason::User,
+            at: at(2),
+        },
+        ThreadEvent::Visited { at: at(2) },
+        ThreadEvent::MessageReceived {
+            source: MessageSource::Automatic,
+            at: at(2),
+        },
+    ];
+    for event in events {
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(serde_json::from_str::<ThreadEvent>(&json).unwrap(), event);
+    }
+    // A minimal settled event written by hand still decodes.
+    let minimal: ThreadEvent = serde_json::from_str(
+        r#"{"type":"settled","settled_at":"2023-11-14T22:13:21Z","at":"2023-11-14T22:13:21Z"}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        minimal,
+        ThreadEvent::Settled {
+            auto: false,
+            migrated: false,
+            ..
+        }
+    ));
+}
+
+// ---- Carried over from ADR-004 ---------------------------------------------
+
+#[test]
+fn a_rewind_finishes_the_thread() {
+    let state = state_after(&[
+        ThreadEvent::TurnStarted { at: at(1) },
+        ThreadEvent::TurnCompleted {
+            status: TurnStatus::Completed,
+            at: at(2),
+        },
+        ThreadEvent::Rewound {
+            removed_turns: 1,
+            at: at(3),
+        },
+    ]);
+    assert_eq!(state.turn_count, 0);
+    assert_eq!(state.agent_state, AgentState::Done);
+    assert!(!state.pending_failure);
+    assert_eq!(section_at(&state, at(10)), ThreadSection::Active);
+}
+
+#[test]
+fn limits_and_auto_resume_keep_their_agent_states() {
+    let armed = ThreadState::new(at(0)).apply(&ThreadEvent::UsageLimitHit {
+        reset_at: Some(at(100)),
+        auto_resume: true,
+        at: at(1),
+    });
+    assert_eq!(armed.agent_state, AgentState::Scheduled);
+    assert!(!needs_attention(&armed, at(2), &settings()));
+    let cancelled = armed.apply(&ThreadEvent::LimitAutoResumeSet {
+        auto_resume: false,
+        at: at(2),
+    });
+    assert_eq!(cancelled.agent_state, AgentState::RateLimited);
+    assert!(needs_attention(&cancelled, at(3), &settings()));
+
+    let parked = state_after(&[
+        ThreadEvent::TurnStarted { at: at(1) },
+        ThreadEvent::UsageLimitHit {
+            reset_at: Some(at(100)),
+            auto_resume: true,
+            at: at(2),
+        },
+    ]);
+    let released = parked.apply(&ThreadEvent::LimitResumeReleased { at: at(3) });
+    assert_eq!(released.phase, Phase::Running);
+    assert_eq!(released.turn_count, 1);
+    assert!(is_working(&released));
+}
+
+#[test]
+fn host_loss_raises_a_hand_and_restore_puts_it_down() {
+    let lost =
+        apply_all(ThreadState::new(at(0)), &sent(1)).apply(&ThreadEvent::HostLost { at: at(3) });
+    assert_eq!(lost.agent_state, AgentState::Unreachable);
+    assert!(needs_attention(&lost, at(4), &settings()));
+    let restored = lost.apply(&ThreadEvent::HostRestored { at: at(5) });
+    assert_eq!(restored.agent_state, AgentState::Thinking);
+    assert!(is_working(&restored));
+}
+
+#[test]
+fn settle_refusals_name_the_reason() {
+    assert_eq!(settle_refusal(&ThreadState::new(at(0))), None);
+    assert_eq!(
+        settle_refusal(&state_after(&sent(1))),
+        Some(SettleRefusal::Running)
+    );
+    assert_eq!(
+        settle_refusal(&state_after(&[ThreadEvent::ApprovalRequested {
+            at: at(1)
+        }])),
+        Some(SettleRefusal::ApprovalPending)
+    );
+    assert_eq!(
+        settle_refusal(&state_after(&[ThreadEvent::QuestionAsked { at: at(1) }])),
+        Some(SettleRefusal::QuestionPending)
+    );
+    assert_eq!(settle_refusal(&state_after(&finished(1, 2))), None);
+}
+
+#[test]
+fn guest_requests_count_by_id() {
+    let two = state_after(&[
+        ThreadEvent::GuestRequestAdded {
+            request_id: "greq_1".into(),
+            at: at(1),
+        },
+        ThreadEvent::GuestRequestAdded {
+            request_id: "greq_2".into(),
+            at: at(2),
+        },
+        ThreadEvent::GuestRequestRemoved {
+            request_id: "greq_1".into(),
+            at: at(3),
+        },
+        ThreadEvent::GuestRequestRemoved {
+            request_id: "greq_1".into(),
+            at: at(4),
+        },
+    ]);
+    assert_eq!(two.pending_guest_requests, 1);
+    assert!(two.guest_requests.contains("greq_2"));
+}
