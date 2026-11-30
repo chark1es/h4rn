@@ -3748,3 +3748,92 @@ async fn a_device_revoked_after_sign_out_still_reports_device_revoked() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert_eq!(body["code"], "device_revoked", "{body}");
 }
+
+/// Records an approved device grant for `actor`'s device and session, as the
+/// relay does once the provider approves the code.
+async fn approved_grant_for(state: &AppState, actor: &Actor) -> Uuid {
+    let session_id: Uuid = sqlx::query_scalar("SELECT id FROM sessions WHERE device_id = $1")
+        .bind(actor.device.id)
+        .fetch_one(state.store.pool())
+        .await
+        .unwrap();
+    let device_code = random_b64(16);
+    let grant = state
+        .store
+        .create_device_grant(h4rn_connect::store::NewDeviceGrant {
+            provider_id: "test",
+            device_code: &device_code,
+            user_code: "ABCD-EFGH",
+            verification_uri: "https://idp.test/device",
+            verification_uri_complete: None,
+            interval_secs: 1,
+            expires_in: 600,
+            device: &h4rn_connect::store::NewDevice {
+                kind: ConnectDeviceKind::Daemon,
+                name: "daemon".to_string(),
+                proof_public_key: actor.device.proof_public_key.clone(),
+                noise_static_public_key: None,
+                platform: None,
+                machine_name: None,
+            },
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .approve_device_grant(
+            grant.id,
+            actor.user.id,
+            actor.device.id,
+            session_id,
+            b"unused: a revoked session is answered before the token is opened",
+        )
+        .await
+        .unwrap();
+    grant.id
+}
+
+#[tokio::test]
+#[ignore = "requires H4RN_TEST_DATABASE_URL (use ./scripts/test-connect.sh)"]
+async fn an_approved_grant_whose_device_was_revoked_answers_device_revoked() {
+    let state = test_state().await;
+    let poll = |grant_id: Uuid| {
+        request(
+            Method::POST,
+            "/v1/auth/device/poll",
+            None,
+            Some(serde_json::json!({"grant_id": grant_id.to_string()})),
+        )
+    };
+
+    // Revoked device: the client is told to replace its key.
+    let revoked = actor(&state, ConnectDeviceKind::Daemon, Some("revoked")).await;
+    let grant = approved_grant_for(&state, &revoked).await;
+    state
+        .store
+        .revoke_device(revoked.user.id, revoked.device.id)
+        .await
+        .unwrap();
+    let (status, body) = send(&state, poll(grant)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["code"], "device_revoked", "{body}");
+
+    // A session ended some other way, with the device still live, is still a
+    // denial.
+    let signed_out = actor(&state, ConnectDeviceKind::Daemon, Some("signed-out")).await;
+    let grant = approved_grant_for(&state, &signed_out).await;
+    let (status, body) = send(
+        &state,
+        request(
+            Method::POST,
+            "/v1/auth/logout",
+            Some(&signed_out),
+            Some(serde_json::json!({"refresh_token": signed_out.refresh})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = send(&state, poll(grant)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "denied", "{body}");
+}

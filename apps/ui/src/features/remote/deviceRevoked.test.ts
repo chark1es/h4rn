@@ -494,4 +494,14 @@ describe("revoked while the store refreshes", () => {
   it("maps connect's device_revoked code wherever it is described", () => {
     expect(toRemoteError(revokedError())).toEqual({ kind: "deviceRemoved" });
   });
+
+  it("keeps the relay's text for revoking a device that is already revoked", () => {
+    // 409 is about the device being revoked, not this one.
+    const conflict = Object.assign(new Error("device is already revoked"), {
+      code: "device_revoked",
+      hint: null,
+      status: 409,
+    });
+    expect(toRemoteError(conflict)).toEqual({ kind: "sent", text: "device is already revoked" });
+  });
 });

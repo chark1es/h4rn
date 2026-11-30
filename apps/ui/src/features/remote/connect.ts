@@ -90,7 +90,7 @@ export type RemoteCredentials = {
   expires_at: number;
 };
 
-export type ConnectError = Error & { code: string; hint: string | null };
+export type ConnectError = Error & { code: string; hint: string | null; status?: number };
 
 function errorFromBody(status: number, body: ConnectErrorBody | null): ConnectError {
   // The relay's own message is shown as sent; a bare status is the client's
@@ -102,6 +102,7 @@ function errorFromBody(status: number, body: ConnectErrorBody | null): ConnectEr
   ) as ConnectError;
   error.code = body?.code ?? "connect_error";
   error.hint = body?.hint ?? null;
+  error.status = status;
   return error;
 }
 
@@ -306,6 +307,7 @@ export class ConnectClient {
   private credentials: RemoteCredentials;
   private refreshing: Promise<void> | null = null;
   private revokedReported = false;
+  private closed = false;
 
   constructor(credentials: RemoteCredentials) {
     this.credentials = credentials;
@@ -331,6 +333,15 @@ export class ConnectClient {
     return this.credentials;
   }
 
+  /**
+   * Ends this client's session: sign-out (including one forced by a
+   * revocation) calls it so a refresh still in flight cannot write these
+   * credentials back after they were cleared.
+   */
+  close(): void {
+    this.closed = true;
+  }
+
   /** Persists the current credentials after a refresh or rotation. */
   private async persist(): Promise<void> {
     this.credentials = {
@@ -338,7 +349,16 @@ export class ConnectClient {
       tokens: this.credentials.tokens,
       expires_at: Date.now() + Math.max(0, Number(this.credentials.tokens.expires_in) - 30) * 1_000,
     };
+    if (this.closed) return;
     await writeCredentials(this.credentials);
+    if (!this.closed) return;
+    // Signed out while the write was under way, so it may have landed after
+    // sign-out cleared the store. Undo it, but only if the stored entry is
+    // still ours: a new sign-in may have written its own since.
+    const stored = await readCredentials();
+    if (stored?.tokens.refresh_token === this.credentials.tokens.refresh_token) {
+      await clearCredentials();
+    }
   }
 
   private async proof(

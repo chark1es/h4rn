@@ -500,12 +500,15 @@ function knownMachineIds(): string[] {
 }
 
 /**
- * Replaces this device's key after connect revoked it, and says whether the
- * new key was stored.
+ * Replaces this device's key after connect revoked it, and says whether a new
+ * key was made.
  *
- * A failure is not fatal: the next sign-in start is refused for the old key
- * and replaces it then. Callers only use the answer to avoid claiming a new
- * key that does not exist.
+ * "Made" means this session holds it: the secret store keeps it in memory even
+ * when the keychain write fails, so a sign-in right away uses it. If it never
+ * reached the keychain, the next launch's sign-in start is refused for the old
+ * key and replaces it again, unseen. A failure here (no key at all) is not
+ * fatal for the same reason; callers only use the answer to avoid claiming a
+ * new key that does not exist.
  */
 async function replaceDeviceKey(machineIds = knownMachineIds()): Promise<boolean> {
   return rotateDeviceIdentity(machineIds).then(
@@ -829,6 +832,9 @@ async function pollLogin(login: DeviceCodeLogin, intervalSecs: number): Promise<
       if (isDeviceRevoked(error)) {
         // Revoked while the code waited for approval; see `finishCallback`.
         const replaced = await replaceDeviceKey();
+        // Rotation can take a while (wasm load, a keychain prompt); a cancel
+        // or a new code in the meantime owns the state now.
+        if (!current()) return;
         patch({
           phase: "signed_out",
           login: null,

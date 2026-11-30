@@ -30,9 +30,12 @@ vi.mock("@/lib/client/wasm", () => ({
 import {
   base64UrlToHex,
   ConnectClient,
+  clearCredentials,
   listProviders,
   normalizeTokens,
+  readCredentials,
   requestTimeoutSignal,
+  writeCredentials,
 } from "./connect";
 import { remoteErrorText, toRemoteError } from "./remoteError";
 
@@ -217,5 +220,59 @@ describe("connect errors", () => {
     );
     const failure = await listProviders("http://relay.test").catch((error: unknown) => error);
     expect(toRemoteError(failure)).toEqual({ kind: "sent", text: "Slow down." });
+  });
+});
+
+describe("a refresh that outlives sign-out", () => {
+  it("does not write the cleared credentials back", async () => {
+    const credentials = {
+      connectUrl: "https://relay.test",
+      user: { id: "user-1", email: null, display_name: "Dev", avatar_url: null },
+      device: { id: "self" } as never,
+      tokens: {
+        access_token: ["old", "access"].join("-"),
+        refresh_token: ["old", "refresh"].join("-"),
+        expires_in: 3_600,
+        token_type: "Bearer",
+      },
+      // Already expired, so the next request refreshes first.
+      expires_at: 0,
+    };
+    await writeCredentials(credentials);
+    const client = new ConnectClient(credentials);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/v1/auth/refresh")) {
+          await gate;
+          return new Response(
+            JSON.stringify({
+              access_token: ["new", "access"].join("-"),
+              refresh_token: ["new", "refresh"].join("-"),
+              expires_in: 3_600,
+              token_type: "Bearer",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ user: { id: "user-1" }, devices: [] }), {
+          status: 200,
+        });
+      }),
+    );
+
+    const request = client.me().catch(() => undefined);
+    // Sign-out (here, one forced by a revocation) lands while the refresh is
+    // still waiting for its answer.
+    client.close();
+    await clearCredentials();
+    release();
+    await request;
+
+    expect(await readCredentials()).toBeNull();
   });
 });

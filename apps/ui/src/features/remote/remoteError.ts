@@ -88,7 +88,11 @@ export function toRemoteError(error: unknown): RemoteError {
   const connect = error as ConnectError;
   // Connect's `device_revoked` (DEVICE_REVOKED in connect.ts, spelled out here
   // to keep this module free of a runtime import cycle). Whichever call
-  // noticed it, the person sees the same localized explanation.
-  if (connect?.code === "device_revoked") return { kind: "deviceRemoved" };
+  // noticed it, the person sees the same localized explanation. A 409 with the
+  // same code is "that device is already revoked" when revoking some other
+  // device, which says nothing about this one, so its own text stands.
+  if (connect?.code === "device_revoked" && connect.status !== 409) {
+    return { kind: "deviceRemoved" };
+  }
   return { kind: "sent", text: connect?.hint ?? connect?.message ?? String(error) };
 }
