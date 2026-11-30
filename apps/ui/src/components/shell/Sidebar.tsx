@@ -1000,7 +1000,8 @@ function SettingsSidebar() {
                     <span className="lbl">{t("nav.mcpServers")}</span>
                     <span className="ct q-num">{mcpServers.length}</span>
                   </button>
-                  {library && !skillsActive ? (
+                  {/* Empty, the list would still add its padding and a flex gap and nudge Skills down. */}
+                  {library && !skillsActive && mcpServers.length > 0 ? (
                     <div className="q-set-sub">
                       {mcpServers.map((server) => {
                         const status = serverStatus(server);
