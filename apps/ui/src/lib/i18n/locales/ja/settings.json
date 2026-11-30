@@ -71,8 +71,11 @@
     "justNow": "たった今",
     "never": "なし",
     "checkAutomatically": "自動で確認",
-    "checkAutomaticallyHint": "起動時と、その後 6 時間ごと",
-    "checkAutomaticallyLabel": "アップデートを自動で確認"
+    "checkAutomaticallyHint": "起動時、その後 4 時間ごと",
+    "checkAutomaticallyLabel": "アップデートを自動で確認",
+    "ready": "h4rn {{version}} はダウンロード済みでインストールできます",
+    "disabled": "このビルドは自動でアップデートできません。",
+    "retryDownload": "ダウンロードを再試行"
   },
   "appearance": {
     "title": "外観",

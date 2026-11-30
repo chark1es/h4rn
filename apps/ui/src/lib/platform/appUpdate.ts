@@ -1,46 +1,67 @@
 /**
  * The desktop shell's updater, as the view sees it.
  *
- * The update check, the six-hour timer, the download and the relaunch all live
- * in the Tauri shell (`apps/desktop/src-tauri/src/updates.rs`); this module is
- * only the typed doorway to it. Web and mobile have no shell updater, so
- * `appUpdateBridge()` returns `null` there and the notice never renders
- * (mobile updates arrive through the stores).
+ * Checking, the background download, stopping the daemon, installing and the
+ * relaunch all live in the Tauri shell (`apps/desktop/src-tauri/src/updates.rs`);
+ * this module is only the typed doorway to it. The shell sends its whole state
+ * in one `h4rn://update-state` event. Web and mobile have no shell updater, so
+ * `appUpdateBridge()` returns `null` there and nothing renders (mobile updates
+ * arrive through the stores).
  *
- * A mock bridge exists for screenshots and tests: `?mock=1&appupdate=1`.
+ * Screenshots and manual checks can use a stand-in with `?mock=1&appupdate=1`
+ * in development builds (`appUpdateFixture.ts`).
  */
 
 import { MOCK_ALLOWED } from "@/lib/client/config";
 
 import { secretShell } from "./secrets";
 
-export type AvailableAppUpdate = { version: string; notes: string | null };
+export type AppUpdateStatusKind =
+  | "disabled"
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "downloaded"
+  | "error";
 
-export type AppUpdateStatus = {
-  current_version: string;
-  available: AvailableAppUpdate | null;
-  checked_at_ms: number | null;
-  auto_check: boolean;
-  error: string | null;
+export type AppUpdateErrorContext = "check" | "download" | "install";
+
+/** The shell's `UpdateStatus`, field for field. */
+export type AppUpdateState = {
+  /** Whether this build can update itself. */
+  enabled: boolean;
+  status: AppUpdateStatusKind;
+  currentVersion: string;
+  availableVersion: string | null;
+  downloadedVersion: string | null;
+  releaseNotes: string | null;
+  /** 0–100 while downloading; null when the size is unknown. */
+  downloadPercent: number | null;
+  /** Milliseconds since the epoch. */
+  checkedAt: number | null;
+  /** The shell's own sentence, for logs; the view words errors by context. */
+  message: string | null;
+  errorContext: AppUpdateErrorContext | null;
+  canRetry: boolean;
+  autoCheck: boolean;
+  /** An install of this version ran, but the app relaunched on the old one. */
+  notAppliedVersion: string | null;
 };
 
-export type AppUpdateProgress =
-  | { phase: "downloading"; downloaded: number; total: number | null }
-  | { phase: "installing" }
-  /**
-   * The shell always sends its own sentence, shown as sent. `null` is the
-   * client's own install failure, which the notice words in the language.
-   */
-  | { phase: "failed"; message: string | null };
-
 export type AppUpdateBridge = {
-  status(): Promise<AppUpdateStatus>;
-  check(): Promise<AppUpdateStatus>;
-  setAuto(enabled: boolean): Promise<AppUpdateStatus>;
-  /** Resolves only when the install failed; success relaunches the app. */
-  install(): Promise<void>;
-  onChecked(listener: (status: AppUpdateStatus) => void): Promise<() => void>;
-  onProgress(listener: (progress: AppUpdateProgress) => void): Promise<() => void>;
+  state(): Promise<AppUpdateState>;
+  check(): Promise<AppUpdateState>;
+  /** Retries a download that failed. */
+  download(): Promise<AppUpdateState>;
+  /**
+   * Stops the daemon, installs and relaunches. Resolves only when the
+   * install did not happen; the returned state says why.
+   */
+  install(expectedVersion?: string): Promise<AppUpdateState>;
+  setAuto(enabled: boolean): Promise<AppUpdateState>;
+  onState(listener: (state: AppUpdateState) => void): Promise<() => void>;
 };
 
 type TauriInternals = {
@@ -48,8 +69,7 @@ type TauriInternals = {
   transformCallback<T>(callback: (payload: T) => void, once?: boolean): number;
 };
 
-const EVENT_CHECKED = "h4rn://update-checked";
-const EVENT_PROGRESS = "h4rn://update-progress";
+const EVENT_STATE = "h4rn://update-state";
 
 function internals(): TauriInternals | null {
   if (typeof window === "undefined") return null;
@@ -62,78 +82,46 @@ function internals(): TauriInternals | null {
 }
 
 function desktopBridge(shell: TauriInternals): AppUpdateBridge {
-  const listen = async <T>(event: string, listener: (payload: T) => void) => {
-    const handler = shell.transformCallback<{ payload: T }>((message) => listener(message.payload));
-    const eventId = await shell.invoke<number>("plugin:event|listen", {
-      event,
-      target: { kind: "Any" },
-      handler,
-    });
-    return () => {
-      void shell.invoke("plugin:event|unlisten", { event, eventId }).catch(() => undefined);
-    };
-  };
   return {
-    status: () => shell.invoke<AppUpdateStatus>("app_update_status"),
-    check: () => shell.invoke<AppUpdateStatus>("app_update_check"),
-    setAuto: (enabled) => shell.invoke<AppUpdateStatus>("app_update_set_auto", { enabled }),
-    install: () => shell.invoke<void>("app_update_install"),
-    onChecked: (listener) => listen<AppUpdateStatus>(EVENT_CHECKED, listener),
-    onProgress: (listener) => listen<AppUpdateProgress>(EVENT_PROGRESS, listener),
+    state: () => shell.invoke<AppUpdateState>("app_update_state"),
+    check: () => shell.invoke<AppUpdateState>("app_update_check"),
+    download: () => shell.invoke<AppUpdateState>("app_update_download"),
+    install: (expectedVersion) =>
+      shell.invoke<AppUpdateState>("app_update_install", {
+        expectedVersion: expectedVersion ?? null,
+      }),
+    setAuto: (enabled) => shell.invoke<AppUpdateState>("app_update_set_auto", { enabled }),
+    onState: async (listener) => {
+      const handler = shell.transformCallback<{ payload: AppUpdateState }>((message) =>
+        listener(message.payload),
+      );
+      const eventId = await shell.invoke<number>("plugin:event|listen", {
+        event: EVENT_STATE,
+        target: { kind: "Any" },
+        handler,
+      });
+      return () => {
+        void shell
+          .invoke("plugin:event|unlisten", { event: EVENT_STATE, eventId })
+          .catch(() => undefined);
+      };
+    },
   };
 }
 
-/** A stand-in with one pending release, for screenshots and the mock daemon. */
-function mockBridge(): AppUpdateBridge {
-  let status: AppUpdateStatus = {
-    current_version: "1.2.1",
-    available: { version: "1.3.0", notes: null },
-    checked_at_ms: Date.now() - 4 * 60_000,
-    auto_check: true,
-    error: null,
-  };
-  const checked = new Set<(value: AppUpdateStatus) => void>();
-  const progress = new Set<(value: AppUpdateProgress) => void>();
-  return {
-    status: async () => status,
-    check: async () => {
-      status = { ...status, checked_at_ms: Date.now() };
-      for (const listener of checked) listener(status);
-      return status;
-    },
-    setAuto: async (enabled) => {
-      status = { ...status, auto_check: enabled };
-      return status;
-    },
-    install: async () => {
-      const total = 48_000_000;
-      for (const fraction of [0.15, 0.4, 0.62]) {
-        for (const listener of progress)
-          listener({ phase: "downloading", downloaded: Math.round(total * fraction), total });
-        await new Promise((resolve) => setTimeout(resolve, 600));
-      }
-      for (const listener of progress) listener({ phase: "installing" });
-    },
-    onChecked: async (listener) => {
-      checked.add(listener);
-      return () => checked.delete(listener);
-    },
-    onProgress: async (listener) => {
-      progress.add(listener);
-      return () => progress.delete(listener);
-    },
-  };
+/** Whether this page asked for the development stand-in. */
+export function wantsUpdateFixture(): boolean {
+  if (!MOCK_ALLOWED || typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get("mock") === "1" && params.get("appupdate") === "1";
 }
 
 /** The shell updater, or `null` on web and mobile. */
-export function appUpdateBridge(): AppUpdateBridge | null {
+export async function appUpdateBridge(): Promise<AppUpdateBridge | null> {
   if (typeof window === "undefined") return null;
-  if (
-    MOCK_ALLOWED &&
-    new URLSearchParams(window.location.search).get("mock") === "1" &&
-    new URLSearchParams(window.location.search).get("appupdate") === "1"
-  ) {
-    return mockBridge();
+  if (wantsUpdateFixture()) {
+    const { fixtureBridge } = await import("./appUpdateFixture");
+    return fixtureBridge();
   }
   if (secretShell() !== "desktop") return null;
   const shell = internals();

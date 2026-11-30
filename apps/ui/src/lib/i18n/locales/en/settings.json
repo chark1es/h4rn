@@ -73,8 +73,11 @@
     "justNow": "Just now",
     "never": "Never",
     "checkAutomatically": "Check automatically",
-    "checkAutomaticallyHint": "On launch, then every 6 hours",
-    "checkAutomaticallyLabel": "Check for updates automatically"
+    "checkAutomaticallyHint": "On launch, then every 4 hours",
+    "checkAutomaticallyLabel": "Check for updates automatically",
+    "ready": "h4rn {{version}} is downloaded and ready to install",
+    "disabled": "This build can't update itself.",
+    "retryDownload": "Retry download"
   },
   "appearance": {
     "title": "Appearance",

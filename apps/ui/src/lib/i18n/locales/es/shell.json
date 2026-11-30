@@ -156,12 +156,24 @@
   },
   "update": {
     "unreachable": "No se pudo contactar con el servidor de actualizaciones.",
-    "installFailed": "No se pudo instalar la actualización.",
-    "available": "<b>h4rn {{version}}</b> está disponible",
-    "downloading": "Descargando h4rn {{version}}",
-    "installing": "<b>Instalando h4rn {{version}}</b> · reiniciando",
+    "downloading": "Descargando actualización…",
+    "downloadingPercent": "Descargando actualización… {{percent}}",
+    "available": "h4rn {{version}} está disponible",
+    "ready": "h4rn {{version}} está lista",
     "restart": "Reiniciar para actualizar",
-    "later": "Más tarde"
+    "restarting": "Reiniciando para actualizar…",
+    "download": "Descargar",
+    "downloadFailed": "h4rn {{version}} no se descargó",
+    "installFailed": "h4rn {{version}} no se instaló",
+    "notApplied": "La actualización {{version}} no se aplicó",
+    "notesTitle": "Novedades de h4rn {{version}}",
+    "toastBody": "Reinicia cuando quieras para actualizar.",
+    "toastAction": "Reiniciar",
+    "confirmTitle": "¿Reiniciar para actualizar?",
+    "confirmBody_one": "{{count, number}} hilo está en ejecución. Al reiniciar se detiene su turno y h4rn vuelve con la versión {{version}}.",
+    "confirmBody_many": "{{count, number}} hilos están en ejecución. Al reiniciar se detienen sus turnos y h4rn vuelve con la versión {{version}}.",
+    "confirmBody_other": "{{count, number}} hilos están en ejecución. Al reiniciar se detienen sus turnos y h4rn vuelve con la versión {{version}}.",
+    "confirmAction": "Reiniciar"
   },
   "errors": {
     "notConnected": {

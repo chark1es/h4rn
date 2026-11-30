@@ -1,74 +1,134 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setLocalePreference } from "@/lib/i18n";
-import type { AppUpdateStatus } from "@/lib/platform/appUpdate";
+import type { AppUpdateBridge, AppUpdateState } from "@/lib/platform/appUpdate";
+
+const pushToast = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/toast", () => ({ pushToast }));
+
+/** The threads the app store holds, as the restart check reads them. */
+const appThreads = vi.hoisted(() => ({
+  current: {} as Record<string, { active_turn_id?: string }>,
+}));
+vi.mock("@/lib/store/appStore", () => ({ getState: () => ({ threads: appThreads.current }) }));
 
 import {
-  applyStatus,
-  appUpdateErrorText,
-  getAppUpdateState,
-  noticeVisible,
+  applyUpdateState,
+  checkForAppUpdates,
+  connectAppUpdateBridgeForTests,
+  getAppUpdateView,
+  requestAppRestart,
   resetAppUpdateStoreForTests,
-  snoozeAppUpdate,
 } from "./appUpdateStore";
 
-function status(overrides: Partial<AppUpdateStatus> = {}): AppUpdateStatus {
+function state(overrides: Partial<AppUpdateState> = {}): AppUpdateState {
   return {
-    current_version: "1.2.1",
-    available: { version: "1.3.0", notes: null },
-    checked_at_ms: 1_700_000_000_000,
-    auto_check: true,
-    error: null,
+    enabled: true,
+    status: "idle",
+    currentVersion: "1.0.0",
+    availableVersion: null,
+    downloadedVersion: null,
+    releaseNotes: null,
+    downloadPercent: null,
+    checkedAt: null,
+    message: null,
+    errorContext: null,
+    canRetry: false,
+    autoCheck: true,
+    notAppliedVersion: null,
     ...overrides,
   };
 }
 
+const downloaded = state({
+  status: "downloaded",
+  availableVersion: "1.1.0",
+  downloadedVersion: "1.1.0",
+  downloadPercent: 100,
+  canRetry: true,
+});
+
+function bridge(overrides: Partial<AppUpdateBridge> = {}): AppUpdateBridge {
+  return {
+    state: vi.fn(async () => state()),
+    check: vi.fn(async () => state({ status: "up-to-date" })),
+    download: vi.fn(async () => state()),
+    install: vi.fn(async () => downloaded),
+    setAuto: vi.fn(async () => state()),
+    onState: vi.fn(async () => () => undefined),
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  resetAppUpdateStoreForTests();
+  pushToast.mockClear();
+});
+
+afterEach(() => {
+  appThreads.current = {};
+});
+
 describe("app update store", () => {
-  beforeEach(() => resetAppUpdateStoreForTests());
+  it("announces a finished download once, with a Restart action", () => {
+    connectAppUpdateBridgeForTests(bridge());
+    applyUpdateState(state({ status: "downloading", availableVersion: "1.1.0" }));
+    expect(pushToast).not.toHaveBeenCalled();
 
-  it("shows nothing until the shell says it can update", () => {
-    applyStatus(status());
-    expect(getAppUpdateState().availableVersion).toBe("1.3.0");
-    // Web and mobile never set `supported`, so no notice.
-    expect(noticeVisible(getAppUpdateState())).toBe(false);
+    applyUpdateState(downloaded);
+    expect(pushToast).toHaveBeenCalledTimes(1);
+    const toast = pushToast.mock.calls[0]?.[0];
+    expect(toast.title).toBe("h4rn 1.1.0 is ready");
+    expect(toast.action.label).toBe("Restart");
+
+    // A later check that keeps the download does not announce it again.
+    applyUpdateState({ ...downloaded, status: "checking" });
+    applyUpdateState(downloaded);
+    expect(pushToast).toHaveBeenCalledTimes(1);
   });
 
-  it("hides the notice on Later and brings it back on the next check", () => {
-    applyStatus(status());
-    // Pretend the desktop shell connected.
-    Object.assign(getAppUpdateState(), { supported: true });
-    expect(noticeVisible(getAppUpdateState())).toBe(true);
-
-    snoozeAppUpdate();
-    expect(noticeVisible(getAppUpdateState())).toBe(false);
-
-    applyStatus(status({ checked_at_ms: 1_700_000_900_000 }));
-    expect(getAppUpdateState().snoozed).toBe(false);
+  it("never announces on web, where nothing is connected", () => {
+    applyUpdateState(downloaded);
+    expect(pushToast).not.toHaveBeenCalled();
   });
 
-  it("has no notice when the endpoint offers nothing newer", () => {
-    applyStatus(status({ available: null }));
-    expect(getAppUpdateState().availableVersion).toBeNull();
+  it("restarts straight away when no turn is running", async () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    requestAppRestart();
+    await vi.waitFor(() => expect(active.install).toHaveBeenCalledWith("1.1.0"));
+    expect(getAppUpdateView().confirming).toBe(false);
   });
 
-  it("keeps a failed check as a quiet message, not a notice", () => {
-    applyStatus(status({ available: null, error: "Couldn't reach the update server." }));
-    expect(getAppUpdateState().error).toEqual({
-      kind: "sent",
-      text: "Couldn't reach the update server.",
+  it("asks first while a turn is running", () => {
+    const active = bridge();
+    connectAppUpdateBridgeForTests(active);
+    applyUpdateState(downloaded);
+    appThreads.current = { thr_idle: {}, thr_running: { active_turn_id: "turn_1" } };
+
+    requestAppRestart();
+    expect(getAppUpdateView().confirming).toBe(true);
+    expect(active.install).not.toHaveBeenCalled();
+  });
+
+  it("runs one action at a time", async () => {
+    let finish: (value: AppUpdateState) => void = () => undefined;
+    const active = bridge({
+      check: vi.fn(
+        () =>
+          new Promise<AppUpdateState>((resolve) => {
+            finish = resolve;
+          }),
+      ),
     });
-    expect(noticeVisible(getAppUpdateState())).toBe(false);
-  });
-
-  it("words its own failed check in the active language, the shell's text as sent", async () => {
-    await setLocalePreference("ja");
-    try {
-      expect(appUpdateErrorText({ kind: "unreachable" })).toBe(
-        "アップデートサーバーに接続できませんでした。",
-      );
-      expect(appUpdateErrorText({ kind: "sent", text: "shell said no" })).toBe("shell said no");
-    } finally {
-      await setLocalePreference("system");
-    }
+    connectAppUpdateBridgeForTests(active);
+    const first = checkForAppUpdates();
+    expect(getAppUpdateView().pending).toBe("check");
+    void checkForAppUpdates();
+    expect(active.check).toHaveBeenCalledTimes(1);
+    finish(state({ status: "up-to-date" }));
+    await first;
+    expect(getAppUpdateView().pending).toBeNull();
+    expect(getAppUpdateView().update?.status).toBe("up-to-date");
   });
 });

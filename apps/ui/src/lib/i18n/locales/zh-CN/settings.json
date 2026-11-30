@@ -71,8 +71,11 @@
     "justNow": "刚刚",
     "never": "从未",
     "checkAutomatically": "自动检查",
-    "checkAutomaticallyHint": "启动时检查，之后每 6 小时检查一次",
-    "checkAutomaticallyLabel": "自动检查更新"
+    "checkAutomaticallyHint": "启动时检查，之后每 4 小时检查一次",
+    "checkAutomaticallyLabel": "自动检查更新",
+    "ready": "h4rn {{version}} 已下载，可以安装",
+    "disabled": "此版本无法自行更新。",
+    "retryDownload": "重新下载"
   },
   "appearance": {
     "title": "外观",

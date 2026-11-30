@@ -1,11 +1,14 @@
 import { useTranslation } from "react-i18next";
 import { Switch } from "@/components/ui/switch";
-import { formatRelativeTime, i18n } from "@/lib/i18n";
+import { formatNumber, formatRelativeTime, i18n } from "@/lib/i18n";
+import type { AppUpdateState } from "@/lib/platform/appUpdate";
 import { updateShell } from "@/lib/platform/appUpdate";
 import { useApp } from "@/lib/store/appStore";
+import { canCheck, readyVersion } from "./appUpdateLogic";
 import {
-  appUpdateErrorText,
   checkForAppUpdates,
+  downloadAppUpdate,
+  requestAppRestart,
   setAutoCheck,
   useAppUpdate,
 } from "./appUpdateStore";
@@ -15,20 +18,54 @@ function checkedLabel(checkedAtMs: number, now = Date.now()): string {
   return formatRelativeTime(checkedAtMs, now);
 }
 
-/** Settings → General → About: version, update check and the auto-check toggle. */
+/** The one-line status under "Version", in the active language. */
+export function aboutStatus(
+  update: AppUpdateState,
+  pending: "check" | "download" | "install" | null,
+): string {
+  const t = i18n.t.bind(i18n);
+  if (!update.enabled) return t("settings:about.disabled");
+  const ready = readyVersion(update);
+  if (ready && pending === "install") return t("shell:update.restarting");
+  if (ready && update.errorContext === "install") {
+    return t("shell:update.installFailed", { version: ready });
+  }
+  if (ready) {
+    return update.notAppliedVersion === ready
+      ? t("shell:update.notApplied", { version: ready })
+      : t("settings:about.ready", { version: ready });
+  }
+  if (update.status === "checking" || pending === "check") return t("common:checking");
+  if (update.status === "downloading") {
+    return update.downloadPercent === null
+      ? t("shell:update.downloading")
+      : t("shell:update.downloadingPercent", {
+          percent: formatNumber(update.downloadPercent / 100, { style: "percent" }),
+        });
+  }
+  if (update.errorContext === "download" && update.availableVersion) {
+    return t("shell:update.downloadFailed", { version: update.availableVersion });
+  }
+  if (update.status === "error" && update.errorContext === "check") {
+    return t("shell:update.unreachable");
+  }
+  if (update.availableVersion) {
+    return t("settings:about.available", { version: update.availableVersion });
+  }
+  if (update.status === "up-to-date") return t("settings:about.upToDate");
+  return t("settings:about.notChecked");
+}
+
+/** Settings → General → About: version, update state and the auto-check toggle. */
 export function AboutSettings() {
-  const { t } = useTranslation(["settings", "common"]);
-  const supported = useAppUpdate((state) => state.supported);
-  const version = useAppUpdate((state) => state.currentVersion);
-  const available = useAppUpdate((state) => state.availableVersion);
-  const checkedAt = useAppUpdate((state) => state.checkedAtMs);
-  const autoCheck = useAppUpdate((state) => state.autoCheck);
-  const checking = useAppUpdate((state) => state.checking);
-  const error = useAppUpdate((state) => state.error);
+  const { t } = useTranslation(["settings", "common", "shell"]);
+  const supported = useAppUpdate((view) => view.supported);
+  const update = useAppUpdate((view) => view.update);
+  const pending = useAppUpdate((view) => view.pending);
   const daemonVersion = useApp((state) => state.serverVersion);
   const shell = updateShell();
 
-  if (!supported) {
+  if (!supported || !update) {
     return (
       <div className="q-group">
         <h2>{t("about.title")}</h2>
@@ -52,15 +89,9 @@ export function AboutSettings() {
     );
   }
 
-  const status = checking
-    ? t("common:checking")
-    : error
-      ? appUpdateErrorText(error)
-      : available
-        ? t("about.available", { version: available })
-        : checkedAt
-          ? t("about.upToDate")
-          : t("about.notChecked");
+  const ready = readyVersion(update);
+  const downloadFailed =
+    !ready && update.errorContext === "download" && update.availableVersion !== null;
 
   return (
     <div className="q-group">
@@ -68,18 +99,40 @@ export function AboutSettings() {
       <div className="q-field">
         <div className="lab">
           <div className="t">{t("about.version")}</div>
-          <div className="s">{status}</div>
+          <div className="s" role="status" aria-live="polite">
+            {aboutStatus(update, pending)}
+          </div>
         </div>
         <div className="ctl">
-          <span className="q-mono q-muted">{version ?? "—"}</span>
-          <button
-            type="button"
-            className="q-btn secondary"
-            disabled={checking}
-            onClick={() => void checkForAppUpdates()}
-          >
-            {t("about.checkForUpdates")}
-          </button>
+          <span className="q-mono q-muted">{update.currentVersion}</span>
+          {ready ? (
+            <button
+              type="button"
+              className="q-btn primary"
+              disabled={pending !== null}
+              onClick={requestAppRestart}
+            >
+              {t("shell:update.restart")}
+            </button>
+          ) : downloadFailed ? (
+            <button
+              type="button"
+              className="q-btn secondary"
+              disabled={pending !== null}
+              onClick={() => void downloadAppUpdate()}
+            >
+              {t("about.retryDownload")}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="q-btn secondary"
+              disabled={!canCheck(update, pending)}
+              onClick={() => void checkForAppUpdates()}
+            >
+              {t("about.checkForUpdates")}
+            </button>
+          )}
         </div>
       </div>
       <div className="q-field">
@@ -87,7 +140,9 @@ export function AboutSettings() {
           <div className="t">{t("about.lastChecked")}</div>
         </div>
         <div className="ctl">
-          <span className="q-muted">{checkedAt ? checkedLabel(checkedAt) : t("about.never")}</span>
+          <span className="q-muted">
+            {update.checkedAt ? checkedLabel(update.checkedAt) : t("about.never")}
+          </span>
         </div>
       </div>
       <div className="q-field">
@@ -97,9 +152,10 @@ export function AboutSettings() {
         </div>
         <div className="ctl">
           <Switch
-            checked={autoCheck}
+            checked={update.autoCheck}
+            disabled={!update.enabled}
             aria-label={t("about.checkAutomaticallyLabel")}
-            onCheckedChange={() => void setAutoCheck(!autoCheck)}
+            onCheckedChange={() => void setAutoCheck(!update.autoCheck)}
           />
         </div>
       </div>

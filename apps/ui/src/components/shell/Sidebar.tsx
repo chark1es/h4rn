@@ -68,6 +68,7 @@ import {
   useRemote,
 } from "@/features/remote/remoteStore";
 import { loadSkills, useSkills } from "@/features/skills/store";
+import { SidebarUpdatePill } from "@/features/updates/SidebarUpdatePill";
 import type { ThreadSummary, ThreadTab } from "@/gen";
 import { useNow } from "@/hooks/use-now";
 import { errorWords } from "@/lib/client/errors";
@@ -777,6 +778,8 @@ function ThreadsSidebar() {
           <SnoozedSection threads={snoozed} now={now} open={snoozedOpen} />
         ) : null}
       </div>
+
+      <SidebarUpdatePill />
 
       <SidebarFooter
         destination={destination}

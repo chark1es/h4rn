@@ -156,12 +156,22 @@
   },
   "update": {
     "unreachable": "アップデートサーバーに接続できませんでした。",
-    "installFailed": "アップデートをインストールできませんでした。",
-    "available": "<b>h4rn {{version}}</b> が利用可能です",
-    "downloading": "h4rn {{version}} をダウンロード中",
-    "installing": "<b>h4rn {{version}} をインストール中</b> · 再起動します",
+    "downloading": "アップデートをダウンロード中…",
+    "downloadingPercent": "アップデートをダウンロード中… {{percent}}",
+    "available": "h4rn {{version}} が利用可能です",
+    "ready": "h4rn {{version}} の準備ができました",
     "restart": "再起動してアップデート",
-    "later": "後で"
+    "restarting": "再起動してアップデートしています…",
+    "download": "ダウンロード",
+    "downloadFailed": "h4rn {{version}} をダウンロードできませんでした",
+    "installFailed": "h4rn {{version}} をインストールできませんでした",
+    "notApplied": "アップデート {{version}} は適用されませんでした",
+    "notesTitle": "h4rn {{version}} の新機能",
+    "toastBody": "準備ができたら再起動してアップデートしてください。",
+    "toastAction": "再起動",
+    "confirmTitle": "再起動してアップデートしますか？",
+    "confirmBody_other": "{{count, number}} 件のスレッドが実行中です。再起動するとそのターンは停止し、h4rn は {{version}} で再起動します。",
+    "confirmAction": "再起動"
   },
   "errors": {
     "notConnected": {

@@ -156,12 +156,23 @@
   },
   "update": {
     "unreachable": "Couldn't reach the update server.",
-    "installFailed": "The update could not be installed.",
-    "available": "<b>h4rn {{version}}</b> is available",
-    "downloading": "Downloading h4rn {{version}}",
-    "installing": "<b>Installing h4rn {{version}}</b> · restarting",
+    "downloading": "Downloading update…",
+    "downloadingPercent": "Downloading update… {{percent}}",
+    "available": "h4rn {{version}} is available",
+    "ready": "h4rn {{version}} is ready",
     "restart": "Restart to update",
-    "later": "Later"
+    "restarting": "Restarting to update…",
+    "download": "Download",
+    "downloadFailed": "h4rn {{version}} did not download",
+    "installFailed": "h4rn {{version}} did not install",
+    "notApplied": "Update {{version}} did not apply",
+    "notesTitle": "What's new in h4rn {{version}}",
+    "toastBody": "Restart when you're ready to update.",
+    "toastAction": "Restart",
+    "confirmTitle": "Restart to update?",
+    "confirmBody_one": "{{count, number}} thread is running. Restarting stops its turn, and h4rn comes back on {{version}}.",
+    "confirmBody_other": "{{count, number}} threads are running. Restarting stops their turns, and h4rn comes back on {{version}}.",
+    "confirmAction": "Restart"
   },
   "errors": {
     "notConnected": {
