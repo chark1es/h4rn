@@ -211,6 +211,9 @@ pub struct AcpSessionInfo {
     pub config_options: Value,
     /// The raw reply, for diagnostics.
     pub raw: Value,
+    /// Whether a legacy `models`/`modes` object wins over `configOptions`,
+    /// kept so a later config refresh is read under the same precedence.
+    legacy_first: bool,
 }
 
 impl AcpSessionInfo {
@@ -365,7 +368,56 @@ impl AcpSessionInfo {
             current_effort,
             config_options,
             raw: result.clone(),
+            legacy_first,
         }
+    }
+
+    /// Folds a fresh `configOptions` list into this session's catalogues.
+    ///
+    /// ACP v1 agents answer `session/set_config_option`, and announce changes
+    /// with a `config_option_update`, with the full updated list: switching
+    /// model often changes, adds or removes the thought-level option. The list
+    /// is read under the precedence this session was parsed with. A model or
+    /// mode catalogue that comes from the legacy objects keeps the selection
+    /// h4rn tracked rather than reverting to the stale opening reply. A value
+    /// that is not an array is ignored.
+    pub fn apply_config_options(&mut self, config: Value) {
+        if !config.is_array() {
+            return;
+        }
+        let mut raw = match self.raw.clone() {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        raw.remove("config_options");
+        raw.insert("configOptions".into(), config);
+        // The legacy current ids in the opening reply are stale once h4rn has
+        // switched; the tracked ones are what the session runs now.
+        if let Some(current) = &self.current_model_id
+            && let Some(Value::Object(models)) = raw.get_mut("models")
+        {
+            models.remove("current_model_id");
+            models.insert("currentModelId".into(), Value::String(current.clone()));
+        }
+        if let Some(current) = &self.current_mode_id
+            && let Some(Value::Object(modes)) = raw.get_mut("modes")
+        {
+            modes.remove("current_mode_id");
+            modes.insert("currentModeId".into(), Value::String(current.clone()));
+        }
+        let raw = Value::Object(raw);
+        let parsed = Self::parse(&raw, &self.session_id, self.legacy_first);
+        self.models = parsed.models;
+        self.current_model_id = parsed.current_model_id.or(self.current_model_id.take());
+        self.model_config_id = parsed.model_config_id;
+        self.modes = parsed.modes;
+        self.current_mode_id = parsed.current_mode_id.or(self.current_mode_id.take());
+        self.mode_config_id = parsed.mode_config_id;
+        self.effort_config_id = parsed.effort_config_id;
+        self.efforts = parsed.efforts;
+        self.current_effort = parsed.current_effort;
+        self.config_options = parsed.config_options;
+        self.raw = raw;
     }
 
     /// Finds the model id a requested slug refers to.
@@ -1750,6 +1802,29 @@ mod tests {
         assert_eq!(info.effort_config_id.as_deref(), Some("reasoning_effort"));
         assert_eq!(info.efforts, vec!["low", "high"]);
         assert_eq!(info.current_effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn a_config_refresh_replaces_the_levels_and_ignores_a_non_array() {
+        let opening = json!({
+            "sessionId": "s-1",
+            "configOptions": [{
+                "id": "thought",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "low",
+                "options": [{"value": "low"}, {"value": "high"}]
+            }]
+        });
+        let mut info = AcpSessionInfo::from_value(&opening, "");
+        info.apply_config_options(json!({"not": "a list"}));
+        assert_eq!(info.efforts, vec!["low", "high"], "a non-array is ignored");
+
+        // The agent dropped its thought-level option entirely.
+        info.apply_config_options(json!([]));
+        assert!(info.efforts.is_empty());
+        assert_eq!(info.effort_config_id, None);
+        assert_eq!(info.session_id, "s-1");
     }
 
     #[test]

@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::process::{GroupSignal, StderrRing, signal_group, spawn_agent, spawn_stderr_reader};
 use super::protocol::{
     ACP_PROTOCOL_VERSION, AcpPermissionRequest, AcpPromptResult, AcpServerInfo, AcpSessionInfo,
-    AcpUpdate, AgentCapabilities, JSONRPC_VERSION, PromptContent, parse_session_update,
+    AcpUpdate, AgentCapabilities, JSONRPC_VERSION, PromptContent, field, parse_session_update,
 };
 use crate::{TransportCloseKind, TransportHealth};
 
@@ -1097,19 +1097,24 @@ impl AcpClient {
     /// Agents that advertise models or modes through `configOptions` expect
     /// this method instead of the legacy `session/set_model` and
     /// `session/set_mode`.
+    ///
+    /// Returns the reply's `configOptions`: per ACP v1 the agent answers with
+    /// the full updated option list, which can change other options (a model
+    /// switch often changes the thought-level values). `None` when the reply
+    /// carries no list.
     pub async fn set_config_option(
         &self,
         session_id: &str,
         config_id: &str,
         value: &str,
-    ) -> Result<(), AcpError> {
+    ) -> Result<Option<Value>, AcpError> {
         self.call(
             "session/set_config_option",
             json!({"sessionId": session_id, "configId": config_id, "value": value}),
             Some(SESSION_TIMEOUT),
         )
         .await
-        .map(|_| ())
+        .map(|result| field(&result, &["configOptions", "config_options"]).cloned())
     }
 
     /// Closes the session (`session/close`).
