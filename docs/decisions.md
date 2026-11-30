@@ -1504,12 +1504,21 @@ first authenticated record arrives, and `path_timeout_ms` after that.
 **Status:** Accepted
 
 Two things called "update" have different owners. The **desktop app** is replaced by the Tauri
-updater, so the shell owns the check, the six-hour timer, the download and the relaunch, and the
-view only renders `h4rn://update-checked` and `h4rn://update-progress`. A check that cannot run
-(no endpoint, the `__H4RN_UPDATER_PUBKEY__` development placeholder, offline) is logged and never
-shown: an update notice is a convenience, not an error. "Later" is a view-side snooze that the next
-check clears. The saved auto-check choice is the view's (`localStorage`), pushed to the shell at
-startup, and the shell waits 20 seconds before its first check so that choice arrives first.
+updater, so the shell owns the check, the four-hour timer, the download, stopping the daemon and the
+relaunch, following t3code's desktop updater. The shell keeps one state machine (`disabled`, `idle`,
+`checking`, `up-to-date`, `available`, `downloading`, `downloaded`, `error`) as pure reducers in
+`update_machine.rs`, and the view only renders the `h4rn://update-state` event. A found release
+downloads in the background; installing never starts on its own, and "Restart to update" in the
+sidebar is the person's choice. Installing re-checks first, writes `{fromVersion, targetVersion}` so
+the next launch can say an update did not apply, marks the shell as quitting, and stops the sidecar
+with SIGTERM and a bounded wait for it to exit and free `127.0.0.1:47800` before the installer runs:
+on Windows the plugin exits the process past `RunEvent::Exit`, and a running `h4rnd.exe` cannot be
+replaced. A failed install restarts the daemon and reports the error. The webview is not granted the
+updater plugin's own commands, so nothing installs without stopping the daemon. A check that cannot
+run (no endpoint, the `__H4RN_UPDATER_PUBKEY__` development placeholder makes the updater
+`disabled`, offline) is logged and stays out of the sidebar; Settings → About reports it. The saved
+auto-check choice is the view's (`localStorage`), pushed to the shell at startup, and the shell waits
+15 seconds before its first check so that choice arrives first.
 
 The **harness CLIs** are installation facts of a host, so the daemon owns them. It reads each CLI's
 version through the existing detection, asks the npm registry for the latest version of

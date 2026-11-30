@@ -3,6 +3,26 @@
 All notable changes to h4rn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## Unreleased
+
+### Fixed
+
+- **Updating h4rn no longer leaves the old daemon running.** On Windows the installer used to
+  start while the bundled `h4rnd` kept running, so the binary could not be replaced and the
+  relaunched app reconnected to the old daemon. The app now stops the daemon first (gracefully,
+  then forced after a few seconds), waits until its port is free, and only then installs. A normal
+  quit also stops the daemon gracefully instead of killing it. If an install fails, the daemon
+  starts again and the app keeps working.
+
+### Changed
+
+- **Updates download in the background and wait for you.** A new release downloads on its own; a
+  small capsule at the bottom of the sidebar shows the progress and then offers "Restart to
+  update", with the release notes one click away. A toast says when the download is ready. Nothing
+  installs until you choose to restart, and h4rn asks first when turns are running. Before
+  restarting it checks for an even newer release. If an update did not apply, the app says so and
+  offers a retry. Checks run 15 seconds after launch and then every 4 hours.
+
 ## 1.2.1 — 2026-11-29
 
 A fix release for model selection and Settings. Model lists come from each harness and appear
