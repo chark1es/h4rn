@@ -191,6 +191,13 @@ impl Quitting {
         exit_now
     }
 
+    /// Whether `RunEvent::Exit` still has to stop the daemon: not once the
+    /// stop before the exit has run. A sidecar that survived it would only
+    /// hold the exit for a second stop budget.
+    pub fn exit_stop_needed(&self) -> bool {
+        self.exit_stop.load(Ordering::SeqCst) != EXIT_STOP_DONE
+    }
+
     /// Whether a real quit is under way (not an install handoff).
     pub fn is_quitting(&self) -> bool {
         self.state.load(Ordering::SeqCst) == QUITTING
@@ -724,6 +731,17 @@ mod tests {
         state.exit_stop_done();
         // The stop's own exit request.
         assert_eq!(state.on_exit_requested(false), ExitStep::Proceed);
+        assert!(!state.exit_stop_needed(), "`Exit` does not stop it again");
+    }
+
+    #[test]
+    fn an_exit_that_skipped_the_request_still_stops_the_daemon() {
+        let state = Quitting::default();
+        assert!(state.exit_stop_needed());
+        // The updater's relaunch after an install.
+        assert!(state.begin_handoff());
+        assert_eq!(state.on_exit_requested(true), ExitStep::Proceed);
+        assert!(state.exit_stop_needed());
     }
 
     #[test]

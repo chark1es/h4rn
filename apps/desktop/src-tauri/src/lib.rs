@@ -16,9 +16,9 @@
 //! 3. on quit, only the daemon this shell spawned is stopped: SIGTERM first,
 //!    then a bounded wait for it to exit and free its port (`shutdown`). The
 //!    stop runs when the exit is requested, before the single-instance lock
-//!    is let go, and again on `RunEvent::Exit` for exits that skip the
-//!    request. An exit request during an update's handoff to the installer
-//!    is deferred (`lifecycle`).
+//!    is let go, or on `RunEvent::Exit` for exits that skip the request. An
+//!    exit request during an update's handoff to the installer is deferred
+//!    (`lifecycle`).
 
 mod commands;
 mod daemon;
@@ -286,15 +286,18 @@ pub fn run() {
             }
         }
         // Every exit ends here, including one that skipped the request.
-        // Bounded: a quit
-        // never waits more than a few seconds on h4rnd. When the stop above
-        // or an update install already ran, the sidecar is gone and this
-        // returns at once.
+        // Bounded: a quit never waits more than a few seconds on h4rnd. Not
+        // again after the stop above (a daemon that outlived it would only
+        // double the wait); after an update install the sidecar is gone and
+        // this returns at once.
         RunEvent::Exit => {
-            handle.state::<Quitting>().request_exit();
-            handle
-                .state::<DaemonState>()
-                .stop_and_wait(std::time::Instant::now() + shutdown::QUIT_STOP_BUDGET);
+            let quitting = handle.state::<Quitting>();
+            quitting.request_exit();
+            if quitting.exit_stop_needed() {
+                handle
+                    .state::<DaemonState>()
+                    .stop_and_wait(std::time::Instant::now() + shutdown::QUIT_STOP_BUDGET);
+            }
         }
         // A dock click on macOS with no visible window (or with one behind
         // other apps) is the same request as a second launch: show and focus
