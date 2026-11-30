@@ -9,11 +9,13 @@
 //! Cadence rules:
 //! - Commands (`CreateThread`, `SendMessage`, ...) answer immediately; the
 //!   stream catches up through events.
-//! - `ThreadSummary.tab` always comes from [`h4rn_core::tab_for`], never from a
-//!   local guess, so daemon and UI share one predicate set (ADR-004).
+//! - Settlement, pins and order are stored events (ADR-056). The live part of
+//!   a summary (its section, the working flag with its exit grace, the
+//!   effective snooze and the legacy `tab`) always comes from `h4rn_core`,
+//!   never from a local guess, so daemon and UI share one predicate set.
 //! - A background ticker emits a new projected summary when a clock-derived
-//!   transition happens: Working -> Done after the exit grace, auto-settle, or
-//!   snooze expiry.
+//!   transition happens (the exit grace ends, a snooze expires) and runs the
+//!   auto-settle sweep every minute.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -27952,8 +27954,10 @@ mod tests {
         let mut events = manager.subscribe();
 
         // The restored thread shows its schedule and still owns the prompt.
+        // A limit pause is not Working (ADR-056), so its legacy tab is Done.
         let summary = manager.thread_summary(&thread_id).await.expect("summary");
-        assert_eq!(summary.tab, ThreadTab::Working);
+        assert_eq!(summary.tab, ThreadTab::Done);
+        assert!(!summary.lifecycle.working);
         assert_eq!(summary.agent_state, AgentState::Scheduled);
         let ledger = manager
             .meter()
