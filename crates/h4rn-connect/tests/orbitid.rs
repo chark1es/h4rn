@@ -567,6 +567,69 @@ async fn authorization_code_pkce_creates_user_identity_session_and_refresh_token
 
 #[tokio::test]
 #[ignore = "requires a running OrbitID (use ./scripts/test-connect.sh --orbitid)"]
+async fn a_revoked_key_is_refused_at_start_and_a_fresh_key_signs_back_in() {
+    let settings = OrbitId::load();
+    let state = test_state(&settings).await;
+    let first = login(
+        &state,
+        &settings,
+        "orbitid",
+        ConnectDeviceKind::Desktop,
+        None,
+    )
+    .await;
+
+    let path = format!("/v1/devices/{}", first.device_id);
+    let (status, body) = send(
+        &state,
+        authed_request(Method::DELETE, &path, first.seed, &first.access, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // The same key is refused before the person goes through OrbitID, on both
+    // ways in.
+    let revoked = device_registration(first.seed, ConnectDeviceKind::Desktop, None);
+    let (status, body) = send(
+        &state,
+        json_request(
+            Method::POST,
+            "/v1/auth/orbitid/start",
+            json!({"redirect_uri": settings.redirect, "device": revoked}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "device_revoked", "{body}");
+    let (status, body) = send(
+        &state,
+        json_request(
+            Method::POST,
+            "/v1/auth/device/start",
+            json!({"provider": "orbitid-confidential", "device": revoked}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "device_revoked", "{body}");
+
+    // A fresh key for the same account signs in as a new device.
+    let second = login(
+        &state,
+        &settings,
+        "orbitid",
+        ConnectDeviceKind::Desktop,
+        None,
+    )
+    .await;
+    assert_eq!(second.user_id, first.user_id);
+    assert_ne!(second.device_id, first.device_id);
+    let (status, body) = me(&state, second.seed, &second.access).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+#[ignore = "requires a running OrbitID (use ./scripts/test-connect.sh --orbitid)"]
 async fn refresh_rotation_replays_within_grace_then_revokes_the_family() {
     let settings = OrbitId::load();
     let state = test_state(&settings).await;

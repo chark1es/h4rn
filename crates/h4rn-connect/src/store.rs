@@ -683,6 +683,21 @@ impl Store {
         Ok(row)
     }
 
+    /// Whether this proof key belongs to a revoked device.
+    ///
+    /// Sign-in start asks this so a client holding a revoked key is told before
+    /// the person goes through the provider, not after. Completion still
+    /// refuses the key on its own, so this is only the early answer.
+    pub async fn proof_key_revoked(&self, proof_public_key: &[u8]) -> Result<bool> {
+        let revoked: Option<bool> = sqlx::query_scalar(
+            "SELECT revoked_at IS NOT NULL FROM devices WHERE proof_public_key = $1",
+        )
+        .bind(proof_public_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(revoked.unwrap_or(false))
+    }
+
     /// Revokes a device, its sessions and every pairing. Returns the machines
     /// whose daemons must be told.
     ///
@@ -2685,6 +2700,13 @@ impl Store {
     }
 }
 
+/// The refusal for a proof key whose device was revoked. Sign-in start and
+/// completion share it so a client sees the same code either way and knows to
+/// generate a new key.
+pub fn revoked_key_error() -> AppError {
+    AppError::forbidden("device_revoked", "device was revoked; register a new key")
+}
+
 /// Inserts or reuses a device within a transaction.
 async fn upsert_device_in(
     tx: &mut Transaction<'_, Postgres>,
@@ -2708,10 +2730,7 @@ async fn upsert_device_in(
             ));
         }
         if device.revoked_at.is_some() {
-            return Err(AppError::forbidden(
-                "device_revoked",
-                "device was revoked; register a new key",
-            ));
+            return Err(revoked_key_error());
         }
         return sqlx::query_as::<_, DeviceRow>(
             "UPDATE devices SET name = $2, kind = $3,

@@ -1876,6 +1876,177 @@ async fn a_revoked_phone_loses_its_push_rows() {
     assert_eq!(rows, 0, "revoking a device left its push row behind");
 }
 
+/// A device registration for `seed`, as a client sends it to sign-in start.
+fn registration_json(seed: &[u8; 32], kind: ConnectDeviceKind) -> serde_json::Value {
+    let proof = SigningKey::from_bytes(seed).verifying_key();
+    serde_json::json!({
+        "name": format!("{} device", kind.as_str()),
+        "kind": kind.as_str(),
+        "proof_public_key": b64(proof.as_bytes()),
+        "noise_static_public_key": b64(&random_bytes(32)),
+        "platform": "linux",
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires H4RN_TEST_DATABASE_URL (use ./scripts/test-connect.sh)"]
+async fn a_revoked_key_is_refused_at_start_and_a_fresh_key_signs_in() {
+    // The provider is never reached for a revoked key, so its issuer only has
+    // to exist in configuration. A mock that answers nothing stands in for it.
+    let idp = MockServer::start().await;
+    let issuer = idp.uri();
+    let state = test_state_with(|config| {
+        config.providers.push(h4rn_connect::config::ProviderConfig {
+            id: "test".to_string(),
+            display_name: "Test".to_string(),
+            issuer: issuer.clone(),
+            client_id: "h4rn-test".to_string(),
+            client_secret: None,
+            scopes: vec!["openid".to_string()],
+            redirect_uris: vec!["h4rn://callback".to_string()],
+            device_grant: true,
+        });
+    })
+    .await;
+    let subject = Uuid::now_v7().to_string();
+    let phone = actor_with_subject(&state, ConnectDeviceKind::Mobile, None, &subject).await;
+
+    // Before revocation the key passes the start check and the request goes
+    // on to the provider.
+    assert!(
+        !state
+            .store
+            .proof_key_revoked(&phone.device.proof_public_key)
+            .await
+            .unwrap()
+    );
+
+    let (status, body) = send(
+        &state,
+        request(
+            Method::DELETE,
+            &format!("/v1/devices/{}", phone.device.id),
+            Some(&phone),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(
+        state
+            .store
+            .proof_key_revoked(&phone.device.proof_public_key)
+            .await
+            .unwrap()
+    );
+
+    let revoked = registration_json(&phone.seed, ConnectDeviceKind::Mobile);
+    let (status, body) = send(
+        &state,
+        request(
+            Method::POST,
+            "/v1/auth/test/start",
+            None,
+            Some(serde_json::json!({"redirect_uri": "h4rn://callback", "device": revoked})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "device_revoked", "{body}");
+    assert!(
+        !body.to_string().contains(&phone.device.id.to_string())
+            && !body.to_string().contains(&phone.user.id.to_string()),
+        "the refusal must not name the device or account: {body}"
+    );
+
+    let (status, body) = send(
+        &state,
+        request(
+            Method::POST,
+            "/v1/auth/device/start",
+            None,
+            Some(serde_json::json!({"provider": "test", "device": revoked})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "device_revoked", "{body}");
+
+    // A fresh key is not refused at start; it goes on to the provider, which
+    // this mock does not answer, so the failure is anything but a refusal.
+    let fresh_seed: [u8; 32] = random_bytes(32).as_slice().try_into().unwrap();
+    let fresh = registration_json(&fresh_seed, ConnectDeviceKind::Mobile);
+    let (_, body) = send(
+        &state,
+        request(
+            Method::POST,
+            "/v1/auth/test/start",
+            None,
+            Some(serde_json::json!({"redirect_uri": "h4rn://callback", "device": fresh})),
+        ),
+    )
+    .await;
+    assert_ne!(body["code"], "device_revoked", "{body}");
+
+    // The same account completes sign-in with the fresh key: a new device row,
+    // never the revoked one.
+    let fresh_proof = SigningKey::from_bytes(&fresh_seed)
+        .verifying_key()
+        .as_bytes()
+        .to_vec();
+    let (user, device) = state
+        .store
+        .complete_login(
+            "test",
+            "https://idp.test",
+            &subject,
+            Some(&format!("{subject}@example.test")),
+            true,
+            Some("Integration Tester"),
+            None,
+            serde_json::json!({"sub": subject}),
+            h4rn_connect::store::NewDevice {
+                kind: ConnectDeviceKind::Mobile,
+                name: "replacement".to_string(),
+                proof_public_key: fresh_proof,
+                noise_static_public_key: Some(random_bytes(32)),
+                platform: Some("linux".to_string()),
+                machine_name: None,
+            },
+        )
+        .await
+        .expect("a fresh key signs in after revocation");
+    assert_eq!(user.id, phone.user.id);
+    assert_ne!(device.id, phone.device.id);
+    assert!(device.revoked_at.is_none());
+
+    // The revoked key is still refused at completion, the backstop.
+    let error = state
+        .store
+        .complete_login(
+            "test",
+            "https://idp.test",
+            &subject,
+            Some(&format!("{subject}@example.test")),
+            true,
+            Some("Integration Tester"),
+            None,
+            serde_json::json!({"sub": subject}),
+            h4rn_connect::store::NewDevice {
+                kind: ConnectDeviceKind::Mobile,
+                name: "revoked".to_string(),
+                proof_public_key: phone.device.proof_public_key.clone(),
+                noise_static_public_key: Some(random_bytes(32)),
+                platform: Some("linux".to_string()),
+                machine_name: None,
+            },
+        )
+        .await
+        .expect_err("a revoked key never comes back");
+    assert_eq!(error.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error.body().code, "device_revoked");
+}
+
 /// A service account generated for one test; it is never written to disk or
 /// committed.
 /// A 64-character hex APNs device token, generated for each test.
