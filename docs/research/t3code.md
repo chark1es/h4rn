@@ -139,6 +139,8 @@ Agent SDK.
 
 ## 2. Thread lifecycle: Working / Active / Snoozed / Settled
 
+> **h4rn now follows this model (ADR-056).** Settlement, pins, order keys and snooze are stored in the thread's event log, and the daemon runs T3's auto-settle sweep (7-day default). See `docs/decisions.md` ADR-056 and `crates/h4rn-core/src/lifecycle.rs`.
+
 T3 has no "Done" tab. The sidebar is `Active` (with a collapsed `Working` shelf), `Snoozed`,
 and `Settled` (`docs/user/thread-sidebar.md`). The exact rules live in client state, not the
 server, except settlement which is server-side.

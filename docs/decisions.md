@@ -67,7 +67,7 @@ leave cross-thread ordering unspecified.
 
 ## ADR-004: Thread tabs are Working / Done / Settled
 
-**Status:** Accepted
+**Status:** Superseded by ADR-056
 
 h4rn deviates from T3 Code's two-way split (working + settled) by inserting **Done**, because
 T3's model has no place for "the agent finished and I have not looked yet" — finished work either
@@ -2758,3 +2758,76 @@ needed. Signing stays out of the repository: the extension needs its own App ID
 Automatic signing makes the profile for it. Tauri's manual signing sets a
 profile only on the app target, so a release built that way must give the
 extension its profile too.
+
+## ADR-056: Thread lists follow T3 Code: Pinned, Active, Working, Snoozed, Settled with stored settlement
+
+**Status:** Accepted (supersedes ADR-004)
+
+ADR-004 worked out each thread's tab when it was read: a 24-hour idle clock
+moved threads to Settled, a pin lasted only until the next turn, and nothing
+about placement was stored. The person asked for thread management that works
+exactly like T3 Code, so h4rn now stores what T3 stores. Each thread's event
+log holds its settlement (`settled_override` of Settled or Active, with
+`settled_at` and `unsettled_at`), its pin (`pinned_at`, `pin_order_key`), its
+place in Active (`active_order_key`), its snooze (`snoozed_until`,
+`snoozed_at`, `last_snooze_wake_at`), its per-thread auto-settle choice and
+when the person last opened it. A message or a new turn clears the override,
+as in T3. The sections are T3's, in T3's precedence: Snoozed, then Settled,
+then Pinned, then Working, then Active. A new or never-run thread is Active.
+
+What is still derived is the live part, and the daemon derives it so the
+TypeScript stays view-only (ADR-001): Working is T3's predicate (a running or
+queued turn with no raised hand; a rate-limited thread is not working) with
+T3's 2-second exit grace, suppressed when the thread is actionable, moved,
+pinned, settled or snoozed, and skipped when the run completed 60 seconds or
+more ago. Snooze is computed (`effective_snoozed`): a raised hand shows the
+thread early but never erases the stored snooze. Only a message the person
+typed or an answered question ends a snooze; scheduled fires, limit resumes
+and pull-request watch wakes are sent as automatic messages and do not.
+Unread means a turn completed after the last visit.
+
+Settlement follows T3's rules. A manual settle is refused while a turn runs,
+an approval or question waits, or a typed message is queued; it clears the
+pin, both order keys and the snooze, turns off limit auto-resume, and tells
+the settle hooks, which end the guest link (ADR-044) and stop pull-request
+watches. A daemon sweep runs every minute and right after a turn ends, a
+thread settles or a setting changes. It settles a top-level thread after
+**7 days** without activity by default (1 to 90 days, or Never, machine-wide;
+per-project overrides can follow, as T3 has them), with `settled_at`
+backdated to the activity anchor: the latest user message and run times,
+floored at creation and moved later by an early snooze wake or a passed snooze
+timer. It skips threads with any override, a pin, Never, a raised hand, a
+running or queued turn, a limit pause, a watch or an effective snooze, and,
+with "keep threads with a pull request" on, any thread with a stored link. It
+decides again under the thread's record lock just before the append, so an
+explicit un-settle or a new message always wins. A subagent child settles with
+its parent and never on its own clock. Settling on a merged or closed pull
+request is stored as a setting now but needs cached pull-request outcomes,
+which a later change adds. An import lands Settled at its last activity and a
+fork lands Active.
+
+**T3's code over its doc.** T3's user doc says pinning does not prevent
+automatic settlement; its code has excluded pinned threads since 2026-10-02.
+h4rn follows the code: a pinned thread never auto-settles.
+
+**Old logs keep decoding.** Every ADR-004 event still parses and replays with
+a new meaning: a manual move to Settled settles at its time and marks the
+thread visited; a manual move to Done un-settles a settled thread; a Working
+pin pins until the next turn starts; Acknowledge is a visit; Reopen
+un-settles; the never-written branch-merge, PR-close and watch events change
+nothing. A one-time `lifecycle_v2` migration (a row in `daemon_migrations`)
+replays each thread through the old rule once and stores a `settled` event,
+dated to the old last activity, for every thread the 24-hour rule or an
+acknowledgement had settled, so nothing the person had put away comes back.
+An old pin still in effect becomes a durable pin, which is T3's behaviour.
+Old Done threads become Active, unread if they were never acknowledged.
+
+**Compatibility.** The summary keeps `tab` as a legacy projection (Working if
+working, Settled if settled, otherwise Done), `pinned` and `unread`;
+`ThreadFilter.tabs` filters on that projection, and `SetThreadTab` maps onto
+the new commands (Settled settles without the preconditions and marks the
+thread visited, Done un-settles, Working pins or unpins). `Hello` reports
+`thread_lifecycle: 2`, so a new client sends the new requests only to a daemon
+that understands them. **Downgrading is unsupported**: an older daemon cannot
+decode the new event types in the log.
+
