@@ -4298,6 +4298,16 @@ impl ThreadRecord {
         self.meta.parked = None;
     }
 
+    /// Whether the saved model and level are still the ones the live session
+    /// started with (or was switched to in place), so reconciling the level
+    /// against its catalogue cannot undo a newer choice.
+    fn settings_match_session_start(&self) -> bool {
+        self.session_settings.as_ref().is_some_and(|started| {
+            started.model == self.meta.model
+                && started.reasoning_effort == self.meta.reasoning_effort
+        })
+    }
+
     /// The live session, when there is one.
     fn live_session(&self) -> Option<&SharedSession> {
         self.session.live()
@@ -10654,7 +10664,9 @@ impl Inner {
             record.meta.advertised_models = models;
             changed = true;
         }
-        self.drop_unoffered_effort(record) || changed
+        // The same guard as at attach: a model or level saved after this
+        // session started is newer than what its catalogue describes.
+        (record.settings_match_session_start() && self.drop_unoffered_effort(record)) || changed
     }
 
     /// Reads a busy session's controls once its lock is free and stores them.
@@ -13050,14 +13062,10 @@ impl Inner {
             record.session_settings = Some(started_settings);
             // A saved level this session's catalogue lacks is dropped now, so
             // the picker never shows a level it cannot reset and the next
-            // start does not ask for it. Only while it is still the level this
-            // session started with: one written during startup is newer.
-            if record.meta.reasoning_effort
-                == record
-                    .session_settings
-                    .as_ref()
-                    .and_then(|started| started.reasoning_effort.clone())
-            {
+            // start does not ask for it. Only while the saved model and level
+            // are still the ones this session started with: one written during
+            // startup is newer.
+            if record.settings_match_session_start() {
                 self.drop_unoffered_effort(&mut record);
             }
             // This session was started for the captured turn: the pump can
@@ -34356,6 +34364,48 @@ mod tests {
                 .and_then(|started| started.reasoning_effort.clone()),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn a_level_saved_during_startup_survives_the_sessions_catalogue() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_start_gate();
+        let (harness, injector) = harness.with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        let (harness, sessions) = harness.with_session_count();
+        // The session that starts offers only `low`.
+        efforts.set(["low".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+
+        // The person picks `high` while the session is still starting with none.
+        manager
+            .set_thread_reasoning_effort(&created.thread_id, Some("high".into()))
+            .await
+            .expect("a level chosen during startup is recorded");
+        gate.release();
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        // Neither the attach nor a later agent update may drop the newer
+        // choice: it belongs to the next start, not this session.
+        efforts.set(["low".to_string(), "medium".to_string()]);
+        injector.emit(HarnessEvent::ControlsChanged);
+        wait_for_efforts(&manager, &created.thread_id, &["low", "medium"]).await;
+        let summary = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
     }
 
     #[tokio::test]
