@@ -19,7 +19,7 @@ use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
 use crate::diagnostics;
 use crate::leftovers;
-use crate::lifecycle::{Quitting, SpawnGate};
+use crate::lifecycle::{Quitting, Settle, SpawnGate};
 use crate::platform;
 use crate::shutdown::{self, StopOutcome, StopReport, StopTarget, UpdateStopError};
 
@@ -71,8 +71,8 @@ pub enum EndpointKind {
 #[derive(Default)]
 pub struct DaemonState {
     sidecar: Mutex<Option<Sidecar>>,
-    /// Held from the "may it start?" check until the new sidecar is in
-    /// `sidecar`; a stop passes through it before it looks (`lifecycle`).
+    /// Admits a launch and settles it into `sidecar`; a stop waits there,
+    /// bounded, before it looks (`lifecycle`).
     spawn_gate: SpawnGate,
     spawn_attempted: AtomicBool,
     local_token: Mutex<Option<String>>,
@@ -223,7 +223,20 @@ impl DaemonState {
     ) -> Option<StopReport> {
         // The caller set the quit or handoff state first; a spawn admitted
         // before that registers before this looks, and none starts after.
-        self.spawn_gate.close();
+        // One still starting at the deadline stops its own process when it
+        // finishes; a quit stops what is registered and goes on.
+        if !self.spawn_gate.close(deadline) {
+            diagnostics::warn("h4rnd was still starting when the quit began");
+        }
+        self.stop_registered(deadline, port_answers)
+    }
+
+    /// Stops the sidecar in `sidecar`, without passing the spawn gate.
+    fn stop_registered(
+        &self,
+        deadline: Instant,
+        port_answers: &dyn Fn() -> bool,
+    ) -> Option<StopReport> {
         let mut sidecar = lock(&self.sidecar).take()?;
         let report =
             shutdown::stop_and_wait(&mut sidecar, port_answers, deadline, shutdown::STOP_POLL);
@@ -305,11 +318,18 @@ struct LiveUpdateStop<'a> {
 }
 
 impl shutdown::UpdateStop for LiveUpdateStop<'_> {
-    fn stop_own(&mut self, deadline: Instant) -> Option<StopReport> {
+    fn stop_own(&mut self, deadline: Instant) -> Result<Option<StopReport>, UpdateStopError> {
+        // A launch admitted before the handoff began may still be creating
+        // its process; installing before it settles could leave a fresh
+        // h4rnd.exe behind the final scan. Refuse instead (retryable): the
+        // launch stops its own process when it finishes.
+        if !self.state.spawn_gate.close(deadline) {
+            return Err(UpdateStopError::LaunchInFlight);
+        }
         // The process only: a daemon from elsewhere that took the port must
         // not use up the time the process checks need. The port is waited
         // on at the end, with what is left.
-        self.state.stop_sidecar(deadline, &|| false)
+        Ok(self.state.stop_registered(deadline, &|| false))
     }
 
     fn find_bundled(&mut self, deadline: Instant) -> Result<Vec<u32>, String> {
@@ -458,19 +478,23 @@ async fn ensure_local(app: &AppHandle) -> bool {
     }
 
     // While an update install or a quit is stopping the daemon, a page asking
-    // for endpoints must not start it again. The check, the spawn and the
-    // registration are one step under the gate, so a stop that has begun
-    // either sees this sidecar or is seen by it.
-    let state = app.state::<DaemonState>();
-    let quitting = app.state::<Quitting>();
-    let admitted = state.spawn_gate.spawn_if_allowed(&quitting, || {
-        if !state.spawn_attempted.swap(true, Ordering::SeqCst) {
-            match spawn_local(app) {
-                Ok(()) => diagnostics::info("started the bundled h4rnd sidecar"),
-                Err(error) => diagnostics::warn(&format!("could not start h4rnd: {error}")),
-            }
-        }
-    });
+    // for endpoints must not start it again. The check and the registration
+    // are under the gate, so a stop that has begun either sees this sidecar
+    // or is seen by it; one that gave up waiting has this launch stop it.
+    // Off the async workers: the gate can wait on another launch.
+    let handle = app.clone();
+    let admitted = tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<DaemonState>();
+        let quitting = handle.state::<Quitting>();
+        state.spawn_gate.spawn_if_allowed(
+            &quitting,
+            || (!state.spawn_attempted.swap(true, Ordering::SeqCst)).then(|| spawn_local(&handle)),
+            |spawned, settle| settle_local(&state, spawned, settle),
+        )
+    })
+    .await
+    .ok()
+    .flatten();
     if admitted.is_none() {
         return false;
     }
@@ -478,12 +502,29 @@ async fn ensure_local(app: &AppHandle) -> bool {
     wait_for_health(LOCAL_PORT, START_TIMEOUT).await
 }
 
+/// Keeps a sidecar that `spawn_local` started, or stops it when a stop gave
+/// up waiting for it. Runs under the spawn gate.
+fn settle_local(state: &DaemonState, spawned: Option<Result<Sidecar, String>>, settle: Settle) {
+    match (spawned, settle) {
+        (None, _) => {}
+        (Some(Err(error)), _) => diagnostics::warn(&format!("could not start h4rnd: {error}")),
+        (Some(Ok(sidecar)), Settle::Keep) => {
+            lock(&state.sidecar).replace(sidecar);
+            diagnostics::info("started the bundled h4rnd sidecar");
+        }
+        (Some(Ok(mut sidecar)), Settle::Stop) => {
+            diagnostics::warn("h4rnd finished starting after the stop began; stopping it");
+            sidecar.kill_in_background(true);
+        }
+    }
+}
+
 /// Spawns `h4rnd serve`, preferring the bundled sidecar and falling back to a
 /// daemon on `PATH` (a developer or a user who installed `h4rnd` themselves).
 ///
-/// Synchronous, and registers the child before it returns: it runs under
-/// the spawn gate.
-fn spawn_local(app: &AppHandle) -> Result<(), String> {
+/// Synchronous, and does not register the child: the caller settles it
+/// under the spawn gate.
+fn spawn_local(app: &AppHandle) -> Result<Sidecar, String> {
     let shell = app.shell();
     let sidecar = shell
         .sidecar("h4rnd")
@@ -508,16 +549,14 @@ fn spawn_local(app: &AppHandle) -> Result<(), String> {
 
     let exited = Arc::new(AtomicBool::new(false));
     let pid = child.pid();
-    lock(&app.state::<DaemonState>().sidecar).replace(Sidecar {
+    tauri::async_runtime::spawn(drain(receiver, exited.clone()));
+    Ok(Sidecar {
         child: Some(child),
         pid,
-        exited: exited.clone(),
+        exited,
         #[cfg(windows)]
         handle: leftovers::ProcessHandle::open(pid, true),
-    });
-    tauri::async_runtime::spawn(drain(receiver, exited));
-
-    Ok(())
+    })
 }
 
 /// Drains sidecar output so its pipes never fill, and forwards it to the shell

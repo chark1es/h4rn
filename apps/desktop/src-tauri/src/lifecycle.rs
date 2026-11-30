@@ -14,12 +14,14 @@
 //! deferred quit is carried out instead of bringing the app back.
 //!
 //! Starting the sidecar and stopping it go through one [`SpawnGate`]: the
-//! "may it start?" check, the spawn and the registration of the new process
-//! happen under it, and a stop passes through it before it looks for
-//! processes. So a spawn can never slip in after a stop has looked.
+//! "may it start?" check and the registration of the new process happen
+//! under it, and a stop waits there (until its deadline) for a launch in
+//! between before it looks for processes. So a spawn can never slip in after
+//! a stop has looked: it is either seen by the stop, or stops itself.
 
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::Instant;
 
 const RUNNING: u8 = 0;
 /// A real quit is under way.
@@ -136,35 +138,138 @@ impl Quitting {
 /// Without it, a page asking for endpoints could pass the quitting check,
 /// pause, and spawn `h4rnd` after an update's stop had already listed and
 /// stopped every daemon: the installer would find the binary locked again.
+///
+/// A launch is admitted under the gate, creates its process with the gate
+/// open (process creation can be slow, and a stop must never wait on it
+/// without a bound), and settles under the gate again. A stop that begins in
+/// between waits for the settle until its deadline ([`SpawnGate::close`]); if
+/// the time runs out first, the launch is told to stop what it started
+/// instead of keeping it ([`Settle::Stop`]).
 #[derive(Default)]
-pub struct SpawnGate(Mutex<()>);
+pub struct SpawnGate {
+    state: Mutex<GateState>,
+    settled: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    /// A launch was admitted and has not settled yet.
+    in_flight: bool,
+    /// A stop stopped waiting for that launch before it settled.
+    abandoned: bool,
+}
+
+/// How an admitted launch ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settle {
+    /// Keep the process: register it where a stop will find it.
+    Keep,
+    /// A stop gave up waiting for this launch and has looked already: stop
+    /// the process instead of keeping it.
+    Stop,
+}
+
+/// Clears the in-flight mark if a launch unwinds before it settles, so the
+/// gate never stays shut.
+struct Launching<'a> {
+    gate: &'a SpawnGate,
+    settled: bool,
+}
+
+impl Drop for Launching<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            *self.gate.hold() = GateState::default();
+            self.gate.settled.notify_all();
+        }
+    }
+}
 
 impl SpawnGate {
-    fn hold(&self) -> MutexGuard<'_, ()> {
-        self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    fn hold(&self) -> MutexGuard<'_, GateState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// Runs `spawn` only while `quitting` still allows a sidecar, holding the
-    /// gate from that check until `spawn` returns. `spawn` must register the
-    /// process where the stop will find it before it returns, and must not
-    /// block on anything slow. `None` when the sidecar may not start.
-    pub fn spawn_if_allowed<T>(&self, quitting: &Quitting, spawn: impl FnOnce() -> T) -> Option<T> {
-        let _held = self.hold();
-        quitting.may_spawn_sidecar().then(spawn)
+    /// Runs `launch` only while `quitting` still allows a sidecar, then
+    /// `settle` with its result under the gate. `settle` must register the
+    /// process where a stop will find it on [`Settle::Keep`], and stop it on
+    /// [`Settle::Stop`]. `None` when the sidecar may not start.
+    ///
+    /// Waits for a launch already in flight first. Never call it on the UI
+    /// thread: that wait is as long as process creation.
+    pub fn spawn_if_allowed<T, R>(
+        &self,
+        quitting: &Quitting,
+        launch: impl FnOnce() -> T,
+        settle: impl FnOnce(T, Settle) -> R,
+    ) -> Option<R> {
+        let mut state = self.hold();
+        while state.in_flight {
+            state = self
+                .settled
+                .wait(state)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+        if !quitting.may_spawn_sidecar() {
+            return None;
+        }
+        state.in_flight = true;
+        drop(state);
+
+        let mut launching = Launching {
+            gate: self,
+            settled: false,
+        };
+        let launched = launch();
+
+        let mut state = self.hold();
+        let how = if std::mem::take(&mut state.abandoned) {
+            Settle::Stop
+        } else {
+            Settle::Keep
+        };
+        let result = settle(launched, how);
+        state.in_flight = false;
+        launching.settled = true;
+        drop(state);
+        self.settled.notify_all();
+        Some(result)
     }
 
-    /// Waits for a spawn that was admitted before the quit or handoff began
-    /// to finish registering. Call it after the state is set and before
-    /// looking for processes to stop: every later spawn sees the state and
-    /// stands down.
-    pub fn close(&self) {
-        drop(self.hold());
+    /// Waits, until `deadline`, for a launch that was admitted before the
+    /// quit or handoff began to settle. Call it after the state is set and
+    /// before looking for processes to stop: every later launch sees the
+    /// state and stands down.
+    ///
+    /// `false` when the launch was still in flight at `deadline`. It will
+    /// stop its own process when it settles, but this stop could not see
+    /// it: an update must not install on that.
+    pub fn close(&self, deadline: Instant) -> bool {
+        let mut state = self.hold();
+        while state.in_flight {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                state.abandoned = true;
+                return false;
+            }
+            state = self
+                .settled
+                .wait_timeout(state, left)
+                .map(|(state, _)| state)
+                .unwrap_or_else(|poison| poison.into_inner().0);
+        }
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     #[test]
     fn one_handoff_at_a_time_and_none_while_quitting() {
@@ -223,30 +328,51 @@ mod tests {
         assert!(state.handoff_failed(), "the close is honoured afterwards");
     }
 
+    /// A fake spawner admitted by `gate` that pauses between creating its
+    /// process (pid 4242) and settling. Returns the thread, a receiver that
+    /// fires once it is paused, and the sender that resumes it.
+    #[allow(clippy::type_complexity)]
+    fn paused_spawner(
+        quitting: &Arc<Quitting>,
+        gate: &Arc<SpawnGate>,
+        registered: &Arc<Mutex<Vec<u32>>>,
+        stopped: &Arc<Mutex<Vec<u32>>>,
+    ) -> (
+        std::thread::JoinHandle<Option<Settle>>,
+        mpsc::Receiver<()>,
+        mpsc::Sender<()>,
+    ) {
+        let (entered_tx, entered) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel::<()>();
+        let (quitting, gate) = (quitting.clone(), gate.clone());
+        let (registered, stopped) = (registered.clone(), stopped.clone());
+        let spawner = std::thread::spawn(move || {
+            gate.spawn_if_allowed(
+                &quitting,
+                || {
+                    entered_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                    4242
+                },
+                |pid, settle| {
+                    match settle {
+                        Settle::Keep => registered.lock().unwrap().push(pid),
+                        Settle::Stop => stopped.lock().unwrap().push(pid),
+                    }
+                    settle
+                },
+            )
+        });
+        (spawner, entered, resume)
+    }
+
     #[test]
     fn a_spawn_paused_after_its_check_registers_before_the_stop_looks() {
-        use std::sync::mpsc;
-        use std::sync::{Arc, Mutex};
-        use std::time::Duration;
-
         let quitting = Arc::new(Quitting::default());
         let gate = Arc::new(SpawnGate::default());
         let registered = Arc::new(Mutex::new(Vec::<u32>::new()));
-        let (entered_tx, entered) = mpsc::channel();
-        let (resume, resume_rx) = mpsc::channel::<()>();
-
-        // A fake spawner that passed the check and pauses before it
-        // registers its process.
-        let spawner = {
-            let (quitting, gate, registered) = (quitting.clone(), gate.clone(), registered.clone());
-            std::thread::spawn(move || {
-                gate.spawn_if_allowed(&quitting, || {
-                    entered_tx.send(()).unwrap();
-                    resume_rx.recv().unwrap();
-                    registered.lock().unwrap().push(4242);
-                })
-            })
-        };
+        let stopped = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let (spawner, entered, resume) = paused_spawner(&quitting, &gate, &registered, &stopped);
         entered.recv().unwrap();
 
         // The update's stop begins meanwhile.
@@ -255,8 +381,10 @@ mod tests {
         let stopper = {
             let (gate, registered) = (gate.clone(), registered.clone());
             std::thread::spawn(move || {
-                gate.close();
-                seen_tx.send(registered.lock().unwrap().clone()).unwrap();
+                let settled = gate.close(Instant::now() + Duration::from_secs(10));
+                seen_tx
+                    .send((settled, registered.lock().unwrap().clone()))
+                    .unwrap();
             })
         };
         assert!(
@@ -266,13 +394,69 @@ mod tests {
         resume.send(()).unwrap();
         assert_eq!(
             seen.recv().unwrap(),
-            [4242],
+            (true, vec![4242]),
             "the stop finds the new process"
         );
-        assert_eq!(spawner.join().unwrap(), Some(()));
+        assert_eq!(spawner.join().unwrap(), Some(Settle::Keep));
         stopper.join().unwrap();
+        assert!(stopped.lock().unwrap().is_empty());
 
         // Every spawn after the stop began stands down.
-        assert_eq!(gate.spawn_if_allowed(&quitting, || ()), None);
+        assert_eq!(gate.spawn_if_allowed(&quitting, || (), |(), _| ()), None);
+    }
+
+    #[test]
+    fn a_stop_waits_for_a_slow_spawn_only_until_its_deadline() {
+        let quitting = Arc::new(Quitting::default());
+        let gate = Arc::new(SpawnGate::default());
+        let registered = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let stopped = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let (spawner, entered, resume) = paused_spawner(&quitting, &gate, &registered, &stopped);
+        entered.recv().unwrap();
+
+        assert!(quitting.begin_handoff());
+        let started = Instant::now();
+        assert!(
+            !gate.close(started + Duration::from_millis(50)),
+            "a launch still in flight at the deadline is reported"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the stop does not wait past its deadline"
+        );
+
+        // The launch finishes after the stop has looked: it stops its
+        // process instead of registering it.
+        resume.send(()).unwrap();
+        assert_eq!(spawner.join().unwrap(), Some(Settle::Stop));
+        assert!(registered.lock().unwrap().is_empty());
+        assert_eq!(*stopped.lock().unwrap(), [4242]);
+
+        // The gate is open again for the next stop, and a failed install
+        // lets the sidecar start again, kept this time.
+        assert!(gate.close(Instant::now()));
+        quitting.handoff_failed();
+        assert_eq!(
+            gate.spawn_if_allowed(&quitting, || 7, |pid, settle| (pid, settle)),
+            Some((7, Settle::Keep))
+        );
+    }
+
+    #[test]
+    fn closing_an_idle_gate_does_not_wait() {
+        let gate = SpawnGate::default();
+        assert!(gate.close(Instant::now()));
+    }
+
+    #[test]
+    fn a_launch_that_panics_does_not_leave_the_gate_shut() {
+        let quitting = Quitting::default();
+        let gate = SpawnGate::default();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            gate.spawn_if_allowed(&quitting, || panic!("spawn failed"), |(), _| ())
+        }));
+        assert!(unwound.is_err());
+        assert!(gate.close(Instant::now()));
+        assert_eq!(gate.spawn_if_allowed(&quitting, || 1, |n, _| n), Some(1));
     }
 }

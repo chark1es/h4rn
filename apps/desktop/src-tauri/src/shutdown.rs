@@ -189,8 +189,9 @@ pub fn run_bounded(command: &mut std::process::Command, deadline: Instant) -> bo
 pub trait UpdateStop {
     /// Stops the sidecar this shell spawned; `None` when there is none. Waits
     /// for the process only, not for the port: the port gets what is left
-    /// once every process is verified gone.
-    fn stop_own(&mut self, deadline: Instant) -> Option<StopReport>;
+    /// once every process is verified gone. An error when a launch of the
+    /// sidecar was still starting at `deadline`, so the stop could not see it.
+    fn stop_own(&mut self, deadline: Instant) -> Result<Option<StopReport>, UpdateStopError>;
     /// Live processes running this install's bundled daemon; an error when
     /// that cannot be told by the deadline.
     fn find_bundled(&mut self, deadline: Instant) -> Result<Vec<u32>, String>;
@@ -209,6 +210,9 @@ pub trait UpdateStop {
 pub enum UpdateStopError {
     /// The sidecar this shell spawned did not exit.
     SidecarSurvived,
+    /// A launch of the sidecar that began before the stop had not finished
+    /// by the deadline. It stops its process itself when it does.
+    LaunchInFlight,
     /// A process running the bundled daemon did not exit.
     BundledSurvived(u32),
     /// Whether the bundled daemon still runs could not be verified.
@@ -222,6 +226,7 @@ impl std::fmt::Display for UpdateStopError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SidecarSurvived => formatter.write_str("the h4rnd sidecar did not exit"),
+            Self::LaunchInFlight => formatter.write_str("h4rnd was still starting"),
             Self::BundledSurvived(pid) => write!(formatter, "h4rnd (pid {pid}) did not exit"),
             Self::Unverified(reason) => {
                 write!(formatter, "could not verify that h4rnd exited: {reason}")
@@ -252,7 +257,8 @@ pub struct UpdateStopped {
 /// daemon any more (and on Windows its binary is not locked); otherwise the
 /// installer must not run.
 ///
-/// 1. Stop the sidecar this shell spawned. If it did not exit, stop here.
+/// 1. Stop the sidecar this shell spawned. If it did not exit, or a launch of
+///    it was still starting at the deadline, stop here.
 /// 2. Sweep: list every process running the bundled binary. This runs after
 ///    step 1 and skips nobody, so a sidecar that only looked stopped is
 ///    found as well.
@@ -278,7 +284,7 @@ pub fn stop_for_update(
     deadline: Instant,
     poll: Duration,
 ) -> Result<UpdateStopped, UpdateStopError> {
-    let own = ops.stop_own(deadline).map(|report| report.outcome);
+    let own = ops.stop_own(deadline)?.map(|report| report.outcome);
     if own == Some(StopOutcome::StillRunning) {
         return Err(UpdateStopError::SidecarSurvived);
     }
@@ -767,6 +773,8 @@ mod tests {
     #[derive(Default)]
     struct FakeUpdateStop {
         own: Option<StopOutcome>,
+        /// A sidecar launch that did not settle by the deadline.
+        launch_in_flight: bool,
         /// One answer per `find_bundled` call, in order.
         listings: Vec<Result<Vec<u32>, String>>,
         survivors: Vec<u32>,
@@ -780,12 +788,15 @@ mod tests {
     }
 
     impl UpdateStop for FakeUpdateStop {
-        fn stop_own(&mut self, _deadline: Instant) -> Option<StopReport> {
+        fn stop_own(&mut self, _deadline: Instant) -> Result<Option<StopReport>, UpdateStopError> {
             self.steps.push("stop-own");
-            self.own.map(|outcome| StopReport {
+            if self.launch_in_flight {
+                return Err(UpdateStopError::LaunchInFlight);
+            }
+            Ok(self.own.map(|outcome| StopReport {
                 outcome,
                 port_released: true,
-            })
+            }))
         }
 
         fn find_bundled(&mut self, _deadline: Instant) -> Result<Vec<u32>, String> {
@@ -837,6 +848,19 @@ mod tests {
             Err(UpdateStopError::SidecarSurvived)
         );
         assert_eq!(ops.steps, ["stop-own"]);
+    }
+
+    #[test]
+    fn a_sidecar_launch_still_starting_blocks_the_install() {
+        let mut ops = FakeUpdateStop {
+            launch_in_flight: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            stop_for_update(&mut ops, soon(), FAST),
+            Err(UpdateStopError::LaunchInFlight)
+        );
+        assert_eq!(ops.steps, ["stop-own"], "nothing is installed on it");
     }
 
     #[test]
