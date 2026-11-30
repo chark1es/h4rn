@@ -13048,6 +13048,18 @@ impl Inner {
             // settings; a later change it cannot switch in place is what
             // `detach_stale_session` notices.
             record.session_settings = Some(started_settings);
+            // A saved level this session's catalogue lacks is dropped now, so
+            // the picker never shows a level it cannot reset and the next
+            // start does not ask for it. Only while it is still the level this
+            // session started with: one written during startup is newer.
+            if record.meta.reasoning_effort
+                == record
+                    .session_settings
+                    .as_ref()
+                    .and_then(|started| started.reasoning_effort.clone())
+            {
+                self.drop_unoffered_effort(&mut record);
+            }
             // This session was started for the captured turn: the pump can
             // tell its death from the end of a previous turn's agent.
             turn.note_started_generation(generation);
@@ -34303,6 +34315,46 @@ mod tests {
             summary.models,
             vec!["gpt-a", "gpt-b"],
             "the model catalogue survives the in-place switch"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_that_does_not_offer_the_saved_level_clears_it_at_attach() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, _settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_model_efforts([("gpt-a".to_string(), vec!["low".to_string()])])
+            .with_session_settings();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        request.model = "gpt-a".into();
+        // Codex accepts `high` in general; this model's session offers only
+        // `low`.
+        request.reasoning_effort = Some("high".into());
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        let summary = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(summary.reasoning_efforts, vec!["low"]);
+        assert_eq!(summary.reasoning_effort, None);
+        let handle = manager
+            .inner
+            .handle(&created.thread_id)
+            .await
+            .expect("handle");
+        let record = handle.lock().await;
+        assert_eq!(
+            record
+                .session_settings
+                .as_ref()
+                .and_then(|started| started.reasoning_effort.clone()),
+            None
         );
     }
 
