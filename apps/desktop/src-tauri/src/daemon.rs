@@ -19,7 +19,7 @@ use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
 use crate::diagnostics;
 use crate::leftovers;
-use crate::lifecycle::{self, Quitting, Settle, SpawnAttempts, SpawnGate};
+use crate::lifecycle::{self, NotStarted, Quitting, Settle, SpawnAttempts, SpawnGate};
 use crate::platform;
 use crate::shutdown::{self, StopOutcome, StopReport, StopTarget, UpdateStopError};
 
@@ -484,6 +484,24 @@ async fn ensure_local(app: &AppHandle) -> bool {
         let Some(launch) = launch_local(app).await else {
             return false;
         };
+        if launch == Launch::Skipped {
+            // Nothing was started now. Only a sidecar of ours that is still
+            // starting is worth the start timeout; otherwise answer at once
+            // (offline), or try again when the next attempt is due.
+            let state = app.state::<DaemonState>();
+            let own_alive = lock(&state.sidecar)
+                .as_ref()
+                .is_some_and(|sidecar| !sidecar.has_exited());
+            let next = lock(&state.spawn_attempts).after_skipped(own_alive);
+            match next {
+                NotStarted::Wait => {}
+                NotStarted::RetryAt(at) => {
+                    tokio::time::sleep_until(at.into()).await;
+                    continue;
+                }
+                NotStarted::Offline => return false,
+            }
+        }
         match wait_for_start(app, launch).await {
             Start::Healthy => return true,
             Start::TimedOut => return false,

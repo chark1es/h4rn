@@ -281,6 +281,19 @@ impl SpawnAttempts {
         )
     }
 
+    /// What a caller does after a launch that started nothing. `own_alive`:
+    /// a sidecar this shell started is still running (perhaps still starting
+    /// up, from another caller's launch).
+    pub fn after_skipped(&self, own_alive: bool) -> NotStarted {
+        if own_alive {
+            return NotStarted::Wait;
+        }
+        match self.next_at() {
+            Some(at) => NotStarted::RetryAt(at),
+            None => NotStarted::Offline,
+        }
+    }
+
     /// Starts counting again: after an update install that stopped the
     /// sidecar on purpose and then failed.
     pub fn reset(&mut self) {
@@ -314,6 +327,17 @@ pub fn launch_if_due<T, R>(
         },
         settle,
     )
+}
+
+/// What to do after a launch that started nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotStarted {
+    /// One of ours is running: wait for it to answer.
+    Wait,
+    /// Nothing runs and an attempt is left: try again at this time.
+    RetryAt(Instant),
+    /// Nothing runs and no attempt is left: the daemon is offline, now.
+    Offline,
 }
 
 /// Serializes starting the sidecar with stopping it.
@@ -889,6 +913,24 @@ mod tests {
             || order.borrow_mut().push("restart"),
         ));
         assert_eq!(*order.borrow(), ["publish"]);
+    }
+
+    #[test]
+    fn a_launch_that_started_nothing_waits_only_for_a_running_sidecar() {
+        let start = Instant::now();
+        let mut attempts = SpawnAttempts::default();
+        assert!(attempts.begin(start, false));
+        assert_eq!(attempts.after_skipped(true), NotStarted::Wait);
+        assert_eq!(
+            attempts.after_skipped(false),
+            NotStarted::RetryAt(start + SPAWN_BACKOFF)
+        );
+        assert!(attempts.begin(start + SPAWN_BACKOFF, false));
+        assert!(attempts.begin(start + SPAWN_BACKOFF * 2, false));
+        // Every attempt used (or every spawn failed): offline at once, not
+        // after the start timeout.
+        assert_eq!(attempts.after_skipped(false), NotStarted::Offline);
+        assert_eq!(attempts.after_skipped(true), NotStarted::Wait);
     }
 
     #[test]
