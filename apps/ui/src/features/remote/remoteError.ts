@@ -15,6 +15,10 @@ export type RemoteError =
   | { kind: "callbackState" }
   | { kind: "signInDenied" }
   | { kind: "signInExpired" }
+  /** Revoked between sign-in start and completion; the key is already replaced. */
+  | { kind: "revokedDuringSignIn" }
+  /** Revoked from another device while signed in here. */
+  | { kind: "deviceRemoved" }
   | { kind: "noNoiseKey"; params: { name: string } }
   | { kind: "notPairingLink" }
   | { kind: "pairingExpired" }
@@ -38,6 +42,10 @@ export function remoteErrorText(error: RemoteError): string {
       return i18n.t("settings:connect.errors.denied");
     case "signInExpired":
       return i18n.t("settings:connect.errors.expired");
+    case "revokedDuringSignIn":
+      return i18n.t("settings:connect.errors.revokedDuringSignIn");
+    case "deviceRemoved":
+      return i18n.t("settings:connect.errors.deviceRemoved");
     case "noNoiseKey":
       return i18n.t("sidebar:hosts.errors.noNoiseKey", {
         name: error.params.name,
@@ -78,5 +86,13 @@ export class RemoteFailure extends Error {
 export function toRemoteError(error: unknown): RemoteError {
   if (error instanceof RemoteFailure) return error.remote;
   const connect = error as ConnectError;
+  // Connect's `device_revoked` (DEVICE_REVOKED in connect.ts, spelled out here
+  // to keep this module free of a runtime import cycle). Whichever call
+  // noticed it, the person sees the same localized explanation. A 409 with the
+  // same code is "that device is already revoked" when revoking some other
+  // device, which says nothing about this one, so its own text stands.
+  if (connect?.code === "device_revoked" && connect.status !== 409) {
+    return { kind: "deviceRemoved" };
+  }
   return { kind: "sent", text: connect?.hint ?? connect?.message ?? String(error) };
 }

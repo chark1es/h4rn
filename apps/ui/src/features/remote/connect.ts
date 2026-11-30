@@ -90,7 +90,7 @@ export type RemoteCredentials = {
   expires_at: number;
 };
 
-export type ConnectError = Error & { code: string; hint: string | null };
+export type ConnectError = Error & { code: string; hint: string | null; status?: number };
 
 function errorFromBody(status: number, body: ConnectErrorBody | null): ConnectError {
   // The relay's own message is shown as sent; a bare status is the client's
@@ -102,7 +102,30 @@ function errorFromBody(status: number, body: ConnectErrorBody | null): ConnectEr
   ) as ConnectError;
   error.code = body?.code ?? "connect_error";
   error.hint = body?.hint ?? null;
+  error.status = status;
   return error;
+}
+
+/**
+ * Connect's code for a device whose key was revoked: 403 at sign-in start or
+ * completion, 401 on an authenticated request or a refresh. The key will never
+ * be accepted again, so the only way back is a new one.
+ */
+export const DEVICE_REVOKED = "device_revoked";
+
+export function isDeviceRevoked(error: unknown): boolean {
+  return (error as Partial<ConnectError> | null)?.code === DEVICE_REVOKED;
+}
+
+let deviceRevokedHandler: ((client: ConnectClient) => void) | null = null;
+
+/**
+ * Who to tell when an authenticated request learns this device was revoked
+ * from elsewhere. The remote store signs out and replaces the key; keeping it
+ * here means no call site has to recognise the error itself.
+ */
+export function onDeviceRevoked(handler: ((client: ConnectClient) => void) | null): void {
+  deviceRevokedHandler = handler;
 }
 
 async function readError(response: Response): Promise<ConnectError> {
@@ -185,25 +208,49 @@ async function randomNonce(): Promise<string> {
     .replace(/=+$/, "");
 }
 
+/**
+ * Every read, write and clear of the stored credentials runs in order.
+ *
+ * A client decides whether to write inside this queue (see
+ * `ConnectClient.saveCredentials`), and sign-out closes the client before it
+ * queues its clear. So a late write either lands before that clear and is
+ * cleared with it, or sees the client closed and is skipped; it can never land
+ * after the clear, nor over a newer sign-in's credentials.
+ *
+ * The cost: a secret-store call that never settles (a keychain prompt left
+ * open) holds up every later credential read and write for this page load.
+ * The store's own calls already turn failures into results, so only a true
+ * hang does this, and then nothing else could use the keychain either.
+ */
+let credentialsQueue: Promise<unknown> = Promise.resolve();
+
+function withCredentialsLock<T>(task: () => Promise<T>): Promise<T> {
+  const result = credentialsQueue.then(task);
+  credentialsQueue = result.catch(() => undefined);
+  return result;
+}
+
 /** Reads the persisted credentials, if this device is signed in. */
-export async function readCredentials(): Promise<RemoteCredentials | null> {
-  const raw = await getSecret(CREDENTIALS_KEY);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as RemoteCredentials;
-    if (!parsed.connectUrl || !parsed.tokens?.access_token) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
+export function readCredentials(): Promise<RemoteCredentials | null> {
+  return withCredentialsLock(async () => {
+    const raw = await getSecret(CREDENTIALS_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as RemoteCredentials;
+      if (!parsed.connectUrl || !parsed.tokens?.access_token) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  });
 }
 
-export async function writeCredentials(credentials: RemoteCredentials): Promise<void> {
-  await setSecret(CREDENTIALS_KEY, JSON.stringify(credentials));
+export function writeCredentials(credentials: RemoteCredentials): Promise<void> {
+  return withCredentialsLock(() => setSecret(CREDENTIALS_KEY, JSON.stringify(credentials)));
 }
 
-export async function clearCredentials(): Promise<void> {
-  await deleteSecret(CREDENTIALS_KEY);
+export function clearCredentials(): Promise<void> {
+  return withCredentialsLock(() => deleteSecret(CREDENTIALS_KEY));
 }
 
 async function publicJson<T>(
@@ -283,6 +330,8 @@ export function pollDeviceGrant(
 export class ConnectClient {
   private credentials: RemoteCredentials;
   private refreshing: Promise<void> | null = null;
+  private revokedReported = false;
+  private closed = false;
 
   constructor(credentials: RemoteCredentials) {
     this.credentials = credentials;
@@ -304,18 +353,42 @@ export class ConnectClient {
     return this.credentials.tokens;
   }
 
-  async credentialsSnapshot(): Promise<RemoteCredentials> {
-    return this.credentials;
+  /**
+   * Ends this client's session: sign-out (including one forced by a
+   * revocation) calls it so a refresh still in flight cannot write these
+   * credentials back after they were cleared.
+   */
+  close(): void {
+    this.closed = true;
+  }
+
+  /**
+   * Stores this session's credentials unless the session has ended. The check
+   * runs inside the credential queue, which is what makes it safe against a
+   * sign-out (see `withCredentialsLock`).
+   */
+  private saveCredentials(): Promise<void> {
+    const credentials = this.credentials;
+    return withCredentialsLock(async () => {
+      if (this.closed) return;
+      await setSecret(CREDENTIALS_KEY, JSON.stringify(credentials));
+    });
   }
 
   /** Persists the current credentials after a refresh or rotation. */
-  private async persist(): Promise<void> {
+  private persist(): Promise<void> {
     this.credentials = {
       ...this.credentials,
       tokens: this.credentials.tokens,
       expires_at: Date.now() + Math.max(0, Number(this.credentials.tokens.expires_in) - 30) * 1_000,
     };
-    await writeCredentials(this.credentials);
+    return this.saveCredentials();
+  }
+
+  /** Updates the stored account and device, e.g. after a rename. */
+  updateAccount(user: ConnectUser, device: ConnectDevice): Promise<void> {
+    this.credentials = { ...this.credentials, user, device };
+    return this.saveCredentials();
   }
 
   private async proof(
@@ -375,7 +448,8 @@ export class ConnectClient {
     if (Date.now() >= this.credentials.expires_at) {
       try {
         await this.refresh();
-      } catch {
+      } catch (error) {
+        if (isDeviceRevoked(error)) throw this.revoked(error);
         // The access token may still be valid; let the request decide.
       }
     }
@@ -395,12 +469,30 @@ export class ConnectClient {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: requestTimeoutSignal(),
     });
-    if (response.status === 401 && !retried) {
-      await this.refresh();
+    if (response.status === 401) {
+      const error = await readError(response);
+      // A revoked device has nothing to refresh: its refresh token is revoked
+      // with it, and a retry would only repeat the 401.
+      if (isDeviceRevoked(error)) throw this.revoked(error);
+      if (retried) throw error;
+      try {
+        await this.refresh();
+      } catch (refreshError) {
+        throw isDeviceRevoked(refreshError) ? this.revoked(refreshError) : refreshError;
+      }
       return this.authorized(method, path, body, true);
     }
     if (!response.ok) throw await readError(response);
     return response;
+  }
+
+  /** Reports a revocation once per client and hands the error back to throw. */
+  private revoked(error: unknown): unknown {
+    if (!this.revokedReported) {
+      this.revokedReported = true;
+      deviceRevokedHandler?.(this);
+    }
+    return error;
   }
 
   private async authorizedJson<T>(method: string, path: string, body?: unknown): Promise<T> {

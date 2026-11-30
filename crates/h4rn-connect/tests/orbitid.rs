@@ -516,7 +516,15 @@ async fn authorization_code_pkce_creates_user_identity_session_and_refresh_token
     assert_eq!(status, StatusCode::OK, "{me_body}");
     assert_eq!(me_body["user"]["id"], public.user_id);
     assert_eq!(me_body["user"]["email"], "ada@h4rn.test");
-    assert_eq!(me_body["devices"][0]["id"], public.device_id);
+    // The suite shares one OrbitID account, so earlier tests leave devices of
+    // their own on it; look this one up rather than assume it comes first.
+    let devices = me_body["devices"].as_array().expect("devices is an array");
+    assert!(
+        devices
+            .iter()
+            .any(|device| device["id"] == public.device_id.as_str()),
+        "{me_body}"
+    );
 
     let identity: (String, String, String) =
         sqlx::query_as("SELECT provider_id, issuer, subject FROM identities WHERE user_id = $1")
@@ -562,7 +570,78 @@ async fn authorization_code_pkce_creates_user_identity_session_and_refresh_token
     );
     let (status, me_body) = me(&state, confidential.seed, &confidential.access).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(me_body["devices"].as_array().unwrap().len(), 2);
+    // Both sign-ins landed on the one account. Other tests share it, so check
+    // for these two devices rather than an exact count.
+    let devices = me_body["devices"].as_array().expect("devices is an array");
+    for id in [&public.device_id, &confidential.device_id] {
+        assert!(
+            devices.iter().any(|device| device["id"] == id.as_str()),
+            "{me_body}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a running OrbitID (use ./scripts/test-connect.sh --orbitid)"]
+async fn a_revoked_key_is_refused_at_start_and_a_fresh_key_signs_back_in() {
+    let settings = OrbitId::load();
+    let state = test_state(&settings).await;
+    let first = login(
+        &state,
+        &settings,
+        "orbitid",
+        ConnectDeviceKind::Desktop,
+        None,
+    )
+    .await;
+
+    let path = format!("/v1/devices/{}", first.device_id);
+    let (status, body) = send(
+        &state,
+        authed_request(Method::DELETE, &path, first.seed, &first.access, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // The same key is refused before the person goes through OrbitID, on both
+    // ways in.
+    let revoked = device_registration(first.seed, ConnectDeviceKind::Desktop, None);
+    let (status, body) = send(
+        &state,
+        json_request(
+            Method::POST,
+            "/v1/auth/orbitid/start",
+            json!({"redirect_uri": settings.redirect, "device": revoked}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "device_revoked", "{body}");
+    let (status, body) = send(
+        &state,
+        json_request(
+            Method::POST,
+            "/v1/auth/device/start",
+            json!({"provider": "orbitid-confidential", "device": revoked}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "device_revoked", "{body}");
+
+    // A fresh key for the same account signs in as a new device.
+    let second = login(
+        &state,
+        &settings,
+        "orbitid",
+        ConnectDeviceKind::Desktop,
+        None,
+    )
+    .await;
+    assert_eq!(second.user_id, first.user_id);
+    assert_ne!(second.device_id, first.device_id);
+    let (status, body) = me(&state, second.seed, &second.access).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]

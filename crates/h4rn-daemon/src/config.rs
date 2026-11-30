@@ -101,6 +101,14 @@ impl Config {
         self.data_dir.join("transport-identity")
     }
 
+    /// Path of the key that signs this daemon's h4rn-connect requests.
+    ///
+    /// Kept apart from the transport identity so a revoked connect device can
+    /// get a new proof key without changing the Noise key clients have pinned.
+    pub fn connect_identity_path(&self) -> PathBuf {
+        self.data_dir.join("connect-identity")
+    }
+
     /// Path of the paired-device allowlist written by the secure transport.
     pub fn allowlist_path(&self) -> PathBuf {
         self.data_dir.join("transport-allowlist")

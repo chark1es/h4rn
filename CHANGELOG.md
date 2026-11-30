@@ -18,6 +18,12 @@ All notable changes to h4rn are recorded here. The format follows
   copy beside the old daemon, and a daemon that cannot start at once is tried again a few times.
   If an install fails, the daemon starts again and the app keeps working.
 
+- **A removed device can sign in again.** After a device was revoked, every later OrbitID sign-in
+  on it failed with "device was revoked; register a new key". The app and the daemon now replace
+  their sign-in key when connect revokes it, connect refuses a revoked key before the provider
+  page instead of after it, and a device removed from elsewhere is signed out with a clear message.
+  The daemon keeps its Noise key, so devices paired with it directly keep working.
+
 ### Changed
 
 - **Updates download in the background and wait for you.** A new release downloads on its own; a

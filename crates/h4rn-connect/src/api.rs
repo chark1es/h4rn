@@ -558,6 +558,20 @@ fn registration_to_device(registration: &DeviceRegistration) -> Result<NewDevice
     })
 }
 
+/// Refuses a revoked proof key at sign-in start. Without this the person
+/// would go through the provider only to be refused at completion, and a
+/// client would have no early signal to replace its key.
+async fn refuse_revoked_key(state: &AppState, device: &NewDevice) -> Result<()> {
+    if state
+        .store
+        .proof_key_revoked(&device.proof_public_key)
+        .await?
+    {
+        return Err(crate::store::revoked_key_error());
+    }
+    Ok(())
+}
+
 async fn auth_start(
     State(state): State<AppState>,
     client: ClientIp,
@@ -577,6 +591,7 @@ async fn auth_start(
         ));
     }
     let device = registration_to_device(&request.device)?;
+    refuse_revoked_key(&state, &device).await?;
     let flow_state = crate::crypto::random_b64(32);
     let nonce = crate::crypto::random_b64(32);
     let (authorize_url, verifier) = state
@@ -792,6 +807,7 @@ async fn device_start(
         Duration::from_secs(60),
     )?;
     let device = registration_to_device(&request.device)?;
+    refuse_revoked_key(&state, &device).await?;
     let authorization = state.oidc.start_device_grant(&request.provider).await?;
     let grant = state
         .store
@@ -1003,6 +1019,12 @@ async fn approved_poll(
     })?;
     let session = state.store.session(session_id).await?;
     if session.revoked_at.is_some() {
+        // The device this grant created was revoked before the client
+        // collected its tokens. Say so, so the client replaces its key now
+        // rather than reading it as a denial and trying the same key again.
+        if state.store.device_is_revoked(session.device_id).await? {
+            return Err(crate::store::revoked_device_session_error());
+        }
         return Ok(Json(poll_response(DeviceGrantStatus::Denied, None)));
     }
     let sealed = grant

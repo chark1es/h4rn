@@ -308,8 +308,14 @@ Configuration:
 | `H4RN_NETWORK_PORT=<port>` | Dedicated wildcard port for the network listener (default `47810`). |
 
 The daemon's identity is persisted as `transport-identity` in its data
-directory. A non-loopback bind rejects plaintext `/ws` with `403`; loopback
-keeps `/ws` for local development and the desktop sidecar. An explicit
+directory. Requests to h4rn-connect are signed with a separate key,
+`connect-identity`, first copied from `transport-identity` so an existing
+sign-in keeps working. If connect revokes the daemon's device, `h4rnd login`
+replaces only that key; the Noise key paired clients have pinned stays the
+same.
+
+A non-loopback bind rejects plaintext `/ws` with `403`; loopback keeps `/ws`
+for local development and the desktop sidecar. An explicit
 `DaemonBuilder::with_secure(...)` overrides the environment path.
 
 `/secure` is always registered, and every daemon runs the Noise service so the

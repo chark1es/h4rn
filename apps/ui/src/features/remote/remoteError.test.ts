@@ -11,6 +11,8 @@ const KINDS: RemoteError[] = [
   { kind: "callbackState" },
   { kind: "signInDenied" },
   { kind: "signInExpired" },
+  { kind: "revokedDuringSignIn" },
+  { kind: "deviceRemoved" },
   { kind: "noNoiseKey", params: { name: "atlas" } },
   { kind: "notPairingLink" },
   { kind: "pairingExpired" },

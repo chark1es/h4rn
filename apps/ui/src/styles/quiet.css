@@ -3852,6 +3852,10 @@
 .q-group {
   margin-bottom: 32px;
 }
+/* A form opened inside a group (the ACP agent editor) sits apart from the list above it. */
+.q-group > .q-group {
+  margin: 24px 0 0;
+}
 .q-group > h2,
 .q-group-head > h2 {
   font-size: 14px;

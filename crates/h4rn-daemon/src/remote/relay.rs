@@ -2291,10 +2291,12 @@ mod tests {
                 h4rn_transport::keys::DeviceIdentity::generate().expect("identity"),
             ),
         ));
+        let identity = h4rn_transport::keys::DeviceIdentity::generate().expect("identity");
         let client = Arc::new(
             ConnectClient::new(
                 _dir.path(),
-                h4rn_transport::keys::DeviceIdentity::generate().expect("identity"),
+                identity.clone(),
+                crate::remote::ProofKey::ephemeral(identity),
             )
             .expect("connect client"),
         );
