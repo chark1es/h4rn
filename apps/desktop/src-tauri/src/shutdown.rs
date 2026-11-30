@@ -7,24 +7,32 @@
 //! it ends harness sessions and terminals), waits a bounded time for the
 //! process to exit and the port to go quiet, and only then forces it.
 //!
+//! Every step runs under one deadline. Nothing here blocks on the process: a
+//! forced stop only sends the kill (a blocking kill-and-wait runs on its own
+//! thread), exit is observed by polling, a process listing that does not
+//! answer in time counts as failed, and a helper command is killed when the
+//! deadline passes. So a normal quit stays within a few seconds even when the
+//! daemon, or the OS, is stuck.
+//!
 //! The waiting logic is generic over [`StopTarget`] so it can be tested with a
 //! fake process and a fake port.
 
+use std::sync::mpsc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::leftovers::Identity;
 
-/// Budget for a normal quit: short, so closing h4rn stays quick.
-pub const QUIT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+/// Budget for a normal quit, start to finish: closing h4rn stays quick.
+pub const QUIT_STOP_BUDGET: Duration = Duration::from_millis(3_500);
 
 /// Budget before an update install: the installer needs the binary free.
-pub const UPDATE_STOP_TIMEOUT: Duration = Duration::from_secs(8);
+pub const UPDATE_STOP_BUDGET: Duration = Duration::from_secs(8);
 
 /// How often exit and the port are polled.
 pub const STOP_POLL: Duration = Duration::from_millis(100);
 
-/// Extra time a forced stop gets to take effect.
+/// The part of a budget kept back for a forced stop to take effect.
 const FORCE_GRACE: Duration = Duration::from_secs(1);
 
 /// A process (and whatever it started) the shell can stop.
@@ -32,11 +40,13 @@ pub trait StopTarget {
     /// Asks it to shut down cleanly. Returns `false` when this platform has no
     /// graceful route, in which case the caller forces it straight away.
     fn request_stop(&mut self) -> bool;
-    /// Whether it has exited.
+    /// Whether it has exited. Must not block.
     fn has_exited(&self) -> bool;
-    /// Ends it, and its children, now.
-    fn force_stop(&mut self);
-    /// After a clean exit, ends any children the process left behind.
+    /// Ends it, and its children. Must return by `deadline` and must not
+    /// claim success: the caller polls [`StopTarget::has_exited`].
+    fn force_stop(&mut self, deadline: Instant);
+    /// After a clean exit, ends any children the process left behind,
+    /// without waiting.
     fn sweep(&mut self) {}
 }
 
@@ -47,7 +57,7 @@ pub enum StopOutcome {
     Graceful,
     /// It had to be forced and then exited.
     Forced,
-    /// Even the forced stop did not end it within the grace period.
+    /// It had not exited when the deadline passed, even after being forced.
     StillRunning,
 }
 
@@ -59,32 +69,41 @@ pub struct StopReport {
     pub port_released: bool,
 }
 
-/// Stops `target` and waits up to `timeout` for it to exit and for
+/// Sleeps one poll, or less when the deadline is closer.
+fn nap(deadline: Instant, poll: Duration) {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if !left.is_zero() {
+        sleep(poll.min(left));
+    }
+}
+
+/// Stops `target` and waits until `deadline` for it to exit and for
 /// `port_answers` to turn false, forcing it when the graceful stop runs out.
 ///
-/// The whole call is bounded by `timeout` plus a short grace after a forced
-/// stop, so a quit can never hang on a daemon that ignores signals.
+/// The graceful wait leaves [`FORCE_GRACE`] (at most half the budget) for a
+/// forced stop, and nothing waits past `deadline` apart from one last probe,
+/// so a quit can never hang on a daemon that ignores signals.
 pub fn stop_and_wait(
     target: &mut dyn StopTarget,
     port_answers: &dyn Fn() -> bool,
-    timeout: Duration,
+    deadline: Instant,
     poll: Duration,
 ) -> StopReport {
-    let deadline = Instant::now() + timeout;
+    let budget = deadline.saturating_duration_since(Instant::now());
+    let graceful_until = deadline - FORCE_GRACE.min(budget / 2);
     let mut outcome = StopOutcome::Graceful;
 
     if target.request_stop() {
-        while !target.has_exited() && Instant::now() < deadline {
-            sleep(poll);
+        while !target.has_exited() && Instant::now() < graceful_until {
+            nap(graceful_until, poll);
         }
     }
 
     if !target.has_exited() {
         outcome = StopOutcome::Forced;
-        target.force_stop();
-        let grace = Instant::now() + FORCE_GRACE;
-        while !target.has_exited() && Instant::now() < grace {
-            sleep(poll);
+        target.force_stop(deadline);
+        while !target.has_exited() && Instant::now() < deadline {
+            nap(deadline, poll);
         }
         if !target.has_exited() {
             outcome = StopOutcome::StillRunning;
@@ -93,26 +112,19 @@ pub fn stop_and_wait(
         target.sweep();
     }
 
-    let port_deadline = deadline.max(Instant::now() + poll);
-    let mut port_released = !port_answers();
-    while !port_released && Instant::now() < port_deadline {
-        sleep(poll);
-        port_released = !port_answers();
-    }
-
+    let port_released = wait_for_port_release(port_answers, deadline, poll);
     StopReport {
         outcome,
         port_released,
     }
 }
 
-/// Waits up to `timeout` for `port_answers` to turn false.
+/// Waits until `deadline` for `port_answers` to turn false.
 pub fn wait_for_port_release(
     port_answers: &dyn Fn() -> bool,
-    timeout: Duration,
+    deadline: Instant,
     poll: Duration,
 ) -> bool {
-    let deadline = Instant::now() + timeout;
     loop {
         if !port_answers() {
             return true;
@@ -120,7 +132,55 @@ pub fn wait_for_port_release(
         if Instant::now() >= deadline {
             return false;
         }
-        sleep(poll);
+        nap(deadline, poll);
+    }
+}
+
+/// Runs `work` on its own thread and gives up on it at `deadline`.
+///
+/// For OS queries that normally answer at once but can stall (a process
+/// listing on a loaded machine): the caller treats `None` as "could not
+/// tell", and an abandoned thread ends on its own when the query returns.
+pub fn within<T: Send + 'static>(
+    deadline: Instant,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, receiver) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("h4rn-stop-query".to_owned())
+        .spawn(move || {
+            let _ = sender.send(work());
+        });
+    if spawned.is_err() {
+        return None;
+    }
+    receiver
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
+}
+
+/// Runs a helper command until `deadline`, killing it if it is still running
+/// then. Returns whether it finished successfully in time.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn run_bounded(command: &mut std::process::Command, deadline: Instant) -> bool {
+    let Ok(mut child) = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => nap(deadline, Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
     }
 }
 
@@ -175,7 +235,7 @@ impl StopTarget for PidTarget {
         !pid_alive(self.pid) || !self.identity.matches(self.pid)
     }
 
-    fn force_stop(&mut self) {
+    fn force_stop(&mut self, _deadline: Instant) {
         if self.identity.matches(self.pid) {
             signal_tree(self.pid, libc::SIGKILL);
         }
@@ -194,13 +254,16 @@ impl StopTarget for PidTarget {
         self.handle.has_exited()
     }
 
-    fn force_stop(&mut self) {
+    fn force_stop(&mut self, deadline: Instant) {
         // `/T` takes the harness processes it started with it. The open
         // handle keeps the pid from being reused, so this is still the
-        // verified process.
-        let _ = hidden_command("taskkill")
-            .args(["/PID", &self.pid.to_string(), "/T", "/F"])
-            .output();
+        // verified process. taskkill gets half of what is left at most, then
+        // the process itself is ended directly.
+        let left = deadline.saturating_duration_since(Instant::now());
+        run_bounded(
+            hidden_command("taskkill").args(["/PID", &self.pid.to_string(), "/T", "/F"]),
+            Instant::now() + left / 2,
+        );
         if let Err(error) = self.handle.terminate() {
             crate::diagnostics::warn(&format!(
                 "could not end the leftover h4rnd (pid {}): {error}",
@@ -260,6 +323,8 @@ mod tests {
     /// only when forced.
     struct FakeProcess {
         graceful: bool,
+        /// Whether a forced stop takes effect (a failed kill does not).
+        killable: bool,
         exits_after_polls: Option<u32>,
         polls: Cell<u32>,
         stop_requested: bool,
@@ -271,6 +336,7 @@ mod tests {
         fn new(graceful: bool, exits_after_polls: Option<u32>) -> Self {
             Self {
                 graceful,
+                killable: true,
                 exits_after_polls,
                 polls: Cell::new(0),
                 stop_requested: false,
@@ -300,20 +366,26 @@ mod tests {
             self.exited.get()
         }
 
-        fn force_stop(&mut self) {
+        fn force_stop(&mut self, _deadline: Instant) {
             self.forced.set(true);
-            self.exited.set(true);
+            if self.killable {
+                self.exited.set(true);
+            }
         }
     }
 
     const FAST: Duration = Duration::from_millis(1);
+
+    fn in_(budget: Duration) -> Instant {
+        Instant::now() + budget
+    }
 
     #[test]
     fn a_daemon_that_honours_sigterm_stops_gracefully() {
         let mut process = FakeProcess::new(true, Some(3));
         let exited = process.exited.clone();
         let port = move || !exited.get();
-        let report = stop_and_wait(&mut process, &port, Duration::from_secs(2), FAST);
+        let report = stop_and_wait(&mut process, &port, in_(Duration::from_secs(2)), FAST);
         assert_eq!(report.outcome, StopOutcome::Graceful);
         assert!(report.port_released);
     }
@@ -323,7 +395,12 @@ mod tests {
         let mut process = FakeProcess::new(true, None);
         let forced = process.forced.clone();
         let started = Instant::now();
-        let report = stop_and_wait(&mut process, &|| false, Duration::from_millis(40), FAST);
+        let report = stop_and_wait(
+            &mut process,
+            &|| false,
+            in_(Duration::from_millis(40)),
+            FAST,
+        );
         assert_eq!(report.outcome, StopOutcome::Forced);
         assert!(forced.get());
         assert!(
@@ -336,7 +413,7 @@ mod tests {
     fn without_a_graceful_route_the_daemon_is_forced_at_once() {
         let mut process = FakeProcess::new(false, None);
         let started = Instant::now();
-        let report = stop_and_wait(&mut process, &|| false, Duration::from_secs(5), FAST);
+        let report = stop_and_wait(&mut process, &|| false, in_(Duration::from_secs(5)), FAST);
         assert_eq!(report.outcome, StopOutcome::Forced);
         assert!(started.elapsed() < Duration::from_secs(1));
     }
@@ -349,7 +426,7 @@ mod tests {
             probes.set(probes.get() + 1);
             probes.get() < 4
         };
-        let report = stop_and_wait(&mut process, &port, Duration::from_secs(2), FAST);
+        let report = stop_and_wait(&mut process, &port, in_(Duration::from_secs(2)), FAST);
         assert!(report.port_released);
         assert!(probes.get() >= 4);
     }
@@ -358,7 +435,7 @@ mod tests {
     fn a_port_that_never_closes_is_reported_not_waited_on_forever() {
         let mut process = FakeProcess::new(true, Some(1));
         let started = Instant::now();
-        let report = stop_and_wait(&mut process, &|| true, Duration::from_millis(30), FAST);
+        let report = stop_and_wait(&mut process, &|| true, in_(Duration::from_millis(30)), FAST);
         assert!(!report.port_released);
         assert!(started.elapsed() < Duration::from_secs(1));
     }
@@ -373,7 +450,7 @@ mod tests {
         drop(listener);
         assert!(wait_for_port_release(
             &open,
-            Duration::from_secs(2),
+            in_(Duration::from_secs(2)),
             Duration::from_millis(10)
         ));
     }
@@ -397,8 +474,66 @@ mod tests {
             .unwrap_or_else(|_| std::path::PathBuf::from("/bin/sleep"));
         let mut target =
             PidTarget::new(pid, Identity::for_binary(&sleep)).expect("the child runs sleep");
-        let report = stop_and_wait(&mut target, &|| false, Duration::from_secs(3), FAST);
+        let report = stop_and_wait(&mut target, &|| false, in_(Duration::from_secs(3)), FAST);
         assert_eq!(report.outcome, StopOutcome::Graceful);
         assert!(reaper.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_kill_that_does_not_take_is_reported_by_the_deadline() {
+        // The old force_stop marked the sidecar exited even when kill()
+        // failed; a stop now reports what it saw.
+        let mut process = FakeProcess::new(true, None);
+        process.killable = false;
+        let started = Instant::now();
+        let report = stop_and_wait(&mut process, &|| true, in_(Duration::from_millis(80)), FAST);
+        assert_eq!(report.outcome, StopOutcome::StillRunning);
+        assert!(process.forced.get());
+        assert!(!report.port_released);
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn the_graceful_wait_leaves_time_to_force() {
+        // A daemon that ignores SIGTERM is forced before the deadline, not
+        // after it: the whole stop fits in the budget.
+        let mut process = FakeProcess::new(true, None);
+        let started = Instant::now();
+        let report = stop_and_wait(
+            &mut process,
+            &|| false,
+            in_(Duration::from_millis(200)),
+            FAST,
+        );
+        assert_eq!(report.outcome, StopOutcome::Forced);
+        assert!(started.elapsed() < Duration::from_millis(400));
+    }
+
+    #[test]
+    fn a_stalled_query_is_abandoned_at_the_deadline() {
+        let started = Instant::now();
+        let answer = within(in_(Duration::from_millis(50)), || {
+            sleep(Duration::from_secs(5));
+            1
+        });
+        assert_eq!(answer, None);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(within(in_(Duration::from_secs(5)), || 7), Some(7));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_helper_command_is_killed_at_the_deadline() {
+        let started = Instant::now();
+        let finished = run_bounded(
+            std::process::Command::new("sleep").arg("30"),
+            in_(Duration::from_millis(100)),
+        );
+        assert!(!finished);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(run_bounded(
+            &mut std::process::Command::new("true"),
+            in_(Duration::from_secs(5))
+        ));
     }
 }

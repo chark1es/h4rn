@@ -79,8 +79,37 @@ pub struct DaemonState {
 struct Sidecar {
     child: Option<CommandChild>,
     pid: u32,
-    /// Set by the output drain when the process reports that it exited.
+    /// Set by the output drain when the process reports that it exited, and
+    /// by a forced kill once it has seen the exit. Never set on a guess.
     exited: Arc<AtomicBool>,
+    /// Watches the process itself: Windows has no signal-0 probe.
+    #[cfg(windows)]
+    handle: Option<leftovers::ProcessHandle>,
+}
+
+impl Sidecar {
+    /// Kills the process group (POSIX) or job object (Windows) on its own
+    /// thread. `CommandChild::kill` waits for the exit, which must never hold
+    /// up a quit; the stop polls [`StopTarget::has_exited`] instead. Only a
+    /// kill that saw the exit marks the sidecar exited.
+    fn kill_in_background(&mut self, report_failure: bool) {
+        let Some(child) = self.child.take() else {
+            return;
+        };
+        let exited = self.exited.clone();
+        let spawned = std::thread::Builder::new()
+            .name("h4rnd-kill".to_owned())
+            .spawn(move || match child.kill() {
+                Ok(()) => exited.store(true, Ordering::SeqCst),
+                Err(error) if report_failure => {
+                    diagnostics::warn(&format!("could not stop the h4rnd sidecar: {error}"));
+                }
+                Err(_) => {}
+            });
+        if let Err(error) = spawned {
+            diagnostics::warn(&format!("could not stop the h4rnd sidecar: {error}"));
+        }
+    }
 }
 
 impl StopTarget for Sidecar {
@@ -89,7 +118,9 @@ impl StopTarget for Sidecar {
         // Spawned with `set_process_group(true)`, so the pid leads a group
         // that also holds the harness processes the daemon started. The
         // daemon's `shutdown_signal` handles SIGTERM and ends them cleanly.
-        shutdown::signal_tree(self.pid, libc::SIGTERM);
+        if !self.has_exited() {
+            shutdown::signal_tree(self.pid, libc::SIGTERM);
+        }
         true
     }
 
@@ -108,45 +139,51 @@ impl StopTarget for Sidecar {
         {
             !shutdown::pid_alive(self.pid)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            self.handle
+                .as_ref()
+                .is_some_and(leftovers::ProcessHandle::has_exited)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             false
         }
     }
 
-    fn force_stop(&mut self) {
-        if let Some(child) = self.child.take() {
-            // Kills the process group (POSIX) or job object (Windows), so the
-            // daemon's children go with it, and waits for the exit.
-            if let Err(error) = child.kill() {
-                diagnostics::warn(&format!("could not stop the h4rnd sidecar: {error}"));
-            }
-        }
-        self.exited.store(true, Ordering::SeqCst);
+    fn force_stop(&mut self, _deadline: Instant) {
+        self.kill_in_background(true);
     }
 
     fn sweep(&mut self) {
-        // After a clean exit this only reaches group members left behind.
-        if let Some(child) = self.child.take() {
-            let _ = child.kill();
-        }
+        // After a clean exit this only reaches group or job members left
+        // behind; the leader is already gone, so the kill's wait is instant.
+        self.kill_in_background(false);
     }
 }
 
+/// A probe short enough to poll with: a stop must not spend its budget
+/// waiting on one slow health check.
+const STOP_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+
+fn local_port_answers() -> bool {
+    answers_within(LOCAL_PORT, STOP_PROBE_TIMEOUT)
+}
+
 impl DaemonState {
-    /// Stops the daemon this shell started, if any, and waits up to `timeout`
-    /// for it to exit and for the loopback port to stop answering.
+    /// Stops the daemon this shell started, if any, and waits until
+    /// `deadline` for it to exit and for the loopback port to stop answering.
     ///
     /// SIGTERM first (Unix), so the daemon closes harness sessions and
     /// terminals; forced only when the time runs out. A daemon that was
     /// already answering at startup was not started by us and is left alone.
     /// Both a normal quit (`RunEvent::Exit`) and an update install use this.
-    pub fn stop_and_wait(&self, timeout: Duration) -> Option<StopReport> {
+    pub fn stop_and_wait(&self, deadline: Instant) -> Option<StopReport> {
         let mut sidecar = lock(&self.sidecar).take()?;
         let report = shutdown::stop_and_wait(
             &mut sidecar,
-            &|| is_healthy(LOCAL_PORT),
-            timeout,
+            &local_port_answers,
+            deadline,
             shutdown::STOP_POLL,
         );
         log_stop("the bundled h4rnd sidecar", report);
@@ -154,7 +191,7 @@ impl DaemonState {
     }
 
     /// Stops every local daemon the installer would trip over, before an
-    /// update is installed.
+    /// update is installed, all within `deadline`.
     ///
     /// That is the sidecar this shell spawned and, in addition, any process
     /// running this install's bundled `h4rnd` binary that this shell did not
@@ -163,13 +200,17 @@ impl DaemonState {
     /// `h4rnd.exe`, and anywhere the relaunched app would connect to that old
     /// version. A daemon from somewhere else (installed with cargo, a system
     /// service, a WSL distribution) is not part of this install and stays up.
-    pub fn stop_for_update(&self) {
+    pub fn stop_for_update(&self, deadline: Instant) {
         let own_pid = lock(&self.sidecar).as_ref().map(|sidecar| sidecar.pid);
-        let stopped_own = self.stop_and_wait(shutdown::UPDATE_STOP_TIMEOUT).is_some();
+        let stopped_own = self.stop_and_wait(deadline).is_some();
 
         let identity = leftovers::bundled_sidecar_path()
             .map(|binary| leftovers::Identity::for_binary(&binary));
-        let strays = match identity.as_ref().map(leftovers::Identity::find) {
+        let found = identity.clone().map(|identity| {
+            shutdown::within(deadline, move || identity.find())
+                .unwrap_or_else(|| Err("the process list did not answer in time".to_owned()))
+        });
+        let strays = match found {
             Some(Ok(pids)) => pids
                 .into_iter()
                 .filter(|pid| Some(*pid) != own_pid)
@@ -187,27 +228,18 @@ impl DaemonState {
             let Some(mut target) = shutdown::PidTarget::new(*pid, identity) else {
                 continue;
             };
-            let report = shutdown::stop_and_wait(
-                &mut target,
-                &|| false,
-                shutdown::UPDATE_STOP_TIMEOUT,
-                shutdown::STOP_POLL,
-            );
+            let report =
+                shutdown::stop_and_wait(&mut target, &|| false, deadline, shutdown::STOP_POLL);
             log_stop(&format!("a leftover bundled h4rnd (pid {pid})"), report);
         }
 
-        if !strays.is_empty() || stopped_own {
-            let released = shutdown::wait_for_port_release(
-                &|| is_healthy(LOCAL_PORT),
-                shutdown::UPDATE_STOP_TIMEOUT,
-                shutdown::STOP_POLL,
+        if (!strays.is_empty() || stopped_own)
+            && !shutdown::wait_for_port_release(&local_port_answers, deadline, shutdown::STOP_POLL)
+        {
+            diagnostics::warn(
+                "a daemon still answers on the local port after stopping h4rnd; \
+                 it is not this install's sidecar and is left running",
             );
-            if !released {
-                diagnostics::warn(
-                    "a daemon still answers on the local port after stopping h4rnd; \
-                     it is not this install's sidecar and is left running",
-                );
-            }
         }
     }
 
@@ -389,6 +421,8 @@ async fn spawn_local(app: &AppHandle) -> Result<(), String> {
         child: Some(child),
         pid,
         exited: exited.clone(),
+        #[cfg(windows)]
+        handle: leftovers::ProcessHandle::open(pid, false),
     });
     tauri::async_runtime::spawn(drain(receiver, exited));
 
@@ -455,12 +489,17 @@ async fn run_token(app: &AppHandle) -> Option<tauri_plugin_shell::process::Outpu
 /// A raw HTTP/1.1 request keeps the shell free of an HTTP client dependency;
 /// the daemon's health endpoint is a public, unauthenticated liveness check.
 pub fn is_healthy(port: u16) -> bool {
+    answers_within(port, HEALTH_TIMEOUT)
+}
+
+/// [`is_healthy`] with each step (connect, write, read) bounded by `timeout`.
+fn answers_within(port: u16, timeout: Duration) -> bool {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&address, HEALTH_TIMEOUT) else {
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, timeout) else {
         return false;
     };
-    let _ = stream.set_read_timeout(Some(HEALTH_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(HEALTH_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
 
     let request =
         format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");

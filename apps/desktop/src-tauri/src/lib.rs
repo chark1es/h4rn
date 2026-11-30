@@ -194,7 +194,7 @@ pub fn run() {
             // returns at once.
             handle
                 .state::<DaemonState>()
-                .stop_and_wait(shutdown::QUIT_STOP_TIMEOUT);
+                .stop_and_wait(std::time::Instant::now() + shutdown::QUIT_STOP_BUDGET);
         }
         // A dock click on macOS with no visible window (or with one behind
         // other apps) is the same request as a second launch: show and focus

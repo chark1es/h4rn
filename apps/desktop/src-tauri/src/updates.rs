@@ -344,7 +344,9 @@ async fn install_downloaded(app: &AppHandle) -> UpdateStatus {
     ));
     let stopper = app.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || {
-        stopper.state::<DaemonState>().stop_for_update();
+        stopper
+            .state::<DaemonState>()
+            .stop_for_update(std::time::Instant::now() + crate::shutdown::UPDATE_STOP_BUDGET);
     })
     .await;
 
