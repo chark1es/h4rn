@@ -683,6 +683,11 @@ impl Store {
         Ok(row)
     }
 
+    /// Whether this device has been revoked.
+    pub async fn device_is_revoked(&self, device_id: Uuid) -> Result<bool> {
+        device_revoked_in(&self.pool, device_id).await
+    }
+
     /// Whether this proof key belongs to a revoked device.
     ///
     /// Sign-in start asks this so a client holding a revoked key is told before
@@ -1779,7 +1784,9 @@ impl Store {
         .await?
         .ok_or_else(|| AppError::unauthorized("invalid_grant", "refresh token is invalid"))?;
 
-        if current.revoked_at.is_some() && revoked_with_device(&current) {
+        // Checked first: whatever else is wrong with this token, a revoked
+        // device must be told so, or its client keeps the dead key.
+        if device_revoked_in(&mut *tx, current.device_id).await? {
             tx.rollback().await.ok();
             return Err(revoked_device_session_error());
         }
@@ -1808,10 +1815,6 @@ impl Store {
                 .bind(successor_id)
                 .fetch_one(&mut *tx)
                 .await?;
-                if successor.revoked_at.is_some() && revoked_with_device(&successor) {
-                    tx.rollback().await.ok();
-                    return Err(revoked_device_session_error());
-                }
                 if successor.revoked_at.is_some() || successor.rotated_at.is_some() {
                     tx.rollback().await.ok();
                     return Err(AppError::unauthorized(
@@ -1955,10 +1958,10 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| AppError::unauthorized("invalid_token", "session no longer exists"))?;
-        if session.revoked_at.is_some() && revoked_with_device(&session) {
-            return Err(revoked_device_session_error());
-        }
         if session.revoked_at.is_some() {
+            if device_revoked_in(&self.pool, session.device_id).await? {
+                return Err(revoked_device_session_error());
+            }
             return Err(AppError::unauthorized(
                 "session_revoked",
                 "session was revoked",
@@ -2708,9 +2711,21 @@ impl Store {
     }
 }
 
-/// Whether a session ended because its device was revoked.
-fn revoked_with_device(session: &SessionRow) -> bool {
-    session.revoke_reason.as_deref() == Some("device_revoked")
+/// Whether a device has been revoked.
+///
+/// The device row decides, not a session's `revoke_reason`: a session ended
+/// earlier by sign-out or refresh reuse keeps its own reason when the device is
+/// revoked later, and its holder must still learn the device is gone.
+async fn device_revoked_in<'e, E>(executor: E, device_id: Uuid) -> Result<bool>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let revoked: Option<bool> =
+        sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM devices WHERE id = $1")
+            .bind(device_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(revoked.unwrap_or(false))
 }
 
 /// The answer to a token or refresh token whose device was revoked.
@@ -2718,7 +2733,7 @@ fn revoked_with_device(session: &SessionRow) -> bool {
 /// It names the cause rather than a generic `session_revoked` or
 /// `invalid_grant`, so the client knows its key will never be accepted again
 /// and replaces it instead of retrying or signing in with the same key.
-fn revoked_device_session_error() -> AppError {
+pub fn revoked_device_session_error() -> AppError {
     AppError::unauthorized("device_revoked", "device was revoked")
 }
 

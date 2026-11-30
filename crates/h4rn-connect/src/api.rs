@@ -1019,6 +1019,12 @@ async fn approved_poll(
     })?;
     let session = state.store.session(session_id).await?;
     if session.revoked_at.is_some() {
+        // The device this grant created was revoked before the client
+        // collected its tokens. Say so, so the client replaces its key now
+        // rather than reading it as a denial and trying the same key again.
+        if state.store.device_is_revoked(session.device_id).await? {
+            return Err(crate::store::revoked_device_session_error());
+        }
         return Ok(Json(poll_response(DeviceGrantStatus::Denied, None)));
     }
     let sealed = grant

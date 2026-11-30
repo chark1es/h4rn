@@ -3699,3 +3699,52 @@ async fn a_cancelled_guest_request_leaves_no_waiter_or_body() {
     .await
     .expect("a cancelled request kept its waiter or partial body");
 }
+
+#[tokio::test]
+#[ignore = "requires H4RN_TEST_DATABASE_URL (use ./scripts/test-connect.sh)"]
+async fn a_device_revoked_after_sign_out_still_reports_device_revoked() {
+    let state = test_state().await;
+    let phone = actor(&state, ConnectDeviceKind::Mobile, None).await;
+
+    let (status, body) = send(
+        &state,
+        request(
+            Method::POST,
+            "/v1/auth/logout",
+            Some(&phone),
+            Some(serde_json::json!({"refresh_token": phone.refresh})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // Signed out but not revoked: the ordinary answers.
+    let (status, body) = send(&state, request(Method::GET, "/v1/me", Some(&phone), None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["code"], "session_revoked", "{body}");
+    let refresh = || {
+        request(
+            Method::POST,
+            "/v1/auth/refresh",
+            None,
+            Some(serde_json::json!({"refresh_token": phone.refresh})),
+        )
+    };
+    let (status, body) = send(&state, refresh()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["code"], "invalid_grant", "{body}");
+
+    // Revoking the device afterwards leaves the session's sign-out reason in
+    // place, yet the token and refresh token must now name the revocation.
+    state
+        .store
+        .revoke_device(phone.user.id, phone.device.id)
+        .await
+        .unwrap();
+    let (status, body) = send(&state, request(Method::GET, "/v1/me", Some(&phone), None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["code"], "device_revoked", "{body}");
+    let (status, body) = send(&state, refresh()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["code"], "device_revoked", "{body}");
+}

@@ -74,9 +74,11 @@ onDeviceRevoked((client) => {
   void forgetRevokedDevice()
     .catch(() => undefined)
     .then(() => {
-      // A flow that revoked this device on purpose (a mismatched pairing
-      // code) explains it in its own words; don't replace that message.
-      if (!getRemoteState().error) patch({ error: { kind: "deviceRemoved" } });
+      // A mismatched pairing code revokes this device on purpose and explains
+      // it in its own words; any other error gives way to this one.
+      if (getRemoteState().error?.kind !== "codesDiffer") {
+        patch({ error: { kind: "deviceRemoved" } });
+      }
     });
 });
 
@@ -498,13 +500,27 @@ function knownMachineIds(): string[] {
 }
 
 /**
- * Replaces this device's key after connect revoked it.
+ * Replaces this device's key after connect revoked it, and says whether the
+ * new key was stored.
  *
- * A failure to store the new key is not reported: the next sign-in start is
- * refused for the old key and replaces it then.
+ * A failure is not fatal: the next sign-in start is refused for the old key
+ * and replaces it then. Callers only use the answer to avoid claiming a new
+ * key that does not exist.
  */
-async function replaceDeviceKey(machineIds = knownMachineIds()): Promise<void> {
-  await rotateDeviceIdentity(machineIds).catch(() => undefined);
+async function replaceDeviceKey(machineIds = knownMachineIds()): Promise<boolean> {
+  return rotateDeviceIdentity(machineIds).then(
+    () => true,
+    () => false,
+  );
+}
+
+/**
+ * The message for a revocation that landed mid sign-in. It promises a new key
+ * only when one was stored; otherwise the plain "sign in again" holds, since
+ * the next start replaces the key.
+ */
+function revokedDuringSignIn(replaced: boolean): RemoteError {
+  return replaced ? { kind: "revokedDuringSignIn" } : { kind: "deviceRemoved" };
 }
 
 let forgetting: Promise<void> | null = null;
@@ -568,8 +584,8 @@ async function finishCallback(params: URLSearchParams): Promise<string | null> {
       // Revoked after the sign-in started, so the start could not catch it.
       // The flow is spent; replace the key now so the next attempt works.
       clearPendingLogin();
-      await replaceDeviceKey();
-      patch({ phase: "signed_out", error: { kind: "revokedDuringSignIn" } });
+      const replaced = await replaceDeviceKey();
+      patch({ phase: "signed_out", error: revokedDuringSignIn(replaced) });
       return null;
     }
     patch({ phase: "error", error: describe(failure) });
@@ -636,6 +652,10 @@ export async function refresh(): Promise<boolean> {
       client.linkedMachines().catch(() => null as LinkedMachines | null),
       client.listPairings().catch(() => [] as PairingInfo[]),
     ]);
+    // The session ended while these were in flight (a revocation noticed by
+    // one of them, or a sign-out). Writing this answer now would put a
+    // signed-out store back to signed in with no credentials behind it.
+    if (currentConnectClient() !== client) return false;
     const device =
       me.devices.find((candidate) => candidate.id === client.device.id) ?? client.device;
     patch({
@@ -808,12 +828,12 @@ async function pollLogin(login: DeviceCodeLogin, intervalSecs: number): Promise<
       if (!current()) return;
       if (isDeviceRevoked(error)) {
         // Revoked while the code waited for approval; see `finishCallback`.
-        await replaceDeviceKey();
+        const replaced = await replaceDeviceKey();
         patch({
           phase: "signed_out",
           login: null,
           busy: null,
-          error: { kind: "revokedDuringSignIn" },
+          error: revokedDuringSignIn(replaced),
         });
         return;
       }

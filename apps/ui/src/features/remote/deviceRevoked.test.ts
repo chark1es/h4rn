@@ -84,10 +84,11 @@ vi.mock("./connect", async (original) => ({
   pollDeviceGrant: vi.fn(() => flow.poll?.()),
 }));
 
-import { remoteErrorText } from "./remoteError";
+import { remoteErrorText, toRemoteError } from "./remoteError";
 import {
   getRemoteState,
   initializeRemote,
+  refresh,
   remoteStore,
   revokeDevice,
   signIn,
@@ -233,6 +234,22 @@ describe("revoked between start and completion", () => {
       phase: "signed_out",
       login: null,
       error: { kind: "revokedDuringSignIn" },
+    });
+  });
+
+  it("does not promise a new key it failed to store", async () => {
+    vi.useFakeTimers();
+    keys.generation = 1;
+    flow.poll = () => Promise.reject(revokedError());
+    const { rotateDeviceIdentity } = await import("@/lib/client/secure");
+    vi.mocked(rotateDeviceIdentity).mockRejectedValueOnce(new Error("keychain locked"));
+
+    await signInWithDeviceCode("orbit");
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(getRemoteState()).toMatchObject({
+      phase: "signed_out",
+      error: { kind: "deviceRemoved" },
     });
   });
 });
@@ -395,5 +412,86 @@ describe("revoked from another device", () => {
     await expect(stale.me()).rejects.toMatchObject({ code: "device_revoked" });
     await Promise.resolve();
     expect(keys.rotations).toEqual([]);
+  });
+});
+
+describe("revoked while the store refreshes", () => {
+  async function signedInClient() {
+    const { ConnectClient } = await import("./connect");
+    const client = new ConnectClient({
+      connectUrl: "https://relay.test",
+      user: { id: "user-1", email: null, display_name: "Dev", avatar_url: null },
+      device: { id: "self" } as never,
+      tokens: {
+        access_token: ["access", "token"].join("-"),
+        refresh_token: ["refresh", "token"].join("-"),
+        expires_in: 3_600,
+        token_type: "Bearer",
+      },
+      expires_at: Date.now() + 3_600_000,
+    });
+    vi.spyOn(client as never, "proof").mockResolvedValue({
+      proof: "p",
+      timestamp: "0",
+      nonce: "n",
+    } as never);
+    setConnectClient(client);
+    remoteStore.setState({ ...remoteStore.getState(), phase: "signed_in" });
+    return client;
+  }
+
+  function revoked401(): Response {
+    return new Response(JSON.stringify({ code: "device_revoked", message: "device was revoked" }), {
+      status: 401,
+    });
+  }
+
+  it("stays signed out when only a swallowed request noticed the revocation", async () => {
+    await signedInClient();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/v1/auth/logout")) return new Response(null, { status: 204 });
+        if (url.endsWith("/v1/me")) {
+          return new Response(
+            JSON.stringify({ user: { id: "user-1" }, devices: [{ id: "self" }] }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/v1/machines")) return new Response("[]", { status: 200 });
+        // Presence and pairings fail softly inside refresh(); the revocation
+        // they report must still end the session.
+        return revoked401();
+      }),
+    );
+
+    expect(await refresh()).toBe(false);
+    await vi.waitFor(() => expect(getRemoteState().error).toEqual({ kind: "deviceRemoved" }));
+
+    expect(getRemoteState().phase).toBe("signed_out");
+    expect(keys.rotations).toHaveLength(1);
+  });
+
+  it("shows the localized message, not the relay's text, when the account load fails", async () => {
+    await signedInClient();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).endsWith("/v1/auth/logout")
+          ? new Response(null, { status: 204 })
+          : revoked401(),
+      ),
+    );
+
+    expect(await refresh()).toBe(false);
+    await vi.waitFor(() => expect(keys.rotations).toHaveLength(1));
+
+    expect(getRemoteState().phase).toBe("signed_out");
+    expect(getRemoteState().error).toEqual({ kind: "deviceRemoved" });
+  });
+
+  it("maps connect's device_revoked code wherever it is described", () => {
+    expect(toRemoteError(revokedError())).toEqual({ kind: "deviceRemoved" });
   });
 });

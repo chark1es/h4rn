@@ -86,5 +86,9 @@ export class RemoteFailure extends Error {
 export function toRemoteError(error: unknown): RemoteError {
   if (error instanceof RemoteFailure) return error.remote;
   const connect = error as ConnectError;
+  // Connect's `device_revoked` (DEVICE_REVOKED in connect.ts, spelled out here
+  // to keep this module free of a runtime import cycle). Whichever call
+  // noticed it, the person sees the same localized explanation.
+  if (connect?.code === "device_revoked") return { kind: "deviceRemoved" };
   return { kind: "sent", text: connect?.hint ?? connect?.message ?? String(error) };
 }

@@ -23,7 +23,7 @@ use h4rn_protocol::{
     MachineHostInput, MachineHostsUpdate, PairingClaimRequest, PairingClaimResponse,
     PairingCreateRequest, PairingCreateResponse, UsageSyncRequest, UsageSyncResponse,
 };
-use h4rn_transport::keys::{DeviceIdentity, FileKeyStore, KeyStore as _, load_or_create};
+use h4rn_transport::keys::{DeviceIdentity, FileKeyStore, KeyStore as _};
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -140,15 +140,15 @@ impl ProofKey {
                 let seed = FileKeyStore::new(transport_identity_path)
                     .load()
                     .context("load the transport identity")?;
-                match seed {
-                    Some(identity) => {
-                        store
-                            .store(&identity)
-                            .context("seed the connect identity")?;
-                        identity
-                    }
-                    None => load_or_create(&store).context("create the connect identity")?,
-                }
+                let identity = match seed {
+                    Some(identity) => identity,
+                    None => DeviceIdentity::generate().context("generate a connect identity")?,
+                };
+                // Written like a rotation: a crash part-way through the first
+                // write must not leave a file that fails to decode at every
+                // later start.
+                store_atomically(&path, &identity).context("seed the connect identity")?;
+                identity
             }
         };
         Ok(Self {
@@ -179,13 +179,7 @@ impl ProofKey {
     fn rotate(&self) -> Result<()> {
         let identity = DeviceIdentity::generate().context("generate a connect identity")?;
         if let Some(path) = &self.path {
-            let mut staged = path.clone().into_os_string();
-            staged.push(".new");
-            let staged = PathBuf::from(staged);
-            FileKeyStore::new(&staged)
-                .store(&identity)
-                .context("store the new connect identity")?;
-            std::fs::rename(&staged, path).context("replace the connect identity")?;
+            store_atomically(path, &identity).context("store the new connect identity")?;
         }
         *self
             .identity
@@ -193,6 +187,19 @@ impl ProofKey {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = identity;
         Ok(())
     }
+}
+
+/// Writes `identity` beside `path` and renames it over `path`, so a crash
+/// leaves either the old file or the new one, never half of either.
+fn store_atomically(path: &Path, identity: &DeviceIdentity) -> Result<()> {
+    let mut staged = path.to_path_buf().into_os_string();
+    staged.push(".new");
+    let staged = PathBuf::from(staged);
+    FileKeyStore::new(&staged)
+        .store(identity)
+        .context("write the staged connect identity")?;
+    std::fs::rename(&staged, path).context("move the connect identity into place")?;
+    Ok(())
 }
 
 /// The daemon's connect session and API client.
@@ -883,6 +890,7 @@ fn random_nonce() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use h4rn_transport::keys::load_or_create;
 
     #[test]
     fn proof_binds_method_path_timestamp_and_nonce() {
@@ -930,6 +938,8 @@ mod tests {
         // An already registered daemon keeps its proof key and its session.
         assert_eq!(proof.current().public(), transport.public());
         assert_eq!(stored(&connect_path).public(), transport.public());
+        // The seed went through a staged file that was renamed into place.
+        assert!(!dir.path().join("connect-identity.new").exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
