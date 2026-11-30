@@ -14,7 +14,9 @@
 //!    answers on `127.0.0.1:47800`, reads its access token, and loads the UI
 //!    (index.html at the origin root) with `?daemon=<ws_url>&token=<token>`;
 //! 3. on exit, only the daemon this shell spawned is stopped: SIGTERM first,
-//!    then a bounded wait for it to exit and free its port (`shutdown`).
+//!    then a bounded wait for it to exit and free its port (`shutdown`). An
+//!    exit request during an update's handoff to the installer is deferred
+//!    (`lifecycle`).
 
 mod commands;
 mod daemon;
@@ -187,8 +189,21 @@ pub fn run() {
         .expect("error while building the h4rn desktop shell");
 
     app.run(|handle, event| match event {
+        // Window close, tray Quit or Cmd-Q while an update hands off to the
+        // installer: keep running until the installer has started, or the
+        // app would exit with the daemon stopped and no update applied. The
+        // updater's own relaunch (`RESTART_EXIT_CODE`) cannot be prevented
+        // and is not asked to be.
+        RunEvent::ExitRequested { code, api, .. } => {
+            if code != Some(tauri::RESTART_EXIT_CODE)
+                && handle.state::<Quitting>().request_exit() == lifecycle::ExitRequest::Defer
+            {
+                diagnostics::info("deferring quit until the update handoff ends");
+                api.prevent_exit();
+            }
+        }
         RunEvent::Exit => {
-            handle.state::<Quitting>().begin();
+            handle.state::<Quitting>().request_exit();
             // Bounded: a quit never waits more than a few seconds on h4rnd.
             // After an update install the sidecar is already gone and this
             // returns at once.

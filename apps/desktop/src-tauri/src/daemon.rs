@@ -426,7 +426,7 @@ async fn ensure_local(app: &AppHandle) -> bool {
 
     // While an update install or a quit is stopping the daemon, a page asking
     // for endpoints must not start it again.
-    if app.state::<Quitting>().is_set() {
+    if !app.state::<Quitting>().may_spawn_sidecar() {
         return false;
     }
 

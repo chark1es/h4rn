@@ -314,30 +314,21 @@ async fn install_downloaded(app: &AppHandle) -> UpdateStatus {
         if !machine::can_install(&inner.status) || inner.action.is_some() || !matches {
             return inner.status.clone();
         }
-        // Mark the app as quitting before anything is stopped: the tray stops
-        // hiding the window, background checks and new installs stand down,
-        // and nothing starts the daemon again behind this install.
-        if !app.state::<Quitting>().begin() {
+        // Start the handoff before anything is stopped: the tray stops
+        // hiding the window, a quit is deferred until the installer has
+        // started, background checks and new installs stand down, and nothing
+        // starts the daemon again behind this install. A quit already under
+        // way wins: nothing has been stopped or written yet.
+        if !app.state::<Quitting>().begin_handoff() {
             return inner.status.clone();
         }
         let Some(download) = inner.download.take() else {
-            app.state::<Quitting>().cancel();
+            app.state::<Quitting>().handoff_failed();
             return inner.status.clone();
         };
         inner.action = Some(Action::Install);
         download
     };
-
-    let record_path = install_record_path(app);
-    if let Some(path) = &record_path {
-        let record = InstallRecord {
-            from_version: app.package_info().version.to_string(),
-            target_version: downloaded.version.clone(),
-        };
-        if let Err(error) = machine::write_install_record(path, &record) {
-            diagnostics::warn(&format!("could not record the update install: {error}"));
-        }
-    }
 
     diagnostics::info(&format!(
         "stopping h4rnd before installing h4rn {}",
@@ -362,7 +353,21 @@ async fn install_downloaded(app: &AppHandle) -> UpdateStatus {
             "not installing h4rn {}: {error}",
             downloaded.version
         ));
-        return recover_failed_install(app, record_path, downloaded).await;
+        return recover_failed_install(app, None, downloaded).await;
+    }
+
+    // Written as late as possible, right before the installer: an app that
+    // exits before this point leaves no record, so the next launch cannot
+    // report a false "did not apply".
+    let record_path = install_record_path(app);
+    if let Some(path) = &record_path {
+        let record = InstallRecord {
+            from_version: app.package_info().version.to_string(),
+            target_version: downloaded.version.clone(),
+        };
+        if let Err(error) = machine::write_install_record(path, &record) {
+            diagnostics::warn(&format!("could not record the update install: {error}"));
+        }
     }
 
     diagnostics::info(&format!("installing h4rn {}", downloaded.version));
@@ -372,10 +377,10 @@ async fn install_downloaded(app: &AppHandle) -> UpdateStatus {
     match downloaded.update.install(&downloaded.bytes) {
         Ok(()) => {
             diagnostics::info("update installed; relaunching");
-            // Goes through `RunEvent::Exit`: the quitting flag is set, the
-            // sidecar is already stopped, and the single-instance lock is
-            // released before the new process starts. Nothing prevents the
-            // exit request.
+            // Goes through `RunEvent::Exit`: the handoff is set, the sidecar
+            // is already stopped, and the single-instance lock is released
+            // before the new process starts. Tauri ignores `prevent_exit` for
+            // a restart, and `lib.rs` defers only other exit requests.
             app.restart()
         }
         Err(error) => {
@@ -394,12 +399,16 @@ async fn recover_failed_install(
     if let Some(path) = &record_path {
         machine::remove_install_record(path);
     }
-    app.state::<Quitting>().cancel();
-    // On Windows the plugin's before-exit hook already hid the window and
-    // removed the tray icon before the installer failed to start.
-    tray::restore(app);
-    if !daemon::restart_after_failed_install(app).await {
-        diagnostics::warn("h4rnd did not come back after the failed update install");
+    // A quit asked for during the handoff was deferred; carry it out now
+    // instead of bringing the app back.
+    let exit_now = app.state::<Quitting>().handoff_failed();
+    if !exit_now {
+        // On Windows the plugin's before-exit hook already hid the window and
+        // removed the tray icon before the installer failed to start.
+        tray::restore(app);
+        if !daemon::restart_after_failed_install(app).await {
+            diagnostics::warn("h4rnd did not come back after the failed update install");
+        }
     }
     let status = {
         let state = app.state::<UpdateState>();
@@ -410,6 +419,10 @@ async fn recover_failed_install(
         inner.status.clone()
     };
     emit(app, &status);
+    if exit_now {
+        diagnostics::info("quitting as asked during the update handoff");
+        app.exit(0);
+    }
     status
 }
 
