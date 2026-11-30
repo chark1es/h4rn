@@ -942,7 +942,7 @@ impl AcpClient {
             .call_sequenced("session/new", params, Some(SESSION_TIMEOUT))
             .await?;
         let mut info = AcpSessionInfo::from_value(&result, "");
-        info.config_seq = seq;
+        info.config_seq = opening_config_seq(&result, seq);
         if info.session_id.is_empty() {
             return Err(AcpError::Protocol {
                 message: "session/new returned no sessionId".into(),
@@ -971,7 +971,7 @@ impl AcpClient {
         });
         let (seq, result) = self.call_consuming_replay("session/load", params).await?;
         let mut info = AcpSessionInfo::from_value(&result, session_id);
-        info.config_seq = seq;
+        info.config_seq = opening_config_seq(&result, seq);
         Ok(info)
     }
 
@@ -1068,7 +1068,7 @@ impl AcpClient {
             .call_sequenced("session/resume", params, Some(SESSION_TIMEOUT))
             .await?;
         let mut info = AcpSessionInfo::from_value(&result, session_id);
-        info.config_seq = seq;
+        info.config_seq = opening_config_seq(&result, seq);
         Ok(info)
     }
 
@@ -2094,6 +2094,19 @@ fn teardown_transport(shared: &Arc<Shared>, message: String) {
             target: "h4rn_harness::acp",
             "could not report the torn-down transport"
         );
+    }
+}
+
+/// The sequence an opening reply's option list is stamped with.
+///
+/// Only a reply that carries a `configOptions` array (an explicit `[]`
+/// included) describes the options; one without it says nothing, so an
+/// announcement the agent sent before it must still be applied.
+fn opening_config_seq(result: &Value, seq: u64) -> u64 {
+    if field(result, &["configOptions", "config_options"]).is_some_and(Value::is_array) {
+        seq
+    } else {
+        0
     }
 }
 

@@ -3055,6 +3055,117 @@ mod tests {
         ));
     }
 
+    /// A thought-level option offering `levels`, as one `configOptions` list.
+    fn levels_only(levels: &[&str]) -> Value {
+        json!([{
+            "id": "thought",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": levels[0],
+            "options": levels.iter().map(|level| json!({"value": level})).collect::<Vec<_>>()
+        }])
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_load_reply_without_options_keeps_an_announced_list() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let agent = tokio::spawn(async move {
+            let initialize = next_frame(&mut reader).await;
+            send_frame(
+                &mut writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": initialize["id"],
+                    "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}
+                }),
+            )
+            .await;
+            let load = next_frame(&mut reader).await;
+            assert_eq!(load["method"], "session/load");
+            // The agent restores its options with an announcement, then
+            // answers the load with no list of its own.
+            send_frame(&mut writer, config_update(levels_only(&["low", "max"]))).await;
+            send_frame(
+                &mut writer,
+                json!({"jsonrpc": "2.0", "id": load["id"], "result": {}}),
+            )
+            .await;
+            let effort = next_frame(&mut reader).await;
+            assert_eq!(effort["method"], "session/set_config_option");
+            assert_eq!(effort["params"]["value"], "max");
+            send_frame(
+                &mut writer,
+                json!({"jsonrpc": "2.0", "id": effort["id"], "result": {}}),
+            )
+            .await;
+        });
+
+        let mut spec = acp_spec(workspace.path());
+        spec.resume_id = Some("s-old".into());
+        // The reply names no modes; only full access needs no confirmation.
+        spec.runtime_mode = RuntimeMode::FullAccess;
+        spec.reasoning_effort = Some("max".into());
+        let mut session = AcpSession::start(&client, &spec, policy(), workspace.path())
+            .await
+            .expect("the announced list offers max")
+            .into_session();
+        agent.await.expect("agent");
+        assert_eq!(
+            session.controls().expect("controls").efforts,
+            vec!["low", "max"]
+        );
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_switch_reply_without_options_keeps_an_announced_list() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({
+                    "sessionId": "s-1",
+                    "configOptions": model_and_levels("m1", &["low", "high"])
+                }),
+            )
+            .await;
+            let model = next_frame(&mut reader).await;
+            assert_eq!(model["params"]["value"], "m2");
+            send_frame(
+                &mut writer,
+                config_update(model_and_levels("m2", &["low", "max"])),
+            )
+            .await;
+            send_frame(
+                &mut writer,
+                json!({"jsonrpc": "2.0", "id": model["id"], "result": {}}),
+            )
+            .await;
+        });
+
+        let mut session = AcpSession::start(
+            &client,
+            &acp_spec(workspace.path()),
+            policy(),
+            workspace.path(),
+        )
+        .await
+        .expect("start session")
+        .into_session();
+        session.set_model("m2").await.expect("switch model");
+        agent.await.expect("agent");
+        assert_eq!(
+            session.controls().expect("controls").efforts,
+            vec!["low", "max"]
+        );
+        session.shutdown().await.expect("shutdown");
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn an_update_before_a_legacy_model_reply_is_checked_at_start() {
         let workspace = tempfile::tempdir().expect("tempdir");
