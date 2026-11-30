@@ -105,6 +105,15 @@ pub trait ReportedEfforts: Send + Sync {
     /// the `default` alias when `model` asks for the harness default. Empty
     /// when the list does not describe the model.
     fn reported_efforts(&self, harness: HarnessKind, model: &str) -> Vec<String>;
+
+    /// The levels a configured ACP agent's catalogue names for `model`: its
+    /// last probe describes the session's default model, so the `default`
+    /// alias carries those levels and a concrete model none. Empty when the
+    /// agent is unknown or the catalogue says nothing.
+    fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+        let _ = (agent_id, model);
+        Vec::new()
+    }
 }
 
 /// A harness switch must check the target's own modes and efforts before it
@@ -4552,6 +4561,22 @@ impl ThreadManager {
     /// also use. Called once by daemon assembly.
     pub fn set_reported_efforts(&self, source: Arc<dyn ReportedEfforts>) {
         let _ = self.inner.reported_efforts.set(source);
+    }
+
+    /// The levels the selected model is known to offer: an ACP thread reads
+    /// its configured agent's catalogue, any other harness its detected list.
+    fn model_efforts(&self, meta: &ThreadMeta) -> Vec<String> {
+        if meta.harness == HarnessKind::Acp {
+            let Some(source) = self.inner.reported_efforts.get() else {
+                return Vec::new();
+            };
+            return meta
+                .agent_id
+                .as_deref()
+                .map(|agent| source.agent_reported_efforts(agent, &meta.model))
+                .unwrap_or_default();
+        }
+        self.reported_efforts(meta.harness, &meta.model)
     }
 
     /// The effort levels the detected list reports for `model` on `harness`.
@@ -9893,14 +9918,14 @@ impl ThreadManager {
                 switched = false;
                 // An ACP agent names a model's levels only in a session, so a
                 // model change no session took leaves the saved level
-                // describing the old model. Unless the detected list names it
-                // for the new one, it is cleared: the next fresh session would
-                // otherwise ask for a level that model may refuse.
+                // describing the old model. Unless the agent's catalogue names
+                // it for the new one, it is cleared: the next fresh session
+                // would otherwise ask for a level that model may refuse.
                 if record.meta.harness == HarnessKind::Acp
                     && matches!(change, ThreadSettingsChange::Model(_))
                     && let Some(saved) = record.meta.reasoning_effort.clone()
                     && !self
-                        .reported_efforts(HarnessKind::Acp, &record.meta.model)
+                        .model_efforts(&record.meta)
                         .iter()
                         .any(|level| level.eq_ignore_ascii_case(&saved))
                 {
@@ -34482,6 +34507,89 @@ mod tests {
             })
             .next_back();
         assert_eq!(last_start, Some(("default".to_string(), None)));
+    }
+
+    /// An agent catalogue whose `default` alias offers `levels`, as a probe
+    /// reports them for agent `demo`.
+    struct AgentLevels(Vec<String>);
+
+    impl ReportedEfforts for AgentLevels {
+        fn reported_efforts(&self, _harness: HarnessKind, _model: &str) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+            if agent_id == "demo" && h4rn_harness::models::is_default_placeholder(model) {
+                self.0.clone()
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    /// An ACP thread on agent `demo` that switched to m-2 and picked `high`,
+    /// with the agent's catalogue offering `default_levels` on its default.
+    async fn acp_thread_on_m2_at_high(
+        default_levels: &[&str],
+    ) -> (
+        ThreadManager,
+        ThreadId,
+        tempfile::TempDir,
+        h4rn_harness::SessionSettings,
+    ) {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_session_settings();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        manager.set_reported_efforts(Arc::new(AgentLevels(
+            default_levels
+                .iter()
+                .map(|level| (*level).to_string())
+                .collect(),
+        )));
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+        manager
+            .set_thread_model(&created.thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+        manager
+            .set_thread_reasoning_effort(&created.thread_id, Some("high".into()))
+            .await
+            .expect("m-2 offers high");
+        (manager, created.thread_id, workspace, settings)
+    }
+
+    #[tokio::test]
+    async fn a_deferred_acp_model_change_keeps_a_level_the_agent_names_for_it() {
+        let (manager, thread_id, _workspace, _settings) =
+            acp_thread_on_m2_at_high(&["low", "HIGH"]).await;
+        let summary = manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_deferred_acp_model_change_clears_a_level_the_agent_does_not_name() {
+        let (manager, thread_id, _workspace, _settings) = acp_thread_on_m2_at_high(&["low"]).await;
+        let summary = manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        assert_eq!(summary.reasoning_effort, None);
     }
 
     #[tokio::test]

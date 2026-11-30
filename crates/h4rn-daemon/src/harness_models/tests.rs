@@ -682,6 +682,10 @@ async fn each_configured_agent_lists_its_stored_models_after_the_default_alias()
     // The probe's thinking levels describe the session's default model only.
     assert_eq!(one.models[0].efforts, ["low", "high"]);
     assert!(one.models[1].efforts.is_empty());
+    // The thread manager reads the same answer for a thread on this agent.
+    assert_eq!(service.agent_reported_efforts("one", "default"), ["low", "high"]);
+    assert!(service.agent_reported_efforts("one", "m1").is_empty());
+    assert!(service.agent_reported_efforts("missing", "default").is_empty());
     let gone = &lists[1];
     assert_eq!(gone.status, HarnessModelStatus::Unavailable);
     assert!(gone.models.is_empty());

@@ -382,6 +382,20 @@ impl HarnessModelService {
             .unwrap_or_default()
     }
 
+    /// The levels a configured agent's catalogue names for `model`, as its
+    /// list shows them: the probe's levels on the `default` alias (they
+    /// describe the session's default model), none for a concrete model.
+    pub fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+        if !h4rn_harness::models::is_default_placeholder(model) {
+            return Vec::new();
+        }
+        self.agents
+            .as_ref()
+            .and_then(|agents| agents.agent(agent_id))
+            .map(|agent| agent.efforts)
+            .unwrap_or_default()
+    }
+
     fn kinds(&self, only: Option<HarnessKind>) -> Vec<HarnessKind> {
         let available = self.catalog.available();
         all_harness_kinds()
@@ -854,6 +868,10 @@ impl HarnessModelService {
 impl crate::threads::ReportedEfforts for HarnessModelService {
     fn reported_efforts(&self, harness: HarnessKind, model: &str) -> Vec<String> {
         HarnessModelService::reported_efforts(self, harness, model)
+    }
+
+    fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+        HarnessModelService::agent_reported_efforts(self, agent_id, model)
     }
 }
 
