@@ -212,6 +212,26 @@ describe("ThreadControls", () => {
     expect(screen.queryByLabelText("Reasoning effort")).toBeNull();
   });
 
+  it("can always reset a saved level, even one no longer offered", () => {
+    mock.agents = [{ id: "demo", modes: [], models: [{ id: "m-1" }], efforts: [] }];
+    render(
+      <ThreadControls
+        summary={summary({
+          harness: "acp",
+          agent_id: "demo",
+          model: "m-1",
+          reasoning_effort: "max",
+          reasoning_efforts: [],
+          reasoning_efforts_reported: true,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByText("m-1"));
+    const reset = screen.getByRole("option", { name: /Harness default/ });
+    fireEvent.click(reset);
+    expect(mock.actions.setThreadReasoningEffort).toHaveBeenCalledWith("th_1", null);
+  });
+
   it("trusts a live ACP session that reports no levels", () => {
     mock.agents = [{ id: "demo", modes: [], models: [{ id: "m-1" }], efforts: ["low", "high"] }];
     render(

@@ -9856,6 +9856,10 @@ impl ThreadManager {
                     }
                     record.advertised_efforts = Some(controls.efforts);
                 }
+                // A level the session no longer offers (a new model's list,
+                // say) would be refused by the next start, and the picker
+                // could not show it to reset.
+                self.inner.drop_unoffered_effort(&mut record);
             } else {
                 // The switch happened on a session a Send has since replaced,
                 // or the adapter could not take it in place: the record still
@@ -10611,7 +10615,8 @@ impl ThreadManager {
 
 impl Inner {
     /// Stores what a live session reports about its controls, unless a newer
-    /// snapshot is already stored. Returns whether the record changed.
+    /// snapshot is already stored, and clears a saved effort the reported
+    /// catalogue no longer offers. Returns whether the record changed.
     fn store_reported_controls(
         &self,
         record: &mut ThreadRecord,
@@ -10633,7 +10638,7 @@ impl Inner {
             record.meta.advertised_models = models;
             changed = true;
         }
-        changed
+        self.drop_unoffered_effort(record) || changed
     }
 
     /// Reads a busy session's controls once its lock is free and stores them.
@@ -10664,6 +10669,44 @@ impl Inner {
                 "failed to publish a session's changed controls"
             );
         }
+    }
+
+    /// Clears a saved effort the live session's reported catalogue no longer
+    /// offers, and the effort the session's settings mirror, so the next start
+    /// does not ask for a level the agent would refuse. A built-in harness
+    /// also keeps a level its detected model reports, as the settings check
+    /// does. Returns whether it cleared one.
+    fn drop_unoffered_effort(&self, record: &mut ThreadRecord) -> bool {
+        let Some(offered) = record.advertised_efforts.as_ref() else {
+            return false;
+        };
+        let Some(saved) = record.meta.reasoning_effort.clone() else {
+            return false;
+        };
+        let names = |levels: &[String]| {
+            levels
+                .iter()
+                .any(|level| level.eq_ignore_ascii_case(&saved))
+        };
+        if names(offered) {
+            return false;
+        }
+        if record.meta.harness != HarnessKind::Acp
+            && names(
+                &self
+                    .reported_efforts
+                    .get()
+                    .map(|source| source.reported_efforts(record.meta.harness, &record.meta.model))
+                    .unwrap_or_default(),
+            )
+        {
+            return false;
+        }
+        record.meta.reasoning_effort = None;
+        if let Some(started) = record.session_settings.as_mut() {
+            started.reasoning_effort = None;
+        }
+        true
     }
 
     /// Starts one title attempt in the background, at most one per thread.
@@ -34228,6 +34271,76 @@ mod tests {
             vec!["gpt-a", "gpt-b"],
             "the model catalogue survives the in-place switch"
         );
+    }
+
+    #[tokio::test]
+    async fn a_switch_that_drops_the_saved_level_clears_it_for_the_next_start() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_model_efforts([
+                ("gpt-a".to_string(), vec!["low".to_string()]),
+                (
+                    "gpt-b".to_string(),
+                    vec!["low".to_string(), "high".to_string()],
+                ),
+            ])
+            .with_session_settings();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        request.model = "gpt-b".into();
+        request.reasoning_effort = Some("high".into());
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        // gpt-a offers no `high`: the saved level goes, and the summary says so.
+        let summary = manager
+            .set_thread_model(&created.thread_id, "gpt-a".into())
+            .await
+            .expect("switch the model in place");
+        assert_eq!(summary.reasoning_efforts, vec!["low"]);
+        assert_eq!(summary.reasoning_effort, None);
+
+        // The next session starts with no level rather than one it lacks.
+        let handle = manager
+            .inner
+            .handle(&created.thread_id)
+            .await
+            .expect("handle");
+        let detached = {
+            let mut record = handle.lock().await;
+            assert_eq!(
+                record
+                    .session_settings
+                    .as_ref()
+                    .and_then(|started| started.reasoning_effort.clone()),
+                None,
+                "the live session's settings mirror is cleared too"
+            );
+            let generation = record.session.generation().expect("a live session");
+            record.detach_session(generation)
+        };
+        if let Some(session) = detached {
+            let _ = session.lock().await.shutdown().await;
+        }
+        manager
+            .send_message(&created.thread_id, "again".into(), Vec::new())
+            .await
+            .expect("send");
+        wait_for_idle(&manager, &created.thread_id).await;
+        let starts: Vec<Option<String>> = settings
+            .get()
+            .into_iter()
+            .filter_map(|change| match change {
+                h4rn_harness::SettingChange::Started {
+                    reasoning_effort, ..
+                } => Some(reasoning_effort),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts, vec![Some("high".to_string()), None]);
     }
 
     #[tokio::test]

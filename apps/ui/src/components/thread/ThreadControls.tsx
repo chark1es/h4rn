@@ -187,9 +187,14 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
             </>
           )}
 
-          {efforts.length > 0 ? (
+          {/* A saved level the catalogue no longer offers still gets its reset
+              item, so it can always be cleared. */}
+          {efforts.length > 0 || summary.reasoning_effort ? (
             <>
               <div className="q-tctrl-head">{t("controls.effort")}</div>
+              {efforts.length === 0 && summary.reasoning_effort ? (
+                <p className="q-tctrl-note">{effortLabel(summary.reasoning_effort)}</p>
+              ) : null}
               <Listbox
                 aria-label={t("controls.effort")}
                 activation="manual"
@@ -216,11 +221,6 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
                   </ListboxItem>
                 ) : null}
               </Listbox>
-            </>
-          ) : summary.reasoning_effort ? (
-            <>
-              <div className="q-tctrl-head">{t("controls.effort")}</div>
-              <p className="q-tctrl-note">{effortLabel(summary.reasoning_effort)}</p>
             </>
           ) : null}
 
