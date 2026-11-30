@@ -367,8 +367,9 @@ impl StopTarget for PidTarget {
         !pid_alive(self.pid) || !self.identity.matches(self.pid)
     }
 
-    fn force_stop(&mut self, _deadline: Instant) {
+    fn force_stop(&mut self, deadline: Instant) {
         if self.identity.matches(self.pid) {
+            kill_descendants(self.pid, deadline);
             signal_tree(self.pid, libc::SIGKILL);
         }
     }
@@ -422,6 +423,40 @@ pub fn signal_tree(pid: u32, signal: libc::c_int) {
             libc::killpg(pid, signal);
         } else {
             libc::kill(pid, signal);
+        }
+    }
+}
+
+/// Ends, best effort, every process below `pid` that the forced kill of its
+/// process group would miss: harnesses such as Codex start process groups
+/// of their own. Only this user's processes whose parent chain leads to
+/// `pid` are touched, read before anything is killed; each is ended with
+/// its group when it leads one, else alone.
+///
+/// Only for a forced stop. On the graceful path the daemon ends its harness
+/// sessions itself. These processes never lock `h4rnd` on Unix, so this is
+/// tidiness, not an install requirement: a scan that fails or runs out of
+/// time leaves them to the OS. The scan gets at most half of what is left
+/// of the deadline, so the kill keeps time to take effect.
+#[cfg(unix)]
+pub fn kill_descendants(pid: u32, deadline: Instant) {
+    let scan_until = Instant::now() + deadline.saturating_duration_since(Instant::now()) / 2;
+    let Some(Ok(table)) = within(scan_until, crate::leftovers::own_processes) else {
+        return;
+    };
+    for child in crate::leftovers::descendants(pid, &table) {
+        let Ok(child) = libc::pid_t::try_from(child) else {
+            continue;
+        };
+        // SAFETY: plain syscalls on a positive pid; errors (ESRCH, EPERM)
+        // are ignored. A group is only signalled when this descendant leads
+        // it, so the shell's own group is never reached.
+        unsafe {
+            if child > 0 && libc::getpgid(child) == child {
+                libc::killpg(child, libc::SIGKILL);
+            } else if child > 0 {
+                libc::kill(child, libc::SIGKILL);
+            }
         }
     }
 }
@@ -609,6 +644,65 @@ mod tests {
         let report = stop_and_wait(&mut target, &|| false, in_(Duration::from_secs(3)), FAST);
         assert_eq!(report.outcome, StopOutcome::Graceful);
         assert!(reaper.join().unwrap().is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_forced_stop_reaches_a_grandchild_in_a_group_of_its_own() {
+        use std::os::unix::process::CommandExt;
+        // A "daemon" leading its own group, whose child moves to a new
+        // session and group the way a harness can.
+        let mut daemon = std::process::Command::new("sh")
+            .args(["-c", "setsid sleep 30 & wait"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let root = daemon.id();
+        let started = Instant::now();
+        let grandchild = loop {
+            let table = crate::leftovers::own_processes().unwrap();
+            if let Some(pid) = crate::leftovers::descendants(root, &table).first() {
+                break *pid;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "no child appeared"
+            );
+            sleep(Duration::from_millis(10));
+        };
+        // Wait for setsid to take effect: the child leads its own group.
+        while unsafe { libc::getpgid(grandchild as libc::pid_t) } != grandchild as libc::pid_t {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "setsid did not run"
+            );
+            sleep(Duration::from_millis(10));
+        }
+        assert_ne!(
+            unsafe { libc::getpgid(grandchild as libc::pid_t) },
+            root as libc::pid_t,
+            "killing the daemon's group alone would miss it"
+        );
+
+        kill_descendants(root, in_(Duration::from_secs(2)));
+        signal_tree(root, libc::SIGKILL);
+        let _ = daemon.wait();
+        let gone = (0..200).any(|_| {
+            // Reaped by init (or by sh before it died): gone, or a zombie
+            // that no longer runs.
+            let state = std::fs::read_to_string(format!("/proc/{grandchild}/stat"))
+                .ok()
+                .and_then(|stat| {
+                    let rest = &stat[stat.rfind(')')? + 1..];
+                    rest.split_whitespace().next().map(str::to_owned)
+                });
+            if matches!(state.as_deref(), None | Some("Z") | Some("X")) {
+                return true;
+            }
+            sleep(Duration::from_millis(10));
+            false
+        });
+        assert!(gone, "the grandchild outlived the forced stop");
     }
 
     #[test]

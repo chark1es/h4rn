@@ -156,7 +156,15 @@ impl StopTarget for Sidecar {
         }
     }
 
-    fn force_stop(&mut self, _deadline: Instant) {
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn force_stop(&mut self, deadline: Instant) {
+        // Harnesses that started process groups of their own are outside
+        // the daemon's group; end them while the parent chain still leads
+        // to the daemon. Its graceful shutdown would have ended them itself.
+        #[cfg(unix)]
+        if !self.has_exited() {
+            shutdown::kill_descendants(self.pid, deadline);
+        }
         if self.child.is_some() {
             self.kill_in_background(true);
             return;

@@ -174,6 +174,33 @@ fn windows_path_key(path: &str) -> String {
     path.to_lowercase()
 }
 
+/// Every process below `root` in a `(pid, parent pid)` table, nearest
+/// first. `root` itself is not included, and a cycle (a table read while
+/// pids were reused) cannot loop.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn descendants(root: u32, table: &[(u32, u32)]) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for &(pid, ppid) in table {
+            if ppid == parent && pid != root && pid != 0 && !found.contains(&pid) {
+                found.push(pid);
+                frontier.push(pid);
+            }
+        }
+    }
+    found
+}
+
+/// The parent pid in a `/proc/<pid>/stat` line. The command name sits in
+/// parentheses and may itself contain spaces and parentheses, so the fields
+/// are read after the last `)`: state, then parent pid.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parent_from_stat(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
 // ---------------------------------------------------------------- Linux
 
 #[cfg(target_os = "linux")]
@@ -213,12 +240,63 @@ impl Identity {
     }
 }
 
+/// `(pid, parent pid)` of every live process of this user.
+#[cfg(target_os = "linux")]
+pub fn own_processes() -> Result<Vec<(u32, u32)>, String> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let entries =
+        std::fs::read_dir("/proc").map_err(|error| format!("could not list processes: {error}"))?;
+    Ok(entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            if entry.metadata().ok()?.uid() != uid {
+                return None;
+            }
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            Some((pid, parent_from_stat(&stat)?))
+        })
+        .collect())
+}
+
 // ---------------------------------------------------------------- macOS
 
 #[cfg(target_os = "macos")]
 impl Identity {
     /// Pids of live processes of this user running the bundled daemon.
     pub fn find(&self) -> Result<Vec<u32>, String> {
+        let own = std::process::id();
+        Ok(mac::all_pids()?
+            .into_iter()
+            .filter(|pid| *pid != own && self.matches(*pid))
+            .collect())
+    }
+
+    /// Whether `pid` is a live process of this user running the daemon.
+    pub fn matches(&self, pid: u32) -> bool {
+        if mac::own_info(pid).is_none() {
+            return false;
+        }
+        let Ok(pid) = libc::c_int::try_from(pid) else {
+            return false;
+        };
+        let mut buffer = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the buffer is as long as the size passed.
+        let length =
+            unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+        if length <= 0 {
+            return false;
+        }
+        canonical(&bytes_path(&buffer[..length as usize])) == self.binary
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    /// Every pid on the system.
+    pub fn all_pids() -> Result<Vec<u32>, String> {
         // SAFETY: a null buffer asks for the number of pids.
         let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
         if count <= 0 {
@@ -232,19 +310,17 @@ impl Identity {
         if listed <= 0 {
             return Err("could not list processes".to_owned());
         }
-        let own = std::process::id();
         Ok(pids[..(listed as usize).min(pids.len())]
             .iter()
             .filter_map(|pid| u32::try_from(*pid).ok())
-            .filter(|pid| *pid != 0 && *pid != own && self.matches(*pid))
+            .filter(|pid| *pid != 0)
             .collect())
     }
 
-    /// Whether `pid` is a live process of this user running the daemon.
-    pub fn matches(&self, pid: u32) -> bool {
-        let Ok(pid) = libc::c_int::try_from(pid) else {
-            return false;
-        };
+    /// The kernel's short record of `pid`, when it is a live process of
+    /// this user.
+    pub fn own_info(pid: u32) -> Option<libc::proc_bsdshortinfo> {
+        let pid = libc::c_int::try_from(pid).ok()?;
         // SAFETY: zeroed is a valid proc_bsdshortinfo; the call writes at
         // most `size` bytes into it.
         let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
@@ -259,18 +335,17 @@ impl Identity {
             )
         };
         // SAFETY: geteuid has no preconditions.
-        if read != size || info.pbsi_uid != unsafe { libc::geteuid() } {
-            return false;
-        }
-        let mut buffer = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-        // SAFETY: the buffer is as long as the size passed.
-        let length =
-            unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
-        if length <= 0 {
-            return false;
-        }
-        canonical(&bytes_path(&buffer[..length as usize])) == self.binary
+        (read == size && info.pbsi_uid == unsafe { libc::geteuid() }).then_some(info)
     }
+}
+
+/// `(pid, parent pid)` of every live process of this user.
+#[cfg(target_os = "macos")]
+pub fn own_processes() -> Result<Vec<(u32, u32)>, String> {
+    Ok(mac::all_pids()?
+        .into_iter()
+        .filter_map(|pid| Some((pid, mac::own_info(pid)?.pbsi_ppid)))
+        .collect())
 }
 
 // ------------------------------------------------- other Unix (no lookup)
@@ -284,6 +359,11 @@ impl Identity {
     pub fn matches(&self, _pid: u32) -> bool {
         false
     }
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+pub fn own_processes() -> Result<Vec<(u32, u32)>, String> {
+    Err("this platform cannot list processes".to_owned())
 }
 
 // --------------------------------------------------------------- Windows
@@ -535,6 +615,45 @@ mod tests {
         );
         assert_eq!(environ_value(environ, "APPDIR"), None);
         assert_eq!(environ_value(environ, "PATH"), Some(&b"/usr/bin"[..]));
+    }
+
+    #[test]
+    fn descendants_reach_grandchildren_and_nothing_else() {
+        // 10 is the daemon; 11 a harness, 12 its child in a group of its
+        // own; 20 is unrelated; 30 and 31 form a cycle from reused pids.
+        let table = [
+            (10, 1),
+            (11, 10),
+            (12, 11),
+            (13, 10),
+            (20, 1),
+            (21, 20),
+            (30, 31),
+            (31, 30),
+            (10, 12),
+        ];
+        let mut found = descendants(10, &table);
+        found.sort_unstable();
+        assert_eq!(found, [11, 12, 13]);
+        assert!(descendants(20, &table).contains(&21));
+        assert_eq!(descendants(99, &table), Vec::<u32>::new());
+        let mut cycle = descendants(30, &table);
+        cycle.sort_unstable();
+        assert_eq!(cycle, [31]);
+    }
+
+    #[test]
+    fn the_parent_is_read_after_the_command_name() {
+        assert_eq!(
+            parent_from_stat("1234 (h4rnd) S 1200 1234 1234 0"),
+            Some(1200)
+        );
+        assert_eq!(
+            parent_from_stat("77 (a (weird) name) R 76 77 77 0"),
+            Some(76),
+            "a name with spaces and parentheses"
+        );
+        assert_eq!(parent_from_stat("garbage"), None);
     }
 
     #[test]
