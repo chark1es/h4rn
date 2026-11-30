@@ -2146,23 +2146,17 @@ async fn a_finished_subagent_with_a_background_task_blocks_the_restore() {
     wait_turn(&mut events).await;
 
     // The child finished, but a PR watch is still a background task that can
-    // write to the shared checkout.
-    let child_meta = fixture
-        .manager
-        .thread_meta(&child.thread_id)
-        .await
-        .expect("child meta");
-    fixture
-        .journal
-        .append(
-            &child_meta,
-            &[h4rn_core::ThreadEvent::PrWatchStarted {
-                at: chrono::Utc::now(),
-            }],
-            &[],
-        )
-        .await
-        .expect("record the watch");
+    // write to the shared checkout. The watch registry reports it.
+    struct WatchedChild(h4rn_protocol::ThreadId);
+    #[async_trait::async_trait]
+    impl h4rn_daemon::threads::LinkFactsSource for WatchedChild {
+        async fn link_facts(&self, thread_id: &h4rn_protocol::ThreadId) -> h4rn_core::LinkFacts {
+            h4rn_core::LinkFacts {
+                has_link: *thread_id == self.0,
+                watched: *thread_id == self.0,
+            }
+        }
+    }
     drop(fixture.manager);
     let reopened = open_manager(
         Arc::clone(&fixture.journal),
@@ -2171,6 +2165,7 @@ async fn a_finished_subagent_with_a_background_task_blocks_the_restore() {
         fixture.data.path(),
     )
     .await;
+    reopened.set_link_facts_source(Arc::new(WatchedChild(child.thread_id.clone())));
     let refused = reopened
         .rewind_thread(
             &parent.thread_id,

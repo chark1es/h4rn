@@ -10,7 +10,7 @@ use h4rn_harness::{FakeHarness, Harness, HarnessEvent};
 use h4rn_protocol::{
     AgentState, HarnessKind, HostId, RuntimeMode, ScheduleRun, ScheduleRunOutcome, SubagentBudget,
     SubagentContext, SubagentCredential, SubagentId, SubagentIsolation, SubagentState,
-    SubagentView, ThreadId, ThreadTab, ToolCall, ToolCallStatus, TrackedWorktree, WorktreeAccess,
+    SubagentView, ThreadId, ToolCall, ToolCallStatus, TrackedWorktree, WorktreeAccess,
     WorktreeOrigin, WorktreeStatus,
 };
 use serde_json::json;
@@ -232,7 +232,7 @@ async fn wait_busy(threads: &ThreadManager, thread: &ThreadId) -> String {
     for _ in 0..250 {
         if let Some(summary) = threads.thread_summary(thread).await
             && is_busy(
-                summary.tab,
+                summary.pinned,
                 summary.agent_state,
                 threads.turn_in_flight(thread).await,
             )
@@ -1404,8 +1404,12 @@ fn overlapping_turns_do_not_attribute_each_other_s_worktrees() {
 #[test]
 fn a_thread_is_busy_only_when_it_can_write() {
     assert!(
-        is_busy(ThreadTab::Working, AgentState::Idle, false),
-        "a pinned or never-run thread in the Working tab can still write"
+        is_busy(true, AgentState::Idle, false),
+        "a pinned idle thread is held at hand"
+    );
+    assert!(
+        !is_busy(false, AgentState::Idle, false),
+        "an idle thread that is not pinned is not busy, even if it never ran"
     );
     for state in [
         AgentState::Queued,
@@ -1418,23 +1422,19 @@ fn a_thread_is_busy_only_when_it_can_write() {
         AgentState::AwaitingApproval,
         AgentState::RateLimited,
     ] {
-        assert!(is_busy(ThreadTab::Settled, state, false), "{state:?}");
+        assert!(is_busy(false, state, false), "{state:?}");
     }
     for state in [AgentState::Done, AgentState::Error, AgentState::Unreachable] {
-        assert!(!is_busy(ThreadTab::Settled, state, false), "{state:?}");
+        assert!(!is_busy(false, state, false), "{state:?}");
         assert!(
-            !is_busy(ThreadTab::Working, state, false),
-            "the Working-tab exit grace is not busy: {state:?}"
+            !is_busy(true, state, false),
+            "a finished pinned thread is not busy: {state:?}"
         );
         assert!(
-            is_busy(ThreadTab::Settled, state, true),
+            is_busy(false, state, true),
             "an in-flight turn is busy whatever the agent state says: {state:?}"
         );
     }
-    assert!(
-        !is_busy(ThreadTab::Settled, AgentState::Idle, false),
-        "an idle thread outside the Working tab is not busy"
-    );
 }
 
 #[tokio::test]
@@ -4047,7 +4047,7 @@ async fn wait_idle(threads: &ThreadManager, thread: &ThreadId) {
     for _ in 0..250 {
         if let Some(summary) = threads.thread_summary(thread).await
             && !is_busy(
-                summary.tab,
+                summary.pinned,
                 summary.agent_state,
                 threads.turn_in_flight(thread).await,
             )

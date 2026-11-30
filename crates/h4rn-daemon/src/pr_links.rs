@@ -21,7 +21,7 @@ use h4rn_forge::ForgeError;
 use h4rn_protocol::{
     ForgeAccount, ForgeCheck, ForgeChecks, ForgeChecksState, ForgeCommentPage, ForgeMergeable,
     ForgePrState, ForgePrSummary, ForgePullRequest, ForgeRepoRef, ForgeReviewState, PrLinkedThread,
-    ProtoError, ProtoErrorCode, RuntimeMode, ThreadId, ThreadPullRequest, ThreadTab,
+    ProtoError, ProtoErrorCode, RuntimeMode, SettledOverride, ThreadId, ThreadPullRequest,
 };
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
@@ -301,7 +301,9 @@ impl PrWakeSink for ThreadWakeSink {
         self.manager
             .thread_summary(thread_id)
             .await
-            .is_some_and(|summary| summary.tab != ThreadTab::Settled)
+            .is_some_and(|summary| {
+                summary.lifecycle.settled_override != Some(SettledOverride::Settled)
+            })
     }
 
     async fn wake(
@@ -326,7 +328,7 @@ impl PrWakeSink for ThreadWakeSink {
             grant_for_turn = Some(grant.work_grant());
         }
         self.manager
-            .send_message_for_work(
+            .send_automatic_message(
                 thread_id,
                 message,
                 Vec::new(),
@@ -861,6 +863,30 @@ impl PrLinkService {
             }
         }
         Ok(())
+    }
+
+    /// Stops every watch one thread holds (settling ends them, ADR-056).
+    pub async fn unwatch_thread(&self, thread_id: &ThreadId) {
+        let removed = {
+            let mut watches = self.lock_watches();
+            let mut removed = false;
+            watches.prs.retain(|_, watched| {
+                removed |= watched.watchers.remove(thread_id.as_str()).is_some();
+                !watched.watchers.is_empty()
+            });
+            removed
+        };
+        if removed {
+            self.persist_watches().await;
+        }
+    }
+
+    /// Whether any pull request is watched for `thread_id`.
+    pub fn is_watched(&self, thread_id: &ThreadId) -> bool {
+        self.lock_watches()
+            .prs
+            .values()
+            .any(|watched| watched.watchers.contains_key(thread_id.as_str()))
     }
 
     /// Stops watching one PR.
@@ -1851,6 +1877,37 @@ impl PrSource for ForgePrSource {
             .list_checks_quiet(Some(account_id), repo, number)
             .await
             .map_err(PrSourceError::from)
+    }
+}
+
+/// Settling a thread stops its pull-request watches (ADR-056): a settled
+/// thread is put away, and a wake would only bring it back.
+#[async_trait]
+impl crate::threads::SettleHook for PrLinkService {
+    async fn settled(&self, thread_id: &ThreadId) {
+        self.unwatch_thread(thread_id).await;
+    }
+}
+
+/// The auto-settle sweep asks whether a thread has a stored link (for "keep
+/// threads with a pull request") and whether it is watched (a watch holds
+/// settlement).
+#[async_trait]
+impl crate::threads::LinkFactsSource for PrLinkService {
+    async fn link_facts(&self, thread_id: &ThreadId) -> h4rn_core::LinkFacts {
+        let has_link = match self.records(thread_id).await {
+            Ok(records) => !records.is_empty(),
+            Err(error) => {
+                tracing::warn!(%error, thread = %thread_id, "could not read pull-request links for auto-settle");
+                // An unreadable list counts as a link, so "keep threads
+                // with a pull request" errs on keeping the thread.
+                true
+            }
+        };
+        h4rn_core::LinkFacts {
+            has_link,
+            watched: self.is_watched(thread_id),
+        }
     }
 }
 

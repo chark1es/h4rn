@@ -1495,6 +1495,7 @@ impl Connection {
                             local_host: self.state.hosts.local_id(),
                             hosts: self.state.hosts.summaries(),
                             daemon_timezone: crate::schedules::daemon_timezone().1,
+                            thread_lifecycle: h4rn_protocol::THREAD_LIFECYCLE,
                         })
                     }
                 }
@@ -1856,21 +1857,14 @@ impl Connection {
                     tab,
                     pinned,
                 } => {
-                    let result = self
-                        .state
+                    // Settling fires the manager's settle hooks, which end the
+                    // guest link (ADR-044) and stop pull-request watches.
+                    self.state
                         .manager
                         .set_thread_tab(&thread_id, tab, pinned)
                         .await
                         .map(|_| ResponseBody::Ack)
-                        .map_err(crate::threads::ManagerError::into_proto);
-                    // Settling is h4rn's archive: the guest link ends and its
-                    // waiting files go with it (ADR-044).
-                    if result.is_ok() && tab == h4rn_protocol::ThreadTab::Settled {
-                        if let Err(error) = self.state.guest.thread_settled(&thread_id).await {
-                            tracing::warn!(%error, thread = %thread_id.as_ref(), "could not end the guest link on settle");
-                        }
-                    }
-                    result
+                        .map_err(crate::threads::ManagerError::into_proto)
                 }
                 ClientRequest::SetThreadRuntimeMode { thread_id, mode } => self
                     .state
@@ -3145,6 +3139,7 @@ mod tests {
         use h4rn_protocol::{AgentState, HarnessKind, HostId, ThreadId, ThreadSummary, ThreadTab};
 
         ThreadSummary {
+            lifecycle: Default::default(),
             thread_id: ThreadId::new("th_large"),
             parent_thread_id: None,
             host: HostId::new("host_test"),

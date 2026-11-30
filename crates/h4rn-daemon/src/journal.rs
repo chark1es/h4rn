@@ -217,6 +217,48 @@ pub struct ThreadMeta {
 }
 
 impl ThreadMeta {
+    /// A minimal row for unit tests.
+    #[cfg(test)]
+    pub(crate) fn for_tests(
+        thread_id: ThreadId,
+        host: HostId,
+        harness: HarnessKind,
+        created_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            thread_id,
+            parent_thread_id: None,
+            subagent_id: None,
+            host,
+            harness,
+            agent_id: None,
+            title: "test".into(),
+            title_source: TitleSource::Prompt,
+            workspace_path: "/tmp/work".into(),
+            model: "test-model".into(),
+            runtime_mode: RuntimeMode::ApprovalRequired,
+            reasoning_effort: None,
+            fast: false,
+            advertised_models: Vec::new(),
+            model_fast: Default::default(),
+            worktree: None,
+            created_at,
+            usage: Usage::default(),
+            resume_id: None,
+            agent_fingerprint: None,
+            parked: None,
+            pending_rewind: None,
+            worktree_identity: None,
+            provider_turns: Default::default(),
+            queued: Vec::new(),
+            claimed: Vec::new(),
+            imported: None,
+            forked_from: None,
+            handoff_pending: false,
+            switch_generation: 0,
+        }
+    }
+
     /// The fast answer for the row's current model, when a session described it.
     ///
     /// `None` means genuinely unknown — no session has described this model —
@@ -398,6 +440,20 @@ pub struct ImportedOrigin {
     /// conversation of its own, and its handoff must not replay the imported
     /// messages over the turns made in h4rn.
     pub native_resume: bool,
+}
+
+impl ImportedOrigin {
+    /// A Codex import for unit tests.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self {
+            source: h4rn_protocol::ImportSource::Codex,
+            source_path: "/tmp/rollout.jsonl".into(),
+            session_id: None,
+            project_path: None,
+            native_resume: false,
+        }
+    }
 }
 
 /// One message of a thread's visible history.
@@ -853,6 +909,19 @@ pub trait Journal: Send + Sync {
 
     /// The domain log for one thread, used to rebuild lifecycle state.
     async fn read_domain(&self, thread_id: &ThreadId) -> Result<Vec<ThreadEvent>, JournalError>;
+
+    /// Whether the one-time migration `name` already ran on this journal.
+    ///
+    /// A journal with no migration table (a test double) has nothing to
+    /// migrate, so the default answers yes.
+    async fn migration_applied(&self, _name: &str) -> Result<bool, JournalError> {
+        Ok(true)
+    }
+
+    /// Records that the one-time migration `name` finished.
+    async fn mark_migration_applied(&self, _name: &str) -> Result<(), JournalError> {
+        Ok(())
+    }
 
     /// The visible turns of one thread, in the order they were journaled.
     ///
@@ -1928,6 +1997,24 @@ fn turn_index(turns: &mut Vec<JournaledTurn>, turn_id: &h4rn_protocol::TurnId) -
 impl Journal for SqliteJournal {
     fn sql_pool(&self) -> Option<&SqlitePool> {
         Some(&self.pool)
+    }
+
+    async fn migration_applied(&self, name: &str) -> Result<bool, JournalError> {
+        let applied: Option<String> =
+            sqlx::query_scalar("SELECT name FROM daemon_migrations WHERE name = ?")
+                .bind(name)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(applied.is_some())
+    }
+
+    async fn mark_migration_applied(&self, name: &str) -> Result<(), JournalError> {
+        sqlx::query("INSERT OR IGNORE INTO daemon_migrations (name, applied_at) VALUES (?, ?)")
+            .bind(name)
+            .bind(Utc::now().to_rfc3339())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     async fn upsert_thread(&self, meta: &ThreadMeta) -> Result<(), JournalError> {
@@ -3688,6 +3775,7 @@ mod tests {
 
     fn summary() -> ThreadSummary {
         ThreadSummary {
+            lifecycle: Default::default(),
             thread_id: ThreadId::new("th_one"),
             parent_thread_id: None,
             host: HostId::new("host_test"),

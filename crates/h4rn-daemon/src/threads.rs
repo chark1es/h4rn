@@ -177,16 +177,28 @@ impl Default for ThreadManagerOptions {
     }
 }
 
-/// Told when a thread's placement becomes Settled by the lifecycle itself.
+/// Told when a thread settles (ADR-056).
 ///
-/// A manual "settle now" is handled where the request is served; this hook
-/// covers the derived cases (the 24-hour auto-settle and a merged branch) so a
-/// guest link never outlives the settled thread it names.
+/// Fired after every stored `settled` event, by the person or by the
+/// auto-settle sweep, and once after a restart for a thread that is already
+/// settled, so a guest link or a pull-request watch never outlives the settled
+/// thread it names. Implementations must be idempotent.
 #[async_trait::async_trait]
 pub trait SettleHook: Send + Sync {
     /// The thread is Settled now; end anything scoped to it.
     async fn settled(&self, thread_id: &ThreadId);
 }
+
+/// What the auto-settle sweep needs to know about a thread's pull requests.
+#[async_trait::async_trait]
+pub trait LinkFactsSource: Send + Sync {
+    /// Whether the thread has a stored link, and whether it is watched.
+    async fn link_facts(&self, thread_id: &ThreadId) -> h4rn_core::LinkFacts;
+}
+
+/// How often the auto-settle sweep runs without a nudge (T3 Code sweeps every
+/// minute).
+const SETTLEMENT_SWEEP_INTERVAL: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
 
 /// Answers whether an outside grant's token family is still live.
 ///
@@ -498,6 +510,10 @@ struct SendWork {
     /// the journal. It also names the attachment hold, and it travels with a
     /// queued row so a prompt that waits and is promoted later keeps it.
     item_id: Option<String>,
+    /// Sent by h4rn on the owner's behalf (a scheduled fire or a pull-request
+    /// watch wake), not typed by the person. It never ends a snooze
+    /// (ADR-056).
+    automatic: bool,
 }
 
 /// Result of one queue change or read.
@@ -720,8 +736,22 @@ struct Inner {
     /// Effort levels the detected model lists report, installed once by the
     /// daemon assembly.
     reported_efforts: std::sync::OnceLock<Arc<dyn ReportedEfforts>>,
-    /// Told when the lifecycle settles a thread (guest links, ADR-044).
-    settle_hook: std::sync::OnceLock<Arc<dyn SettleHook>>,
+    /// Told when a thread settles (guest links, pull-request watches).
+    settle_hooks: std::sync::RwLock<Vec<Arc<dyn SettleHook>>>,
+    /// The machine's auto-settle settings (ADR-056).
+    lifecycle_settings:
+        std::sync::RwLock<Arc<crate::thread_lifecycle::ThreadLifecycleSettingsStore>>,
+    /// Pull-request link facts for the sweep, installed once by the daemon.
+    link_facts: std::sync::OnceLock<Arc<dyn LinkFactsSource>>,
+    /// When the auto-settle sweep last ran.
+    last_settlement_sweep: std::sync::Mutex<Option<DateTime<Utc>>>,
+    /// Set when something the sweep reads changed (a turn ended, a setting
+    /// changed), so the next tick sweeps at once.
+    settlement_sweep_requested: AtomicBool,
+    /// True until the first tick after start, which tells the settle hooks
+    /// about every thread that is already settled (a guest link or watch a
+    /// crash left behind).
+    settle_hooks_after_restart: AtomicBool,
     /// Checks an outside grant's token family before work it asked for runs.
     grant_authority: std::sync::OnceLock<Arc<dyn GrantAuthority>>,
     /// Removes credentials from a title before the 80-character cut.
@@ -2449,6 +2479,10 @@ struct ForwardedRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SummarySignature {
     tab: ThreadTab,
+    /// Section, working flag, stored settlement and order (ADR-056): the
+    /// section moves with the clock (grace, snooze expiry) as well as with
+    /// events.
+    lifecycle: h4rn_protocol::ThreadLifecycleView,
     pinned: bool,
     needs_attention: bool,
     pending_guest_requests: u32,
@@ -2471,6 +2505,7 @@ impl SummarySignature {
     fn of(summary: &ThreadSummary) -> Self {
         Self {
             tab: summary.tab,
+            lifecycle: (*summary.lifecycle).clone(),
             pinned: summary.pinned,
             needs_attention: summary.needs_attention,
             pending_guest_requests: summary.pending_guest_requests,
@@ -2495,6 +2530,8 @@ struct ThreadFact {
     approvals: bool,
     guest_requests: bool,
     questions: bool,
+    /// A pull request is watched for the thread: a wake can start a turn
+    /// that writes to the workspace.
     background: bool,
     scheduled: bool,
     phase_active: bool,
@@ -2639,6 +2676,10 @@ impl Inner {
         };
         let mut facts = Vec::with_capacity(handles.len());
         for handle in handles {
+            let thread_id = handle.lock().await.meta.thread_id.clone();
+            // Read outside the record lock: the watch registry is another
+            // service.
+            let background = self.link_facts(&thread_id).await.watched;
             let record = handle.lock().await;
             facts.push(ThreadFact {
                 thread_id: record.meta.thread_id.clone(),
@@ -2649,7 +2690,7 @@ impl Inner {
                 approvals: !record.pending_approvals.is_empty(),
                 guest_requests: record.state.pending_guest_requests > 0,
                 questions: record.state.pending_question,
-                background: record.state.pr_watch,
+                background,
                 scheduled: record.scheduled_limit.is_some() || record.meta.parked.is_some(),
                 phase_active: record.state.phase.is_active(),
             });
@@ -2880,6 +2921,9 @@ impl Inner {
 impl ThreadRecord {
     fn summary(&self, settings: &LifecycleSettings, now: DateTime<Utc>) -> ThreadSummary {
         let tab = tab_for(&self.state, now, settings);
+        let state = &self.state;
+        let working = h4rn_core::working_with_grace(state, now, settings);
+        let snoozed = is_snoozed(state, now);
         ThreadSummary {
             thread_id: self.meta.thread_id.clone(),
             parent_thread_id: self.meta.parent_thread_id.clone(),
@@ -2918,18 +2962,36 @@ impl ThreadRecord {
             fast_models: Some(self.meta.model_fast.clone()),
             fast_available: self.meta.fast_available(),
             tab,
-            // The manual override sticks until the next turn starts, so this
-            // is true exactly for the placement it caused: a lifecycle
-            // transition to Done after a new turn reports false.
-            placed_by_user: self
-                .state
-                .manual
-                .as_ref()
-                .is_some_and(|manual| manual.tab == tab),
-            pinned: self.state.pinned(),
-            snoozed_until: is_snoozed(&self.state, now)
-                .then_some(self.state.snoozed_until)
-                .flatten(),
+            // True while the person's own placement is the newest thing that
+            // happened to the thread: a turn that starts or ends after it
+            // reports false, so notifiers can tell a move from a finish.
+            placed_by_user: state.user_placed_at.is_some_and(|placed| {
+                [state.returned_at, state.last_turn_started_at]
+                    .into_iter()
+                    .flatten()
+                    .all(|turn| placed >= turn)
+            }),
+            pinned: state.pinned(),
+            snoozed_until: snoozed.then_some(state.snoozed_until).flatten(),
+            lifecycle: Box::new(h4rn_protocol::ThreadLifecycleView {
+                section: Some(h4rn_core::section(state, now, settings)),
+                created_at: Some(state.created_at),
+                settled_override: state.settled_override,
+                settled_at: state.settled_at,
+                unsettled_at: state.unsettled_at,
+                pinned_at: state.pinned_at,
+                pin_order_key: state.pin_order_key.clone(),
+                active_order_key: state.active_order_key.clone(),
+                snooze_until: state.snoozed_until,
+                snoozed_at: state.snoozed_at,
+                auto_settle_disabled_at: state.auto_settle_disabled_at,
+                working,
+                last_user_message_at: state.last_user_message_at,
+                last_turn_requested_at: state.last_turn_requested_at,
+                last_turn_completed_at: state.last_turn_completed_at,
+                returned_at: state.returned_at,
+                last_visited_at: state.last_visited_at,
+            }),
             last_activity: self.state.last_activity,
             agent_state: self.state.agent_state,
             usage: self.meta.usage.clone(),
@@ -2938,7 +3000,7 @@ impl ThreadRecord {
             context_fill_percent: self.meta.usage.context_fill_percent(self.context_window),
             needs_attention: needs_attention(&self.state, now, settings),
             pending_guest_requests: self.state.pending_guest_requests,
-            unread: tab == ThreadTab::Done && !self.state.acknowledged,
+            unread: h4rn_core::is_unread(state),
             resume_at: self.resume_at,
             limit: self.limit.clone(),
             rewind: {
@@ -4282,7 +4344,16 @@ impl ThreadManager {
             text_generation: std::sync::OnceLock::new(),
             worktrees: std::sync::OnceLock::new(),
             reported_efforts: std::sync::OnceLock::new(),
-            settle_hook: std::sync::OnceLock::new(),
+            settle_hooks: std::sync::RwLock::new(Vec::new()),
+            lifecycle_settings: std::sync::RwLock::new(Arc::new(
+                crate::thread_lifecycle::ThreadLifecycleSettingsStore::in_memory(
+                    h4rn_protocol::ThreadLifecycleSettings::default(),
+                ),
+            )),
+            link_facts: std::sync::OnceLock::new(),
+            last_settlement_sweep: std::sync::Mutex::new(None),
+            settlement_sweep_requested: AtomicBool::new(false),
+            settle_hooks_after_restart: AtomicBool::new(true),
             grant_authority: std::sync::OnceLock::new(),
             redactor: std::sync::OnceLock::new(),
             title_jobs: std::sync::Mutex::new(HashSet::new()),
@@ -4415,9 +4486,51 @@ impl ThreadManager {
             .unwrap_or_default()
     }
 
-    /// Installs the hook that ends guest links when a thread settles by itself.
+    /// Uses `store` for the machine's auto-settle settings (ADR-056).
+    pub fn set_lifecycle_settings_store(
+        &self,
+        store: Arc<crate::thread_lifecycle::ThreadLifecycleSettingsStore>,
+    ) {
+        *self
+            .inner
+            .lifecycle_settings
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = store;
+        self.inner.request_settlement_sweep();
+    }
+
+    /// The machine's auto-settle settings.
+    pub async fn thread_lifecycle_settings(&self) -> h4rn_protocol::ThreadLifecycleSettings {
+        self.inner.lifecycle_settings_store().get().await
+    }
+
+    /// Saves new auto-settle settings and sweeps with them at once.
+    pub async fn set_thread_lifecycle_settings(
+        &self,
+        settings: h4rn_protocol::ThreadLifecycleSettings,
+    ) -> Result<h4rn_protocol::ThreadLifecycleSettings, ManagerError> {
+        let saved = self
+            .inner
+            .lifecycle_settings_store()
+            .set(settings)
+            .await
+            .map_err(ManagerError::InvalidRequest)?;
+        self.inner.request_settlement_sweep();
+        Ok(saved)
+    }
+
+    /// Names the source of pull-request link facts for the auto-settle sweep.
+    pub fn set_link_facts_source(&self, source: Arc<dyn LinkFactsSource>) {
+        let _ = self.inner.link_facts.set(source);
+    }
+
+    /// Adds a hook told whenever a thread settles (guest links, watches).
     pub fn set_settle_hook(&self, hook: Arc<dyn SettleHook>) {
-        let _ = self.inner.settle_hook.set(hook);
+        self.inner
+            .settle_hooks
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(hook);
     }
 
     /// Names the authority every outside grant is re-checked against.
@@ -4759,8 +4872,7 @@ impl ThreadManager {
     {
         let handle = self.inner.handle(thread_id).await?;
         let mut record = handle.lock().await;
-        let tab = record.summary(&self.inner.options.settings, self.now()).tab;
-        if tab == h4rn_protocol::ThreadTab::Settled {
+        if record.state.is_settled() {
             return Err(ManagerError::Conflict(
                 "This thread has settled. The owner can share it again after reopening it.".into(),
             ));
@@ -5394,23 +5506,26 @@ impl ThreadManager {
         };
         let mut state = ThreadState::new(created_at);
         state.last_activity = last_active;
-        state.last_user_activity = last_active;
         state.last_event_at = last_active;
         state.phase = h4rn_core::Phase::Completed {
             status: TurnStatus::Completed,
         };
         state.agent_state = AgentState::Done;
-        state.last_turn_completed_at = Some(last_active);
         state.last_turn_status = Some(TurnStatus::Completed);
-        // The import is history, not a finished turn the person has to
-        // acknowledge: it lands in Done without raising a hand. The same
-        // placement is restored from `meta.imported` after a restart.
-        state.acknowledged = true;
-        state.manual = Some(h4rn_core::ManualOverride {
-            tab: ThreadTab::Done,
-            pinned: false,
-            set_at: created_at,
-        });
+        // An import is history the person already finished elsewhere: it
+        // lands Settled, dated to its last activity, and read (T3 Code's
+        // importer does the same). Both facts are stored events, so a restart
+        // keeps them.
+        let import_domain = vec![
+            ThreadEvent::Settled {
+                settled_at: last_active,
+                auto: false,
+                migrated: false,
+                at: now,
+            },
+            ThreadEvent::Visited { at: now },
+        ];
+        let state = apply_all(state, &import_domain);
         let mut wire = Vec::with_capacity(request.messages.len() + 1);
         for message in &request.messages {
             let turn_id = TurnId::new_uuid_v7();
@@ -5487,7 +5602,7 @@ impl ThreadManager {
             let _guard = self.inner.emit_lock.lock().await;
             self.inner
                 .journal
-                .commit_thread_import(&claim, &meta, &[], &wire)
+                .commit_thread_import(&claim, &meta, &import_domain, &wire)
                 .await
                 .map_err(|error| ManagerError::Internal(error.to_string()))?
         };
@@ -5724,22 +5839,16 @@ impl ThreadManager {
         };
         let mut state = ThreadState::new(created_at);
         state.last_activity = last_active;
-        state.last_user_activity = last_active;
         state.last_event_at = last_active;
         state.phase = h4rn_core::Phase::Completed {
             status: TurnStatus::Completed,
         };
         state.agent_state = AgentState::Done;
-        state.last_turn_completed_at = Some(last_active);
         state.last_turn_status = Some(TurnStatus::Completed);
-        // The copied transcript is history, not a finished turn the person has
-        // to acknowledge: the fork lands in Done without raising a hand.
-        state.acknowledged = true;
-        state.manual = Some(h4rn_core::ManualOverride {
-            tab: ThreadTab::Done,
-            pinned: false,
-            set_at: created_at,
-        });
+        // The copied transcript is history, not a finished turn: the fork
+        // lands Active with no hand raised and nothing unread (T3 Code's
+        // fork does the same). No completion time is recorded, so a restart
+        // rebuilds exactly this state.
 
         // Every visible record is journaled as the event that shows it, with
         // the source turn and item ids kept, so the copy replays exactly what
@@ -6659,6 +6768,32 @@ impl ThreadManager {
         .await
     }
 
+    /// Sends a message h4rn writes on the owner's behalf: a scheduled fire or
+    /// a pull-request watch wake. It runs like any message but never ends a
+    /// snooze (ADR-056).
+    pub async fn send_automatic_message(
+        &self,
+        thread_id: &ThreadId,
+        text: String,
+        attachments: Vec<AttachmentId>,
+        ceiling: Option<RuntimeMode>,
+        grant: Option<WorkGrant>,
+    ) -> Result<AcceptedMessage, ManagerError> {
+        self.send_message_with_work(
+            thread_id,
+            text,
+            attachments,
+            SendWork {
+                mode: SendMode::Queue,
+                ceiling,
+                grant,
+                automatic: true,
+                ..SendWork::default()
+            },
+        )
+        .await
+    }
+
     /// Appends a guest's message with an item id that names its request.
     ///
     /// The id is the durable proof that the message reached the thread: a
@@ -6791,7 +6926,13 @@ impl ThreadManager {
             ceiling,
             grant,
             item_id,
+            automatic,
         } = work;
+        let source = if automatic {
+            h4rn_core::MessageSource::Automatic
+        } else {
+            h4rn_core::MessageSource::User
+        };
         let handle = self.inner.handle(thread_id).await?;
         let resolved_attachments = self
             .inner
@@ -7020,10 +7161,7 @@ impl ThreadManager {
                         .inner
                         .release_armed_limit(&mut record, false, &mut domain);
                     self.inner.cancel_released_limit(thread_id, released).await;
-                    domain.push(ThreadEvent::MessageReceived {
-                        source: h4rn_core::MessageSource::User,
-                        at: now,
-                    });
+                    domain.push(ThreadEvent::MessageReceived { source, at: now });
                     // The row says it is a steer: it was written into this
                     // running turn on purpose, not filed under it by an older
                     // daemon waiting for the next turn.
@@ -7198,10 +7336,7 @@ impl ThreadManager {
                 item_id,
             });
             record.note_queue_change();
-            domain.push(ThreadEvent::MessageReceived {
-                source: h4rn_core::MessageSource::User,
-                at: now,
-            });
+            domain.push(ThreadEvent::MessageReceived { source, at: now });
             if released {
                 // The released schedule explains nothing any more, so drop the
                 // pause it left behind even when it held no prompt to release.
@@ -7268,6 +7403,7 @@ impl ThreadManager {
                     ceiling,
                     grant,
                     item_id,
+                    automatic,
                     ..SendWork::default()
                 },
             ))
@@ -7337,10 +7473,7 @@ impl ThreadManager {
                 .inner
                 .release_armed_limit(&mut record, false, &mut domain);
             domain.extend([
-                ThreadEvent::MessageReceived {
-                    source: h4rn_core::MessageSource::User,
-                    at: now,
-                },
+                ThreadEvent::MessageReceived { source, at: now },
                 ThreadEvent::TurnQueued { at: now },
                 ThreadEvent::TurnStarted { at: now },
             ]);
@@ -7449,10 +7582,7 @@ impl ThreadManager {
             .inner
             .release_armed_limit(&mut record, false, &mut domain);
         domain.extend([
-            ThreadEvent::MessageReceived {
-                source: h4rn_core::MessageSource::User,
-                at: now,
-            },
+            ThreadEvent::MessageReceived { source, at: now },
             ThreadEvent::TurnQueued { at: now },
             ThreadEvent::TurnStarted { at: now },
         ]);
@@ -8259,7 +8389,8 @@ impl ThreadManager {
         {
             tracing::warn!(%thread_id, %error, "harness shutdown before a fresh scheduled run failed");
         }
-        self.send_message(thread_id, text, Vec::new()).await
+        self.send_automatic_message(thread_id, text, Vec::new(), None, None)
+            .await
     }
 
     /// Whether any thread on `kind` has a turn in flight.
@@ -8718,20 +8849,289 @@ impl ThreadManager {
         }
     }
 
-    /// Moves a thread by hand (ADR-004).
+    /// Legacy (ADR-004): moves a thread between the old three tabs.
+    ///
+    /// Mapped onto ADR-056: Settled settles without the preconditions (the
+    /// old move could settle anything) and marks the thread visited, Done
+    /// un-settles, and Working pins or unpins.
     pub async fn set_thread_tab(
         &self,
         thread_id: &ThreadId,
         tab: ThreadTab,
         pinned: bool,
     ) -> Result<ThreadSummary, ManagerError> {
+        match tab {
+            ThreadTab::Settled => self.settle_thread_with(thread_id, true).await,
+            ThreadTab::Done => {
+                let handle = self.inner.handle(thread_id).await?;
+                let mut record = handle.lock().await;
+                if !record.state.is_settled() {
+                    // Nothing to bring back; the old move only placed it.
+                    return Ok(record.summary(&self.inner.options.settings, self.now()));
+                }
+                let domain = vec![ThreadEvent::Unsettled {
+                    restore: false,
+                    restore_unsettled_at: None,
+                    at: self.now(),
+                }];
+                self.inner
+                    .emit(&mut record, domain, Vec::new())
+                    .await
+                    .map(|(summary, _)| summary)
+            }
+            ThreadTab::Working if pinned => self.pin_thread(thread_id, None).await,
+            ThreadTab::Working => self.unpin_thread(thread_id).await,
+        }
+    }
+
+    /// Settles a thread by hand (ADR-056, T3 Code's `thread.settle`).
+    ///
+    /// Refused while a turn runs, an approval or question waits, or a typed
+    /// message is queued. Settling clears the pin, the order keys and the
+    /// snooze, turns off limit auto-resume, and tells the settle hooks, which
+    /// end the guest link and stop pull-request watches.
+    pub async fn settle_thread(&self, thread_id: &ThreadId) -> Result<ThreadSummary, ManagerError> {
+        self.settle_thread_with(thread_id, false).await
+    }
+
+    /// Records a settle without telling the settle hooks.
+    ///
+    /// This is the crash window between the stored `settled` event and the
+    /// hooks that end the guest link and the watches; tests use it to prove
+    /// the startup recovery and every guest path still refuse the thread.
+    #[doc(hidden)]
+    pub async fn record_settle_without_hooks(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<ThreadSummary, ManagerError> {
         let handle = self.inner.handle(thread_id).await?;
         let mut record = handle.lock().await;
-        let domain = vec![ThreadEvent::ManualMove {
-            tab,
-            pinned,
+        let now = self.now();
+        let domain = vec![ThreadEvent::Settled {
+            settled_at: now,
+            auto: false,
+            migrated: false,
+            at: now,
+        }];
+        self.inner
+            .emit(&mut record, domain, Vec::new())
+            .await
+            .map(|(summary, _)| summary)
+    }
+
+    async fn settle_thread_with(
+        &self,
+        thread_id: &ThreadId,
+        legacy: bool,
+    ) -> Result<ThreadSummary, ManagerError> {
+        let handle = self.inner.handle(thread_id).await?;
+        let summary = {
+            let mut record = handle.lock().await;
+            if !legacy {
+                let paused = matches!(record.state.phase, h4rn_core::Phase::RateLimited);
+                let refusal = match h4rn_core::settle_refusal(&record.state) {
+                    Some(h4rn_core::SettleRefusal::ApprovalPending) => {
+                        Some("an approval is waiting for an answer")
+                    }
+                    Some(h4rn_core::SettleRefusal::QuestionPending) => {
+                        Some("a question is waiting for an answer")
+                    }
+                    Some(h4rn_core::SettleRefusal::Running) => Some("a turn is running"),
+                    None if record.active.is_some() && !paused => Some("a turn is running"),
+                    None if !record.meta.queued.is_empty() || record.meta.parked.is_some() => {
+                        Some("a message is waiting to be sent")
+                    }
+                    None => None,
+                };
+                if let Some(reason) = refusal {
+                    return Err(ManagerError::Conflict(format!(
+                        "thread {thread_id} cannot settle while {reason}"
+                    )));
+                }
+            }
+            if record.state.is_settled() {
+                return Ok(record.summary(&self.inner.options.settings, self.now()));
+            }
+            let now = self.now();
+            let mut domain = Vec::new();
+            // A settled thread is put away: limit auto-resume would only
+            // bring it back. A parked prompt (only reachable through the
+            // legacy move) keeps its schedule so it is never stranded.
+            if record.meta.parked.is_none()
+                && (record.scheduled_limit.is_some()
+                    || record
+                        .state
+                        .usage_limit
+                        .as_ref()
+                        .is_some_and(|limit| limit.auto_resume))
+            {
+                if let Some(meter) = self.meter()
+                    && let Err(error) = meter.cancel_schedule(thread_id).await
+                {
+                    tracing::warn!(%error, thread = %thread_id, "could not cancel auto-resume on settle");
+                }
+                record.scheduled_limit = None;
+                record.resume_at = None;
+                if record.state.phase == h4rn_core::Phase::RateLimited {
+                    domain.push(ThreadEvent::LimitAutoResumeSet {
+                        auto_resume: false,
+                        at: now,
+                    });
+                }
+            }
+            domain.push(ThreadEvent::Settled {
+                settled_at: now,
+                auto: false,
+                migrated: false,
+                at: now,
+            });
+            if legacy {
+                domain.push(ThreadEvent::Visited { at: now });
+            }
+            let (summary, _) = self.inner.emit(&mut record, domain, Vec::new()).await?;
+            summary
+        };
+        self.inner.fire_settle_hooks(thread_id).await;
+        Ok(summary)
+    }
+
+    /// Brings a settled thread back to Active (T3's `thread.unsettle`).
+    ///
+    /// `restore` puts `unsettled_at` back to `restore_unsettled_at` (an Undo
+    /// of a settle) instead of stamping now.
+    pub async fn unsettle_thread(
+        &self,
+        thread_id: &ThreadId,
+        restore: bool,
+        restore_unsettled_at: Option<DateTime<Utc>>,
+    ) -> Result<ThreadSummary, ManagerError> {
+        let domain = vec![ThreadEvent::Unsettled {
+            restore,
+            restore_unsettled_at,
             at: self.now(),
         }];
+        self.emit_placement(thread_id, domain).await
+    }
+
+    /// Pins a thread (T3's `thread.pin`).
+    pub async fn pin_thread(
+        &self,
+        thread_id: &ThreadId,
+        order_key: Option<String>,
+    ) -> Result<ThreadSummary, ManagerError> {
+        if let Some(key) = &order_key {
+            check_order_key(key)?;
+        }
+        let domain = vec![ThreadEvent::Pinned {
+            order_key,
+            at: self.now(),
+        }];
+        self.emit_placement(thread_id, domain).await
+    }
+
+    /// Removes a thread's pin (T3's `thread.unpin`).
+    pub async fn unpin_thread(&self, thread_id: &ThreadId) -> Result<ThreadSummary, ManagerError> {
+        let handle = self.inner.handle(thread_id).await?;
+        let mut record = handle.lock().await;
+        if !record.state.pinned() {
+            return Ok(record.summary(&self.inner.options.settings, self.now()));
+        }
+        let domain = vec![ThreadEvent::Unpinned { at: self.now() }];
+        self.inner
+            .emit(&mut record, domain, Vec::new())
+            .await
+            .map(|(summary, _)| summary)
+    }
+
+    /// Moves a pinned thread inside Pinned. Refused for an unpinned thread.
+    pub async fn reorder_pinned_thread(
+        &self,
+        thread_id: &ThreadId,
+        order_key: String,
+    ) -> Result<ThreadSummary, ManagerError> {
+        check_order_key(&order_key)?;
+        let handle = self.inner.handle(thread_id).await?;
+        let mut record = handle.lock().await;
+        if !record.state.pinned() {
+            return Err(ManagerError::Conflict(format!(
+                "thread {thread_id} is not pinned"
+            )));
+        }
+        let domain = vec![ThreadEvent::PinReordered {
+            order_key,
+            at: self.now(),
+        }];
+        self.inner
+            .emit(&mut record, domain, Vec::new())
+            .await
+            .map(|(summary, _)| summary)
+    }
+
+    /// Moves a thread inside Active. Refused for a pinned or settled thread.
+    pub async fn reorder_active_thread(
+        &self,
+        thread_id: &ThreadId,
+        order_key: String,
+    ) -> Result<ThreadSummary, ManagerError> {
+        check_order_key(&order_key)?;
+        let handle = self.inner.handle(thread_id).await?;
+        let mut record = handle.lock().await;
+        if record.state.pinned() || record.state.is_settled() {
+            return Err(ManagerError::Conflict(format!(
+                "thread {thread_id} is pinned or settled, so it is not in Active"
+            )));
+        }
+        let domain = vec![ThreadEvent::ActiveReordered {
+            order_key,
+            at: self.now(),
+        }];
+        self.inner
+            .emit(&mut record, domain, Vec::new())
+            .await
+            .map(|(summary, _)| summary)
+    }
+
+    /// Sets one thread's auto-settle to Follow settings (`true`) or Never.
+    pub async fn set_thread_auto_settle(
+        &self,
+        thread_id: &ThreadId,
+        enabled: bool,
+    ) -> Result<ThreadSummary, ManagerError> {
+        let domain = vec![ThreadEvent::AutoSettleSet {
+            enabled,
+            at: self.now(),
+        }];
+        self.emit_placement(thread_id, domain).await
+    }
+
+    /// Records that the person opened the thread, which clears `unread`.
+    ///
+    /// Nothing is written when nothing happened since the last visit, so
+    /// opening a thread repeatedly does not grow the log.
+    pub async fn visit_thread(&self, thread_id: &ThreadId) -> Result<ThreadSummary, ManagerError> {
+        let handle = self.inner.handle(thread_id).await?;
+        let mut record = handle.lock().await;
+        if record
+            .state
+            .last_visited_at
+            .is_some_and(|visited| visited >= record.state.last_event_at)
+        {
+            return Ok(record.summary(&self.inner.options.settings, self.now()));
+        }
+        let domain = vec![ThreadEvent::Visited { at: self.now() }];
+        self.inner
+            .emit(&mut record, domain, Vec::new())
+            .await
+            .map(|(summary, _)| summary)
+    }
+
+    async fn emit_placement(
+        &self,
+        thread_id: &ThreadId,
+        domain: Vec<ThreadEvent>,
+    ) -> Result<ThreadSummary, ManagerError> {
+        let handle = self.inner.handle(thread_id).await?;
+        let mut record = handle.lock().await;
         self.inner
             .emit(&mut record, domain, Vec::new())
             .await
@@ -9339,6 +9739,10 @@ impl ThreadManager {
     }
 
     /// Snoozes a thread until `until`, or wakes it when `None`.
+    ///
+    /// Snoozing is refused while an approval or a guest message waits (either
+    /// would wake it at once) and while a turn is about to start (T3's
+    /// `canSnooze`).
     pub async fn snooze(
         &self,
         thread_id: &ThreadId,
@@ -9346,10 +9750,32 @@ impl ThreadManager {
     ) -> Result<ThreadSummary, ManagerError> {
         let handle = self.inner.handle(thread_id).await?;
         let mut record = handle.lock().await;
-        let domain = vec![ThreadEvent::Snooze {
-            until,
-            at: self.now(),
-        }];
+        let now = self.now();
+        let domain = match until {
+            Some(until) => {
+                if until <= now {
+                    return Err(ManagerError::InvalidRequest(
+                        "a snooze must end in the future".into(),
+                    ));
+                }
+                if !h4rn_core::can_snooze(&record.state, now) {
+                    return Err(ManagerError::Conflict(format!(
+                        "thread {thread_id} is waiting for you, so it cannot be snoozed now"
+                    )));
+                }
+                vec![ThreadEvent::Snooze {
+                    until: Some(until),
+                    at: now,
+                }]
+            }
+            None if record.state.snoozed_until.is_none() => {
+                return Ok(record.summary(&self.inner.options.settings, now));
+            }
+            None => vec![ThreadEvent::Unsnoozed {
+                reason: h4rn_core::UnsnoozeReason::User,
+                at: now,
+            }],
+        };
         self.inner
             .emit(&mut record, domain, Vec::new())
             .await
@@ -10604,6 +11030,20 @@ impl Inner {
         for event in &domain {
             record.state = record.state.clone().apply(event);
         }
+        // A finished turn starts the inactivity clock, a settled parent takes
+        // its children with it, and a pin or setting can release a thread:
+        // sweep on the next tick instead of waiting for the minute.
+        if domain.iter().any(|event| {
+            matches!(
+                event,
+                ThreadEvent::TurnCompleted { .. }
+                    | ThreadEvent::Settled { .. }
+                    | ThreadEvent::Unpinned { .. }
+                    | ThreadEvent::AutoSettleSet { .. }
+            )
+        }) {
+            self.request_settlement_sweep();
+        }
         let summary = record.summary(&self.options.settings, self.now());
         wire.push(Event::ThreadUpserted(summary.clone()));
         // The signature is cached only after the append succeeds. A failed
@@ -11018,6 +11458,14 @@ impl Inner {
             .list_threads()
             .await
             .map_err(|error| ManagerError::Internal(error.to_string()))?;
+        // ADR-056 stores settlement. A journal written before it is migrated
+        // once, so nothing the old rules had settled comes back to Active.
+        let migrate = !self
+            .journal
+            .migration_applied(crate::thread_lifecycle::LIFECYCLE_V2)
+            .await
+            .map_err(|error| ManagerError::Internal(error.to_string()))?;
+        let mut migration_failed = false;
 
         for mut meta in metas {
             // A row written before imports learned to carry their history has
@@ -11042,6 +11490,22 @@ impl Inner {
                 .read_domain(&meta.thread_id)
                 .await
                 .map_err(|error| ManagerError::Internal(error.to_string()))?;
+            let mut domain = domain;
+            if migrate {
+                let events =
+                    crate::thread_lifecycle::lifecycle_v2_events(&meta, &domain, self.now());
+                if !events.is_empty() {
+                    match self.journal.append(&meta, &events, &[]).await {
+                        Ok(_) => domain.extend(events),
+                        Err(error) => {
+                            // The thread keeps its replayed state and the
+                            // migration runs again at the next start.
+                            migration_failed = true;
+                            tracing::error!(%error, thread = %meta.thread_id, "could not migrate a thread's lifecycle");
+                        }
+                    }
+                }
+            }
             let state = apply_all(ThreadState::new(meta.created_at), &domain);
             let branch = crate::fs::git::branch(std::path::Path::new(&meta.workspace_path));
             let linked_worktree: bool = crate::worktrees::git::is_linked_worktree(
@@ -11088,26 +11552,15 @@ impl Inner {
             // delivered one is dropped so the restart cannot send it twice.
             let recovered = record.recover_claimed_messages();
 
-            // An imported or forked conversation lands in Done with its hand
-            // down. That placement is not derivable from its events (it never
-            // ran a turn), so restore it from its origin; the first real turn
-            // clears it, exactly like a manual move.
+            // An imported or forked conversation that never ran shows its
+            // agent as finished, and the sidebar sorts it by the newest
+            // message it contains, not by the moment h4rn wrote the thread.
+            // Its placement (Settled for an import, Active for a fork) is a
+            // stored event, so nothing else is restored here.
             if (record.meta.imported.is_some() || record.meta.forked_from.is_some())
                 && record.state.turn_count == 0
-                && record.state.manual.is_none()
                 && !record.state.phase.is_active()
             {
-                record.state.manual = Some(h4rn_core::ManualOverride {
-                    tab: ThreadTab::Done,
-                    pinned: false,
-                    set_at: record.meta.created_at,
-                });
-                record.state.acknowledged = true;
-                // The copied transcript is history, so its agent is finished
-                // and the sidebar sorts by the newest message it contains, not
-                // by the moment h4rn wrote the thread. Without this a restart
-                // shows Idle, loses the imported/forked receipt, and floats the
-                // thread to its first message.
                 record.state.agent_state = AgentState::Done;
                 match self
                     .journal
@@ -11120,8 +11573,6 @@ impl Inner {
                             _ => None,
                         }) {
                             record.state.last_activity = record.state.last_activity.max(at);
-                            record.state.last_user_activity =
-                                record.state.last_user_activity.max(at);
                             record.state.last_event_at = record.state.last_event_at.max(at);
                         }
                     }
@@ -11237,6 +11688,12 @@ impl Inner {
                 record.meta.thread_id.as_str().to_owned(),
                 Arc::new(Mutex::new(record)),
             );
+        }
+        if migrate && !migration_failed {
+            self.journal
+                .mark_migration_applied(crate::thread_lifecycle::LIFECYCLE_V2)
+                .await
+                .map_err(|error| ManagerError::Internal(error.to_string()))?;
         }
         Ok(())
     }
@@ -16647,7 +17104,7 @@ impl Inner {
         let item_id = user_item_id(&turn_id);
         let domain = vec![
             ThreadEvent::MessageReceived {
-                source: h4rn_core::MessageSource::User,
+                source: h4rn_core::MessageSource::Automatic,
                 at: now,
             },
             ThreadEvent::TurnQueued { at: now },
@@ -16714,6 +17171,179 @@ impl Inner {
         Ok(fired)
     }
 
+    fn lifecycle_settings_store(
+        &self,
+    ) -> Arc<crate::thread_lifecycle::ThreadLifecycleSettingsStore> {
+        Arc::clone(
+            &self
+                .lifecycle_settings
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+
+    /// Asks the next tick to sweep for auto-settlement at once.
+    fn request_settlement_sweep(&self) {
+        self.settlement_sweep_requested
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Tells every settle hook that `thread_id` settled.
+    async fn fire_settle_hooks(&self, thread_id: &ThreadId) {
+        let hooks: Vec<Arc<dyn SettleHook>> = self
+            .settle_hooks
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        for hook in hooks {
+            hook.settled(thread_id).await;
+        }
+    }
+
+    async fn link_facts(&self, thread_id: &ThreadId) -> h4rn_core::LinkFacts {
+        match self.link_facts.get() {
+            Some(source) => source.link_facts(thread_id).await,
+            None => h4rn_core::LinkFacts::default(),
+        }
+    }
+
+    /// Runs the auto-settle sweep every [`SETTLEMENT_SWEEP_INTERVAL`] of the
+    /// manager's clock, or at once when something asked for it.
+    async fn sweep_settlement_if_due(&self) {
+        let now = self.now();
+        let requested = self
+            .settlement_sweep_requested
+            .swap(false, Ordering::Relaxed);
+        let due = {
+            let mut last = self
+                .last_settlement_sweep
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let due = requested
+                || last.is_none_or(|last| now - last >= SETTLEMENT_SWEEP_INTERVAL || now < last);
+            if due {
+                *last = Some(now);
+            }
+            due
+        };
+        if due {
+            self.sweep_settlement().await;
+        }
+    }
+
+    /// Settles every thread T3's rules say is ready (ADR-056).
+    ///
+    /// A top-level thread settles after the configured days of inactivity,
+    /// with `settled_at` backdated to its last activity. A subagent child
+    /// settles with its parent. Each decision is made again under the
+    /// thread's record lock right before the append, so a message, pin or
+    /// explicit un-settle that landed in between always wins.
+    async fn sweep_settlement(&self) {
+        let settings = self.lifecycle_settings_store().get().await;
+        let handles: Vec<(String, ThreadHandle)> = {
+            let threads = self.threads.lock().await;
+            threads
+                .iter()
+                .map(|(id, handle)| (id.clone(), handle.clone()))
+                .collect()
+        };
+        // One record lock at a time: first learn which threads are settled
+        // and who their parents are, so a child is judged without holding its
+        // parent's lock, and after its parent in the same sweep.
+        let mut settled_ids: HashSet<String> = HashSet::new();
+        let mut ordered: Vec<(ThreadId, Option<ThreadId>, ThreadHandle)> =
+            Vec::with_capacity(handles.len());
+        for (id, handle) in &handles {
+            let record = handle.lock().await;
+            if record.state.is_settled() {
+                settled_ids.insert(id.clone());
+            }
+            ordered.push((
+                record.meta.thread_id.clone(),
+                record.meta.parent_thread_id.clone(),
+                handle.clone(),
+            ));
+        }
+        ordered.sort_by_key(|(_, parent, _)| parent.is_some());
+        let known: HashSet<&str> = handles.iter().map(|(id, _)| id.as_str()).collect();
+        for (thread_id, parent, handle) in &ordered {
+            if self.closed.load(Ordering::Relaxed) {
+                return;
+            }
+            let thread_id = thread_id.clone();
+            let child_of_settled = match parent {
+                // A child settles with its parent (or once its parent is
+                // gone), never on its own clock.
+                Some(parent) => {
+                    if !settled_ids.contains(parent.as_str()) && known.contains(parent.as_str()) {
+                        continue;
+                    }
+                    true
+                }
+                None => false,
+            };
+            // A cheap check first, so links are read only for a thread that
+            // would otherwise settle.
+            {
+                let record = handle.lock().await;
+                let now = self.now();
+                let maybe = if child_of_settled {
+                    h4rn_core::is_auto_settlement_candidate(
+                        &record.state,
+                        h4rn_core::LinkFacts::default(),
+                        now,
+                    )
+                } else {
+                    h4rn_core::resolve_auto_settlement_at(
+                        &record.state,
+                        h4rn_core::LinkFacts::default(),
+                        now,
+                        &settings,
+                    )
+                    .is_some()
+                };
+                if !maybe {
+                    continue;
+                }
+            }
+            let links = self.link_facts(&thread_id).await;
+            let settled = {
+                // Decided again under the record lock that the append holds:
+                // a message, pin, new turn or explicit un-settle that landed
+                // since the cheap check always wins (T3 Code's snapshot
+                // check).
+                let mut record = handle.lock().await;
+                let now = self.now();
+                let settled_at = if child_of_settled {
+                    h4rn_core::is_auto_settlement_candidate(&record.state, links, now)
+                        .then_some(now)
+                } else {
+                    h4rn_core::resolve_auto_settlement_at(&record.state, links, now, &settings)
+                };
+                let Some(settled_at) = settled_at else {
+                    continue;
+                };
+                let domain = vec![ThreadEvent::Settled {
+                    settled_at,
+                    auto: true,
+                    migrated: false,
+                    at: now,
+                }];
+                match self.emit(&mut record, domain, Vec::new()).await {
+                    Ok(_) => true,
+                    Err(error) => {
+                        tracing::warn!(%error, thread = %thread_id, "could not record an automatic settle");
+                        false
+                    }
+                }
+            };
+            if settled {
+                settled_ids.insert(thread_id.as_str().to_owned());
+                self.fire_settle_hooks(&thread_id).await;
+            }
+        }
+    }
+
     async fn tick(self: &Arc<Self>) {
         if self.resync_pending.load(Ordering::Relaxed) && self.resync_retry_due() {
             // The startup read failed; retry before firing anything that would
@@ -16727,6 +17357,13 @@ impl Inner {
             threads.values().cloned().collect()
         };
         let mut settled: Vec<ThreadId> = Vec::new();
+        // Settling fires the settle hooks where the `settled` event is
+        // written. The first tick after a start also tells them about every
+        // thread that is already settled, so a guest link or a watch a crash
+        // left behind is cleaned up.
+        let after_restart = self
+            .settle_hooks_after_restart
+            .swap(false, Ordering::Relaxed);
 
         for handle in handles {
             if self.closed.load(Ordering::Relaxed) {
@@ -16734,17 +17371,7 @@ impl Inner {
             }
             let mut record = handle.lock().await;
             let summary = record.summary(&self.options.settings, self.now());
-            // A thread that became Settled by the lifecycle (the 24-hour idle
-            // rule or a merged branch) must end its guest link even when no
-            // request arrives to trigger it. The very first tick after a
-            // restart has no signature yet, so an already-settled thread is
-            // cleaned up then too.
-            if summary.tab == ThreadTab::Settled
-                && record
-                    .last_signature
-                    .as_ref()
-                    .is_none_or(|signature| signature.tab != ThreadTab::Settled)
-            {
+            if after_restart && record.state.is_settled() {
                 settled.push(summary.thread_id.clone());
             }
             let signature = SummarySignature::of(&summary);
@@ -16770,12 +17397,11 @@ impl Inner {
             }
         }
 
-        if let Some(hook) = self.settle_hook.get() {
-            for thread_id in settled {
-                hook.settled(&thread_id).await;
-            }
+        for thread_id in settled {
+            self.fire_settle_hooks(&thread_id).await;
         }
 
+        self.sweep_settlement_if_due().await;
         self.emit_usage_ticks().await;
         self.fire_due_schedules().await;
     }
@@ -16802,6 +17428,18 @@ fn resume_after_fingerprint_change(
     *stored = Some(current.to_owned());
     if changed {
         *resume_id = None;
+    }
+}
+
+/// Refuses an order key that T3's fractional scheme could not have made.
+fn check_order_key(key: &str) -> Result<(), ManagerError> {
+    if h4rn_core::is_valid_order_key(key) {
+        Ok(())
+    } else {
+        Err(ManagerError::InvalidRequest(format!(
+            "order key {key:?} must be lowercase a-z, at most {} letters, and not end in a",
+            h4rn_core::lifecycle::MAX_ORDER_KEY_LEN
+        )))
     }
 }
 
@@ -17250,6 +17888,8 @@ fn expand_home(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod lifecycle;
+
     use h4rn_harness::FakeHarness;
 
     use super::*;
@@ -21573,8 +22213,10 @@ mod tests {
         let record = handle.lock().await;
         assert_eq!(record.state.agent_state, AgentState::Done);
         assert_eq!(record.state.last_activity, newest);
-        assert_eq!(record.state.last_user_activity, newest);
-        assert_eq!(record.state.last_event_at, newest);
+        // The import is stored as Settled at the last activity the importer
+        // reported (ADR-056).
+        assert!(record.state.is_settled());
+        assert_eq!(record.state.settled_at, Some(created));
         drop(record);
         second.shutdown().await;
     }

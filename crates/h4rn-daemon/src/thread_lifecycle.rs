@@ -1,0 +1,294 @@
+//! Daemon side of ADR-056: the machine's auto-settle settings and the
+//! one-time `lifecycle_v2` journal migration.
+
+use std::path::PathBuf;
+
+use chrono::{DateTime, Utc};
+use h4rn_core::lifecycle::legacy::LegacyState;
+use h4rn_core::{ThreadEvent, ThreadState, apply_all};
+use h4rn_protocol::{ThreadLifecycleSettings, ThreadTab};
+use tokio::sync::RwLock;
+
+use crate::journal::ThreadMeta;
+
+/// Name of the one-time migration row in `daemon_migrations`.
+pub const LIFECYCLE_V2: &str = "lifecycle_v2";
+
+/// Persists the machine's auto-settle settings as JSON next to the other
+/// daemon settings.
+#[derive(Debug)]
+pub struct ThreadLifecycleSettingsStore {
+    path: Option<PathBuf>,
+    value: RwLock<ThreadLifecycleSettings>,
+}
+
+impl ThreadLifecycleSettingsStore {
+    /// Loads the settings at `path`; a missing or unreadable file means the
+    /// defaults (7 days, settle on merge, don't keep pull requests).
+    pub async fn load(path: PathBuf) -> Self {
+        let value = match tokio::fs::read(&path).await {
+            Ok(bytes) => serde_json::from_slice::<ThreadLifecycleSettings>(&bytes)
+                .ok()
+                .filter(ThreadLifecycleSettings::is_valid)
+                .unwrap_or_else(|| {
+                    tracing::warn!(path = %path.display(), "thread lifecycle settings unreadable; using defaults");
+                    ThreadLifecycleSettings::default()
+                }),
+            Err(_) => ThreadLifecycleSettings::default(),
+        };
+        Self {
+            path: Some(path),
+            value: RwLock::new(value),
+        }
+    }
+
+    /// Settings that live only in memory (tests).
+    pub fn in_memory(value: ThreadLifecycleSettings) -> Self {
+        Self {
+            path: None,
+            value: RwLock::new(value),
+        }
+    }
+
+    /// The current settings.
+    pub async fn get(&self) -> ThreadLifecycleSettings {
+        *self.value.read().await
+    }
+
+    /// Validates, saves and applies new settings.
+    pub async fn set(
+        &self,
+        settings: ThreadLifecycleSettings,
+    ) -> Result<ThreadLifecycleSettings, String> {
+        if !settings.is_valid() {
+            return Err("auto-settle days must be between 1 and 90, or Never".into());
+        }
+        let mut value = self.value.write().await;
+        if let Some(path) = &self.path {
+            let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
+            if let Some(parent) = path.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            let temp = path.with_extension("json.tmp");
+            tokio::fs::write(&temp, bytes)
+                .await
+                .map_err(|error| error.to_string())?;
+            tokio::fs::rename(&temp, path)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        *value = settings;
+        Ok(settings)
+    }
+}
+
+/// The events the `lifecycle_v2` migration appends to one thread.
+///
+/// Before ADR-056 nothing about settlement was stored. This replays the log
+/// through the old predicate ([`LegacyState`]) at `now` and writes down what
+/// the person last saw:
+///
+/// - a thread the old 24-hour rule or an acknowledgement had settled gets a
+///   stored `settled` event dated to its old last activity, so it does not
+///   come back to Active;
+/// - an old Working pin that was still in effect becomes a durable pin
+///   (ADR-056 records this as T3 behaviour);
+/// - everything else (old Done threads) is already Active under the new
+///   replay, and unread exactly when its last turn was never acknowledged.
+///
+/// Running it twice appends nothing the second time: both checks read the
+/// new state, which already includes the first run's events.
+pub fn lifecycle_v2_events(
+    meta: &ThreadMeta,
+    domain: &[ThreadEvent],
+    now: DateTime<Utc>,
+) -> Vec<ThreadEvent> {
+    let mut legacy = LegacyState::replay(meta.created_at, domain);
+    let ran_a_turn = domain
+        .iter()
+        .any(|event| matches!(event, ThreadEvent::TurnStarted { .. }));
+    // The old restore placed an import or a fork that never ran in Done with
+    // its hand down; that placement was never journaled.
+    if (meta.imported.is_some() || meta.forked_from.is_some()) && !ran_a_turn {
+        legacy.place_imported();
+    }
+    let state = apply_all(ThreadState::new(meta.created_at), domain);
+    let mut events = Vec::new();
+    if legacy.pinned() && state.pinned() && state.legacy_pin {
+        events.push(ThreadEvent::Pinned {
+            order_key: None,
+            at: now,
+        });
+    }
+    if legacy.tab_for(now) == ThreadTab::Settled && !state.is_settled() {
+        events.push(ThreadEvent::Settled {
+            settled_at: legacy.last_activity,
+            auto: true,
+            migrated: true,
+            at: now,
+        });
+    }
+    events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use h4rn_protocol::{HarnessKind, HostId, ThreadId, TurnStatus};
+
+    fn at(seconds: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_700_000_000 + seconds, 0).unwrap()
+    }
+
+    const DAY: i64 = 24 * 3600;
+
+    fn meta() -> ThreadMeta {
+        ThreadMeta::for_tests(
+            ThreadId::new("th_migrate"),
+            HostId::new("host_local"),
+            HarnessKind::Codex,
+            at(0),
+        )
+    }
+
+    fn finished(start: i64, end: i64) -> Vec<ThreadEvent> {
+        vec![
+            ThreadEvent::TurnQueued { at: at(start) },
+            ThreadEvent::TurnStarted { at: at(start) },
+            ThreadEvent::TurnCompleted {
+                status: TurnStatus::Completed,
+                at: at(end),
+            },
+        ]
+    }
+
+    fn migrated(domain: &[ThreadEvent], now: DateTime<Utc>) -> ThreadState {
+        let mut all = domain.to_vec();
+        all.extend(lifecycle_v2_events(&meta(), domain, now));
+        apply_all(ThreadState::new(at(0)), &all)
+    }
+
+    #[test]
+    fn a_thread_the_24_hour_rule_settled_stays_settled() {
+        let domain = finished(1, 2);
+        let state = migrated(&domain, at(3 * DAY));
+        assert!(state.is_settled());
+        assert_eq!(state.settled_at, Some(at(2)));
+        // A recent one stays Active and unread.
+        let recent = migrated(&domain, at(100));
+        assert!(!recent.is_settled());
+        assert!(h4rn_core::is_unread(&recent));
+    }
+
+    #[test]
+    fn an_acknowledged_thread_stays_settled_and_read() {
+        let mut domain = finished(1, 2);
+        domain.push(ThreadEvent::Acknowledge { at: at(3) });
+        let state = migrated(&domain, at(100));
+        assert!(state.is_settled());
+        assert!(!h4rn_core::is_unread(&state));
+    }
+
+    #[test]
+    fn manual_moves_and_reopen_migrate_to_their_new_meaning() {
+        let mut settled = finished(1, 2);
+        settled.push(ThreadEvent::ManualMove {
+            tab: ThreadTab::Settled,
+            pinned: false,
+            at: at(3),
+        });
+        assert!(lifecycle_v2_events(&meta(), &settled, at(100)).is_empty());
+        assert!(migrated(&settled, at(100)).is_settled());
+
+        let mut done = settled.clone();
+        done.push(ThreadEvent::ManualMove {
+            tab: ThreadTab::Done,
+            pinned: false,
+            at: at(4),
+        });
+        let state = migrated(&done, at(100));
+        assert!(!state.is_settled(), "a manual Done stays Active");
+
+        let mut reopened = finished(1, 2);
+        reopened.push(ThreadEvent::Acknowledge { at: at(3) });
+        reopened.push(ThreadEvent::Reopen { at: at(4) });
+        let state = migrated(&reopened, at(100));
+        assert!(!state.is_settled());
+    }
+
+    #[test]
+    fn a_legacy_pin_in_effect_becomes_durable() {
+        let mut domain = finished(1, 2);
+        domain.push(ThreadEvent::ManualMove {
+            tab: ThreadTab::Working,
+            pinned: true,
+            at: at(3),
+        });
+        let events = lifecycle_v2_events(&meta(), &domain, at(30 * DAY));
+        assert!(matches!(events.as_slice(), [ThreadEvent::Pinned { .. }]));
+        let mut all = domain.clone();
+        all.extend(events);
+        all.extend(finished(30 * DAY, 30 * DAY + 1));
+        let state = apply_all(ThreadState::new(at(0)), &all);
+        assert_eq!(state.pinned_at, Some(at(3)), "the next turn keeps the pin");
+
+        // An old pin the next turn already ended is not revived.
+        let mut ended = domain;
+        ended.extend(finished(10, 11));
+        assert!(lifecycle_v2_events(&meta(), &ended, at(100)).is_empty());
+    }
+
+    #[test]
+    fn an_old_import_lands_active_not_unread() {
+        let mut imported = meta();
+        imported.imported = Some(crate::journal::ImportedOrigin::for_tests());
+        let events = lifecycle_v2_events(&imported, &[], at(30 * DAY));
+        assert!(
+            events.is_empty(),
+            "the old placement was Done, which is Active"
+        );
+        let state = apply_all(ThreadState::new(at(0)), &events);
+        assert!(!h4rn_core::is_unread(&state));
+    }
+
+    #[test]
+    fn the_migration_is_idempotent() {
+        let mut domain = finished(1, 2);
+        domain.push(ThreadEvent::ManualMove {
+            tab: ThreadTab::Working,
+            pinned: true,
+            at: at(3),
+        });
+        let first = lifecycle_v2_events(&meta(), &domain, at(100));
+        assert!(!first.is_empty());
+        domain.extend(first);
+        assert!(lifecycle_v2_events(&meta(), &domain, at(200)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn settings_persist_and_reject_out_of_range_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("thread-lifecycle.json");
+        let store = ThreadLifecycleSettingsStore::load(path.clone()).await;
+        assert_eq!(store.get().await, ThreadLifecycleSettings::default());
+        let never = ThreadLifecycleSettings {
+            auto_settle_after_days: None,
+            settle_on_merge: false,
+            keep_pull_requests: true,
+        };
+        store.set(never).await.unwrap();
+        assert!(
+            store
+                .set(ThreadLifecycleSettings {
+                    auto_settle_after_days: Some(91),
+                    ..never
+                })
+                .await
+                .is_err()
+        );
+        let reloaded = ThreadLifecycleSettingsStore::load(path).await;
+        assert_eq!(reloaded.get().await, never);
+    }
+}

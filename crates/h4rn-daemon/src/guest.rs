@@ -1585,7 +1585,9 @@ impl GuestService {
             .get_thread(thread_id, u64::MAX)
             .await
             .map_err(|error| GuestError::NotFound(error.to_string()))?;
-        if snapshot.summary.tab == h4rn_protocol::ThreadTab::Settled {
+        if snapshot.summary.lifecycle.settled_override
+            == Some(h4rn_protocol::SettledOverride::Settled)
+        {
             return Err(GuestError::Invalid(
                 "This thread is settled. Reopen it before sharing it with a guest.".into(),
             ));
@@ -1733,7 +1735,9 @@ impl GuestService {
         self.manager
             .thread_summary(thread_id)
             .await
-            .is_some_and(|summary| summary.tab == h4rn_protocol::ThreadTab::Settled)
+            .is_some_and(|summary| {
+                summary.lifecycle.settled_override == Some(h4rn_protocol::SettledOverride::Settled)
+            })
     }
 
     async fn link_for_thread(&self, thread_id: &ThreadId) -> Result<Option<LinkRow>, GuestError> {
@@ -3464,6 +3468,7 @@ mod tests {
     #[test]
     fn a_guest_projection_drops_workspace_and_approval_events() {
         let summary = ThreadSummary {
+            lifecycle: Default::default(),
             thread_id: ThreadId::new("th_guest"),
             parent_thread_id: None,
             host: h4rn_protocol::HostId::new("host"),

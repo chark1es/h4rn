@@ -2257,8 +2257,14 @@ async fn a_thread_pinned_to_working_but_idle_is_not_busy() {
         .find(|thread| thread.thread_id == idle_thread)
         .expect("the pinned thread is listed");
     assert_eq!(summary.agent_state, AgentState::Idle, "the thread is idle");
-    assert_eq!(summary.tab, ThreadTab::Working);
-    assert!(summary.pinned, "the thread is pinned to Working");
+    // A pin is a section of its own now (ADR-056); the legacy tab of an idle
+    // thread is Done.
+    assert_eq!(summary.tab, ThreadTab::Done);
+    assert_eq!(
+        summary.lifecycle.section,
+        Some(h4rn_protocol::ThreadSection::Pinned)
+    );
+    assert!(summary.pinned, "the thread is pinned");
     assert!(
         !fixture.manager.thread_is_busy(&idle_thread).await,
         "a pinned but idle thread has nothing to overlap"

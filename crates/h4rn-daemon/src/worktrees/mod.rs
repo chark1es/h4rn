@@ -36,8 +36,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use h4rn_protocol::{
     AgentState, Event, Item, SkippedWorktree, SubagentId, SubagentIsolation, SubagentView,
-    ThreadFilter, ThreadId, ThreadTab, TrackedWorktree, WorktreeAccess, WorktreeOrigin,
-    WorktreeStatus,
+    ThreadFilter, ThreadId, TrackedWorktree, WorktreeAccess, WorktreeOrigin, WorktreeStatus,
 };
 use store::{StoredWorktree, WorktreeStore};
 use tokio::sync::{Mutex, broadcast};
@@ -920,7 +919,7 @@ impl Inner {
                 thread_id: summary.thread_id,
                 title: summary.title,
                 workspace: summary.workspace_path,
-                working: is_busy(summary.tab, summary.agent_state, turn_in_flight),
+                working: is_busy(summary.pinned, summary.agent_state, turn_in_flight),
                 last_activity: summary.last_activity,
             });
         }
@@ -1111,7 +1110,7 @@ impl Inner {
             return;
         };
         let turn_in_flight = self.threads.turn_in_flight(&access.thread_id).await;
-        access.working = is_busy(summary.tab, summary.agent_state, turn_in_flight);
+        access.working = is_busy(summary.pinned, summary.agent_state, turn_in_flight);
         if !summary.title.is_empty() {
             access.title = summary.title;
         }
@@ -1122,19 +1121,19 @@ impl Inner {
 // Listing
 // ---------------------------------------------------------------------------
 
-/// Whether a thread is actually busy, not merely sitting in a Working tab.
+/// Whether a thread is actually busy, not merely sitting in a list section.
 ///
 /// A turn in flight means the thread can still write, whatever the agent state
 /// says: a failed or denied tool call sets `Error` while the turn keeps going.
-/// Beyond that, a pinned or never-run thread keeps the Working tab while it is
-/// Idle, and an auto-resume armed for a rate limit is not running yet. So the
-/// thread is busy when a turn is in flight, when it is `Idle` in the Working
-/// tab (pinned or never run), or when its agent state is running, queued,
-/// scheduled or waiting on the user. `Done`, `Error` and `Unreachable` are
-/// never busy on their own, even inside the Working-tab exit grace.
-fn is_busy(tab: ThreadTab, agent_state: AgentState, turn_in_flight: bool) -> bool {
+/// Beyond that, a pinned thread that is Idle is held as busy (the person keeps
+/// it at hand), and an auto-resume armed for a rate limit is not running yet.
+/// So the thread is busy when a turn is in flight, when it is pinned and
+/// `Idle`, or when its agent state is running, queued, scheduled or waiting on
+/// the user. `Done`, `Error` and `Unreachable` are never busy on their own,
+/// even inside the Working section's exit grace.
+fn is_busy(pinned: bool, agent_state: AgentState, turn_in_flight: bool) -> bool {
     turn_in_flight
-        || (tab == ThreadTab::Working && agent_state == AgentState::Idle)
+        || (pinned && agent_state == AgentState::Idle)
         || matches!(
             agent_state,
             AgentState::Queued
