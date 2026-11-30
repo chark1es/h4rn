@@ -732,6 +732,10 @@ impl LinkFactsSource for TestLinks {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .contains(thread_id.as_str())
     }
+
+    fn end_watches(&self, thread_id: &ThreadId) {
+        self.unwatch(thread_id);
+    }
 }
 
 async fn clocked_manager(host: &HostId) -> (ThreadManager, Arc<ManualClock>) {
@@ -1278,5 +1282,251 @@ async fn settle_turns_off_an_armed_limit_resume() {
         assert!(record.state.is_settled());
     }
     completion.release();
+    manager.shutdown().await;
+}
+
+/// Installs the gate between the sweep's locked decision and its append, and
+/// runs one sweep in the background until it waits there.
+async fn sweep_paused_before_append(
+    manager: &ThreadManager,
+) -> (Arc<ForkPublishPause>, tokio::task::JoinHandle<()>) {
+    let pause = Arc::new(ForkPublishPause::default());
+    *manager
+        .inner
+        .sweep_decided_pause
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&pause));
+    let inner = Arc::clone(&manager.inner);
+    let sweep = tokio::spawn(async move { inner.sweep_settlement().await });
+    tokio::time::timeout(Duration::from_secs(10), pause.appended.notified())
+        .await
+        .expect("the sweep decided to settle");
+    (pause, sweep)
+}
+
+/// Whether `task` finishes within a short wait (it should not while the
+/// sweep holds what it waits for).
+async fn finishes_soon<T>(task: &mut tokio::task::JoinHandle<T>) -> bool {
+    tokio::time::timeout(Duration::from_millis(300), task)
+        .await
+        .is_ok()
+}
+
+#[tokio::test]
+async fn a_never_saved_while_the_sweep_appends_waits_for_the_settle() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "idle").await;
+    let other = finished_thread(&manager, &mut events, workspace.path(), &host, "other").await;
+    manager
+        .set_thread_auto_settle(&other, false)
+        .await
+        .expect("only one thread is a candidate");
+    clock.advance(chrono::TimeDelta::days(8));
+
+    // The sweep read the 7-day setting under the record lock and decided.
+    let (pause, sweep) = sweep_paused_before_append(&manager).await;
+    let saver = manager.clone();
+    let mut save = tokio::spawn(async move {
+        saver
+            .set_thread_lifecycle_settings(h4rn_protocol::ThreadLifecycleSettings {
+                auto_settle_after_days: None,
+                ..Default::default()
+            })
+            .await
+    });
+    assert!(
+        !finishes_soon(&mut save).await,
+        "Never must not be saved (and returned) while a settle decided on 7 days is still being written"
+    );
+    pause.resume.notify_one();
+    sweep.await.expect("sweep");
+    save.await.expect("save task").expect("never");
+    // The settle came first, then the save: the order the caller saw.
+    assert!(state_of(&manager, &thread_id).await.is_settled());
+    assert_eq!(
+        manager
+            .thread_lifecycle_settings()
+            .await
+            .auto_settle_after_days,
+        None
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_per_thread_never_during_the_settle_append_is_ordered_after_it() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "idle").await;
+    clock.advance(chrono::TimeDelta::days(8));
+
+    let (pause, sweep) = sweep_paused_before_append(&manager).await;
+    let setter = manager.clone();
+    let id = thread_id.clone();
+    let mut set = tokio::spawn(async move { setter.set_thread_auto_settle(&id, false).await });
+    assert!(
+        !finishes_soon(&mut set).await,
+        "the per-thread setting waits on the record lock the settle holds"
+    );
+    pause.resume.notify_one();
+    sweep.await.expect("sweep");
+    set.await.expect("set task").expect("never");
+    let state = state_of(&manager, &thread_id).await;
+    assert!(state.is_settled());
+    assert!(
+        state.auto_settle_disabled_at.is_some(),
+        "stored after the settle"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_watch_start_during_the_settle_append_sees_the_settle() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let links = Arc::new(TestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "idle").await;
+    clock.advance(chrono::TimeDelta::days(8));
+
+    let (pause, sweep) = sweep_paused_before_append(&manager).await;
+    // A watch start holds the thread's record before it registers.
+    let holder = manager.clone();
+    let id = thread_id.clone();
+    let mut hold = tokio::spawn(async move {
+        let hold = holder.hold_thread_record(&id).await.expect("thread");
+        hold.is_settled()
+    });
+    assert!(
+        !finishes_soon(&mut hold).await,
+        "the watch start waits for the settle under way"
+    );
+    pause.resume.notify_one();
+    sweep.await.expect("sweep");
+    assert!(
+        hold.await.expect("hold task"),
+        "it then sees the thread settled, so it refuses instead of being ended later"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn settling_ends_watches_under_the_lock_and_a_settled_watch_holds_nothing() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let links = Arc::new(TestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "pr").await;
+    links.watch(&thread_id);
+    manager.settle_thread(&thread_id).await.expect("settle");
+    assert!(
+        !links.is_watched(&thread_id),
+        "the manual settle ended the watch before letting go of the record"
+    );
+
+    // A watch the registry still has for a settled thread (as a restart
+    // restores it before the first tick's hook) holds nothing.
+    links.watch(&thread_id);
+    clock.advance(chrono::TimeDelta::seconds(3));
+    manager.inner.tick().await;
+    let summary = manager.thread_summary(&thread_id).await.expect("summary");
+    assert!(!summary.lifecycle.working);
+    assert!(!state_of(&manager, &thread_id).await.background_work);
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_limit_failure_shows_even_while_a_subagent_child_works() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, _clock) = clocked_manager(&host).await;
+    let mut events = manager.subscribe();
+    let parent = finished_thread(&manager, &mut events, workspace.path(), &host, "parent").await;
+    let mut child_request = new_thread(host.clone(), workspace.path(), "child");
+    child_request.parent_thread_id = Some(parent.clone());
+    let child = manager
+        .create_thread(child_request)
+        .await
+        .expect("child")
+        .thread_id;
+    assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+    for status in [TurnStatus::TokenLimit, TurnStatus::TurnLimit] {
+        // The parent's own run ended on a limit; its child is still running.
+        let parent_handle = manager.inner.handle(&parent).await.expect("parent");
+        {
+            let mut record = parent_handle.lock().await;
+            let at = manager.now();
+            record.state = record
+                .state
+                .clone()
+                .apply(&ThreadEvent::TurnStarted { at })
+                .apply(&ThreadEvent::TurnCompleted { status, at });
+        }
+        let child_handle = manager.inner.handle(&child).await.expect("child");
+        {
+            let mut record = child_handle.lock().await;
+            let at = manager.now();
+            record.state = record.state.clone().apply(&ThreadEvent::TurnStarted { at });
+        }
+        manager.inner.tick().await;
+        let state = state_of(&manager, &parent).await;
+        assert!(
+            state.background_work,
+            "the child holds the parent ({status:?})"
+        );
+        assert!(
+            !h4rn_core::is_working(&state),
+            "the {status:?} failure is not hidden in Working"
+        );
+        let summary = manager.thread_summary(&parent).await.expect("summary");
+        assert_ne!(
+            summary.lifecycle.section,
+            Some(h4rn_protocol::ThreadSection::Working),
+            "{status:?}"
+        );
+        {
+            let mut record = child_handle.lock().await;
+            let at = manager.now();
+            record.state = record.state.clone().apply(&ThreadEvent::TurnCompleted {
+                status: TurnStatus::Completed,
+                at,
+            });
+        }
+        manager.inner.tick().await;
+    }
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn working_without_grace_counts_background_work_but_not_the_grace() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let links = Arc::new(TestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "pr").await;
+    // Inside the exit grace the row still reads Working, but nothing holds
+    // the thread.
+    let summary = manager.thread_summary(&thread_id).await.expect("summary");
+    assert!(summary.lifecycle.working, "the grace shows Working");
+    assert!(!manager.working_without_grace(&thread_id).await);
+
+    clock.advance(chrono::TimeDelta::seconds(3));
+    links.watch(&thread_id);
+    manager.inner.tick().await;
+    assert!(
+        manager.working_without_grace(&thread_id).await,
+        "a watched pull request will wake it"
+    );
     manager.shutdown().await;
 }

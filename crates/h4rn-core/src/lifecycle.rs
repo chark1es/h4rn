@@ -668,7 +668,9 @@ impl ThreadState {
 ///
 /// Background work (a watched pull request, a subagent child still working)
 /// parks a finished thread in Working the way T3's `idle` runtime does,
-/// except after a failed turn, which T3 shows as failed instead. A
+/// except while a failure waits to be seen (`pending_failure`: a failed turn,
+/// a token or turn limit, a raised failure), which T3 shows as failed
+/// instead (`hasUnseenRunFailure` comes before background work). A
 /// rate-limited thread is not working even with auto-resume armed, and a
 /// thread that never ran is not working either: it is Active.
 pub fn is_working(state: &ThreadState) -> bool {
@@ -687,7 +689,9 @@ pub fn is_working_with_background(state: &ThreadState, background: bool) -> bool
         Phase::Queued | Phase::Running => true,
         Phase::RateLimited | Phase::AwaitingApproval => false,
         Phase::Idle | Phase::Completed { .. } => {
-            background && state.last_turn_status != Some(TurnStatus::Failed)
+            // Derived from the failure flag itself, not a list of turn
+            // outcomes, so every terminal failure that raises it shows.
+            background && !state.pending_failure
         }
     }
 }

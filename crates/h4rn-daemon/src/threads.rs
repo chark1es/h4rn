@@ -203,6 +203,15 @@ pub trait LinkFactsSource: Send + Sync {
     /// thread, because a watch is background work that keeps a thread
     /// Working (T3 Code's `backgroundWorkHoldsCompletion`).
     fn is_watched(&self, thread_id: &ThreadId) -> bool;
+
+    /// Ends the thread's watches in memory, now.
+    ///
+    /// Called under the thread's record lock right after its `settled` event
+    /// is stored. A watch only starts under that same lock and only on a
+    /// thread that is not settled, so no watch the person starts later can be
+    /// caught by this, and none from before the settle survives it. The
+    /// settle hook persists the change afterwards.
+    fn end_watches(&self, _thread_id: &ThreadId) {}
 }
 
 /// How often the auto-settle sweep runs without a nudge (T3 Code sweeps every
@@ -840,6 +849,11 @@ struct Inner {
     /// before the decision made under its record lock.
     #[cfg(test)]
     sweep_pause: std::sync::Mutex<Option<Arc<ForkPublishPause>>>,
+    /// Pauses the auto-settle sweep after its locked decision read every
+    /// input and before it appends the `settled` event: the window a writer
+    /// that is not ordered with settling could slip into.
+    #[cfg(test)]
+    sweep_decided_pause: std::sync::Mutex<Option<Arc<ForkPublishPause>>>,
     /// Pauses a restart between inspecting a thread and detaching its session.
     ///
     /// Test-only: this is the window a Send can claim the session in, and the
@@ -1140,6 +1154,18 @@ enum ThreadSettingsChange {
 }
 
 type ThreadHandle = Arc<Mutex<ThreadRecord>>;
+
+/// A thread's record lock, held by [`ThreadManager::hold_thread_record`].
+pub struct ThreadRecordHold {
+    guard: tokio::sync::OwnedMutexGuard<ThreadRecord>,
+}
+
+impl ThreadRecordHold {
+    /// Whether the thread's stored settlement says Settled.
+    pub fn is_settled(&self) -> bool {
+        self.guard.state.is_settled()
+    }
+}
 
 /// A harness session shared with the task that is writing to it.
 ///
@@ -4393,6 +4419,8 @@ impl ThreadManager {
             #[cfg(test)]
             sweep_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
+            sweep_decided_pause: std::sync::Mutex::new(None),
+            #[cfg(test)]
             restart_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
             settings_pause: std::sync::Mutex::new(None),
@@ -4770,6 +4798,32 @@ impl ThreadManager {
         };
         let record = handle.lock().await;
         record.active.is_some()
+    }
+
+    /// Whether the thread is working right now, without the 2-second exit
+    /// grace: a turn in flight, or the lifecycle's Working (a run, a queued
+    /// prompt, or background work such as a watched pull request or a
+    /// working subagent child holding its completion).
+    pub async fn working_without_grace(&self, thread_id: &ThreadId) -> bool {
+        let Ok(handle) = self.inner.handle(thread_id).await else {
+            return false;
+        };
+        let record = handle.lock().await;
+        record.active.is_some() || h4rn_core::is_working(&record.state)
+    }
+
+    /// Holds the thread's record lock so a pull-request watch change is
+    /// ordered with settling (ADR-056), or `None` when the thread is gone.
+    ///
+    /// Settling (by the person or the sweep) decides and stores `settled`
+    /// under this lock and ends the thread's watches before letting go, so a
+    /// watch registered while this is held and [`ThreadRecordHold::is_settled`]
+    /// is false can never be ended by a settle that was already under way.
+    pub async fn hold_thread_record(&self, thread_id: &ThreadId) -> Option<ThreadRecordHold> {
+        let handle = self.inner.handle(thread_id).await.ok()?;
+        Some(ThreadRecordHold {
+            guard: handle.lock_owned().await,
+        })
     }
 
     /// Current projection of one thread.
@@ -9045,6 +9099,9 @@ impl ThreadManager {
                     return Err(error);
                 }
             };
+            // Still under the record lock a watch start takes, so a watch
+            // started after this settle is refused rather than ended later.
+            self.inner.end_watches(thread_id);
             summary
         };
         self.inner.fire_settle_hooks(thread_id).await;
@@ -17397,7 +17454,14 @@ impl Inner {
                 // since the cheap check, a setting changed to Never, or a
                 // watch started meanwhile all keep the thread.
                 let mut record = handle.lock().await;
-                let settings = self.lifecycle_settings_store().get().await;
+                // The settings stay read-locked until the append is done, so
+                // a save (a change to Never) either lands before this read
+                // or waits for the settle; it never returns first and then
+                // watches the thread settle on the old value. A per-thread
+                // Never and a watch start are ordered by the record lock.
+                let store = self.lifecycle_settings_store();
+                let settings_read = store.read().await;
+                let settings = *settings_read;
                 let links = self.link_facts(&thread_id).await;
                 let now = self.now();
                 let settled_at = if child_of_settled {
@@ -17409,14 +17473,21 @@ impl Inner {
                 let Some(settled_at) = settled_at else {
                     continue;
                 };
+                #[cfg(test)]
+                self.pause_sweep_decided().await;
                 let domain = vec![ThreadEvent::Settled {
                     settled_at,
                     auto: true,
                     migrated: false,
                     at: now,
                 }];
-                match self.emit(&mut record, domain, Vec::new()).await {
-                    Ok(_) => true,
+                let stored = self.emit(&mut record, domain, Vec::new()).await;
+                drop(settings_read);
+                match stored {
+                    Ok(_) => {
+                        self.end_watches(&thread_id);
+                        true
+                    }
                     Err(error) => {
                         tracing::warn!(%error, thread = %thread_id, "could not record an automatic settle");
                         false
@@ -17427,6 +17498,28 @@ impl Inner {
                 settled_ids.insert(thread_id.as_str().to_owned());
                 self.fire_settle_hooks(&thread_id).await;
             }
+        }
+    }
+
+    /// Waits between the sweep's locked decision and its append when a test
+    /// installed a gate there.
+    #[cfg(test)]
+    async fn pause_sweep_decided(&self) {
+        let pause = self
+            .sweep_decided_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(pause) = pause {
+            pause.appended.notify_one();
+            pause.resume.notified().await;
+        }
+    }
+
+    /// Ends a just-settled thread's watches; the caller holds its record lock.
+    fn end_watches(&self, thread_id: &ThreadId) {
+        if let Some(source) = self.link_facts.get() {
+            source.end_watches(thread_id);
         }
     }
 
@@ -17460,7 +17553,11 @@ impl Inner {
         for handle in handles {
             let record = handle.lock().await;
             let id = record.meta.thread_id.as_str().to_owned();
-            if source.is_some_and(|source| source.is_watched(&record.meta.thread_id)) {
+            // A settled thread's watches are ending (a restored watch waits
+            // for the first tick's settle hook); they hold nothing.
+            if !record.state.is_settled()
+                && source.is_some_and(|source| source.is_watched(&record.meta.thread_id))
+            {
                 held.insert(id.clone());
             }
             nodes.push(Node {

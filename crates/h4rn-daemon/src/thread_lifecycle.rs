@@ -55,6 +55,16 @@ impl ThreadLifecycleSettingsStore {
         *self.value.read().await
     }
 
+    /// The current settings, read-locked until the guard drops.
+    ///
+    /// The auto-settle sweep holds it from its final decision through the
+    /// append, so [`Self::set`] (which takes the write lock for its save)
+    /// cannot return while a settle decided on the old value is still being
+    /// written.
+    pub async fn read(&self) -> tokio::sync::RwLockReadGuard<'_, ThreadLifecycleSettings> {
+        self.value.read().await
+    }
+
     /// Validates, saves and applies new settings.
     pub async fn set(
         &self,

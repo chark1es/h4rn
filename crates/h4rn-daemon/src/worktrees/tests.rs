@@ -1725,6 +1725,72 @@ async fn a_failed_tool_call_during_a_turn_keeps_the_worktree_busy() {
     let _ = threads.interrupt(&thread).await;
 }
 
+/// Answers that every thread in it has a watched pull request.
+struct WatchedThreads(Vec<ThreadId>);
+
+#[async_trait::async_trait]
+impl crate::threads::LinkFactsSource for WatchedThreads {
+    async fn link_facts(&self, thread_id: &ThreadId) -> h4rn_core::LinkFacts {
+        let watched = self.is_watched(thread_id);
+        h4rn_core::LinkFacts {
+            has_link: watched,
+            watched,
+        }
+    }
+
+    fn is_watched(&self, thread_id: &ThreadId) -> bool {
+        self.0.contains(thread_id)
+    }
+}
+
+#[tokio::test]
+async fn a_thread_held_by_a_pull_request_watch_keeps_its_worktree() {
+    let fixture = Fixture::new();
+    let linked = fixture.add_worktree("wt-watch", "watch-branch");
+    let (tracker, threads, _subagents) =
+        managers(&fixture, vec![Arc::new(FakeHarness::new())]).await;
+    let thread = start_thread(&threads, &linked, "open the pull request").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while threads.thread_is_busy(&thread).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the turn finishes");
+    // Its run is over, but a watched pull request will wake it here.
+    threads.set_link_facts_source(Arc::new(WatchedThreads(vec![thread.clone()])));
+    threads.start_ticker();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !threads.working_without_grace(&thread).await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the watch holds the thread");
+    let title = threads
+        .thread_summary(&thread)
+        .await
+        .expect("summary")
+        .title;
+
+    let listed = tracker.list().await;
+    let entry = listed
+        .iter()
+        .find(|entry| Path::new(&entry.path) == git::norm(&linked))
+        .unwrap_or_else(|| panic!("the thread workspace is listed: {listed:?}"));
+    assert_eq!(
+        entry.status,
+        WorktreeStatus::Active,
+        "background work keeps the entry active after the run ended"
+    );
+    let outcome = tracker
+        .clear(Some(vec![entry.path.clone()]), false, false)
+        .await;
+    assert!(outcome.removed.is_empty(), "{:?}", outcome.skipped);
+    assert_eq!(outcome.skipped[0].reason, format!("in use by {title}"));
+    assert!(linked.is_dir(), "the checkout is kept for the wake");
+}
+
 #[tokio::test]
 async fn a_clear_rechecks_between_preflight_and_removal_and_keeps_the_checkout() {
     let fixture = Fixture::new();

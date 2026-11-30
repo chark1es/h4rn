@@ -72,6 +72,9 @@ pub enum PrLinkError {
     /// The journal failed.
     #[error("{0}")]
     Journal(String),
+    /// The thread is Settled, and a settled thread watches nothing.
+    #[error("{0}")]
+    Settled(String),
 }
 
 impl PrLinkError {
@@ -97,6 +100,11 @@ impl PrLinkError {
                 ProtoErrorCode::Internal,
                 message,
                 "Check the daemon log for journal details",
+            ),
+            Self::Settled(message) => ProtoError::new(
+                ProtoErrorCode::Conflict,
+                message,
+                "Bring the thread back to Active, then watch the pull request",
             ),
         }
     }
@@ -262,6 +270,17 @@ pub trait PrWakeSink: Send + Sync {
     /// Whether the thread is still active: present and not settled (archived).
     async fn is_active(&self, thread_id: &ThreadId) -> bool;
 
+    /// Holds the thread so a watch change is ordered with settling.
+    ///
+    /// The thread manager's sink holds the thread's record lock: settling
+    /// stores `settled` and ends the thread's watches under that same lock,
+    /// so a watch registered while the hold says "not settled" survives every
+    /// settle already under way. A sink with no settlement (a test double)
+    /// keeps the default, [`ThreadHold::Unordered`].
+    async fn hold_thread(&self, _thread_id: &ThreadId) -> ThreadHold {
+        ThreadHold::Unordered
+    }
+
     /// Starts a turn in the thread like a queued prompt.
     ///
     /// `grant` is the outside grant the watch was created under. The sink
@@ -273,6 +292,23 @@ pub trait PrWakeSink: Send + Sync {
         message: String,
         grant: Option<WatchGrant>,
     ) -> Result<(), WakeError>;
+}
+
+/// A thread held by [`PrWakeSink::hold_thread`] while its watches change.
+pub enum ThreadHold {
+    /// The sink does not order watches with settling.
+    Unordered,
+    /// The thread does not exist.
+    Missing,
+    /// The thread's record lock, held until this drops.
+    Held(crate::threads::ThreadRecordHold),
+}
+
+impl ThreadHold {
+    /// Whether the held thread is Settled.
+    fn is_settled(&self) -> bool {
+        matches!(self, Self::Held(hold) if hold.is_settled())
+    }
 }
 
 /// The daemon's thread manager as a wake sink.
@@ -304,6 +340,13 @@ impl PrWakeSink for ThreadWakeSink {
             .is_some_and(|summary| {
                 summary.lifecycle.settled_override != Some(SettledOverride::Settled)
             })
+    }
+
+    async fn hold_thread(&self, thread_id: &ThreadId) -> ThreadHold {
+        match self.manager.hold_thread_record(thread_id).await {
+            Some(hold) => ThreadHold::Held(hold),
+            None => ThreadHold::Missing,
+        }
     }
 
     async fn wake(
@@ -385,6 +428,9 @@ pub struct PrLinkService {
     /// Holding this across the snapshot and its write makes the file follow the
     /// order in which the state was read.
     persist: tokio::sync::Mutex<()>,
+    /// A settle ended watches in memory that are not saved yet; the settle
+    /// hook that follows saves them.
+    settle_unsaved: std::sync::atomic::AtomicBool,
     /// An interleaving point between a snapshot and its journal write.
     ///
     /// Test-only: production never installs one, so this costs one option
@@ -407,6 +453,7 @@ impl PrLinkService {
             watches: Mutex::new(WatchRegistry::default()),
             poller: Mutex::new(None),
             persist: tokio::sync::Mutex::new(()),
+            settle_unsaved: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             persist_pause: Mutex::new(None),
         })
@@ -738,6 +785,23 @@ impl PrLinkService {
                 ))
             })?;
         let key = PrKey::from_record(&record);
+        // Registered under the thread's record lock, after checking its
+        // stored settlement there (ADR-056): a settled thread watches nothing,
+        // and a settle cannot land between this check and the registration,
+        // so no settle hook ever ends a watch that started after it.
+        let hold = self.sink.hold_thread(thread_id).await;
+        match &hold {
+            ThreadHold::Missing => {
+                return Err(PrLinkError::ThreadNotFound(thread_id.as_str().to_owned()));
+            }
+            hold if hold.is_settled() => {
+                return Err(PrLinkError::Settled(format!(
+                    "thread {thread_id} is settled, so it cannot watch {}#{number}",
+                    repo.full_name()
+                )));
+            }
+            _ => {}
+        }
         let generation = {
             let mut watches = self.lock_watches();
             let fresh = watches.allocate_generation();
@@ -757,6 +821,7 @@ impl PrLinkService {
             watch.grant = grant.clone().or_else(|| watch.grant.clone());
             watch.generation
         };
+        drop(hold);
 
         // A rate limit belongs to the account and the PR, so the watch must
         // not spend three requests while the poller is waiting out the pause.
@@ -867,18 +932,21 @@ impl PrLinkService {
 
     /// Stops every watch one thread holds (settling ends them, ADR-056).
     pub async fn unwatch_thread(&self, thread_id: &ThreadId) {
-        let removed = {
-            let mut watches = self.lock_watches();
-            let mut removed = false;
-            watches.prs.retain(|_, watched| {
-                removed |= watched.watchers.remove(thread_id.as_str()).is_some();
-                !watched.watchers.is_empty()
-            });
-            removed
-        };
-        if removed {
+        if self.drop_thread_watches(thread_id) {
             self.persist_watches().await;
         }
+    }
+
+    /// Removes the thread's watches from the registry; returns whether any
+    /// was there. The caller persists.
+    fn drop_thread_watches(&self, thread_id: &ThreadId) -> bool {
+        let mut watches = self.lock_watches();
+        let mut removed = false;
+        watches.prs.retain(|_, watched| {
+            removed |= watched.watchers.remove(thread_id.as_str()).is_some();
+            !watched.watchers.is_empty()
+        });
+        removed
     }
 
     /// Whether any pull request is watched for `thread_id`.
@@ -1882,10 +1950,28 @@ impl PrSource for ForgePrSource {
 
 /// Settling a thread stops its pull-request watches (ADR-056): a settled
 /// thread is put away, and a wake would only bring it back.
+///
+/// The settle itself already ended the watches in memory, under the thread's
+/// record lock ([`crate::threads::LinkFactsSource::end_watches`]); the hook
+/// saves that. It removes watches itself only while the thread is still
+/// settled, checked under the same lock: that covers the watches a restart
+/// restored for a thread that was already settled, and leaves alone a watch
+/// started after the thread came back to Active in between.
 #[async_trait]
 impl crate::threads::SettleHook for PrLinkService {
     async fn settled(&self, thread_id: &ThreadId) {
-        self.unwatch_thread(thread_id).await;
+        let hold = self.sink.hold_thread(thread_id).await;
+        let removed = match &hold {
+            ThreadHold::Held(held) if !held.is_settled() => false,
+            _ => self.drop_thread_watches(thread_id),
+        };
+        drop(hold);
+        let unsaved = self
+            .settle_unsaved
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        if removed || unsaved {
+            self.persist_watches().await;
+        }
     }
 }
 
@@ -1912,6 +1998,13 @@ impl crate::threads::LinkFactsSource for PrLinkService {
 
     fn is_watched(&self, thread_id: &ThreadId) -> bool {
         PrLinkService::is_watched(self, thread_id)
+    }
+
+    fn end_watches(&self, thread_id: &ThreadId) {
+        if self.drop_thread_watches(thread_id) {
+            self.settle_unsaved
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 }
 
@@ -4357,5 +4450,115 @@ mod tests {
             .await
             .expect("page read");
         assert_eq!(forge.watched_prs().len(), 1);
+    }
+
+    /// On the real thread manager, a watch change is ordered with settling:
+    /// settling ends the watches it finds, a settled thread refuses a new
+    /// watch, and a settle hook that runs after the thread came back to
+    /// Active leaves the watch started since alone.
+    #[tokio::test]
+    async fn watches_are_ordered_with_settling_on_the_thread_manager() {
+        use h4rn_harness::FakeHarness;
+        use h4rn_protocol::HostId;
+
+        use crate::harnesses::StaticHarnessCatalog;
+        use crate::threads::{NewThread, SettleHook, ThreadManagerOptions};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let host = HostId::new("host_test");
+        let store = Arc::new(OAuthStore::open(dir.path()).expect("store"));
+        let manager = Arc::new(
+            ThreadManager::open(
+                Arc::new(SqliteJournal::in_memory().await.expect("journal")),
+                Arc::new(StaticHarnessCatalog::with(Arc::new(FakeHarness::new()))),
+                host.clone(),
+                ThreadManagerOptions {
+                    tick_interval: Duration::from_secs(3600),
+                    ..ThreadManagerOptions::default()
+                },
+                None,
+            )
+            .await
+            .expect("manager"),
+        );
+        let links: Arc<dyn Journal> =
+            Arc::new(SqliteJournal::in_memory().await.expect("links journal"));
+        let service = PrLinkService::new(
+            links,
+            MockSource::new(),
+            Arc::new(ThreadWakeSink::new(Arc::clone(&manager), store)),
+        );
+        manager.set_settle_hook(Arc::clone(&service) as Arc<dyn SettleHook>);
+        manager.set_link_facts_source(
+            Arc::clone(&service) as Arc<dyn crate::threads::LinkFactsSource>
+        );
+        let thread_id = manager
+            .create_thread(NewThread {
+                thread_id: None,
+                parent_thread_id: None,
+                subagent_id: None,
+                host,
+                harness: h4rn_protocol::HarnessKind::ClaudeCode,
+                agent_id: None,
+                workspace_path: dir.path().display().to_string(),
+                model: "default".into(),
+                prompt: "first".into(),
+                attachments: Vec::new(),
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                reasoning_effort: None,
+                fast: false,
+                worktree: None,
+            })
+            .await
+            .expect("create")
+            .thread_id;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while manager.thread_is_busy(&thread_id).await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first turn finishes");
+        service
+            .link_known(&thread_id, "acct_1", &repo(), 7)
+            .await
+            .expect("link");
+        service.watch(&thread_id, &repo(), 7).await.expect("watch");
+        assert!(service.is_watched(&thread_id));
+
+        manager.settle_thread(&thread_id).await.expect("settle");
+        assert!(!service.is_watched(&thread_id), "settling ends the watch");
+
+        let refused = service.watch(&thread_id, &repo(), 7).await;
+        assert!(
+            matches!(refused, Err(PrLinkError::Settled(_))),
+            "a settled thread watches nothing: {refused:?}"
+        );
+        assert!(!service.is_watched(&thread_id));
+
+        manager
+            .unsettle_thread(&thread_id, false, None)
+            .await
+            .expect("unsettle");
+        service
+            .watch(&thread_id, &repo(), 7)
+            .await
+            .expect("watch again once Active");
+        // The hook of the earlier settle, arriving late, must not end the
+        // watch started after the thread came back.
+        SettleHook::settled(&*service, &thread_id).await;
+        assert!(service.is_watched(&thread_id));
+
+        // A thread the manager does not know cannot watch either.
+        let gone = thread("th_gone");
+        service
+            .link_known(&gone, "acct_1", &repo(), 7)
+            .await
+            .expect("link");
+        assert!(matches!(
+            service.watch(&gone, &repo(), 7).await,
+            Err(PrLinkError::ThreadNotFound(_))
+        ));
+        manager.shutdown().await;
     }
 }

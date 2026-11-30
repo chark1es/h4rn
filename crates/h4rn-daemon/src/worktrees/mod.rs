@@ -914,12 +914,12 @@ impl Inner {
         let subagent_repos = self.subagents.worktree_repos().await;
         let mut threads = Vec::new();
         for summary in self.threads.list_threads(&thread_filter()).await {
-            let turn_in_flight = self.threads.turn_in_flight(&summary.thread_id).await;
+            let working_now = self.threads.working_without_grace(&summary.thread_id).await;
             threads.push(ThreadInfo {
                 thread_id: summary.thread_id,
                 title: summary.title,
                 workspace: summary.workspace_path,
-                working: is_busy(summary.pinned, summary.agent_state, turn_in_flight),
+                working: is_busy(summary.pinned, summary.agent_state, working_now),
                 last_activity: summary.last_activity,
             });
         }
@@ -1109,8 +1109,8 @@ impl Inner {
             access.working = false;
             return;
         };
-        let turn_in_flight = self.threads.turn_in_flight(&access.thread_id).await;
-        access.working = is_busy(summary.pinned, summary.agent_state, turn_in_flight);
+        let working_now = self.threads.working_without_grace(&access.thread_id).await;
+        access.working = is_busy(summary.pinned, summary.agent_state, working_now);
         if !summary.title.is_empty() {
             access.title = summary.title;
         }
@@ -1123,16 +1123,21 @@ impl Inner {
 
 /// Whether a thread is actually busy, not merely sitting in a list section.
 ///
-/// A turn in flight means the thread can still write, whatever the agent state
-/// says: a failed or denied tool call sets `Error` while the turn keeps going.
+/// `working_now` is [`ThreadManager::working_without_grace`]: a turn in
+/// flight (which can still write whatever the agent state says: a failed or
+/// denied tool call sets `Error` while the turn keeps going), or the
+/// lifecycle's Working without its 2-second exit grace, which includes
+/// background work (a watched pull request or a working subagent child) that
+/// will wake the thread in this workspace later. The grace is left out on
+/// purpose: a thread that just stopped and holds nothing is not busy.
 /// Beyond that, a pinned thread that is Idle is held as busy (the person keeps
 /// it at hand), and an auto-resume armed for a rate limit is not running yet.
-/// So the thread is busy when a turn is in flight, when it is pinned and
+/// So the thread is busy when it is working now, when it is pinned and
 /// `Idle`, or when its agent state is running, queued, scheduled or waiting on
 /// the user. `Done`, `Error` and `Unreachable` are never busy on their own,
 /// even inside the Working section's exit grace.
-fn is_busy(pinned: bool, agent_state: AgentState, turn_in_flight: bool) -> bool {
-    turn_in_flight
+fn is_busy(pinned: bool, agent_state: AgentState, working_now: bool) -> bool {
+    working_now
         || (pinned && agent_state == AgentState::Idle)
         || matches!(
             agent_state,

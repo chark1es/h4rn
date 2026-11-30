@@ -174,6 +174,43 @@ fn background_work_does_not_hold_a_failed_or_limited_thread() {
 }
 
 #[test]
+fn background_work_does_not_hide_a_limit_failure() {
+    for status in [TurnStatus::TokenLimit, TurnStatus::TurnLimit] {
+        let mut events = sent(1);
+        events.push(ThreadEvent::TurnCompleted { status, at: at(2) });
+        let ended = state_after(&events);
+        assert!(ended.pending_failure, "{status:?} is a failure to see");
+
+        // A watched pull request on the thread itself.
+        let mut watched = ended.clone();
+        watched.set_background_work(true, at(3));
+        assert!(!is_working(&watched), "watch, {status:?}");
+        assert!(is_actionable(&watched), "watch, {status:?}");
+        assert_ne!(section_at(&watched, at(600)), ThreadSection::Working);
+
+        // A parent whose own run hit the limit while a subagent child works:
+        // the daemon hands it the same background fact.
+        let mut parent = ended.clone();
+        parent.set_background_work(true, at(3));
+        assert!(
+            !is_working_with_background(&parent, true),
+            "subagent, {status:?}"
+        );
+        assert!(!working_with_grace(&parent, at(600), &settings()));
+
+        // Once the failure is seen, the background work holds the thread
+        // again, as T3 shows Waiting after the failure was looked at.
+        let seen = parent.apply(&ThreadEvent::Acknowledge { at: at(4) });
+        assert!(!seen.pending_failure);
+        assert!(is_working(&seen), "seen, {status:?}");
+    }
+    // A failure raised outside a turn outcome counts the same way.
+    let mut raised = state_after(&finished(1, 2)).apply(&ThreadEvent::FailureRaised { at: at(3) });
+    raised.set_background_work(true, at(4));
+    assert!(!is_working(&raised));
+}
+
+#[test]
 fn the_exit_grace_holds_working_for_two_seconds() {
     let state = state_after(&finished(1, 10));
     assert_eq!(state.returned_at, Some(at(10)));
