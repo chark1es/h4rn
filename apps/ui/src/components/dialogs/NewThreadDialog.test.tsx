@@ -926,6 +926,24 @@ describe("NewThreadDialog drafts", () => {
     expect(screen.queryByRole("combobox", { name: /Reasoning effort/ })).toBeNull();
   });
 
+  it("shows no effort note for a model with no effort control", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    applyCatalog(
+      native("claude_code", [
+        listed("default", "Default (recommended)", true),
+        { ...listed("plain", "Plain"), effort_unsupported: true },
+      ]),
+    );
+
+    render(<NewThreadDialog />);
+    await waitFor(() => expect(modelField().value).toBe("default"));
+    fireEvent.change(modelField(), { target: { value: "plain" } });
+    await waitFor(() => expect(modelField().value).toBe("plain"));
+    expect(screen.queryByRole("combobox", { name: /Reasoning effort/ })).toBeNull();
+    expect(screen.queryByText("Effort")).toBeNull();
+  });
+
   it("does not keep the Start-press flag after the pointer is cancelled", async () => {
     writeNewThreadDraft("host_a", "~/code/web", "web work");
     flushDrafts();

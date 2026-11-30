@@ -565,6 +565,8 @@ export function NewThreadDialog() {
               ) : harness !== "acp" &&
                 HARNESS_THINKING[harness] &&
                 efforts.length === 0 &&
+                // A model whose CLI says it has no effort control gets no note.
+                modelEfforts !== null &&
                 harness in THINKING_KEYS ? (
                 <FieldNote>{t(THINKING_KEYS[harness as keyof typeof THINKING_KEYS])}</FieldNote>
               ) : null}
