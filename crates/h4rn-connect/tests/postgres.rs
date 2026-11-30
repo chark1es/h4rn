@@ -1940,6 +1940,24 @@ async fn a_revoked_key_is_refused_at_start_and_a_fresh_key_signs_in() {
             .unwrap()
     );
 
+    // The revoked device's own token and refresh token name the cause, so the
+    // client knows to replace its key rather than retry with it.
+    let (status, body) = send(&state, request(Method::GET, "/v1/me", Some(&phone), None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["code"], "device_revoked", "{body}");
+    let (status, body) = send(
+        &state,
+        request(
+            Method::POST,
+            "/v1/auth/refresh",
+            None,
+            Some(serde_json::json!({"refresh_token": phone.refresh})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["code"], "device_revoked", "{body}");
+
     let revoked = registration_json(&phone.seed, ConnectDeviceKind::Mobile);
     let (status, body) = send(
         &state,

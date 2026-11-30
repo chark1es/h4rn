@@ -1779,6 +1779,10 @@ impl Store {
         .await?
         .ok_or_else(|| AppError::unauthorized("invalid_grant", "refresh token is invalid"))?;
 
+        if current.revoked_at.is_some() && revoked_with_device(&current) {
+            tx.rollback().await.ok();
+            return Err(revoked_device_session_error());
+        }
         if current.revoked_at.is_some() || current.expires_at <= Utc::now() {
             tx.rollback().await.ok();
             return Err(AppError::unauthorized(
@@ -1804,6 +1808,10 @@ impl Store {
                 .bind(successor_id)
                 .fetch_one(&mut *tx)
                 .await?;
+                if successor.revoked_at.is_some() && revoked_with_device(&successor) {
+                    tx.rollback().await.ok();
+                    return Err(revoked_device_session_error());
+                }
                 if successor.revoked_at.is_some() || successor.rotated_at.is_some() {
                     tx.rollback().await.ok();
                     return Err(AppError::unauthorized(
@@ -1947,6 +1955,9 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| AppError::unauthorized("invalid_token", "session no longer exists"))?;
+        if session.revoked_at.is_some() && revoked_with_device(&session) {
+            return Err(revoked_device_session_error());
+        }
         if session.revoked_at.is_some() {
             return Err(AppError::unauthorized(
                 "session_revoked",
@@ -1965,10 +1976,7 @@ impl Store {
         }
         let device = self.device(device_id).await?;
         if device.revoked_at.is_some() {
-            return Err(AppError::unauthorized(
-                "device_revoked",
-                "device was revoked",
-            ));
+            return Err(revoked_device_session_error());
         }
         let user = self.user(user_id).await?;
         Ok(Authenticated {
@@ -2698,6 +2706,20 @@ impl Store {
         .await
         .map_err(Into::into)
     }
+}
+
+/// Whether a session ended because its device was revoked.
+fn revoked_with_device(session: &SessionRow) -> bool {
+    session.revoke_reason.as_deref() == Some("device_revoked")
+}
+
+/// The answer to a token or refresh token whose device was revoked.
+///
+/// It names the cause rather than a generic `session_revoked` or
+/// `invalid_grant`, so the client knows its key will never be accepted again
+/// and replaces it instead of retrying or signing in with the same key.
+fn revoked_device_session_error() -> AppError {
+    AppError::unauthorized("device_revoked", "device was revoked")
 }
 
 /// The refusal for a proof key whose device was revoked. Sign-in start and
