@@ -203,8 +203,12 @@ pub struct AcpSessionInfo {
     /// The `configOptions` id that selects reasoning effort, when the agent
     /// exposes one.
     pub effort_config_id: Option<String>,
-    /// Effort values the agent offers; empty when it has no effort control.
+    /// Effort values the agent offers, trimmed; empty when it has no effort
+    /// control.
     pub efforts: Vec<String>,
+    /// The agent's own spelling of each of [`Self::efforts`], index for index,
+    /// which is what `session/set_config_option` must send back.
+    pub effort_wire_values: Vec<String>,
     /// The effort selected when the session opened.
     pub current_effort: Option<String>,
     /// Select options the agent exposes (model, thought level, mode, ...).
@@ -346,14 +350,16 @@ impl AcpSessionInfo {
             legacy_current_mode.or(config_current_mode)
         };
 
-        let efforts = effort_option
+        // Trimmed for display and matching; the agent's exact value is kept to
+        // send back.
+        let (efforts, effort_wire_values): (Vec<String>, Vec<String>) = effort_option
             .map(|option| {
                 config_choices(option)
                     .into_iter()
                     .filter_map(|choice| string_field(choice, &["value"]))
-                    .map(|value| value.trim().to_owned())
-                    .filter(|value| !value.is_empty())
-                    .collect::<Vec<_>>()
+                    .map(|value| (value.trim().to_owned(), value))
+                    .filter(|(trimmed, _)| !trimmed.is_empty())
+                    .unzip()
             })
             .unwrap_or_default();
         let effort_config_id = effort_option.and_then(|option| string_field(option, &["id"]));
@@ -375,12 +381,29 @@ impl AcpSessionInfo {
             mode_config_id,
             effort_config_id,
             efforts,
+            effort_wire_values,
             current_effort,
             config_options,
             raw: result.clone(),
             config_seq: 0,
             legacy_first,
         }
+    }
+
+    /// The offered level `requested` names (case-insensitively), as the
+    /// trimmed level and the agent's exact value to send for it.
+    pub fn resolve_effort(&self, requested: &str) -> Option<(String, String)> {
+        let requested = requested.trim();
+        let index = self
+            .efforts
+            .iter()
+            .position(|level| level.eq_ignore_ascii_case(requested))?;
+        let wire = self
+            .effort_wire_values
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| self.efforts[index].clone());
+        Some((self.efforts[index].clone(), wire))
     }
 
     /// Folds the option list from the frame with sequence number `seq`, unless
@@ -438,6 +461,7 @@ impl AcpSessionInfo {
         self.mode_config_id = parsed.mode_config_id;
         self.effort_config_id = parsed.effort_config_id;
         self.efforts = parsed.efforts;
+        self.effort_wire_values = parsed.effort_wire_values;
         self.current_effort = parsed.current_effort;
         self.config_options = parsed.config_options;
         self.raw = raw;

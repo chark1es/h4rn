@@ -389,12 +389,7 @@ impl AcpSession {
                     ),
                 });
             };
-            let Some(value) = session
-                .efforts
-                .iter()
-                .find(|value| value.eq_ignore_ascii_case(requested))
-                .cloned()
-            else {
+            let Some((value, wire)) = session.resolve_effort(requested) else {
                 return Err(HarnessError::Unsupported {
                     harness: policy.harness,
                     feature: format!(
@@ -405,7 +400,7 @@ impl AcpSession {
             };
             let config_id = config_id.to_string();
             let config = client
-                .set_config_option(&session.session_id, &config_id, &value)
+                .set_config_option(&session.session_id, &config_id, &wire)
                 .await
                 .map_err(|error| map_acp_error(error, policy.harness))?;
             session.current_effort = Some(value);
@@ -741,13 +736,7 @@ impl HarnessSession for AcpSession {
                 feature: format!("reasoning effort `{effort}`; the agent exposes no effort option"),
             });
         };
-        let Some(value) = self
-            .info
-            .efforts
-            .iter()
-            .find(|value| value.eq_ignore_ascii_case(effort))
-            .cloned()
-        else {
+        let Some((value, wire)) = self.info.resolve_effort(effort) else {
             return Err(HarnessError::Unsupported {
                 harness: self.policy.harness,
                 feature: format!(
@@ -758,7 +747,7 @@ impl HarnessSession for AcpSession {
         };
         let config = self
             .client
-            .set_config_option(&self.session_id, &config_id, &value)
+            .set_config_option(&self.session_id, &config_id, &wire)
             .await
             .map_err(|error| map_acp_error(error, self.policy.harness))?;
         self.info.current_effort = Some(value);
@@ -3060,6 +3049,55 @@ mod tests {
             "currentValue": levels[0],
             "options": levels.iter().map(|level| json!({"value": level})).collect::<Vec<_>>()
         }])
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_effort_is_sent_back_in_the_agents_own_spelling() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({"sessionId": "s-1", "configOptions": levels_only(&["low", " high "])}),
+            )
+            .await;
+            let mut sent = Vec::new();
+            for _ in 0..2 {
+                let effort = next_frame(&mut reader).await;
+                assert_eq!(effort["method"], "session/set_config_option");
+                sent.push(effort["params"]["value"].clone());
+                send_frame(
+                    &mut writer,
+                    json!({"jsonrpc": "2.0", "id": effort["id"], "result": {}}),
+                )
+                .await;
+            }
+            sent
+        });
+
+        let mut spec = acp_spec(workspace.path());
+        spec.reasoning_effort = Some("HIGH".into());
+        let mut session = AcpSession::start(&client, &spec, policy(), workspace.path())
+            .await
+            .expect("start session")
+            .into_session();
+        // The level is shown and matched trimmed...
+        assert_eq!(
+            session.controls().expect("controls").efforts,
+            vec!["low", "high"]
+        );
+        session
+            .set_reasoning_effort(Some("high"))
+            .await
+            .expect("switch in place");
+        // ...but the agent gets its own value back, at start and in place.
+        assert_eq!(
+            agent.await.expect("agent"),
+            vec![json!(" high "), json!(" high ")]
+        );
+        session.shutdown().await.expect("shutdown");
     }
 
     #[tokio::test(flavor = "current_thread")]
