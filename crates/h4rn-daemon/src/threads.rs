@@ -13177,6 +13177,23 @@ impl Inner {
             // settings; a later change it cannot switch in place is what
             // `detach_stale_session` notices.
             record.session_settings = Some(started_settings);
+            // A model chosen while this session was starting is not the one it
+            // runs. Like a model change a running turn deferred, its levels
+            // are not this thread's: they are not published, and a level is
+            // checked against the chosen model until the next start.
+            if record.meta.harness == HarnessKind::Acp
+                && record
+                    .session_settings
+                    .as_ref()
+                    .is_some_and(|started| started.model != record.meta.model)
+                && controls
+                    .as_ref()
+                    .and_then(|controls| controls.current_model.as_deref())
+                    != Some(record.meta.model.as_str())
+            {
+                record.model_change_pending = true;
+                record.advertised_efforts = None;
+            }
             // A saved level this session's catalogue lacks is dropped now, so
             // the picker never shows a level it cannot reset and the next
             // start does not ask for it. Only while the saved model and level
@@ -34845,6 +34862,57 @@ mod tests {
             .expect("a model change is not refused over the old session's levels");
         completion.release();
         wait_for_idle(&manager, &thread_id).await;
+    }
+
+    #[tokio::test]
+    async fn an_acp_model_chosen_during_startup_hides_the_started_models_levels() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_start_gate();
+        let (harness, sessions) = harness.with_session_count();
+        let (harness, efforts) = harness.with_session_efforts();
+        // The m-1 session offers `high`; nothing describes m-2's levels.
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        manager.set_reported_efforts(Arc::new(AgentLevels(vec!["low".to_string()])));
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "m-1".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("a model chosen during startup is recorded");
+        gate.release();
+        wait_for_idle(&manager, &thread_id).await;
+
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(summary.model, "m-2");
+        assert!(summary.reasoning_efforts.is_empty());
+        assert!(
+            !summary.reasoning_efforts_reported,
+            "the m-1 session's levels are not m-2's"
+        );
+        let refused = manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect_err("only m-1 is known to offer high");
+        assert!(refused.to_string().contains("m-2"), "{refused}");
     }
 
     #[tokio::test]
