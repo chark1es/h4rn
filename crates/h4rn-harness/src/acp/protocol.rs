@@ -351,6 +351,7 @@ impl AcpSessionInfo {
                 config_choices(option)
                     .into_iter()
                     .filter_map(|choice| string_field(choice, &["value"]))
+                    .map(|value| value.trim().to_owned())
                     .filter(|value| !value.is_empty())
                     .collect::<Vec<_>>()
             })
@@ -358,6 +359,8 @@ impl AcpSessionInfo {
         let effort_config_id = effort_option.and_then(|option| string_field(option, &["id"]));
         let current_effort = effort_option
             .and_then(|option| string_field(option, &["currentValue", "current_value"]))
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
             .or_else(|| (!efforts.is_empty()).then(|| efforts[0].clone()));
 
         Self {
@@ -401,7 +404,7 @@ impl AcpSessionInfo {
     /// mode catalogue that comes from the legacy objects keeps the selection
     /// h4rn tracked rather than reverting to the stale opening reply. A value
     /// that is not an array is ignored.
-    pub fn apply_config_options(&mut self, config: Value) {
+    fn apply_config_options(&mut self, config: Value) {
         if !config.is_array() {
             return;
         }
@@ -1812,14 +1815,16 @@ mod tests {
                     "type": "select",
                     "currentValue": "high",
                     "options": [
-                        {"value": "low", "name": "Low"},
-                        {"value": "high", "name": "High"}
+                        {"value": " low ", "name": "Low"},
+                        {"value": "high", "name": "High"},
+                        {"value": "  ", "name": "Blank"}
                     ]
                 }
             ]
         });
         let info = AcpSessionInfo::from_value(&result, "");
         assert_eq!(info.effort_config_id.as_deref(), Some("reasoning_effort"));
+        // Values are trimmed and a blank one is dropped.
         assert_eq!(info.efforts, vec!["low", "high"]);
         assert_eq!(info.current_effort.as_deref(), Some("high"));
     }

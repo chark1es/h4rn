@@ -177,6 +177,11 @@ describe("ACP thinking-level choices", () => {
     expect(acpEffortChoices(undefined, false, ["cached"])).toEqual(["cached"]);
     // A probe that ran and found no level is the fresh answer.
     expect(acpEffortChoices({ efforts: [] }, false, ["cached"])).toEqual([]);
+    // Levels are trimmed and a blank one is dropped.
+    expect(acpEffortChoices({ efforts: [" low ", "  ", "high"] }, false, undefined)).toEqual([
+      "low",
+      "high",
+    ]);
     expect(acpEffortChoices({ efforts: [] }, true, ["cached"])).toEqual(["cached"]);
     expect(acpEffortChoices(undefined, true, undefined)).toEqual([]);
   });

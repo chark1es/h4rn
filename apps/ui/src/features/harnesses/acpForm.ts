@@ -192,8 +192,8 @@ export function acpEffortChoices(
   probeFailed: boolean,
   cached: string[] | undefined,
 ): string[] {
-  if (probe && !probeFailed) return [...(probe.efforts ?? [])];
-  return [...(cached ?? [])];
+  const levels = probe && !probeFailed ? (probe.efforts ?? []) : (cached ?? []);
+  return levels.map((level) => level.trim()).filter((level) => level !== "");
 }
 
 /**

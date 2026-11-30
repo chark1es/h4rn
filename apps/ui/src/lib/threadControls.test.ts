@@ -166,6 +166,8 @@ describe("thread controls", () => {
     expect(isDefaultModelChoice("", detected)).toBe(true);
     expect(isDefaultModelChoice("default", detected)).toBe(true);
     expect(isDefaultModelChoice("m-1", detected)).toBe(false);
+    expect(isDefaultModelChoice(" Default ", detected)).toBe(true);
+    expect(isDefaultModelChoice("DEFAULT", [])).toBe(true);
     expect(
       isDefaultModelChoice("m-2", [{ ...detected[1], id: "m-2", is_default: true }] as never),
     ).toBe(true);

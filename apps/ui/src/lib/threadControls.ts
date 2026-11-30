@@ -158,9 +158,9 @@ export function modelEffortsOf(
  * the detected entry marked as the default.
  */
 export function isDefaultModelChoice(model: string, detected: readonly HarnessModel[]): boolean {
-  const id = model.trim();
+  const id = model.trim().toLowerCase();
   if (id === "" || id === "default") return true;
-  return detected.some((entry) => entry.is_default && entry.id === id);
+  return detected.some((entry) => entry.is_default && entry.id.toLowerCase() === id);
 }
 
 /**

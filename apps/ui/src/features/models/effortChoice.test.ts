@@ -16,6 +16,8 @@ describe("new-thread thinking level", () => {
     expect(keptEffort("high", ["low", "high"])).toBe("high");
     expect(keptEffort("max", ["low", "high"])).toBeNull();
     expect(keptEffort(null, [])).toBeNull();
+    // The daemon matches levels case-insensitively; so does the picker.
+    expect(keptEffort("HIGH", ["low", "high"])).toBe("high");
   });
 
   it("never mistakes a level for the unset item, whatever it is named", () => {

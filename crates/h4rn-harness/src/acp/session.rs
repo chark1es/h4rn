@@ -475,20 +475,14 @@ impl AcpSession {
 
 /// Folds `reply` and the newest `config_option_update`, in the order the agent
 /// wrote them: each is a full list, so the newer frame's list is the truth and
-/// an older one is never applied over it. Returns whether anything changed.
-fn fold_config(
-    client: &AcpClient,
-    session: &mut AcpSessionInfo,
-    reply: Option<AcpConfigSnapshot>,
-) -> bool {
-    let mut changed = false;
+/// an older one is never applied over it.
+fn fold_config(client: &AcpClient, session: &mut AcpSessionInfo, reply: Option<AcpConfigSnapshot>) {
     if let Some(reply) = reply {
-        changed |= session.apply_config_at(reply.seq, reply.config);
+        session.apply_config_at(reply.seq, reply.config);
     }
     if let Some(update) = client.latest_config_update() {
-        changed |= session.apply_config_at(update.seq, update.config);
+        session.apply_config_at(update.seq, update.config);
     }
-    changed
 }
 
 fn available_models(session: &AcpSessionInfo) -> String {

@@ -27,9 +27,13 @@ export function effortFromItemValue(value: string): EffortLevel {
 /**
  * The level a picker keeps when the offered levels change (a new model,
  * harness or agent): the chosen one while it is still offered, else none.
+ * Levels match case-insensitively, as the daemon does, and the kept level
+ * takes the spelling now on offer.
  */
 export function keptEffort(current: EffortLevel, offered: readonly string[]): EffortLevel {
-  return current === null || offered.includes(current) ? current : null;
+  if (current === null) return null;
+  const wanted = current.toLowerCase();
+  return offered.find((level) => level.toLowerCase() === wanted) ?? null;
 }
 
 /**
