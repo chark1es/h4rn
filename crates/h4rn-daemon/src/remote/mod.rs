@@ -20,7 +20,7 @@ pub mod tailscale;
 use h4rn_transport::keys::KEY_LEN;
 
 pub use audit::{AuditRecord, RemoteAudit};
-pub use connect::{ConnectClient, DeviceGrantSummary, LoginOutcome};
+pub use connect::{ConnectClient, ConnectStatusError, DeviceGrantSummary, LoginOutcome, ProofKey};
 pub use credentials::Credentials;
 pub use network::{advertised_addresses, local_ipv4};
 pub use pairing::{DirectPairingFile, render_qr};
@@ -124,10 +124,12 @@ impl RemoteState {
     pub fn open(
         data_dir: impl Into<std::path::PathBuf>,
         identity: h4rn_transport::keys::DeviceIdentity,
+        proof_key: ProofKey,
         devices: std::sync::Arc<DeviceRegistry>,
     ) -> anyhow::Result<Option<std::sync::Arc<Self>>> {
         let data_dir = data_dir.into();
-        let client = std::sync::Arc::new(ConnectClient::new(data_dir.clone(), identity)?);
+        let client =
+            std::sync::Arc::new(ConnectClient::new(data_dir.clone(), identity, proof_key)?);
         if !client.is_logged_in() {
             return Ok(None);
         }

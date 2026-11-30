@@ -566,10 +566,15 @@ impl DaemonBuilder {
         // Provision on first serve so a client has a token to read.
         let _ = tokens.load_or_create()?;
 
-        // One identity serves the Noise listener, the connect device proof and
-        // every pairing payload, so a device is the same device on every path.
+        // One identity serves the Noise listener and every pairing payload, so a
+        // device is the same device on every path. Connect requests are signed
+        // with a separate key that can be replaced if connect revokes it.
         let identity = load_or_create(&FileKeyStore::new(self.config.transport_identity_path()))
             .map_err(|error| anyhow::anyhow!("load the transport identity: {error}"))?;
+        let proof_key = crate::remote::ProofKey::load(
+            self.config.connect_identity_path(),
+            &self.config.transport_identity_path(),
+        )?;
 
         // A signed-in daemon loads its connect session before deciding whether
         // the secure listener is needed: remote access implies `/secure`.
@@ -580,6 +585,7 @@ impl DaemonBuilder {
         let remote = RemoteState::open(
             &self.config.data_dir,
             identity.clone(),
+            proof_key,
             Arc::clone(&devices),
         )?;
 

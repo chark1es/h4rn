@@ -8,7 +8,7 @@
 //! No prompt, terminal byte or file content ever travels through this module;
 //! those go through the Noise session and the relay, which cannot read them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ use h4rn_protocol::{
     MachineHostInput, MachineHostsUpdate, PairingClaimRequest, PairingClaimResponse,
     PairingCreateRequest, PairingCreateResponse, UsageSyncRequest, UsageSyncResponse,
 };
-use h4rn_transport::keys::DeviceIdentity;
+use h4rn_transport::keys::{DeviceIdentity, FileKeyStore, KeyStore as _, load_or_create};
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -60,10 +60,147 @@ pub struct LoginOutcome {
     pub machine_id: String,
 }
 
+/// Connect's code for a proof key whose device was revoked.
+const DEVICE_REVOKED: &str = "device_revoked";
+
+/// A non-success answer from h4rn-connect, kept typed so a caller can act on
+/// its code.
+#[derive(Debug)]
+pub struct ConnectStatusError {
+    what: String,
+    status: reqwest::StatusCode,
+    code: Option<String>,
+    body: String,
+}
+
+impl ConnectStatusError {
+    /// Connect's stable error code, when the body carried one.
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
+
+    /// The HTTP status.
+    pub fn status(&self) -> reqwest::StatusCode {
+        self.status
+    }
+}
+
+impl std::fmt::Display for ConnectStatusError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{}: h4rn-connect returned status {}: {}",
+            self.what, self.status, self.body
+        )
+    }
+}
+
+impl std::error::Error for ConnectStatusError {}
+
+/// Whether `error` is connect refusing this daemon's proof key as revoked.
+fn is_device_revoked(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<ConnectStatusError>()
+        .and_then(ConnectStatusError::code)
+        == Some(DEVICE_REVOKED)
+}
+
+/// The key this daemon proves itself to h4rn-connect with.
+///
+/// It is separate from the transport identity. Every client paired with this
+/// daemon pins the transport identity's Noise key, so that key must outlive a
+/// connect revocation; the proof key must not, because connect refuses a
+/// revoked proof key for good.
+pub struct ProofKey {
+    identity: RwLock<DeviceIdentity>,
+    path: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for ProofKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProofKey")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProofKey {
+    /// Loads the proof key stored at `path`.
+    ///
+    /// The first load after an upgrade seeds it from the transport identity,
+    /// which used to be the proof key, so an already signed-in daemon keeps
+    /// its connect device and stays signed in.
+    pub fn load(path: impl Into<PathBuf>, transport_identity_path: &Path) -> Result<Self> {
+        let path = path.into();
+        let store = FileKeyStore::new(&path);
+        let identity = match store.load().context("load the connect identity")? {
+            Some(identity) => identity,
+            None => {
+                let seed = FileKeyStore::new(transport_identity_path)
+                    .load()
+                    .context("load the transport identity")?;
+                match seed {
+                    Some(identity) => {
+                        store
+                            .store(&identity)
+                            .context("seed the connect identity")?;
+                        identity
+                    }
+                    None => load_or_create(&store).context("create the connect identity")?,
+                }
+            }
+        };
+        Ok(Self {
+            identity: RwLock::new(identity),
+            path: Some(path),
+        })
+    }
+
+    /// A key held only in memory, for tests and callers that persist nothing.
+    pub fn ephemeral(identity: DeviceIdentity) -> Self {
+        Self {
+            identity: RwLock::new(identity),
+            path: None,
+        }
+    }
+
+    fn current(&self) -> DeviceIdentity {
+        self.identity
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Replaces the key with a new one.
+    ///
+    /// The new key is written beside the old file and renamed over it, so a
+    /// crash leaves either the old key or the new one, never half of either.
+    fn rotate(&self) -> Result<()> {
+        let identity = DeviceIdentity::generate().context("generate a connect identity")?;
+        if let Some(path) = &self.path {
+            let mut staged = path.clone().into_os_string();
+            staged.push(".new");
+            let staged = PathBuf::from(staged);
+            FileKeyStore::new(&staged)
+                .store(&identity)
+                .context("store the new connect identity")?;
+            std::fs::rename(&staged, path).context("replace the connect identity")?;
+        }
+        *self
+            .identity
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = identity;
+        Ok(())
+    }
+}
+
 /// The daemon's connect session and API client.
 pub struct ConnectClient {
     data_dir: PathBuf,
+    /// The Noise identity clients pin; only its public key is registered.
     identity: DeviceIdentity,
+    proof_key: ProofKey,
     http: reqwest::Client,
     credentials: RwLock<Option<Credentials>>,
     connect_url: RwLock<Option<String>>,
@@ -81,7 +218,14 @@ impl std::fmt::Debug for ConnectClient {
 
 impl ConnectClient {
     /// Loads persisted credentials and builds the HTTP client.
-    pub fn new(data_dir: impl Into<PathBuf>, identity: DeviceIdentity) -> Result<Self> {
+    ///
+    /// `identity` is the transport identity, whose Noise key is registered
+    /// with connect; `proof_key` signs every request.
+    pub fn new(
+        data_dir: impl Into<PathBuf>,
+        identity: DeviceIdentity,
+        proof_key: ProofKey,
+    ) -> Result<Self> {
         let data_dir = data_dir.into();
         let credentials = Credentials::load(&data_dir)?;
         let connect_url = credentials
@@ -94,15 +238,22 @@ impl ConnectClient {
         Ok(Self {
             data_dir,
             identity,
+            proof_key,
             http,
             credentials: RwLock::new(credentials),
             connect_url: RwLock::new(connect_url),
         })
     }
 
-    /// This daemon's transport identity, reused as its proof key.
+    /// This daemon's transport identity; its Noise key is what connect
+    /// registers.
     pub fn identity(&self) -> &DeviceIdentity {
         &self.identity
+    }
+
+    /// The public half of the key that signs connect requests.
+    pub fn proof_public_key(&self) -> [u8; 32] {
+        self.proof_key.current().public().signing_public
     }
 
     /// The current credentials, if signed in.
@@ -188,7 +339,42 @@ impl ConnectClient {
     ) -> Result<(String, DeviceGrantSummary)> {
         let base = connect_url.trim_end_matches('/');
         self.set_connect_url(base);
-        let public = self.identity.public();
+        let start = match self
+            .post_device_start(base, provider, kind, machine_name)
+            .await
+        {
+            Err(error) if is_device_revoked(&error) => {
+                // This key's device was revoked, and connect never accepts it
+                // again. A new key registers as a new device; clients paired
+                // through the old one pair again.
+                self.proof_key.rotate()?;
+                tracing::warn!(
+                    "this daemon's connect device was revoked; registering a new sign-in key"
+                );
+                self.post_device_start(base, provider, kind, machine_name)
+                    .await?
+            }
+            other => other?,
+        };
+        Ok((
+            start.grant_id,
+            DeviceGrantSummary {
+                verification_uri: start.verification_uri,
+                verification_uri_complete: start.verification_uri_complete,
+                user_code: start.user_code,
+                expires_in: start.expires_in,
+                interval: start.interval,
+            },
+        ))
+    }
+
+    async fn post_device_start(
+        &self,
+        base: &str,
+        provider: &str,
+        kind: ConnectDeviceKind,
+        machine_name: Option<&str>,
+    ) -> Result<DeviceGrantStartResponse> {
         let platform = if let Some(distro) = hosts::wsl_distro_name() {
             format!("wsl:{distro}")
         } else {
@@ -202,8 +388,10 @@ impl ConnectClient {
             device: DeviceRegistration {
                 name: name.clone(),
                 kind,
-                proof_public_key: URL_SAFE_NO_PAD.encode(public.signing_public),
-                noise_static_public_key: Some(URL_SAFE_NO_PAD.encode(public.noise_public)),
+                proof_public_key: URL_SAFE_NO_PAD.encode(self.proof_public_key()),
+                noise_static_public_key: Some(
+                    URL_SAFE_NO_PAD.encode(self.identity.public().noise_public),
+                ),
                 platform: Some(platform),
                 machine_name: Some(name),
             },
@@ -215,17 +403,7 @@ impl ConnectClient {
             .send()
             .await
             .context("start the device authorization grant")?;
-        let start: DeviceGrantStartResponse = decode(response, "start the device grant").await?;
-        Ok((
-            start.grant_id,
-            DeviceGrantSummary {
-                verification_uri: start.verification_uri,
-                verification_uri_complete: start.verification_uri_complete,
-                user_code: start.user_code,
-                expires_in: start.expires_in,
-                interval: start.interval,
-            },
-        ))
+        decode(response, "start the device grant").await
     }
 
     /// Polls a device grant once.
@@ -281,7 +459,19 @@ impl ConnectClient {
             if tokio::time::Instant::now() >= deadline {
                 bail!("the device code expired before it was approved");
             }
-            let poll = self.poll_device_grant(&grant_id).await?;
+            let poll = match self.poll_device_grant(&grant_id).await {
+                Err(error) if is_device_revoked(&error) => {
+                    // Revoked after the code was issued: the approval cannot
+                    // register this key any more. Replace it so the next login
+                    // works.
+                    self.proof_key.rotate()?;
+                    bail!(
+                        "this daemon's connect device was revoked while the code was waiting; \
+                         a new sign-in key is ready, run `h4rnd login` again"
+                    );
+                }
+                other => other?,
+            };
             match poll.status {
                 DeviceGrantStatus::Approved => {
                     let tokens = poll
@@ -558,7 +748,7 @@ impl ConnectClient {
             method.as_str().to_ascii_uppercase(),
             path
         );
-        let signature = self.identity.sign(canonical.as_bytes());
+        let signature = self.proof_key.current().sign(canonical.as_bytes());
         (URL_SAFE_NO_PAD.encode(signature), timestamp, nonce)
     }
 
@@ -668,8 +858,17 @@ impl h4rn_skills::SkillSyncApi for ConnectClient {
 async fn decode<T: DeserializeOwned>(response: reqwest::Response, what: &str) -> Result<T> {
     if !response.status().is_success() {
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        bail!("{what}: h4rn-connect returned status {status}: {text}");
+        let body = response.text().await.unwrap_or_default();
+        let code = serde_json::from_str::<h4rn_protocol::ConnectErrorBody>(&body)
+            .ok()
+            .map(|error| error.code);
+        return Err(ConnectStatusError {
+            what: what.to_owned(),
+            status,
+            code,
+            body,
+        }
+        .into());
     }
     response
         .json::<T>()
@@ -688,7 +887,12 @@ mod tests {
     #[test]
     fn proof_binds_method_path_timestamp_and_nonce() {
         let identity = DeviceIdentity::generate().unwrap();
-        let client = ConnectClient::new("/tmp/h4rn-connect-test", identity.clone()).unwrap();
+        let client = ConnectClient::new(
+            "/tmp/h4rn-connect-test",
+            identity.clone(),
+            ProofKey::ephemeral(identity.clone()),
+        )
+        .unwrap();
         let (signature, timestamp, nonce) = client.proof_headers(&Method::GET, "/v1/me");
         let canonical = format!("h4rn-dpop-v1\nGET\n/v1/me\n{timestamp}\n{nonce}");
         let bytes = URL_SAFE_NO_PAD.decode(signature).unwrap();
@@ -699,8 +903,155 @@ mod tests {
     #[test]
     fn a_client_without_credentials_is_signed_out() {
         let dir = tempfile::tempdir().unwrap();
-        let client = ConnectClient::new(dir.path(), DeviceIdentity::generate().unwrap()).unwrap();
+        let identity = DeviceIdentity::generate().unwrap();
+        let client =
+            ConnectClient::new(dir.path(), identity.clone(), ProofKey::ephemeral(identity))
+                .unwrap();
         assert!(!client.is_logged_in());
         assert!(client.machine_id().is_none());
+    }
+
+    fn stored(path: &Path) -> DeviceIdentity {
+        FileKeyStore::new(path)
+            .load()
+            .unwrap()
+            .expect("a stored identity")
+    }
+
+    #[test]
+    fn the_first_load_seeds_the_proof_key_from_the_transport_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let transport_path = dir.path().join("transport-identity");
+        let connect_path = dir.path().join("connect-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+
+        let proof = ProofKey::load(&connect_path, &transport_path).unwrap();
+
+        // An already registered daemon keeps its proof key and its session.
+        assert_eq!(proof.current().public(), transport.public());
+        assert_eq!(stored(&connect_path).public(), transport.public());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&connect_path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // Later loads read the connect identity itself.
+        let again = ProofKey::load(&connect_path, &transport_path).unwrap();
+        assert_eq!(again.current().public(), transport.public());
+    }
+
+    #[test]
+    fn a_fresh_data_dir_gets_its_own_proof_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let connect_path = dir.path().join("connect-identity");
+        let proof = ProofKey::load(&connect_path, &dir.path().join("transport-identity")).unwrap();
+        assert_eq!(stored(&connect_path).public(), proof.current().public());
+    }
+
+    #[test]
+    fn rotation_replaces_only_the_proof_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let transport_path = dir.path().join("transport-identity");
+        let connect_path = dir.path().join("connect-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+        let client = ConnectClient::new(
+            dir.path(),
+            transport.clone(),
+            ProofKey::load(&connect_path, &transport_path).unwrap(),
+        )
+        .unwrap();
+        let before = client.proof_public_key();
+
+        client.proof_key.rotate().unwrap();
+
+        assert_ne!(client.proof_public_key(), before);
+        assert_eq!(
+            stored(&connect_path).public().signing_public,
+            client.proof_public_key(),
+            "the new key is what a restart loads"
+        );
+        assert!(!dir.path().join("connect-identity.new").exists());
+        // The Noise key every paired client pins does not move.
+        assert_eq!(client.identity().public(), transport.public());
+        assert_eq!(stored(&transport_path).public(), transport.public());
+    }
+
+    #[tokio::test]
+    async fn a_revoked_proof_key_is_replaced_and_the_start_retried_once() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+        /// Refuses the first start as revoked and accepts the next.
+        struct RefuseTheFirstKey(std::sync::atomic::AtomicUsize);
+
+        impl Respond for RefuseTheFirstKey {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    return ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                        "code": "device_revoked",
+                        "message": "device was revoked; register a new key",
+                        "hint": null,
+                    }));
+                }
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "grant_id": "grant-1",
+                    "user_code": "ABCD-EFGH",
+                    "verification_uri": "https://id.example/device",
+                    "verification_uri_complete": null,
+                    "expires_in": 600,
+                    "interval": 5,
+                }))
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/auth/device/start"))
+            .respond_with(RefuseTheFirstKey(Default::default()))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let transport_path = dir.path().join("transport-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+        let client = ConnectClient::new(
+            dir.path(),
+            transport.clone(),
+            ProofKey::load(dir.path().join("connect-identity"), &transport_path).unwrap(),
+        )
+        .unwrap();
+        let old_proof = client.proof_public_key();
+
+        let (grant_id, _) = client
+            .start_device_grant(&server.uri(), "orbitid", Some("atlas"))
+            .await
+            .expect("the retry with a new key starts the grant");
+
+        assert_eq!(grant_id, "grant-1");
+        let seen: Vec<DeviceRegistration> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| {
+                serde_json::from_slice::<DeviceGrantStartRequest>(&request.body)
+                    .unwrap()
+                    .device
+            })
+            .collect();
+        assert_eq!(seen.len(), 2, "exactly one retry");
+        assert_eq!(seen[0].proof_public_key, URL_SAFE_NO_PAD.encode(old_proof));
+        assert_eq!(
+            seen[1].proof_public_key,
+            URL_SAFE_NO_PAD.encode(client.proof_public_key())
+        );
+        assert_ne!(seen[0].proof_public_key, seen[1].proof_public_key);
+        let noise = Some(URL_SAFE_NO_PAD.encode(transport.public().noise_public));
+        assert_eq!(seen[0].noise_static_public_key, noise);
+        assert_eq!(seen[1].noise_static_public_key, noise);
     }
 }

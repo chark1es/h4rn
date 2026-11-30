@@ -140,6 +140,17 @@ fn daemon_identity(config: &Config) -> anyhow::Result<h4rn_transport::keys::Devi
     .map_err(|error| anyhow::anyhow!("load the transport identity: {error}"))
 }
 
+/// The connect client the CLI commands use: the transport identity's Noise key
+/// is registered, the separate connect identity signs.
+fn connect_client(config: &Config) -> anyhow::Result<remote::ConnectClient> {
+    let identity = daemon_identity(config)?;
+    let proof_key = remote::ProofKey::load(
+        config.connect_identity_path(),
+        &config.transport_identity_path(),
+    )?;
+    remote::ConnectClient::new(&config.data_dir, identity, proof_key)
+}
+
 /// Signs the daemon in with a device authorization grant.
 async fn login(
     config: &Config,
@@ -147,8 +158,7 @@ async fn login(
     provider: &str,
     machine_name: Option<&str>,
 ) -> anyhow::Result<()> {
-    let identity = daemon_identity(config)?;
-    let client = remote::ConnectClient::new(&config.data_dir, identity)?;
+    let client = connect_client(config)?;
     println!("Requesting a device code from {connect} ...");
     let outcome = client
         .login(connect, provider, machine_name, |summary| {
@@ -197,8 +207,7 @@ async fn login(
 
 /// Revokes the daemon's connect session and forgets it locally.
 async fn logout(config: &Config) -> anyhow::Result<()> {
-    let identity = daemon_identity(config)?;
-    let client = remote::ConnectClient::new(&config.data_dir, identity)?;
+    let client = connect_client(config)?;
     if !client.is_logged_in() {
         println!("This daemon is not signed in to h4rn-connect.");
         return Ok(());
@@ -218,8 +227,7 @@ async fn pair(
     if direct {
         return direct_pair(config, label, scopes);
     }
-    let identity = daemon_identity(config)?;
-    let client = remote::ConnectClient::new(&config.data_dir, identity)?;
+    let client = connect_client(config)?;
     if !client.is_logged_in() {
         anyhow::bail!(
             "not signed in to h4rn-connect; run `h4rnd login --connect <url>` or use `--direct`"
