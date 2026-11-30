@@ -1522,8 +1522,14 @@ standard user cannot write a per-machine install, so there the probe cannot tell
 goes ahead on the process checks alone and logs it, because anything still holding the file runs
 in another session or as another user, which the shell can neither see nor stop, and that
 installer runs elevated and reports a locked file itself. `{fromVersion, targetVersion}` is written right before the
-installer starts, so the next launch can say an update did not apply. A failed install restarts
-the daemon and reports the error. The webview is not granted the updater plugin's own commands, so
+installer starts, so the next launch can say an update did not apply; the view says so from
+startup, and its retry is a check (which downloads the update again). A failed install restarts
+the daemon and reports the error. Starting the sidecar and running the bundled binary for its token
+go through one spawn gate that a stop waits on, bounded by the stop's deadline; once a quit or a
+handoff has begun neither runs, and a launch that finishes after a stop gave up waiting stops its
+own process (an install is refused then, as retryable). A normal quit stops the daemon on
+`ExitRequested`, before the single-instance plugin lets go of its lock on `Exit`, and again on
+`Exit` for exits that skip the request. The webview is not granted the updater plugin's own commands, so
 nothing installs without stopping the daemon. A check that cannot
 run (no endpoint, the `__H4RN_UPDATER_PUBKEY__` development placeholder makes the updater
 `disabled`, offline) is logged and stays out of the sidebar; Settings → About reports it. The saved
