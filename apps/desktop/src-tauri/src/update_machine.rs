@@ -179,6 +179,11 @@ pub fn on_check_failure(state: &UpdateStatus, message: &str, checked_at: u64) ->
     }
 }
 
+/// A release is offered. When it is not the downloaded one, a download that
+/// is already here stays (`downloaded_version`) until the newer one has
+/// downloaded, so a failed newer download never takes "Restart to update"
+/// away. The shell routes an offer that is not newer than the download to
+/// [`on_no_update`].
 pub fn on_update_available(
     state: &UpdateStatus,
     version: &str,
@@ -194,7 +199,7 @@ pub fn on_update_available(
             Status::Available
         },
         available_version: Some(version.to_owned()),
-        downloaded_version: is_downloaded.then(|| version.to_owned()),
+        downloaded_version: state.downloaded_version.clone(),
         release_notes: if keep_notes {
             state.release_notes.clone()
         } else {
@@ -259,8 +264,25 @@ pub fn on_download_progress(state: &UpdateStatus, percent: Option<u8>) -> Update
 }
 
 /// A failed download goes back to `available` (with the error) so the
-/// download can be retried; with nothing to retry it is a plain error.
-pub fn on_download_failure(state: &UpdateStatus, message: &str) -> UpdateStatus {
+/// download can be retried; with nothing to retry it is a plain error. When
+/// an older download is still here, it stays ready to install, with its own
+/// release notes (`retained_notes`), and the error is about the newer one.
+pub fn on_download_failure(
+    state: &UpdateStatus,
+    message: &str,
+    retained_notes: Option<String>,
+) -> UpdateStatus {
+    if state.downloaded_version.is_some() {
+        return UpdateStatus {
+            status: Status::Downloaded,
+            release_notes: retained_notes,
+            message: Some(message.to_owned()),
+            download_percent: Some(100),
+            error_context: Some(ErrorContext::Download),
+            can_retry: true,
+            ..state.clone()
+        };
+    }
     let retryable = state.available_version.is_some();
     UpdateStatus {
         status: if retryable {
@@ -315,13 +337,32 @@ pub fn can_install(state: &UpdateStatus) -> bool {
                 && matches!(state.error_context, None | Some(ErrorContext::Install))))
 }
 
-/// Whether a download can start from this state.
+/// Whether a download can start from this state: a release is offered that
+/// is not the one already downloaded, and nothing else runs.
 pub fn can_download(state: &UpdateStatus) -> bool {
     state.available_version.is_some()
-        && state.downloaded_version.is_none()
+        && state.available_version != state.downloaded_version
         && (state.status == Status::Available
-            || (state.status == Status::Error
+            || (matches!(state.status, Status::Error | Status::Downloaded)
                 && state.error_context == Some(ErrorContext::Download)))
+}
+
+/// Whether `candidate` is a newer version than `current`, by semver; two
+/// versions that do not parse are newer when they differ.
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    match (
+        semver::Version::parse(candidate),
+        semver::Version::parse(current),
+    ) {
+        (Ok(candidate), Ok(current)) => candidate > current,
+        _ => candidate != current,
+    }
+}
+
+/// Whether an offered version should leave the download alone: it is older
+/// than what is already downloaded (a stale or rolled-back feed).
+pub fn is_stale_offer(downloaded: Option<&str>, offered: &str) -> bool {
+    downloaded.is_some_and(|downloaded| downloaded != offered && !is_newer(offered, downloaded))
 }
 
 /// Whole-number percent of `downloaded` out of `total`, when the total is known.
@@ -406,11 +447,40 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_release_replaces_an_older_download() {
+    fn a_newer_release_downloads_while_the_older_download_is_kept() {
         let next = on_update_available(&downloaded("1.3.0"), "1.4.0", None, 9);
         assert_eq!(next.status, Status::Available);
-        assert_eq!(next.downloaded_version, None);
+        assert_eq!(next.available_version.as_deref(), Some("1.4.0"));
+        assert_eq!(next.downloaded_version.as_deref(), Some("1.3.0"));
         assert!(can_download(&next));
+        assert!(!can_install(&next), "the newer one is about to download");
+
+        let done = on_download_complete(&on_download_start(&next), "1.4.0");
+        assert_eq!(done.downloaded_version.as_deref(), Some("1.4.0"));
+        assert!(can_install(&done));
+        assert!(!can_download(&done));
+    }
+
+    #[test]
+    fn a_failed_newer_download_keeps_the_older_one_installable() {
+        let offered = on_update_available(&downloaded("1.3.0"), "1.4.0", Some("new".to_owned()), 9);
+        let failed = on_download_failure(
+            &on_download_start(&offered),
+            "network",
+            Some("notes".to_owned()),
+        );
+        assert_eq!(failed.status, Status::Downloaded);
+        assert_eq!(failed.downloaded_version.as_deref(), Some("1.3.0"));
+        assert_eq!(failed.available_version.as_deref(), Some("1.4.0"));
+        assert_eq!(failed.release_notes.as_deref(), Some("notes"));
+        assert_eq!(failed.error_context, Some(ErrorContext::Download));
+        assert_eq!(failed.download_percent, Some(100));
+        assert!(can_install(&failed), "Restart to update stays");
+        assert!(can_download(&failed), "the newer one can be retried");
+
+        let retried = on_download_complete(&on_download_start(&failed), "1.4.0");
+        assert_eq!(retried.downloaded_version.as_deref(), Some("1.4.0"));
+        assert_eq!(retried.error_context, None);
     }
 
     #[test]
@@ -445,14 +515,14 @@ mod tests {
     #[test]
     fn a_failed_download_can_be_retried() {
         let available = on_update_available(&base(), "1.3.0", None, 1);
-        let failed = on_download_failure(&on_download_start(&available), "network");
+        let failed = on_download_failure(&on_download_start(&available), "network", None);
         assert_eq!(failed.status, Status::Available);
         assert_eq!(failed.error_context, Some(ErrorContext::Download));
         assert!(failed.can_retry);
         assert!(can_download(&failed));
         assert!(!can_install(&failed));
 
-        let nothing = on_download_failure(&base(), "network");
+        let nothing = on_download_failure(&base(), "network", None);
         assert_eq!(nothing.status, Status::Error);
         assert!(!nothing.can_retry);
     }
@@ -475,6 +545,22 @@ mod tests {
             None,
             1
         )));
+    }
+
+    #[test]
+    fn newer_compares_semantic_versions() {
+        assert!(is_newer("1.10.0", "1.9.0"));
+        assert!(!is_newer("1.9.0", "1.10.0"));
+        assert!(!is_newer("1.3.0", "1.3.0"));
+        assert!(is_newer("1.3.0", "1.3.0-beta.1"));
+    }
+
+    #[test]
+    fn an_older_offer_leaves_the_download_alone() {
+        assert!(is_stale_offer(Some("1.4.0"), "1.3.0"));
+        assert!(!is_stale_offer(Some("1.3.0"), "1.4.0"));
+        assert!(!is_stale_offer(Some("1.3.0"), "1.3.0"), "the same one");
+        assert!(!is_stale_offer(None, "1.3.0"), "nothing downloaded");
     }
 
     #[test]

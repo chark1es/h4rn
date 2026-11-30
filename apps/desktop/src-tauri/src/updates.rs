@@ -170,14 +170,14 @@ fn quitting(app: &AppHandle) -> bool {
     app.state::<Quitting>().is_set()
 }
 
-/// Whether `candidate` is a newer version than `current`.
-fn is_newer(candidate: &str, current: &str) -> bool {
-    match (
-        semver::Version::parse(candidate),
-        semver::Version::parse(current),
-    ) {
-        (Ok(candidate), Ok(current)) => candidate > current,
-        _ => candidate != current,
+/// The state after the endpoint offered `update`. An offer that is not newer
+/// than the download already here (a stale or rolled-back feed) changes
+/// nothing: the download stays ready.
+fn offered(status: &UpdateStatus, update: &Update, checked_at: u64) -> UpdateStatus {
+    if machine::is_stale_offer(status.downloaded_version.as_deref(), &update.version) {
+        machine::on_no_update(status, checked_at)
+    } else {
+        machine::on_update_available(status, &update.version, update.body.clone(), checked_at)
     }
 }
 
@@ -209,12 +209,7 @@ async fn run_check(app: &AppHandle, auto_download: bool) -> UpdateStatus {
         let mut inner = state.lock();
         inner.status = match outcome {
             Ok(Some(update)) => {
-                let next = machine::on_update_available(
-                    &inner.status,
-                    &update.version,
-                    update.body.clone(),
-                    checked_at,
-                );
+                let next = offered(&inner.status, &update, checked_at);
                 inner.pending = Some(update);
                 next
             }
@@ -293,7 +288,11 @@ async fn run_download(app: &AppHandle) -> UpdateStatus {
             }
             Err(error) => {
                 diagnostics::warn(&format!("update download failed: {error}"));
-                machine::on_download_failure(&inner.status, DOWNLOAD_FAILED)
+                let retained_notes = inner
+                    .download
+                    .as_ref()
+                    .and_then(|download| download.update.body.clone());
+                machine::on_download_failure(&inner.status, DOWNLOAD_FAILED, retained_notes)
             }
         };
         inner.action = None;
@@ -501,7 +500,7 @@ pub async fn app_update_install(app: AppHandle, expected_version: Option<String>
         let newer = checked
             .available_version
             .as_deref()
-            .is_some_and(|version| is_newer(version, &downloaded_version));
+            .is_some_and(|version| machine::is_newer(version, &downloaded_version));
         if newer {
             let downloaded = run_download(&app).await;
             if downloaded.status != Status::Downloaded {
@@ -517,17 +516,4 @@ pub async fn app_update_install(app: AppHandle, expected_version: Option<String>
     }
 
     install_downloaded(&app).await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn newer_compares_semantic_versions() {
-        assert!(is_newer("1.10.0", "1.9.0"));
-        assert!(!is_newer("1.9.0", "1.10.0"));
-        assert!(!is_newer("1.3.0", "1.3.0"));
-        assert!(is_newer("1.3.0", "1.3.0-beta.1"));
-    }
 }

@@ -30,6 +30,16 @@ export function aboutStatus(
   if (ready && update.errorContext === "install") {
     return t("shell:update.installFailed", { version: ready });
   }
+  // A newer release failed to download; the older download stays ready
+  // ("Restart to update" still installs it), and the line says what failed.
+  if (
+    ready &&
+    update.errorContext === "download" &&
+    update.availableVersion &&
+    update.availableVersion !== ready
+  ) {
+    return t("shell:update.downloadFailed", { version: update.availableVersion });
+  }
   if (ready) {
     return update.notAppliedVersion === ready
       ? t("shell:update.notApplied", { version: ready })

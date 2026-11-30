@@ -82,6 +82,21 @@ describe("updatePill", () => {
     });
   });
 
+  it("keeps the older download ready when a newer one did not download", () => {
+    const kept = {
+      ...ready,
+      availableVersion: "1.2.0",
+      errorContext: "download" as const,
+      message: "The update did not download.",
+    };
+    expect(updatePill(kept)).toEqual({ kind: "ready", version: "1.1.0", notApplied: false });
+    expect(updatePill({ ...kept, status: "downloading" as const })).toEqual({
+      kind: "downloading",
+      version: "1.2.0",
+      percent: 100,
+    });
+  });
+
   it("shows restarting while the install runs", () => {
     expect(updatePill(ready, "install")).toEqual({ kind: "restarting", version: "1.1.0" });
   });
