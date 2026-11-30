@@ -69,9 +69,46 @@ fn stop_daemon_then_exit(handle: &tauri::AppHandle, code: i32) -> bool {
     false
 }
 
+/// The id of the macOS app menu's own Quit item.
+#[cfg(target_os = "macos")]
+const APP_MENU_QUIT: &str = "h4rn-app-menu-quit";
+
+/// Tauri's default macOS menu with its Quit item swapped for one of ours.
+///
+/// The predefined Quit sends `terminate:`, which tao turns straight into
+/// `RunEvent::Exit`: no `ExitRequested`, so an update handoff could not
+/// defer it and the daemon would only be stopped after the single-instance
+/// lock was gone. Ours (same label, Cmd-Q) goes through `app.exit(0)` like
+/// tray Quit. Every other item, Edit's copy and paste included, is kept.
+#[cfg(target_os = "macos")]
+fn macos_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+
+    let menu = Menu::default(handle)?;
+    // The app submenu comes first and ends with Quit (`Menu::default`).
+    let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() else {
+        return Ok(menu);
+    };
+    let Some(MenuItemKind::Predefined(quit)) = app_menu.items()?.pop() else {
+        return Ok(menu);
+    };
+    let label = quit.text()?;
+    app_menu.remove(&quit)?;
+    let ours = MenuItem::with_id(handle, APP_MENU_QUIT, label, true, Some("CmdOrCtrl+Q"))?;
+    app_menu.append(&ours)?;
+    Ok(menu)
+}
+
 /// Build and run the desktop shell.
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(macos_menu).on_menu_event(|app, event| {
+        if event.id().as_ref() == APP_MENU_QUIT {
+            app.exit(0);
+        }
+    });
+    let app = builder
         // A second launch focuses the running app instead of starting another
         // daemon and window. On Linux the AppIndicator can exist without a
         // tray host ever showing it, so this is the guaranteed way back to a
@@ -248,8 +285,8 @@ pub fn run() {
                 }
             }
         }
-        // Every exit ends here, including one that skipped the request
-        // (macOS's app-menu Quit goes straight to `Exit`). Bounded: a quit
+        // Every exit ends here, including one that skipped the request.
+        // Bounded: a quit
         // never waits more than a few seconds on h4rnd. When the stop above
         // or an update install already ran, the sidecar is gone and this
         // returns at once.

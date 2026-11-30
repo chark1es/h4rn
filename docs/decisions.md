@@ -1529,7 +1529,9 @@ go through one spawn gate that a stop waits on, bounded by the stop's deadline; 
 handoff has begun neither runs, and a launch that finishes after a stop gave up waiting stops its
 own process (an install is refused then, as retryable). A normal quit stops the daemon on
 `ExitRequested`, before the single-instance plugin lets go of its lock on `Exit`, and again on
-`Exit` for exits that skip the request. The webview is not granted the updater plugin's own commands, so
+`Exit` for exits that skip the request. On macOS the app menu's Quit (Cmd-Q) is the shell's own
+item, not the predefined one that tao turns straight into `Exit`, so it takes the same path as tray
+Quit. The webview is not granted the updater plugin's own commands, so
 nothing installs without stopping the daemon. A check that cannot
 run (no endpoint, the `__H4RN_UPDATER_PUBKEY__` development placeholder makes the updater
 `disabled`, offline) is logged and stays out of the sidebar; Settings → About reports it. The saved

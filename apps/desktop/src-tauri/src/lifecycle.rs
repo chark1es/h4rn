@@ -13,7 +13,7 @@
 //! start. The updater's own relaunch goes ahead; if the install fails, the
 //! deferred quit is carried out instead of bringing the app back.
 //!
-//! A quit the shell asks for itself (tray Quit, closing the last window)
+//! A quit the shell asks for itself (tray Quit, Cmd-Q, closing the last window)
 //! stops the daemon before the app exits, not after: [`Quitting::on_exit_requested`].
 //! Tauri hands `RunEvent::Exit` to the single-instance plugin first, which
 //! lets go of its lock, so a stop that ran only then let a quick reopen
