@@ -1516,7 +1516,12 @@ gets SIGTERM and a bounded wait, and every process running this install's bundle
 (identified by the OS's record of its executable, never its command line) is stopped. The
 installer runs only once that exit is verified, on Windows including that `h4rnd.exe` is no
 longer locked: there the plugin exits the process past `RunEvent::Exit`, and a running
-`h4rnd.exe` cannot be replaced. `{fromVersion, targetVersion}` is written right before the
+`h4rnd.exe` cannot be replaced. The lock is probed by opening the binary for exclusive writing,
+polled until the deadline (an image can take a moment to unmap, a scan can hold it briefly). A
+standard user cannot write a per-machine install, so there the probe cannot tell; the install then
+goes ahead on the process checks alone and logs it, because anything still holding the file runs
+in another session or as another user, which the shell can neither see nor stop, and that
+installer runs elevated and reports a locked file itself. `{fromVersion, targetVersion}` is written right before the
 installer starts, so the next launch can say an update did not apply. A failed install restarts
 the daemon and reports the error. The webview is not granted the updater plugin's own commands, so
 nothing installs without stopping the daemon. A check that cannot

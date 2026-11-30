@@ -21,7 +21,7 @@ use std::sync::mpsc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::leftovers::Identity;
+use crate::leftovers::{BinaryLock, Identity};
 
 /// Budget for a normal quit, start to finish: closing h4rn stays quick.
 pub const QUIT_STOP_BUDGET: Duration = Duration::from_millis(3_500);
@@ -197,8 +197,8 @@ pub trait UpdateStop {
     /// Stops one of them.
     fn stop_bundled(&mut self, pid: u32, deadline: Instant) -> StopOutcome;
     /// Whether a live process still holds the bundled binary (the Windows
-    /// file lock); `None` when that cannot be told or does not apply.
-    fn binary_in_use(&mut self) -> Option<bool>;
+    /// file lock). Must not block long: it is polled.
+    fn binary_lock(&mut self) -> BinaryLock;
     /// Whether something answers on the daemon's port. Must not block long.
     fn port_answers(&self) -> bool;
 }
@@ -242,6 +242,9 @@ pub struct UpdateStopped {
     /// there is not this install's daemon (every process running the bundled
     /// binary is verified gone), so it does not block the install.
     pub port_released: bool,
+    /// The binary's lock could not be probed ([`BinaryLock::Unknown`]) and
+    /// the install went ahead on the process checks alone.
+    pub lock_unverified: bool,
 }
 
 /// Stops everything of this install that the installer would trip over, and
@@ -255,8 +258,17 @@ pub struct UpdateStopped {
 ///    found as well.
 /// 3. Stop each one.
 /// 4. Verify: list again (a process may have started meanwhile) and check
-///    the binary is free.
-/// 5. Decide.
+///    the binary is free, polling until the deadline while it is in use: an
+///    image can take a moment to unmap after the exit, and an antivirus scan
+///    can hold the file briefly. Still in use at the deadline refuses.
+/// 5. Decide. A lock that cannot be probed ([`BinaryLock::Unknown`]: a
+///    per-machine install a standard user cannot write) does not refuse.
+///    Every process in this session running the binary is already verified
+///    gone by step 4; what is left could only be a daemon in another
+///    Windows session or of another user, which this shell can neither see
+///    nor stop, and the installer for such an install runs elevated and
+///    reports a locked file itself. Refusing instead would make a
+///    per-machine install impossible to update. It is logged.
 /// 6. Only then, with whatever time is left, wait for the port to go quiet.
 ///    The process checks come first so a port held by some other daemon can
 ///    never use up the budget they need; the port's answer is reported, not
@@ -286,7 +298,13 @@ pub fn stop_for_update(
     if let Some(pid) = remaining.first() {
         return Err(UpdateStopError::BundledSurvived(*pid));
     }
-    if ops.binary_in_use() == Some(true) {
+    let lock = loop {
+        match ops.binary_lock() {
+            BinaryLock::InUse if Instant::now() < deadline => nap(deadline, poll),
+            answer => break answer,
+        }
+    };
+    if lock == BinaryLock::InUse {
         return Err(UpdateStopError::BinaryInUse);
     }
     let port_released = wait_for_port_release(&|| ops.port_answers(), deadline, poll);
@@ -294,6 +312,7 @@ pub fn stop_for_update(
         own,
         leftovers,
         port_released,
+        lock_unverified: lock == BinaryLock::Unknown,
     })
 }
 
@@ -657,7 +676,8 @@ mod tests {
         /// One answer per `find_bundled` call, in order.
         listings: Vec<Result<Vec<u32>, String>>,
         survivors: Vec<u32>,
-        in_use: Option<bool>,
+        /// One answer per lock probe, in order; the last one repeats.
+        locks: Vec<BinaryLock>,
         /// A listener on the port that never goes away (another daemon).
         foreign_port: bool,
         stopped: Vec<u32>,
@@ -693,9 +713,13 @@ mod tests {
             }
         }
 
-        fn binary_in_use(&mut self) -> Option<bool> {
+        fn binary_lock(&mut self) -> BinaryLock {
             self.steps.push("in-use");
-            self.in_use
+            match self.locks.len() {
+                0 => BinaryLock::Free,
+                1 => self.locks[0],
+                _ => self.locks.remove(0),
+            }
         }
 
         fn port_answers(&self) -> bool {
@@ -790,22 +814,50 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_binary_blocks_the_install_and_an_unknown_lock_does_not() {
+    fn a_binary_still_locked_at_the_deadline_blocks_the_install() {
         let mut locked = FakeUpdateStop {
             own: Some(StopOutcome::Graceful),
-            in_use: Some(true),
+            locks: vec![BinaryLock::InUse],
             ..Default::default()
         };
+        let started = Instant::now();
         assert_eq!(
-            stop_for_update(&mut locked, soon(), FAST),
+            stop_for_update(&mut locked, in_(Duration::from_millis(50)), FAST),
             Err(UpdateStopError::BinaryInUse)
         );
-        let mut unknown = FakeUpdateStop {
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(
+            locked
+                .steps
+                .iter()
+                .filter(|step| **step == "in-use")
+                .count()
+                > 1,
+            "an in-use answer is polled, not taken at once"
+        );
+    }
+
+    #[test]
+    fn a_lock_that_lets_go_in_time_allows_the_install() {
+        // The image unmaps a moment after the exit, or a scan lets go.
+        let mut ops = FakeUpdateStop {
             own: Some(StopOutcome::Graceful),
-            in_use: None,
+            locks: vec![BinaryLock::InUse, BinaryLock::InUse, BinaryLock::Free],
             ..Default::default()
         };
-        assert!(stop_for_update(&mut unknown, soon(), FAST).is_ok());
+        let stopped = stop_for_update(&mut ops, soon(), FAST).unwrap();
+        assert!(!stopped.lock_unverified);
+    }
+
+    #[test]
+    fn a_lock_that_cannot_be_probed_proceeds_and_says_so() {
+        let mut ops = FakeUpdateStop {
+            own: Some(StopOutcome::Graceful),
+            locks: vec![BinaryLock::Unknown],
+            ..Default::default()
+        };
+        let stopped = stop_for_update(&mut ops, soon(), FAST).unwrap();
+        assert!(stopped.lock_unverified, "not mistaken for a free binary");
     }
 
     #[test]

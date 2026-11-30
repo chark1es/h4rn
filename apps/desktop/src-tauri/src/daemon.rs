@@ -247,6 +247,12 @@ impl DaemonState {
                 .map(|binary| leftovers::Identity::for_binary(&binary)),
         };
         let stopped = shutdown::stop_for_update(&mut ops, deadline, shutdown::STOP_POLL)?;
+        if stopped.lock_unverified {
+            diagnostics::warn(
+                "could not probe whether h4rnd's binary is still in use (no write access \
+                 to the install directory); installing on the process checks alone",
+            );
+        }
         if !stopped.port_released {
             // Not this install's daemon: everything running the bundled
             // binary is verified gone. The installer can proceed.
@@ -325,10 +331,13 @@ impl shutdown::UpdateStop for LiveUpdateStop<'_> {
         report.outcome
     }
 
-    fn binary_in_use(&mut self) -> Option<bool> {
-        self.identity
-            .as_ref()
-            .and_then(|identity| leftovers::binary_in_use(identity.binary()))
+    fn binary_lock(&mut self) -> leftovers::BinaryLock {
+        match &self.identity {
+            Some(identity) => leftovers::binary_lock(identity.binary()),
+            // Unreachable in practice: without an identity the sweep has
+            // already refused.
+            None => leftovers::BinaryLock::Unknown,
+        }
     }
 
     fn port_answers(&self) -> bool {

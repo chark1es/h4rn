@@ -288,8 +288,47 @@ impl Identity {
 
 // --------------------------------------------------------------- Windows
 
+/// What a probe of the bundled binary's file says about the Windows lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryLock {
+    /// Nothing holds it: the installer can replace it.
+    Free,
+    /// A process still has it mapped or open: the installer would fail.
+    InUse,
+    /// The probe could not tell, for example without write access to the
+    /// install directory. Not clearance: the caller decides what to do.
+    Unknown,
+}
+
+/// Windows error codes the probe tells apart. Spelled out so the decision
+/// can be tested anywhere.
+const ERROR_ACCESS_DENIED: i32 = 5;
+const ERROR_SHARING_VIOLATION: i32 = 32;
+const ERROR_LOCK_VIOLATION: i32 = 33;
+
+/// Reads the outcome of opening the binary for exclusive writing.
+///
+/// A sharing or lock violation means something holds it: a process that
+/// still has the image mapped (a running `h4rnd.exe` cannot be opened for
+/// writing, whatever the share mode), or a reader such as an antivirus scan
+/// that has not let go yet. Access denied says nothing about the lock, only
+/// that this user may not write there.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn classify_lock_probe(result: std::io::Result<()>) -> BinaryLock {
+    match result {
+        Ok(()) => BinaryLock::Free,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BinaryLock::Free,
+        Err(error) => match error.raw_os_error() {
+            Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => BinaryLock::InUse,
+            // No write access: says nothing about the lock.
+            Some(ERROR_ACCESS_DENIED) => BinaryLock::Unknown,
+            _ => BinaryLock::Unknown,
+        },
+    }
+}
+
 #[cfg(windows)]
-pub use self::windows::{ProcessHandle, binary_in_use};
+pub use self::windows::{ProcessHandle, binary_lock};
 
 #[cfg(windows)]
 mod windows {
@@ -298,9 +337,7 @@ mod windows {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::{Path, PathBuf};
 
-    use windows_sys::Win32::Foundation::{
-        ERROR_SHARING_VIOLATION, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-    };
+    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
@@ -312,7 +349,7 @@ mod windows {
         WaitForSingleObject,
     };
 
-    use super::{Identity, canonical, windows_path_key};
+    use super::{BinaryLock, Identity, canonical, classify_lock_probe, windows_path_key};
 
     /// An open handle to a process. While it is held the pid cannot be
     /// reused, so whatever it was verified as stays true.
@@ -441,32 +478,36 @@ mod windows {
         }
     }
 
-    /// Whether a live process still has `binary` mapped. A running image
-    /// cannot be opened for writing without sharing, so the sharing
-    /// violation is the answer. `None` when it cannot tell (for example no
-    /// write access to the install directory).
-    pub fn binary_in_use(binary: &Path) -> Option<bool> {
+    /// Whether a live process still has `binary` mapped, by opening it for
+    /// exclusive writing (see [`classify_lock_probe`]).
+    ///
+    /// Why this probe and no other: Windows only refuses to *write* or
+    /// *delete* a mapped image. Read access, `DELETE` access and renaming
+    /// all succeed on a running `h4rnd.exe`, so none of them can tell. Both
+    /// write and delete need write rights on the install directory.
+    ///
+    /// - A per-user install (the NSIS default, under `%LOCALAPPDATA%`) is
+    ///   writable by its user, so the answer is definite.
+    /// - A per-machine install under Program Files is not writable by a
+    ///   standard user: the answer is [`BinaryLock::Unknown`]. The caller
+    ///   proceeds then (see `shutdown::stop_for_update` for why).
+    pub fn binary_lock(binary: &Path) -> BinaryLock {
         use std::os::windows::fs::OpenOptionsExt;
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .share_mode(0)
-            .open(binary)
-        {
-            Ok(_) => Some(false),
-            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
-                Some(true)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
-            Err(_) => None,
-        }
+        classify_lock_probe(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .share_mode(0)
+                .open(binary)
+                .map(drop),
+        )
     }
 }
 
-/// Elsewhere a running binary can be replaced, so the file lock does not
-/// apply; the process list alone decides.
+/// Elsewhere a running binary can be replaced, so there is no lock to wait
+/// for; the process list alone decides.
 #[cfg(not(windows))]
-pub fn binary_in_use(_binary: &Path) -> Option<bool> {
-    None
+pub fn binary_lock(_binary: &Path) -> BinaryLock {
+    BinaryLock::Free
 }
 
 #[cfg(test)]
@@ -494,6 +535,33 @@ mod tests {
         );
         assert_eq!(environ_value(environ, "APPDIR"), None);
         assert_eq!(environ_value(environ, "PATH"), Some(&b"/usr/bin"[..]));
+    }
+
+    #[test]
+    fn only_a_sharing_or_lock_violation_means_in_use() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(classify_lock_probe(Ok(())), BinaryLock::Free);
+        assert_eq!(
+            classify_lock_probe(Err(Error::from(ErrorKind::NotFound))),
+            BinaryLock::Free
+        );
+        assert_eq!(
+            classify_lock_probe(Err(Error::from_raw_os_error(ERROR_SHARING_VIOLATION))),
+            BinaryLock::InUse
+        );
+        assert_eq!(
+            classify_lock_probe(Err(Error::from_raw_os_error(ERROR_LOCK_VIOLATION))),
+            BinaryLock::InUse
+        );
+        // No write access (a per-machine install) is not clearance.
+        assert_eq!(
+            classify_lock_probe(Err(Error::from_raw_os_error(ERROR_ACCESS_DENIED))),
+            BinaryLock::Unknown
+        );
+        assert_eq!(
+            classify_lock_probe(Err(Error::other("anything else"))),
+            BinaryLock::Unknown
+        );
     }
 
     #[test]
