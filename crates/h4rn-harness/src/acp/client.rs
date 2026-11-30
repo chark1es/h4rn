@@ -1676,12 +1676,21 @@ fn publish(shared: &Arc<Shared>, event: AcpEvent) -> bool {
 ///
 /// Every event that is neither a settlement nor one of the reserved events is
 /// counted, including unknown notifications and the error an unparseable stdout
-/// line produces: those can flood just as a chatty agent's text can.
+/// line produces: those can flood just as a chatty agent's text can. An option
+/// update (`config_option_update`) is the exception: it changes what the
+/// session offers, it is rare, and losing it would leave the controls stale,
+/// so like a settlement it keeps its place and is never dropped.
 fn is_counted_event(event: &AcpEvent) -> bool {
-    matches!(
-        event,
-        AcpEvent::SessionUpdate { .. } | AcpEvent::Notification { .. } | AcpEvent::Error { .. }
-    )
+    match event {
+        AcpEvent::SessionUpdate {
+            update: AcpUpdate::ConfigOptions { .. },
+            ..
+        } => false,
+        AcpEvent::SessionUpdate { .. } | AcpEvent::Notification { .. } | AcpEvent::Error { .. } => {
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Whether `event` reports that the transport is gone.
@@ -2336,6 +2345,78 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use tokio::io::DuplexStream;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_option_update_behind_a_full_queue_is_never_dropped() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let mut config = AcpClientConfig::new("/usr/local/bin/fake-acp", workspace.path());
+        config.event_capacity = 16;
+        let cap = reader_queue_capacity(&config);
+        let (client_write, _agent_read) = tokio::io::duplex(64 * 1024);
+        let (mut agent_write, client_read) = tokio::io::duplex(64 * 1024);
+        let client = AcpClient::start_for_test(config, client_read, client_write);
+        // Nobody reads the events while the agent floods them.
+        let mut events = client.take_events().expect("events");
+        let flood = cap + 64;
+        let mut frames = String::new();
+        for index in 0..flood {
+            frames.push_str(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {"sessionId": "s-1", "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": format!("chunk {index}")}
+                    }}
+                })
+                .to_string(),
+            );
+            frames.push('\n');
+        }
+        frames.push_str(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": "s-1", "update": {
+                    "sessionUpdate": "config_option_update",
+                    "configOptions": [{"id": "thought", "type": "select", "options": []}]
+                }}
+            })
+            .to_string(),
+        );
+        frames.push('\n');
+        agent_write
+            .write_all(frames.as_bytes())
+            .await
+            .expect("write the flood");
+        agent_write.flush().await.expect("flush");
+        for _ in 0..1_000 {
+            if client.shared.frame_seq.load(Ordering::SeqCst) as usize > flood {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(
+            client.shared.dropped_updates.load(Ordering::SeqCst) > 0,
+            "the queue never overflowed, so this proves nothing"
+        );
+
+        let delivered = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(event) = events.recv().await {
+                if let AcpEvent::SessionUpdate {
+                    update: AcpUpdate::ConfigOptions { .. },
+                    ..
+                } = event
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .expect("the option update never arrived");
+        assert!(delivered, "the option update was dropped");
+    }
 
     struct FakeAgent {
         reader: BufReader<DuplexStream>,
