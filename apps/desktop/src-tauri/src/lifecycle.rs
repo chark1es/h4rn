@@ -264,6 +264,40 @@ impl SpawnGate {
     }
 }
 
+/// A value read by running the bundled binary (its access token), from
+/// `cache` when it was read before.
+///
+/// Running the binary is a launch like starting the sidecar: on Windows it
+/// locks `h4rnd.exe` while it runs. So it goes through `gate`, and once a
+/// quit or an install handoff has begun it does not run at all: the cached
+/// value or `None`.
+pub fn cached_or_launch(
+    cache: &Mutex<Option<String>>,
+    gate: &SpawnGate,
+    quitting: &Quitting,
+    launch: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let cached = |cache: &Mutex<Option<String>>| {
+        cache
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    };
+    if let Some(value) = cached(cache) {
+        return Some(value);
+    }
+    let value = gate
+        .spawn_if_allowed(quitting, launch, |value, _| value)
+        .flatten()?;
+    Some(
+        cache
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get_or_insert(value)
+            .clone(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,6 +474,64 @@ mod tests {
             gate.spawn_if_allowed(&quitting, || 7, |pid, settle| (pid, settle)),
             Some((7, Settle::Keep))
         );
+    }
+
+    #[test]
+    fn an_uncached_token_is_not_read_during_the_handoff() {
+        let quitting = Quitting::default();
+        let gate = SpawnGate::default();
+        let cache = Mutex::new(None);
+        let launches = std::cell::Cell::new(0);
+        let read = || {
+            launches.set(launches.get() + 1);
+            Some("token".to_owned())
+        };
+
+        assert!(quitting.begin_handoff());
+        assert_eq!(cached_or_launch(&cache, &gate, &quitting, read), None);
+        assert_eq!(launches.get(), 0, "the bundled binary must not run");
+
+        quitting.handoff_failed();
+        assert_eq!(
+            cached_or_launch(&cache, &gate, &quitting, read).as_deref(),
+            Some("token")
+        );
+        assert_eq!(launches.get(), 1);
+
+        // Once read, a quit still gets the token, without a launch.
+        quitting.request_exit();
+        assert_eq!(
+            cached_or_launch(&cache, &gate, &quitting, read).as_deref(),
+            Some("token")
+        );
+        assert_eq!(launches.get(), 1);
+    }
+
+    #[test]
+    fn a_token_read_in_flight_holds_the_stop_until_it_ends() {
+        let quitting = Arc::new(Quitting::default());
+        let gate = Arc::new(SpawnGate::default());
+        let (entered_tx, entered) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel::<()>();
+        let reader = {
+            let (quitting, gate) = (quitting.clone(), gate.clone());
+            std::thread::spawn(move || {
+                cached_or_launch(&Mutex::new(None), &gate, &quitting, || {
+                    entered_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                    Some("token".to_owned())
+                })
+            })
+        };
+        entered.recv().unwrap();
+        assert!(quitting.begin_handoff());
+        assert!(
+            !gate.close(Instant::now() + Duration::from_millis(30)),
+            "an install must not go ahead while `h4rnd token` may still run"
+        );
+        resume.send(()).unwrap();
+        assert_eq!(reader.join().unwrap().as_deref(), Some("token"));
+        assert!(gate.close(Instant::now()));
     }
 
     #[test]

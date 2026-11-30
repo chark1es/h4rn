@@ -184,6 +184,35 @@ pub fn run_bounded(command: &mut std::process::Command, deadline: Instant) -> bo
     }
 }
 
+/// Runs a helper command until `deadline` and returns its standard output
+/// when it succeeded in time; kills it at the deadline. For short commands
+/// with little output (it is read after the exit).
+pub fn output_bounded(mut command: std::process::Command, deadline: Instant) -> Option<Vec<u8>> {
+    use std::io::Read;
+
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut output = Vec::new();
+                child.stdout.take()?.read_to_end(&mut output).ok()?;
+                return status.success().then_some(output);
+            }
+            Ok(None) if Instant::now() < deadline => nap(deadline, Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// The steps of the stop before an update install, as operations, so their
 /// order and the decision can be tested with fakes.
 pub trait UpdateStop {
@@ -767,6 +796,34 @@ mod tests {
             &mut std::process::Command::new("true"),
             in_(Duration::from_secs(5))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bounded_command_returns_its_output() {
+        let mut echo = std::process::Command::new("echo");
+        echo.arg("token");
+        assert_eq!(
+            output_bounded(echo, in_(Duration::from_secs(5))).as_deref(),
+            Some(&b"token\n"[..])
+        );
+        assert_eq!(
+            output_bounded(
+                std::process::Command::new("false"),
+                in_(Duration::from_secs(5))
+            ),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_command_is_killed_for_its_output_at_the_deadline() {
+        let mut sleep = std::process::Command::new("sleep");
+        sleep.arg("30");
+        let started = Instant::now();
+        assert_eq!(output_bounded(sleep, in_(Duration::from_millis(100))), None);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     /// A scripted platform for [`stop_for_update`].

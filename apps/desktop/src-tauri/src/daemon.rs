@@ -19,7 +19,7 @@ use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
 use crate::diagnostics;
 use crate::leftovers;
-use crate::lifecycle::{Quitting, Settle, SpawnGate};
+use crate::lifecycle::{self, Quitting, Settle, SpawnGate};
 use crate::platform;
 use crate::shutdown::{self, StopOutcome, StopReport, StopTarget, UpdateStopError};
 
@@ -584,34 +584,45 @@ async fn drain(mut receiver: tokio::sync::mpsc::Receiver<CommandEvent>, exited: 
     exited.store(true, Ordering::SeqCst);
 }
 
+/// How long `h4rnd token` may run. It reads a file; a stop waits on it.
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Reads the local access token through `h4rnd token`, caching it for the
 /// lifetime of the shell.
+///
+/// Running `h4rnd token` launches the bundled binary, which on Windows locks
+/// `h4rnd.exe` like the sidecar does. So it goes through the spawn gate and
+/// never runs once a quit or an update's handoff has begun: then this is the
+/// cached token or `None`.
 async fn local_token(app: &AppHandle) -> Option<String> {
-    let state = app.state::<DaemonState>();
-    if let Some(token) = lock(&state.local_token).clone() {
-        return Some(token);
-    }
-
-    let output = run_token(app).await?;
-    let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if token.is_empty() {
-        return None;
-    }
-    lock(&state.local_token).replace(token.clone());
-    Some(token)
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<DaemonState>();
+        let quitting = handle.state::<Quitting>();
+        lifecycle::cached_or_launch(&state.local_token, &state.spawn_gate, &quitting, || {
+            run_token(&handle, Instant::now() + TOKEN_TIMEOUT)
+        })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
-async fn run_token(app: &AppHandle) -> Option<tauri_plugin_shell::process::Output> {
+/// Runs `h4rnd token`, the bundled sidecar first and then `h4rnd` on `PATH`,
+/// each bounded by `deadline`. Synchronous: it runs under the spawn gate.
+fn run_token(app: &AppHandle, deadline: Instant) -> Option<String> {
     let shell = app.shell();
+    let read = |command: std::process::Command| {
+        let output = shutdown::output_bounded(command, deadline)?;
+        let token = String::from_utf8_lossy(&output).trim().to_owned();
+        (!token.is_empty()).then_some(token)
+    };
     if let Ok(sidecar) = shell.sidecar("h4rnd") {
-        if let Ok(output) = sidecar.args(["token"]).output().await {
-            if output.status.success() {
-                return Some(output);
-            }
+        if let Some(token) = read(sidecar.args(["token"]).into()) {
+            return Some(token);
         }
     }
-    let output = shell.command("h4rnd").args(["token"]).output().await.ok()?;
-    output.status.success().then_some(output)
+    read(shell.command("h4rnd").args(["token"]).into())
 }
 
 /// Whether `/healthz` answers on a loopback port.
