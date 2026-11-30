@@ -184,6 +184,101 @@ pub fn run_bounded(command: &mut std::process::Command, deadline: Instant) -> bo
     }
 }
 
+/// The steps of the stop before an update install, as operations, so their
+/// order and the decision can be tested with fakes.
+pub trait UpdateStop {
+    /// Stops the sidecar this shell spawned; `None` when there is none.
+    fn stop_own(&mut self, deadline: Instant) -> Option<StopReport>;
+    /// Live processes running this install's bundled daemon; an error when
+    /// that cannot be told by the deadline.
+    fn find_bundled(&mut self, deadline: Instant) -> Result<Vec<u32>, String>;
+    /// Stops one of them.
+    fn stop_bundled(&mut self, pid: u32, deadline: Instant) -> StopOutcome;
+    /// Whether a live process still holds the bundled binary (the Windows
+    /// file lock); `None` when that cannot be told or does not apply.
+    fn binary_in_use(&mut self) -> Option<bool>;
+}
+
+/// Why the installer must not run yet. Every case is retryable: the app
+/// keeps the download and starts the daemon again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateStopError {
+    /// The sidecar this shell spawned did not exit.
+    SidecarSurvived,
+    /// A process running the bundled daemon did not exit.
+    BundledSurvived(u32),
+    /// Whether the bundled daemon still runs could not be verified.
+    Unverified(String),
+    /// The bundled binary is still in use, so the installer could not
+    /// replace it.
+    BinaryInUse,
+}
+
+impl std::fmt::Display for UpdateStopError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SidecarSurvived => formatter.write_str("the h4rnd sidecar did not exit"),
+            Self::BundledSurvived(pid) => write!(formatter, "h4rnd (pid {pid}) did not exit"),
+            Self::Unverified(reason) => {
+                write!(formatter, "could not verify that h4rnd exited: {reason}")
+            }
+            Self::BinaryInUse => formatter.write_str("the h4rnd binary is still in use"),
+        }
+    }
+}
+
+/// What the stop before an update did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateStopped {
+    /// How the shell's own sidecar ended, when there was one.
+    pub own: Option<StopOutcome>,
+    /// Pids of other processes running the bundled daemon that were stopped.
+    pub leftovers: Vec<u32>,
+}
+
+/// Stops everything of this install that the installer would trip over, and
+/// verifies it, all by `deadline`. `Ok` only when nothing runs the bundled
+/// daemon any more (and on Windows its binary is not locked); otherwise the
+/// installer must not run.
+///
+/// 1. Stop the sidecar this shell spawned. If it did not exit, stop here.
+/// 2. Sweep: list every process running the bundled binary. This runs after
+///    step 1 and skips nobody, so a sidecar that only looked stopped is
+///    found as well.
+/// 3. Stop each one.
+/// 4. Verify: list again (a process may have started meanwhile) and check
+///    the binary is free.
+/// 5. Decide.
+pub fn stop_for_update(
+    ops: &mut dyn UpdateStop,
+    deadline: Instant,
+) -> Result<UpdateStopped, UpdateStopError> {
+    let own = ops.stop_own(deadline).map(|report| report.outcome);
+    if own == Some(StopOutcome::StillRunning) {
+        return Err(UpdateStopError::SidecarSurvived);
+    }
+
+    let leftovers = ops
+        .find_bundled(deadline)
+        .map_err(UpdateStopError::Unverified)?;
+    for pid in &leftovers {
+        if ops.stop_bundled(*pid, deadline) == StopOutcome::StillRunning {
+            return Err(UpdateStopError::BundledSurvived(*pid));
+        }
+    }
+
+    let remaining = ops
+        .find_bundled(deadline)
+        .map_err(UpdateStopError::Unverified)?;
+    if let Some(pid) = remaining.first() {
+        return Err(UpdateStopError::BundledSurvived(*pid));
+    }
+    if ops.binary_in_use() == Some(true) {
+        return Err(UpdateStopError::BinaryInUse);
+    }
+    Ok(UpdateStopped { own, leftovers })
+}
+
 /// A daemon this shell did not spawn, known by its pid and verified to run
 /// this install's bundled binary (see `leftovers`).
 ///
@@ -535,5 +630,155 @@ mod tests {
             &mut std::process::Command::new("true"),
             in_(Duration::from_secs(5))
         ));
+    }
+
+    /// A scripted platform for [`stop_for_update`].
+    #[derive(Default)]
+    struct FakeUpdateStop {
+        own: Option<StopOutcome>,
+        /// One answer per `find_bundled` call, in order.
+        listings: Vec<Result<Vec<u32>, String>>,
+        survivors: Vec<u32>,
+        in_use: Option<bool>,
+        stopped: Vec<u32>,
+        steps: Vec<&'static str>,
+    }
+
+    impl UpdateStop for FakeUpdateStop {
+        fn stop_own(&mut self, _deadline: Instant) -> Option<StopReport> {
+            self.steps.push("stop-own");
+            self.own.map(|outcome| StopReport {
+                outcome,
+                port_released: true,
+            })
+        }
+
+        fn find_bundled(&mut self, _deadline: Instant) -> Result<Vec<u32>, String> {
+            self.steps.push("find");
+            if self.listings.is_empty() {
+                Ok(Vec::new())
+            } else {
+                self.listings.remove(0)
+            }
+        }
+
+        fn stop_bundled(&mut self, pid: u32, _deadline: Instant) -> StopOutcome {
+            self.steps.push("stop-bundled");
+            self.stopped.push(pid);
+            if self.survivors.contains(&pid) {
+                StopOutcome::StillRunning
+            } else {
+                StopOutcome::Graceful
+            }
+        }
+
+        fn binary_in_use(&mut self) -> Option<bool> {
+            self.steps.push("in-use");
+            self.in_use
+        }
+    }
+
+    fn soon() -> Instant {
+        in_(Duration::from_secs(1))
+    }
+
+    #[test]
+    fn a_sidecar_whose_kill_failed_blocks_the_install() {
+        let mut ops = FakeUpdateStop {
+            own: Some(StopOutcome::StillRunning),
+            ..Default::default()
+        };
+        assert_eq!(
+            stop_for_update(&mut ops, soon()),
+            Err(UpdateStopError::SidecarSurvived)
+        );
+        assert_eq!(ops.steps, ["stop-own"]);
+    }
+
+    #[test]
+    fn a_sidecar_that_only_looked_stopped_is_swept_too() {
+        // The old sweep skipped the sidecar's pid even when its kill failed.
+        let mut ops = FakeUpdateStop {
+            own: Some(StopOutcome::Forced),
+            listings: vec![Ok(vec![7]), Ok(Vec::new())],
+            ..Default::default()
+        };
+        let stopped = stop_for_update(&mut ops, soon()).unwrap();
+        assert_eq!(ops.stopped, [7]);
+        assert_eq!(stopped.leftovers, [7]);
+        assert_eq!(
+            ops.steps,
+            ["stop-own", "find", "stop-bundled", "find", "in-use"]
+        );
+    }
+
+    #[test]
+    fn a_leftover_is_stopped_and_then_verified_gone() {
+        let mut ops = FakeUpdateStop {
+            listings: vec![Ok(vec![41, 42]), Ok(Vec::new())],
+            ..Default::default()
+        };
+        let stopped = stop_for_update(&mut ops, soon()).unwrap();
+        assert_eq!(stopped.own, None);
+        assert_eq!(stopped.leftovers, [41, 42]);
+    }
+
+    #[test]
+    fn a_leftover_that_survives_blocks_the_install() {
+        let mut ops = FakeUpdateStop {
+            own: Some(StopOutcome::Graceful),
+            listings: vec![Ok(vec![42])],
+            survivors: vec![42],
+            ..Default::default()
+        };
+        assert_eq!(
+            stop_for_update(&mut ops, soon()),
+            Err(UpdateStopError::BundledSurvived(42))
+        );
+    }
+
+    #[test]
+    fn a_process_listing_that_timed_out_is_retryable_not_ignored() {
+        let mut ops = FakeUpdateStop {
+            own: Some(StopOutcome::Graceful),
+            listings: vec![Err("the process list did not answer in time".to_owned())],
+            ..Default::default()
+        };
+        assert!(matches!(
+            stop_for_update(&mut ops, soon()),
+            Err(UpdateStopError::Unverified(_))
+        ));
+    }
+
+    #[test]
+    fn a_daemon_that_started_during_the_stop_is_caught_by_the_check() {
+        let mut ops = FakeUpdateStop {
+            own: Some(StopOutcome::Graceful),
+            listings: vec![Ok(Vec::new()), Ok(vec![99])],
+            ..Default::default()
+        };
+        assert_eq!(
+            stop_for_update(&mut ops, soon()),
+            Err(UpdateStopError::BundledSurvived(99))
+        );
+    }
+
+    #[test]
+    fn a_locked_binary_blocks_the_install_and_an_unknown_lock_does_not() {
+        let mut locked = FakeUpdateStop {
+            own: Some(StopOutcome::Graceful),
+            in_use: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            stop_for_update(&mut locked, soon()),
+            Err(UpdateStopError::BinaryInUse)
+        );
+        let mut unknown = FakeUpdateStop {
+            own: Some(StopOutcome::Graceful),
+            in_use: None,
+            ..Default::default()
+        };
+        assert!(stop_for_update(&mut unknown, soon()).is_ok());
     }
 }

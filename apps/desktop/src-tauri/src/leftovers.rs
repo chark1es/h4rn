@@ -92,7 +92,6 @@ impl Identity {
         Self { binary, appimage }
     }
 
-    #[allow(dead_code)] // read by the verified update stop
     pub fn binary(&self) -> &Path {
         &self.binary
     }
@@ -290,7 +289,6 @@ impl Identity {
 // --------------------------------------------------------------- Windows
 
 #[cfg(windows)]
-#[allow(unused_imports)] // `binary_in_use` is read by the verified update stop
 pub use self::windows::{ProcessHandle, binary_in_use};
 
 #[cfg(windows)]
@@ -447,7 +445,6 @@ mod windows {
     /// cannot be opened for writing without sharing, so the sharing
     /// violation is the answer. `None` when it cannot tell (for example no
     /// write access to the install directory).
-    #[allow(dead_code)] // read by the verified update stop
     pub fn binary_in_use(binary: &Path) -> Option<bool> {
         use std::os::windows::fs::OpenOptionsExt;
         match std::fs::OpenOptions::new()
@@ -468,7 +465,6 @@ mod windows {
 /// Elsewhere a running binary can be replaced, so the file lock does not
 /// apply; the process list alone decides.
 #[cfg(not(windows))]
-#[allow(dead_code)] // read by the verified update stop
 pub fn binary_in_use(_binary: &Path) -> Option<bool> {
     None
 }

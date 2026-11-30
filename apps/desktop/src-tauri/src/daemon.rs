@@ -21,7 +21,7 @@ use crate::diagnostics;
 use crate::leftovers;
 use crate::lifecycle::Quitting;
 use crate::platform;
-use crate::shutdown::{self, StopOutcome, StopReport, StopTarget};
+use crate::shutdown::{self, StopOutcome, StopReport, StopTarget, UpdateStopError};
 
 /// The local daemon's loopback port (`h4rnd serve` default).
 pub const LOCAL_PORT: u16 = 47800;
@@ -78,6 +78,8 @@ pub struct DaemonState {
 /// The daemon process this shell spawned.
 struct Sidecar {
     child: Option<CommandChild>,
+    /// Signalled directly on Unix; Windows goes through the job and handle.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pid: u32,
     /// Set by the output drain when the process reports that it exited, and
     /// by a forced kill once it has seen the exit. Never set on a guess.
@@ -152,7 +154,25 @@ impl StopTarget for Sidecar {
     }
 
     fn force_stop(&mut self, _deadline: Instant) {
-        self.kill_in_background(true);
+        if self.child.is_some() {
+            self.kill_in_background(true);
+            return;
+        }
+        // A second stop after a kill that did not take: no child handle is
+        // left, so end the process directly.
+        if self.has_exited() {
+            return;
+        }
+        #[cfg(unix)]
+        shutdown::signal_tree(self.pid, libc::SIGKILL);
+        #[cfg(windows)]
+        if let Some(Err(error)) = self
+            .handle
+            .as_ref()
+            .map(leftovers::ProcessHandle::terminate)
+        {
+            diagnostics::warn(&format!("could not stop the h4rnd sidecar: {error}"));
+        }
     }
 
     fn sweep(&mut self) {
@@ -178,6 +198,8 @@ impl DaemonState {
     /// terminals; forced only when the time runs out. A daemon that was
     /// already answering at startup was not started by us and is left alone.
     /// Both a normal quit (`RunEvent::Exit`) and an update install use this.
+    /// A sidecar that did not exit stays in the state, so a later stop can
+    /// still reach it.
     pub fn stop_and_wait(&self, deadline: Instant) -> Option<StopReport> {
         let mut sidecar = lock(&self.sidecar).take()?;
         let report = shutdown::stop_and_wait(
@@ -187,60 +209,44 @@ impl DaemonState {
             shutdown::STOP_POLL,
         );
         log_stop("the bundled h4rnd sidecar", report);
+        if report.outcome == StopOutcome::StillRunning {
+            lock(&self.sidecar).get_or_insert(sidecar);
+        }
         Some(report)
     }
 
     /// Stops every local daemon the installer would trip over, before an
-    /// update is installed, all within `deadline`.
+    /// update is installed, and verifies it, all within `deadline`.
     ///
     /// That is the sidecar this shell spawned and, in addition, any process
-    /// running this install's bundled `h4rnd` binary that this shell did not
-    /// spawn: a leftover from a crash or from an update that failed before
-    /// this fix. On Windows the installer cannot replace a running
-    /// `h4rnd.exe`, and anywhere the relaunched app would connect to that old
-    /// version. A daemon from somewhere else (installed with cargo, a system
-    /// service, a WSL distribution) is not part of this install and stays up.
-    pub fn stop_for_update(&self, deadline: Instant) {
-        let own_pid = lock(&self.sidecar).as_ref().map(|sidecar| sidecar.pid);
-        let stopped_own = self.stop_and_wait(deadline).is_some();
-
-        let identity = leftovers::bundled_sidecar_path()
-            .map(|binary| leftovers::Identity::for_binary(&binary));
-        let found = identity.clone().map(|identity| {
-            shutdown::within(deadline, move || identity.find())
-                .unwrap_or_else(|| Err("the process list did not answer in time".to_owned()))
-        });
-        let strays = match found {
-            Some(Ok(pids)) => pids
-                .into_iter()
-                .filter(|pid| Some(*pid) != own_pid)
-                .collect(),
-            Some(Err(error)) => {
-                diagnostics::warn(&format!("could not look for a leftover h4rnd: {error}"));
-                Vec::new()
-            }
-            None => Vec::new(),
+    /// running this install's bundled `h4rnd` binary: a leftover from a crash
+    /// or from an update that failed before this fix. On Windows the
+    /// installer cannot replace a running `h4rnd.exe`, and anywhere the
+    /// relaunched app would connect to that old version. A daemon from
+    /// somewhere else (installed with cargo, a system service, a WSL
+    /// distribution) is not part of this install and stays up (see
+    /// `leftovers` for exactly what is matched).
+    ///
+    /// `Ok` only when the exit is verified; the installer must not run
+    /// otherwise.
+    pub fn stop_for_update(&self, deadline: Instant) -> Result<(), UpdateStopError> {
+        let mut ops = LiveUpdateStop {
+            state: self,
+            identity: leftovers::bundled_sidecar_path()
+                .map(|binary| leftovers::Identity::for_binary(&binary)),
         };
-        for pid in &strays {
-            let Some(identity) = identity.clone() else {
-                break;
-            };
-            let Some(mut target) = shutdown::PidTarget::new(*pid, identity) else {
-                continue;
-            };
-            let report =
-                shutdown::stop_and_wait(&mut target, &|| false, deadline, shutdown::STOP_POLL);
-            log_stop(&format!("a leftover bundled h4rnd (pid {pid})"), report);
-        }
-
-        if (!strays.is_empty() || stopped_own)
+        let stopped = shutdown::stop_for_update(&mut ops, deadline)?;
+        if (stopped.own.is_some() || !stopped.leftovers.is_empty())
             && !shutdown::wait_for_port_release(&local_port_answers, deadline, shutdown::STOP_POLL)
         {
+            // Not this install's daemon: everything running the bundled
+            // binary is verified gone. The installer can proceed.
             diagnostics::warn(
                 "a daemon still answers on the local port after stopping h4rnd; \
                  it is not this install's sidecar and is left running",
             );
         }
+        Ok(())
     }
 
     /// Lets the next `ensure_local` spawn the sidecar again, after an update
@@ -266,6 +272,51 @@ fn log_stop(what: &str, report: StopReport) {
         diagnostics::warn(&line);
     } else {
         diagnostics::info(&line);
+    }
+}
+
+/// [`shutdown::UpdateStop`] on the real processes.
+struct LiveUpdateStop<'a> {
+    state: &'a DaemonState,
+    identity: Option<leftovers::Identity>,
+}
+
+impl shutdown::UpdateStop for LiveUpdateStop<'_> {
+    fn stop_own(&mut self, deadline: Instant) -> Option<StopReport> {
+        self.state.stop_and_wait(deadline)
+    }
+
+    fn find_bundled(&mut self, deadline: Instant) -> Result<Vec<u32>, String> {
+        let identity = self
+            .identity
+            .clone()
+            .ok_or_else(|| "the bundled daemon's path is unknown".to_owned())?;
+        shutdown::within(deadline, move || identity.find())
+            .unwrap_or_else(|| Err("the process list did not answer in time".to_owned()))
+    }
+
+    fn stop_bundled(&mut self, pid: u32, deadline: Instant) -> StopOutcome {
+        let Some(identity) = self.identity.clone() else {
+            return StopOutcome::StillRunning;
+        };
+        let Some(mut target) = shutdown::PidTarget::new(pid, identity.clone()) else {
+            // Not openable or no longer the daemon: gone, unless it still
+            // runs the binary (then it could not be opened to stop it).
+            return if identity.matches(pid) {
+                StopOutcome::StillRunning
+            } else {
+                StopOutcome::Graceful
+            };
+        };
+        let report = shutdown::stop_and_wait(&mut target, &|| false, deadline, shutdown::STOP_POLL);
+        log_stop(&format!("a leftover bundled h4rnd (pid {pid})"), report);
+        report.outcome
+    }
+
+    fn binary_in_use(&mut self) -> Option<bool> {
+        self.identity
+            .as_ref()
+            .and_then(|identity| leftovers::binary_in_use(identity.binary()))
     }
 }
 
@@ -422,7 +473,7 @@ async fn spawn_local(app: &AppHandle) -> Result<(), String> {
         pid,
         exited: exited.clone(),
         #[cfg(windows)]
-        handle: leftovers::ProcessHandle::open(pid, false),
+        handle: leftovers::ProcessHandle::open(pid, true),
     });
     tauri::async_runtime::spawn(drain(receiver, exited));
 

@@ -29,6 +29,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use crate::daemon::{self, DaemonState};
 use crate::diagnostics;
 use crate::lifecycle::Quitting;
+use crate::shutdown::UpdateStopError;
 use crate::tray;
 use crate::update_machine::{self as machine, InstallRecord, Status, UpdateStatus};
 
@@ -343,12 +344,26 @@ async fn install_downloaded(app: &AppHandle) -> UpdateStatus {
         downloaded.version
     ));
     let stopper = app.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        stopper
-            .state::<DaemonState>()
-            .stop_for_update(std::time::Instant::now() + crate::shutdown::UPDATE_STOP_BUDGET);
+    let deadline = std::time::Instant::now() + crate::shutdown::UPDATE_STOP_BUDGET;
+    let stopped = tauri::async_runtime::spawn_blocking(move || {
+        stopper.state::<DaemonState>().stop_for_update(deadline)
     })
-    .await;
+    .await
+    .unwrap_or_else(|error| {
+        Err(UpdateStopError::Unverified(format!(
+            "the stop did not finish: {error}"
+        )))
+    });
+    // The installer runs only on a verified exit. Otherwise it would fail to
+    // replace a running h4rnd.exe on Windows, or relaunch onto the old
+    // daemon; keep the download and let the person try again.
+    if let Err(error) = stopped {
+        diagnostics::warn(&format!(
+            "not installing h4rn {}: {error}",
+            downloaded.version
+        ));
+        return recover_failed_install(app, record_path, downloaded).await;
+    }
 
     diagnostics::info(&format!("installing h4rn {}", downloaded.version));
     // Windows: the plugin starts the installer and exits this process inside
