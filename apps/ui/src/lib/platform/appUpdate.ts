@@ -48,6 +48,11 @@ export type AppUpdateState = {
   autoCheck: boolean;
   /** An install of this version ran, but the app relaunched on the old one. */
   notAppliedVersion: string | null;
+  /**
+   * Goes up by one with every change in the shell. Events and command replies
+   * can arrive out of order; the view keeps the highest it has seen.
+   */
+  revision: number;
 };
 
 export type AppUpdateBridge = {

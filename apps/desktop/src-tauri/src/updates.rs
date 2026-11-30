@@ -68,6 +68,15 @@ struct Inner {
     action: Option<Action>,
 }
 
+impl Inner {
+    /// Every change to what the view sees goes through here, so each new
+    /// state carries the next revision (the view drops older ones).
+    fn apply(&mut self, reduce: impl FnOnce(&UpdateStatus) -> UpdateStatus) {
+        let next = reduce(&self.status);
+        self.status = machine::revised(&self.status, next);
+    }
+}
+
 struct Downloaded {
     version: String,
     update: Update,
@@ -154,7 +163,7 @@ fn update_status(
     let status = {
         let state = app.state::<UpdateState>();
         let mut inner = state.lock();
-        inner.status = reduce(&inner.status);
+        inner.apply(reduce);
         inner.status.clone()
     };
     emit(app, &status);
@@ -215,18 +224,18 @@ async fn check_held(app: &AppHandle) -> Option<Update> {
         let mut inner = state.lock();
         let offer = match outcome {
             Ok(Some(update)) => {
-                inner.status = offered(&inner.status, &update, checked_at);
+                inner.apply(|status| offered(status, &update, checked_at));
                 inner.pending = Some(update.clone());
                 Some(update)
             }
             Ok(None) => {
                 inner.pending = None;
-                inner.status = machine::on_no_update(&inner.status, checked_at);
+                inner.apply(|status| machine::on_no_update(status, checked_at));
                 None
             }
             Err(error) => {
                 diagnostics::info(&format!("update check did not complete: {error}"));
-                inner.status = machine::on_check_failure(&inner.status, CHECK_FAILED, checked_at);
+                inner.apply(|status| machine::on_check_failure(status, CHECK_FAILED, checked_at));
                 None
             }
         };
@@ -266,7 +275,7 @@ async fn download_held(app: &AppHandle, update: Update) -> Result<String, ()> {
             Ok(bytes) => {
                 diagnostics::info(&format!("downloaded h4rn {}", update.version));
                 let version = update.version.clone();
-                inner.status = machine::on_download_complete(&inner.status, &version);
+                inner.apply(|status| machine::on_download_complete(status, &version));
                 inner.download = Some(Downloaded {
                     version: version.clone(),
                     update,
@@ -280,8 +289,9 @@ async fn download_held(app: &AppHandle, update: Update) -> Result<String, ()> {
                     .download
                     .as_ref()
                     .and_then(|download| download.update.body.clone());
-                inner.status =
-                    machine::on_download_failure(&inner.status, DOWNLOAD_FAILED, retained_notes);
+                inner.apply(|status| {
+                    machine::on_download_failure(status, DOWNLOAD_FAILED, retained_notes)
+                });
                 Err(())
             }
         };
@@ -478,7 +488,7 @@ async fn recover_failed_install(
         let state = app.state::<UpdateState>();
         let mut inner = state.lock();
         inner.download = Some(downloaded);
-        inner.status = machine::on_install_failure(&inner.status, INSTALL_FAILED);
+        inner.apply(|status| machine::on_install_failure(status, INSTALL_FAILED));
         inner.action = None;
         inner.status.clone()
     };

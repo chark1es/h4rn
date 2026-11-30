@@ -32,10 +32,11 @@ export function fixtureBridge(): AppUpdateBridge {
     canRetry: false,
     autoCheck: true,
     notAppliedVersion: null,
+    revision: 0,
   };
   const listeners = new Set<(value: AppUpdateState) => void>();
   const set = (next: Partial<AppUpdateState>) => {
-    state = { ...state, ...next };
+    state = { ...state, ...next, revision: state.revision + 1 };
     for (const listener of listeners) listener(state);
   };
   const download = async () => {

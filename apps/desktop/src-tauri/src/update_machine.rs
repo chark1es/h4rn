@@ -70,6 +70,9 @@ pub struct UpdateStatus {
     /// An install of this version was started, but the app relaunched on the
     /// old version.
     pub not_applied_version: Option<String>,
+    /// Goes up by one with every change. Events and command replies can
+    /// reach the view out of order; it keeps the highest revision it saw.
+    pub revision: u64,
 }
 
 /// Written just before installing, read on the next launch.
@@ -134,6 +137,16 @@ pub fn initial(current_version: String, enabled: bool, auto_check: bool) -> Upda
         can_retry: false,
         auto_check,
         not_applied_version: None,
+        revision: 0,
+    }
+}
+
+/// `next` as the state after `previous`: one revision later. The reducers
+/// copy the revision along; only this advances it.
+pub fn revised(previous: &UpdateStatus, next: UpdateStatus) -> UpdateStatus {
+    UpdateStatus {
+        revision: previous.revision + 1,
+        ..next
     }
 }
 
@@ -651,6 +664,22 @@ mod tests {
             InstallAdmission::Refused,
             "not while a newer one downloads"
         );
+    }
+
+    #[test]
+    fn every_change_gets_the_next_revision() {
+        let start = base();
+        assert_eq!(start.revision, 0);
+        let checking = revised(&start, on_check_start(&start, 1));
+        assert_eq!(checking.revision, 1);
+        let available = revised(&checking, on_update_available(&checking, "1.3.0", None, 2));
+        assert_eq!(available.revision, 2);
+        assert_eq!(
+            on_download_start(&available).revision,
+            2,
+            "a reducer alone does not advance it"
+        );
+        assert_eq!(serde_json::to_value(&available).unwrap()["revision"], 2);
     }
 
     #[test]

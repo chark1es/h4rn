@@ -10,9 +10,11 @@ All notable changes to h4rn are recorded here. The format follows
 - **Updating h4rn no longer leaves the old daemon running.** On Windows the installer used to
   start while the bundled `h4rnd` kept running, so the binary could not be replaced and the
   relaunched app reconnected to the old daemon. The app now stops the daemon first (gracefully,
-  then forced after a few seconds), waits until its port is free, and only then installs. A normal
-  quit also stops the daemon gracefully instead of killing it. If an install fails, the daemon
-  starts again and the app keeps working.
+  then forced after a few seconds), checks that it really exited, and only then installs; if it
+  could not stop it, the update waits and offers a retry. Quitting while the update hands off to
+  the installer waits for it instead of cancelling it. A normal quit also stops the daemon
+  gracefully instead of killing it, and never takes more than a few seconds. If an install fails,
+  the daemon starts again and the app keeps working.
 
 ### Changed
 

@@ -1509,12 +1509,17 @@ relaunch, following t3code's desktop updater. The shell keeps one state machine 
 `checking`, `up-to-date`, `available`, `downloading`, `downloaded`, `error`) as pure reducers in
 `update_machine.rs`, and the view only renders the `h4rn://update-state` event. A found release
 downloads in the background; installing never starts on its own, and "Restart to update" in the
-sidebar is the person's choice. Installing re-checks first, writes `{fromVersion, targetVersion}` so
-the next launch can say an update did not apply, marks the shell as quitting, and stops the sidecar
-with SIGTERM and a bounded wait for it to exit and free `127.0.0.1:47800` before the installer runs:
-on Windows the plugin exits the process past `RunEvent::Exit`, and a running `h4rnd.exe` cannot be
-replaced. A failed install restarts the daemon and reports the error. The webview is not granted the
-updater plugin's own commands, so nothing installs without stopping the daemon. A check that cannot
+sidebar is the person's choice. Installing reserves the single action slot first and reads the
+version under that reservation, re-checks (a newer release is downloaded and installed instead),
+then hands off: a quit asked for meanwhile is deferred until the installer has started, the sidecar
+gets SIGTERM and a bounded wait, and every process running this install's bundled `h4rnd`
+(identified by the OS's record of its executable, never its command line) is stopped. The
+installer runs only once that exit is verified, on Windows including that `h4rnd.exe` is no
+longer locked: there the plugin exits the process past `RunEvent::Exit`, and a running
+`h4rnd.exe` cannot be replaced. `{fromVersion, targetVersion}` is written right before the
+installer starts, so the next launch can say an update did not apply. A failed install restarts
+the daemon and reports the error. The webview is not granted the updater plugin's own commands, so
+nothing installs without stopping the daemon. A check that cannot
 run (no endpoint, the `__H4RN_UPDATER_PUBKEY__` development placeholder makes the updater
 `disabled`, offline) is logged and stays out of the sidebar; Settings → About reports it. The saved
 auto-check choice is the view's (`localStorage`), pushed to the shell at startup, and the shell waits

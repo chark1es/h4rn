@@ -35,6 +35,7 @@ function state(overrides: Partial<AppUpdateState> = {}): AppUpdateState {
     canRetry: false,
     autoCheck: true,
     notAppliedVersion: null,
+    revision: 0,
     ...overrides,
   };
 }
@@ -130,5 +131,36 @@ describe("app update store", () => {
     await first;
     expect(getAppUpdateView().pending).toBeNull();
     expect(getAppUpdateView().update?.status).toBe("up-to-date");
+  });
+
+  it("keeps a newer event when an older command reply lands after it", async () => {
+    // A manual check replies `available`, but the download it started has
+    // already reported `downloaded` through an event.
+    let reply: (value: AppUpdateState) => void = () => undefined;
+    const active = bridge({
+      check: vi.fn(
+        () =>
+          new Promise<AppUpdateState>((resolve) => {
+            reply = resolve;
+          }),
+      ),
+    });
+    connectAppUpdateBridgeForTests(active);
+    const checking = checkForAppUpdates();
+    applyUpdateState({ ...downloaded, revision: 5 });
+    reply(state({ status: "available", availableVersion: "1.1.0", revision: 3 }));
+    await checking;
+    expect(getAppUpdateView().update?.status).toBe("downloaded");
+    expect(getAppUpdateView().update?.revision).toBe(5);
+  });
+
+  it("drops an older event and accepts the same or a newer revision", () => {
+    applyUpdateState(state({ status: "checking", revision: 4 }));
+    applyUpdateState(state({ status: "idle", revision: 2 }));
+    expect(getAppUpdateView().update?.status).toBe("checking");
+    applyUpdateState(state({ status: "up-to-date", revision: 4 }));
+    expect(getAppUpdateView().update?.status).toBe("up-to-date");
+    applyUpdateState(state({ status: "available", availableVersion: "1.1.0", revision: 6 }));
+    expect(getAppUpdateView().update?.status).toBe("available");
   });
 });

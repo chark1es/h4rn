@@ -20,6 +20,7 @@ function state(overrides: Partial<AppUpdateState> = {}): AppUpdateState {
     canRetry: true,
     autoCheck: true,
     notAppliedVersion: null,
+    revision: 0,
     ...overrides,
   };
 }

@@ -63,8 +63,13 @@ export function useAppUpdate<T>(selector: (value: AppUpdateView) => T): T {
 /**
  * Applies a state from the shell. The first time a download completes during
  * this session, a toast offers the restart.
+ *
+ * Events and command replies can arrive out of order (a manual check's reply
+ * can land after the download it started already reported `downloaded`), so
+ * a state older than the one shown is dropped.
  */
 export function applyUpdateState(next: AppUpdateState): void {
+  if (view.update && next.revision < view.update.revision) return;
   const before = view.update ? readyVersion(view.update) : null;
   patch({ update: next });
   const ready = readyVersion(next);
