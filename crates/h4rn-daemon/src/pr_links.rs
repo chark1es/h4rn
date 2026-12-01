@@ -55,6 +55,67 @@ pub struct PrLinkRecord {
     pub number: u32,
     /// When the link was created.
     pub linked_at: DateTime<Utc>,
+    /// How the PR ended, once a read found it merged or closed.
+    ///
+    /// The one exception to "a PR's state is never cached" (ADR-056): the
+    /// auto-settle sweep needs the outcome and its time without reading every
+    /// linked PR each minute. An open PR is never cached as open, and a
+    /// closed one is read again before it settles anything, so a reopen is
+    /// noticed.
+    #[serde(default)]
+    pub outcome: Option<PrLinkOutcome>,
+}
+
+/// How a linked PR ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrLinkEnd {
+    /// The PR merged. Final: a merged PR never reopens.
+    Merged,
+    /// The PR was closed without merging (declined, abandoned). It can be
+    /// reopened.
+    Closed,
+}
+
+/// The cached outcome of a linked PR (the `state`, `merged_at`, `closed_at`
+/// and `checked_at` columns of `daemon_pr_links`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrLinkOutcome {
+    /// Merged or closed.
+    pub state: PrLinkEnd,
+    /// When it merged, as the forge reported it.
+    pub merged_at: Option<DateTime<Utc>>,
+    /// When it closed, as the forge reported it.
+    pub closed_at: Option<DateTime<Utc>>,
+    /// When the daemon read this outcome.
+    pub checked_at: DateTime<Utc>,
+}
+
+impl PrLinkOutcome {
+    /// The outcome a fresh read shows, or `None` while the PR is open or a
+    /// draft.
+    pub fn from_summary(summary: &ForgePrSummary, checked_at: DateTime<Utc>) -> Option<Self> {
+        let state = match summary.state {
+            ForgePrState::Merged => PrLinkEnd::Merged,
+            ForgePrState::Closed => PrLinkEnd::Closed,
+            ForgePrState::Open | ForgePrState::Draft => return None,
+        };
+        Some(Self {
+            state,
+            merged_at: summary.merged_at,
+            closed_at: summary.closed_at,
+            checked_at,
+        })
+    }
+
+    /// When the PR ended: the merge time for a merged PR, the close time for
+    /// a closed one (T3 Code's `linkTerminalAtMs`).
+    pub fn ended_at(&self) -> Option<DateTime<Utc>> {
+        match self.state {
+            PrLinkEnd::Merged => self.merged_at,
+            PrLinkEnd::Closed => self.closed_at,
+        }
+    }
 }
 
 /// A failure while linking or reading a linked PR.
@@ -622,14 +683,23 @@ impl PrLinkService {
             .get_pr(&account_id, repo, number)
             .await
             .map_err(source_error)?;
-        let record = PrLinkRecord {
+        let now = Utc::now();
+        let mut record = PrLinkRecord {
             thread_id: thread_id.clone(),
             account_id,
             repo: repo.clone(),
             number,
-            linked_at: Utc::now(),
+            linked_at: now,
+            outcome: None,
         };
         self.journal.upsert_pr_link(&record).await?;
+        // The read just made is the truth about how the PR ended: a PR linked
+        // after it merged is recorded as such (and so never settles the
+        // thread), and a re-link of a reopened PR clears an old close.
+        record.outcome = PrLinkOutcome::from_summary(&pr.summary, now);
+        self.journal
+            .set_pr_link_outcome(thread_id, repo, number, record.outcome.as_ref())
+            .await?;
         Ok(self.thread_pull(record, Some(pr.summary), None))
     }
 
@@ -647,6 +717,7 @@ impl PrLinkService {
             repo: repo.clone(),
             number,
             linked_at: Utc::now(),
+            outcome: None,
         };
         self.journal.upsert_pr_link(&record).await?;
         Ok(())

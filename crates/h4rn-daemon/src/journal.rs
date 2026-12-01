@@ -26,7 +26,7 @@ use serde_json::json;
 use sqlx::{Row, SqlitePool};
 
 use crate::issue_links::IssueLinkRecord;
-use crate::pr_links::{PrLinkRecord, StoredPrWatch};
+use crate::pr_links::{PrLinkEnd, PrLinkOutcome, PrLinkRecord, StoredPrWatch};
 
 /// Where a thread's current title came from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1042,6 +1042,22 @@ pub trait Journal: Send + Sync {
         number: u32,
     ) -> Result<(), JournalError>;
 
+    /// Records (or, with `None`, clears) the outcome a linked PR ended with.
+    ///
+    /// Only a merged or closed PR is stored; an open one clears the row's
+    /// outcome so a reopen is never mistaken for an end. A link that no
+    /// longer exists is left alone.
+    async fn set_pr_link_outcome(
+        &self,
+        thread_id: &ThreadId,
+        repo: &ForgeRepoRef,
+        number: u32,
+        outcome: Option<&PrLinkOutcome>,
+    ) -> Result<(), JournalError> {
+        let _ = (thread_id, repo, number, outcome);
+        Ok(())
+    }
+
     /// Every PR link one thread holds, oldest link first.
     async fn pr_links_for_thread(
         &self,
@@ -1391,8 +1407,9 @@ impl SqliteJournal {
         .await?;
 
         // Thread ↔ pull request links live beside the thread rows so they
-        // survive a restart. The PR's state is not stored: it is read from the
-        // forge whenever it is shown.
+        // survive a restart. A live PR state is never stored: it is read from
+        // the forge whenever it is shown. Only a final outcome (merged or
+        // closed) is kept, for auto-settle (ADR-056); see `PrLinkOutcome`.
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS daemon_pr_links (
                 thread_id  TEXT NOT NULL,
@@ -1415,6 +1432,13 @@ impl SqliteJournal {
         )
         .execute(&self.pool)
         .await?;
+        // The cached outcome a link's PR ended with (forward-only; an older
+        // daemon ignores the columns). All four are NULL until a read finds
+        // the PR merged or closed, and go back to NULL if it is reopened.
+        for column in ["state", "merged_at", "closed_at", "checked_at"] {
+            self.ensure_column("daemon_pr_links", column, "TEXT")
+                .await?;
+        }
 
         // A PR watch is work that outlives the daemon, so it and its outside
         // grant are stored here. A restart restores the watcher instead of
@@ -2886,12 +2910,46 @@ impl Journal for SqliteJournal {
         Ok(())
     }
 
+    async fn set_pr_link_outcome(
+        &self,
+        thread_id: &ThreadId,
+        repo: &ForgeRepoRef,
+        number: u32,
+        outcome: Option<&PrLinkOutcome>,
+    ) -> Result<(), JournalError> {
+        let state = outcome.map(|outcome| match outcome.state {
+            PrLinkEnd::Merged => "merged",
+            PrLinkEnd::Closed => "closed",
+        });
+        let time = |value: Option<DateTime<Utc>>| value.map(|value| value.to_rfc3339());
+        sqlx::query(
+            "UPDATE daemon_pr_links
+             SET state = ?, merged_at = ?, closed_at = ?, checked_at = ?
+             WHERE thread_id = ? AND forge = ? AND base_url = ? AND owner = ? AND repo = ?
+               AND number = ?",
+        )
+        .bind(state)
+        .bind(time(outcome.and_then(|outcome| outcome.merged_at)))
+        .bind(time(outcome.and_then(|outcome| outcome.closed_at)))
+        .bind(time(outcome.map(|outcome| outcome.checked_at)))
+        .bind(thread_id.as_str())
+        .bind(repo.forge.slug())
+        .bind(&repo.base_url)
+        .bind(&repo.owner)
+        .bind(&repo.repo)
+        .bind(i64::from(number))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     async fn pr_links_for_thread(
         &self,
         thread_id: &ThreadId,
     ) -> Result<Vec<PrLinkRecord>, JournalError> {
         let rows = sqlx::query(
-            "SELECT thread_id, account_id, forge, base_url, owner, repo, number, linked_at
+            "SELECT thread_id, account_id, forge, base_url, owner, repo, number, linked_at,
+                    state, merged_at, closed_at, checked_at
              FROM daemon_pr_links WHERE thread_id = ?
              ORDER BY linked_at ASC, rowid ASC",
         )
@@ -2907,7 +2965,8 @@ impl Journal for SqliteJournal {
         number: u32,
     ) -> Result<Vec<PrLinkRecord>, JournalError> {
         let rows = sqlx::query(
-            "SELECT thread_id, account_id, forge, base_url, owner, repo, number, linked_at
+            "SELECT thread_id, account_id, forge, base_url, owner, repo, number, linked_at,
+                    state, merged_at, closed_at, checked_at
              FROM daemon_pr_links
              WHERE forge = ? AND base_url = ? AND owner = ? AND repo = ? AND number = ?
              ORDER BY linked_at ASC, rowid ASC",
@@ -3620,10 +3679,38 @@ fn schedule_run_from_row(row: sqlx::sqlite::SqliteRow) -> Result<ScheduleRun, Jo
     })
 }
 
+/// The cached outcome on one `daemon_pr_links` row.
+///
+/// A row whose outcome cannot be read (an unknown state, a broken time) is
+/// treated as never read: the sweep reads the PR again rather than failing
+/// the thread's links.
+fn pr_link_outcome_from_row(row: &sqlx::sqlite::SqliteRow) -> Option<PrLinkOutcome> {
+    let text = |column: &str| row.try_get::<Option<String>, _>(column).ok().flatten();
+    let time = |column: &str| {
+        text(column).and_then(|value| {
+            DateTime::parse_from_rfc3339(&value)
+                .ok()
+                .map(|value| value.with_timezone(&Utc))
+        })
+    };
+    let state = match text("state")?.as_str() {
+        "merged" => PrLinkEnd::Merged,
+        "closed" => PrLinkEnd::Closed,
+        _ => return None,
+    };
+    Some(PrLinkOutcome {
+        state,
+        merged_at: time("merged_at"),
+        closed_at: time("closed_at"),
+        checked_at: time("checked_at")?,
+    })
+}
+
 fn pr_link_from_row(row: sqlx::sqlite::SqliteRow) -> Result<PrLinkRecord, JournalError> {
     let forge: String = row.try_get("forge")?;
     let linked_at: String = row.try_get("linked_at")?;
     let number: i64 = row.try_get("number")?;
+    let outcome = pr_link_outcome_from_row(&row);
     Ok(PrLinkRecord {
         thread_id: ThreadId::new(row.try_get::<String, _>("thread_id")?),
         account_id: row.try_get("account_id")?,
@@ -3649,6 +3736,7 @@ fn pr_link_from_row(row: sqlx::sqlite::SqliteRow) -> Result<PrLinkRecord, Journa
                     "unparsable linked_at {linked_at:?} in daemon_pr_links: {error}"
                 )))
             })?,
+        outcome,
     })
 }
 
@@ -5436,6 +5524,118 @@ mod tests {
         assert_eq!(walked, seqs, "every legacy event arrives once, in order");
     }
 
+    fn outcome_repo() -> ForgeRepoRef {
+        ForgeRepoRef {
+            forge: ForgeKind::GitHub,
+            base_url: "https://github.com".into(),
+            owner: "h4rn".into(),
+            repo: "api".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn pr_link_outcome_columns_are_added_to_an_existing_database() {
+        let dir = tempfile::tempdir().expect("dir");
+        let database = dir.path().join("old.db");
+        let pool = SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&database)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("old database");
+        // The table as #41 created it, with one link in it.
+        sqlx::query(
+            "CREATE TABLE daemon_pr_links (
+                thread_id  TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                forge      TEXT NOT NULL,
+                base_url   TEXT NOT NULL,
+                owner      TEXT NOT NULL,
+                repo       TEXT NOT NULL,
+                number     INTEGER NOT NULL,
+                linked_at  TEXT NOT NULL,
+                PRIMARY KEY (thread_id, forge, base_url, owner, repo, number)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("old links table");
+        sqlx::query(
+            "INSERT INTO daemon_pr_links
+                (thread_id, account_id, forge, base_url, owner, repo, number, linked_at)
+             VALUES ('th_old', 'acct_1', 'github', 'https://github.com', 'h4rn', 'api', 7,
+                     '2026-11-20T10:00:00+00:00')",
+        )
+        .execute(&pool)
+        .await
+        .expect("old link");
+        pool.close().await;
+
+        let journal = SqliteJournal::connect(&database).await.expect("upgrade");
+        let thread_id = ThreadId::new("th_old");
+        let links = journal.pr_links_for_thread(&thread_id).await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].outcome, None, "an old link has no cached outcome");
+
+        let checked = DateTime::parse_from_rfc3339("2026-11-21T10:05:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let merged = PrLinkOutcome {
+            state: PrLinkEnd::Merged,
+            merged_at: Some(checked - chrono::Duration::minutes(5)),
+            closed_at: None,
+            checked_at: checked,
+        };
+        journal
+            .set_pr_link_outcome(&thread_id, &outcome_repo(), 7, Some(&merged))
+            .await
+            .unwrap();
+        let links = journal.pr_links_for_thread(&thread_id).await.unwrap();
+        assert_eq!(links[0].outcome, Some(merged));
+        let by_pr = journal.pr_links_for_pr(&outcome_repo(), 7).await.unwrap();
+        assert_eq!(by_pr[0].outcome, Some(merged));
+
+        // A reopen clears it again.
+        journal
+            .set_pr_link_outcome(&thread_id, &outcome_repo(), 7, None)
+            .await
+            .unwrap();
+        let links = journal.pr_links_for_thread(&thread_id).await.unwrap();
+        assert_eq!(links[0].outcome, None);
+        drop(journal);
+
+        // Opening the upgraded database again changes nothing.
+        let journal = SqliteJournal::connect(&database).await.expect("reopen");
+        assert_eq!(
+            journal.pr_links_for_thread(&thread_id).await.unwrap().len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_cached_outcome_reads_as_never_checked() {
+        let journal = SqliteJournal::in_memory().await.unwrap();
+        let thread_id = ThreadId::new("th_one");
+        journal
+            .upsert_pr_link(&PrLinkRecord {
+                thread_id: thread_id.clone(),
+                account_id: "acct_1".into(),
+                repo: outcome_repo(),
+                number: 7,
+                linked_at: Utc::now(),
+                outcome: None,
+            })
+            .await
+            .unwrap();
+        sqlx::query("UPDATE daemon_pr_links SET state = 'reopened', checked_at = 'now'")
+            .execute(&journal.pool)
+            .await
+            .unwrap();
+        let links = journal.pr_links_for_thread(&thread_id).await.unwrap();
+        assert_eq!(links[0].outcome, None);
+    }
+
     #[tokio::test]
     async fn an_unparsable_pr_link_timestamp_is_a_journal_error() {
         let journal = SqliteJournal::in_memory().await.unwrap();
@@ -5452,6 +5652,7 @@ mod tests {
                 },
                 number: 7,
                 linked_at: Utc::now(),
+                outcome: None,
             })
             .await
             .unwrap();
