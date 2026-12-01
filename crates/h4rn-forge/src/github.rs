@@ -741,18 +741,21 @@ pub(crate) fn map_search_item(repo: &ForgeRepoRef, value: &Value) -> Option<Forg
     let number = value["number"].as_u64()? as u32;
     let updated_at = parse_datetime(&value["updated_at"], "updated_at").ok()?;
     let pull = &value["pull_request"];
-    let state = if value["draft"].as_bool().unwrap_or(false) {
+    // A search row is an issue: a merged PR's state stays `closed`, and the
+    // merge shows only as `pull_request.merged_at`.
+    let pull_merged_at = lenient_datetime(pull, "merged_at");
+    let state = if pull_merged_at.is_some() {
+        ForgePrState::Merged
+    } else if value["draft"].as_bool().unwrap_or(false) {
         ForgePrState::Draft
     } else if value["state"].as_str() == Some("closed") {
         ForgePrState::Closed
     } else {
         ForgePrState::Open
     };
-    // Search reports a merge only as `pull_request.merged_at`; the state stays
-    // `closed`, so the close time is what a search row carries.
     let (merged_at, closed_at) = end_times(
         state,
-        None,
+        pull_merged_at,
         lenient_datetime(value, "closed_at"),
         updated_at,
     );

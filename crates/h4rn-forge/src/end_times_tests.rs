@@ -71,18 +71,39 @@ fn github_reports_merge_and_close_times() {
 }
 
 #[test]
-fn github_search_rows_report_the_close_time() {
+fn github_search_rows_report_merges_and_closes() {
     let repo = repo(ForgeKind::GitHub, "https://github.com");
-    let row = crate::github::map_search_item(
+    // A search row is an issue: a merged PR stays `closed` there, and the
+    // merge shows only as `pull_request.merged_at`.
+    let merged = crate::github::map_search_item(
         &repo,
         &fixture(include_str!(
-            "../tests/fixtures/pr_end_times/github_closed.json"
+            "../tests/fixtures/pr_end_times/github_search_merged.json"
         )),
     )
     .expect("summary");
     assert_eq!(
-        ended(&row),
+        ended(&merged),
+        (
+            ForgePrState::Merged,
+            Some(time(21, 10, 0)),
+            Some(time(21, 10, 0))
+        )
+    );
+    let mut raw = fixture(include_str!(
+        "../tests/fixtures/pr_end_times/github_search_closed.json"
+    ));
+    let closed = crate::github::map_search_item(&repo, &raw).expect("summary");
+    assert_eq!(
+        ended(&closed),
         (ForgePrState::Closed, None, Some(time(22, 8, 15)))
+    );
+    // A row with no close time falls back to its last update.
+    raw.as_object_mut().expect("object").remove("closed_at");
+    let fallback = crate::github::map_search_item(&repo, &raw).expect("summary");
+    assert_eq!(
+        ended(&fallback),
+        (ForgePrState::Closed, None, Some(time(22, 8, 20)))
     );
 }
 
