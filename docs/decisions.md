@@ -2847,11 +2847,17 @@ replays each thread through the old rule once and stores a `settled` event,
 dated to the old last activity, for every thread the 24-hour rule or an
 acknowledgement had settled, so nothing the person had put away comes back.
 An old pin still in effect becomes a durable pin, which is T3's behaviour.
-Old Done threads become Active, unread if they were never acknowledged. The
-migration skips any thread whose log already holds an ADR-056 event: when one
-thread's append fails the marker stays unset and the migration runs again at
-the next start, and by then the person may have un-settled, pinned or set
-Never on a thread under the new rules, which the old rule cannot see.
+Old Done threads become Active, unread if they were never acknowledged. When
+one thread's append fails the marker stays unset and the migration runs again
+at the next start. A re-run is anchored to the first attempt, whose time is
+stored as a `lifecycle_v2_started` row: the old rule reads only the events at
+or before that time and is judged at it, so days of idling since, or a snooze
+set since, cannot settle a thread that was Active at the upgrade. A thread the
+old rule had settled is settled only if what came after the anchor (a new
+turn, a reopen) would not have brought it back anyway. The migration also
+skips any thread whose log already holds an ADR-056 placement, because by then
+the person may have un-settled, pinned or set Never on it under the new rules,
+which the old rule cannot see; a visit is not a placement and does not count.
 
 **Compatibility.** The summary keeps `tab` as a legacy projection (Working if
 working, Settled if settled, otherwise Done), `pinned` and `unread`;

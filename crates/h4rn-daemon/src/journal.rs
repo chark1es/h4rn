@@ -932,6 +932,19 @@ pub trait Journal: Send + Sync {
         Ok(())
     }
 
+    /// When the one-time migration `name` was first attempted.
+    ///
+    /// The first call stores `now`; every later call returns that stored
+    /// time, so a migration that has to run again judges the journal as of
+    /// its first attempt. A journal with no migration table answers `now`.
+    async fn migration_started(
+        &self,
+        _name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, JournalError> {
+        Ok(now)
+    }
+
     /// The visible turns of one thread, in the order they were journaled.
     ///
     /// Forking reads this to copy exactly the transcript through a turn,
@@ -2024,6 +2037,31 @@ impl Journal for SqliteJournal {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    async fn migration_started(
+        &self,
+        name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, JournalError> {
+        // A separate row, so the start never reads as the migration having
+        // finished.
+        let row = format!("{name}_started");
+        sqlx::query("INSERT OR IGNORE INTO daemon_migrations (name, applied_at) VALUES (?, ?)")
+            .bind(&row)
+            .bind(now.to_rfc3339())
+            .execute(&self.pool)
+            .await?;
+        let started: String =
+            sqlx::query_scalar("SELECT applied_at FROM daemon_migrations WHERE name = ?")
+                .bind(&row)
+                .fetch_one(&self.pool)
+                .await?;
+        DateTime::parse_from_rfc3339(&started)
+            .map(|at| at.with_timezone(&Utc))
+            .map_err(|error| {
+                JournalError::Migration(format!("{row} has an unreadable time: {error}"))
+            })
     }
 
     async fn upsert_thread(&self, meta: &ThreadMeta) -> Result<(), JournalError> {
@@ -4055,6 +4093,31 @@ mod tests {
             .await
             .expect("a duplicate column is already applied");
         assert_eq!(migration_gate::fallbacks(), 1, "the fallback ran once");
+    }
+
+    /// The first attempt's time is kept, so a migration that runs again
+    /// judges the journal as of that attempt, and starting is not finishing.
+    #[tokio::test]
+    async fn a_migration_keeps_its_first_start_time() {
+        let journal = SqliteJournal::in_memory().await.unwrap();
+        let first = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let later = first + chrono::TimeDelta::days(5);
+        assert_eq!(
+            journal.migration_started("example", first).await.unwrap(),
+            first
+        );
+        assert_eq!(
+            journal.migration_started("example", later).await.unwrap(),
+            first,
+            "a re-run reads the first attempt's time"
+        );
+        assert!(!journal.migration_applied("example").await.unwrap());
+        journal.mark_migration_applied("example").await.unwrap();
+        assert!(journal.migration_applied("example").await.unwrap());
+        assert_eq!(
+            journal.migration_started("example", later).await.unwrap(),
+            first
+        );
     }
 
     #[tokio::test]

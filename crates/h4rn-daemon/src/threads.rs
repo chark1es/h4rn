@@ -11586,6 +11586,19 @@ impl Inner {
             .migration_applied(crate::thread_lifecycle::LIFECYCLE_V2)
             .await
             .map_err(|error| ManagerError::Internal(error.to_string()))?;
+        // The old rule is judged as of the first attempt, so a re-run after a
+        // failed append neither settles a thread that was Active at the
+        // upgrade nor reads what the person did since.
+        let migration_anchor = if migrate {
+            Some(
+                self.journal
+                    .migration_started(crate::thread_lifecycle::LIFECYCLE_V2, self.now())
+                    .await
+                    .map_err(|error| ManagerError::Internal(error.to_string()))?,
+            )
+        } else {
+            None
+        };
         let mut migration_failed = false;
 
         for mut meta in metas {
@@ -11612,9 +11625,13 @@ impl Inner {
                 .await
                 .map_err(|error| ManagerError::Internal(error.to_string()))?;
             let mut domain = domain;
-            if migrate {
-                let events =
-                    crate::thread_lifecycle::lifecycle_v2_events(&meta, &domain, self.now());
+            if let Some(anchor) = migration_anchor {
+                let events = crate::thread_lifecycle::lifecycle_v2_events(
+                    &meta,
+                    &domain,
+                    anchor,
+                    self.now(),
+                );
                 if !events.is_empty() {
                     match self.journal.append(&meta, &events, &[]).await {
                         Ok(_) => domain.extend(events),
@@ -17698,15 +17715,14 @@ fn resume_after_fingerprint_change(
     }
 }
 
-/// Refuses an order key that T3's fractional scheme could not have made.
-/// Whether opening the thread would record anything: a visit already at or
-/// after its newest event has nothing to add.
+/// Whether opening the thread would record a visit newer than its last event.
 fn visit_due(state: &ThreadState) -> bool {
     state
         .last_visited_at
         .is_none_or(|visited| visited < state.last_event_at)
 }
 
+/// Refuses an order key that T3's fractional scheme could not have made.
 fn check_order_key(key: &str) -> Result<(), ManagerError> {
     if h4rn_core::is_valid_order_key(key) {
         Ok(())

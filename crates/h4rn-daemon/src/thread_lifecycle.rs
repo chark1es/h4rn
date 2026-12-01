@@ -99,35 +99,50 @@ impl ThreadLifecycleSettingsStore {
 /// The events the `lifecycle_v2` migration appends to one thread.
 ///
 /// Before ADR-056 nothing about settlement was stored. This replays the log
-/// through the old predicate ([`LegacyState`]) at `now` and writes down what
-/// the person last saw:
+/// through the old predicate ([`LegacyState`]) as of `anchor`, the
+/// migration's first attempt, and writes down what the person saw then:
 ///
 /// - a thread the old 24-hour rule or an acknowledgement had settled gets a
 ///   stored `settled` event dated to its old last activity, so it does not
 ///   come back to Active;
-/// - an old Working pin that was still in effect becomes a durable pin
-///   (ADR-056 records this as T3 behaviour);
+/// - an old Working pin that was still in effect, and still is, becomes a
+///   durable pin (ADR-056 records this as T3 behaviour);
 /// - everything else (old Done threads) is already Active under the new
 ///   replay, and unread exactly when its last turn was never acknowledged.
 ///
-/// A thread whose log already holds an ADR-056 event is left alone. Only
+/// The first attempt runs with `anchor == now`. When another thread's append
+/// fails the marker stays unset and the migration runs again at a later
+/// start, still anchored to the first attempt: only events at or before the
+/// anchor feed the old rule, so days of idling or a snooze set since cannot
+/// change its answer. A thread the old rule had settled is settled only if
+/// what happened after the anchor (a new turn, a reopen) would not have
+/// brought it back anyway.
+///
+/// A thread whose log already holds an ADR-056 placement is left alone. Only
 /// this daemon writes those events, so the thread was migrated already or
 /// placed under the new rules (an un-settle, a durable pin, a per-thread
-/// auto-settle choice, a visit), and the old predicate, which cannot read
-/// them, must not overrule it. That matters when the migration runs again
-/// because another thread's append failed and left the marker unset.
+/// auto-settle choice), and the old predicate, which cannot read them, must
+/// not overrule it. A visit is not a placement and does not count.
 ///
 /// Running it twice appends nothing the second time.
 pub fn lifecycle_v2_events(
     meta: &ThreadMeta,
     domain: &[ThreadEvent],
+    anchor: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Vec<ThreadEvent> {
-    if domain.iter().any(ThreadEvent::is_lifecycle_v2) {
+    if domain
+        .iter()
+        .any(|event| event.is_lifecycle_v2() && !matches!(event, ThreadEvent::Visited { .. }))
+    {
         return Vec::new();
     }
-    let mut legacy = LegacyState::replay(meta.created_at, domain);
-    let ran_a_turn = domain
+    let (before, after): (Vec<ThreadEvent>, Vec<ThreadEvent>) = domain
+        .iter()
+        .cloned()
+        .partition(|event| event.at() <= anchor);
+    let mut legacy = LegacyState::replay(meta.created_at, &before);
+    let ran_a_turn = before
         .iter()
         .any(|event| matches!(event, ThreadEvent::TurnStarted { .. }));
     // The old restore placed an import or a fork that never ran in Done with
@@ -143,13 +158,22 @@ pub fn lifecycle_v2_events(
             at: now,
         });
     }
-    if legacy.tab_for(now) == ThreadTab::Settled && !state.is_settled() {
-        events.push(ThreadEvent::Settled {
+    if legacy.tab_for(anchor) == ThreadTab::Settled && !state.is_settled() {
+        let settled = ThreadEvent::Settled {
             settled_at: legacy.last_activity,
             auto: true,
             migrated: true,
             at: now,
-        });
+        };
+        // Had the first attempt stored the settle, would it still stand?
+        let replayed: Vec<ThreadEvent> = before
+            .into_iter()
+            .chain(std::iter::once(settled.clone()))
+            .chain(after)
+            .collect();
+        if apply_all(ThreadState::new(meta.created_at), &replayed).is_settled() {
+            events.push(settled);
+        }
     }
     events
 }
@@ -223,7 +247,7 @@ mod tests {
 
     fn migrated(domain: &[ThreadEvent], now: DateTime<Utc>) -> ThreadState {
         let mut all = domain.to_vec();
-        all.extend(lifecycle_v2_events(&meta(), domain, now));
+        all.extend(lifecycle_v2_events(&meta(), domain, now, now));
         apply_all(ThreadState::new(at(0)), &all)
     }
 
@@ -256,7 +280,7 @@ mod tests {
             pinned: false,
             at: at(3),
         });
-        assert!(lifecycle_v2_events(&meta(), &settled, at(100)).is_empty());
+        assert!(lifecycle_v2_events(&meta(), &settled, at(100), at(100)).is_empty());
         assert!(migrated(&settled, at(100)).is_settled());
 
         let mut done = settled.clone();
@@ -283,7 +307,7 @@ mod tests {
             pinned: true,
             at: at(3),
         });
-        let events = lifecycle_v2_events(&meta(), &domain, at(30 * DAY));
+        let events = lifecycle_v2_events(&meta(), &domain, at(30 * DAY), at(30 * DAY));
         assert!(matches!(events.as_slice(), [ThreadEvent::Pinned { .. }]));
         let mut all = domain.clone();
         all.extend(events);
@@ -294,14 +318,14 @@ mod tests {
         // An old pin the next turn already ended is not revived.
         let mut ended = domain;
         ended.extend(finished(10, 11));
-        assert!(lifecycle_v2_events(&meta(), &ended, at(100)).is_empty());
+        assert!(lifecycle_v2_events(&meta(), &ended, at(100), at(100)).is_empty());
     }
 
     #[test]
     fn an_old_import_lands_active_not_unread() {
         let mut imported = meta();
         imported.imported = Some(crate::journal::ImportedOrigin::for_tests());
-        let events = lifecycle_v2_events(&imported, &[], at(30 * DAY));
+        let events = lifecycle_v2_events(&imported, &[], at(30 * DAY), at(30 * DAY));
         assert!(
             events.is_empty(),
             "the old placement was Done, which is Active"
@@ -318,10 +342,10 @@ mod tests {
             pinned: true,
             at: at(3),
         });
-        let first = lifecycle_v2_events(&meta(), &domain, at(100));
+        let first = lifecycle_v2_events(&meta(), &domain, at(100), at(100));
         assert!(!first.is_empty());
         domain.extend(first);
-        assert!(lifecycle_v2_events(&meta(), &domain, at(200)).is_empty());
+        assert!(lifecycle_v2_events(&meta(), &domain, at(100), at(200)).is_empty());
     }
 
     /// The migration runs again at the next start when another thread's
@@ -334,7 +358,7 @@ mod tests {
 
         // Settled by the first run, then brought back by the person.
         let mut unsettled = finished(1, 2);
-        let first = lifecycle_v2_events(&meta(), &unsettled, at(3 * DAY));
+        let first = lifecycle_v2_events(&meta(), &unsettled, at(3 * DAY), at(3 * DAY));
         assert!(matches!(first.as_slice(), [ThreadEvent::Settled { .. }]));
         unsettled.extend(first);
         unsettled.push(ThreadEvent::Unsettled {
@@ -342,7 +366,7 @@ mod tests {
             restore_unsettled_at: None,
             at: at(4 * DAY),
         });
-        assert!(lifecycle_v2_events(&meta(), &unsettled, later).is_empty());
+        assert!(lifecycle_v2_events(&meta(), &unsettled, at(3 * DAY), later).is_empty());
         let state = migrated(&unsettled, later);
         assert!(!state.is_settled(), "the un-settle stands");
         assert_eq!(state.settled_override, Some(SettledOverride::Active));
@@ -354,7 +378,7 @@ mod tests {
             order_key: Some("a0".into()),
             at: at(3),
         });
-        assert!(lifecycle_v2_events(&meta(), &pinned, later).is_empty());
+        assert!(lifecycle_v2_events(&meta(), &pinned, at(2), later).is_empty());
         assert!(migrated(&pinned, later).pinned());
 
         // Auto-settle set to Never for this thread.
@@ -363,10 +387,102 @@ mod tests {
             enabled: false,
             at: at(3),
         });
-        assert!(lifecycle_v2_events(&meta(), &never, later).is_empty());
+        assert!(lifecycle_v2_events(&meta(), &never, at(2), later).is_empty());
         let state = migrated(&never, later);
         assert!(!state.is_settled());
         assert_eq!(state.auto_settle_disabled_at, Some(at(3)));
+    }
+
+    fn is_migrated_settle(events: &[ThreadEvent]) -> bool {
+        matches!(events, [ThreadEvent::Settled { migrated: true, .. }])
+    }
+
+    /// A re-run judges the old rule at the first attempt, not at its own
+    /// start: a thread that was Active at the upgrade stays Active however
+    /// long it idled before the re-run.
+    #[test]
+    fn a_rerun_does_not_settle_a_thread_that_was_active_at_the_anchor() {
+        let domain = finished(1, 2);
+        let anchor = at(100);
+        let later = at(30 * DAY);
+        assert!(lifecycle_v2_events(&meta(), &domain, anchor, later).is_empty());
+        let mut all = domain.clone();
+        all.extend(lifecycle_v2_events(&meta(), &domain, anchor, later));
+        assert!(!apply_all(ThreadState::new(at(0)), &all).is_settled());
+        // The same thread judged at its own start would have been settled.
+        assert!(is_migrated_settle(&lifecycle_v2_events(
+            &meta(),
+            &domain,
+            later,
+            later
+        )));
+    }
+
+    /// A snooze the person set after the upgrade was never seen by the old
+    /// rule, so it cannot change what a re-run decides.
+    #[test]
+    fn a_snooze_after_the_anchor_does_not_change_a_rerun() {
+        let later = at(30 * DAY);
+        let snooze = |at_time, until| ThreadEvent::Snooze {
+            until: Some(until),
+            at: at_time,
+        };
+
+        // Settled at the anchor; a long snooze set since still settles.
+        let anchor = at(3 * DAY);
+        let plain = finished(1, 2);
+        let mut snoozed = plain.clone();
+        snoozed.push(snooze(at(4 * DAY), at(90 * DAY)));
+        assert!(is_migrated_settle(&lifecycle_v2_events(
+            &meta(),
+            &plain,
+            anchor,
+            later
+        )));
+        assert!(is_migrated_settle(&lifecycle_v2_events(
+            &meta(),
+            &snoozed,
+            anchor,
+            later
+        )));
+
+        // Active at the anchor; a short snooze set since, long expired by the
+        // re-run, does not settle it either.
+        let anchor = at(100);
+        let mut expired = plain.clone();
+        expired.push(snooze(at(200), at(300)));
+        assert!(lifecycle_v2_events(&meta(), &plain, anchor, later).is_empty());
+        assert!(lifecycle_v2_events(&meta(), &expired, anchor, later).is_empty());
+    }
+
+    /// A visit cannot place a thread, and the old rule ignores it, so a log
+    /// that ends in one is still migrated.
+    #[test]
+    fn a_thread_ending_in_a_visit_is_still_migrated_on_a_rerun() {
+        let anchor = at(3 * DAY);
+        let later = at(30 * DAY);
+        let mut domain = finished(1, 2);
+        domain.push(ThreadEvent::Visited { at: at(4 * DAY) });
+        let events = lifecycle_v2_events(&meta(), &domain, anchor, later);
+        assert!(is_migrated_settle(&events));
+        domain.extend(events);
+        let state = apply_all(ThreadState::new(at(0)), &domain);
+        assert!(state.is_settled());
+        assert_eq!(state.settled_at, Some(at(2)));
+    }
+
+    /// Work after the anchor would have brought back a thread the first
+    /// attempt settled, so the re-run does not settle it behind that work.
+    #[test]
+    fn a_rerun_does_not_settle_a_thread_that_worked_after_the_anchor() {
+        let anchor = at(3 * DAY);
+        let mut domain = finished(1, 2);
+        domain.extend(finished(4 * DAY, 4 * DAY + 1));
+        assert!(lifecycle_v2_events(&meta(), &domain, anchor, at(4 * DAY + 100)).is_empty());
+
+        let mut reopened = finished(1, 2);
+        reopened.push(ThreadEvent::Reopen { at: at(4 * DAY) });
+        assert!(lifecycle_v2_events(&meta(), &reopened, anchor, at(30 * DAY)).is_empty());
     }
 
     #[tokio::test]
