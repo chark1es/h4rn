@@ -218,6 +218,6 @@
   "unpinConfirm": {
     "title": "¿Desfijar «{{title}}»?",
     "titleUntitled": "¿Desfijar este hilo?",
-    "body": "Pasará de «Fijados» a «Activos». Puedes deshacerlo durante unos segundos."
+    "body": "Saldrá de «Fijados». Puedes deshacerlo durante unos segundos."
   }
 }

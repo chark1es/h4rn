@@ -209,6 +209,6 @@
   "unpinConfirm": {
     "title": "Unpin “{{title}}”?",
     "titleUntitled": "Unpin this thread?",
-    "body": "It moves out of Pinned into Active. You can undo it for a few seconds."
+    "body": "It moves out of Pinned. You can undo it for a few seconds."
   }
 }
