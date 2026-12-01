@@ -97,7 +97,6 @@
     }
   },
   "snoozed": {
-    "title": "Pospuestos",
     "wakesIn": "vuelve en {{age}}",
     "wakesSoon": "vuelve pronto"
   },

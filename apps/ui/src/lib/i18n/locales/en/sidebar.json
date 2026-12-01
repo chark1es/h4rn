@@ -92,7 +92,6 @@
     }
   },
   "snoozed": {
-    "title": "Snoozed",
     "wakesIn": "wakes in {{age}}",
     "wakesSoon": "wakes soon"
   },

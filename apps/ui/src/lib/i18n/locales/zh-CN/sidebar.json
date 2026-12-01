@@ -87,7 +87,6 @@
     }
   },
   "snoozed": {
-    "title": "稍后提醒",
     "wakesIn": "{{age}}后提醒",
     "wakesSoon": "即将提醒"
   },
