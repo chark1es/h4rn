@@ -45,6 +45,10 @@ struct StoredAgent {
     /// Reasoning-effort values from the last successful probe.
     #[serde(default)]
     efforts: Vec<String>,
+    /// Whether the last successful probe found the agent can load or resume
+    /// a session.
+    #[serde(default)]
+    resumes: bool,
 }
 
 /// Owns `acp-agents.json` for this daemon.
@@ -143,6 +147,7 @@ impl AcpAgentService {
             models: Vec::new(),
             modes: Vec::new(),
             efforts: Vec::new(),
+            resumes: false,
         });
         // Persist first: a failed save must leave the live list unchanged.
         save(&self.path, &next)?;
@@ -237,6 +242,7 @@ impl AcpAgentService {
         agent.models = probe.models.clone();
         agent.modes = probe.modes.clone();
         agent.efforts = probe.efforts.clone();
+        agent.resumes = probe.resumes;
         if let Err(error) = save(&self.path, &next) {
             tracing::warn!(error = %error.message, "could not persist an ACP agent's probe result");
         } else {
@@ -560,6 +566,7 @@ fn model_snapshot(agent: &StoredAgent) -> crate::harness_models::AgentSnapshot {
         installed: resolve_acp_command(&agent.spec.command).is_some(),
         models: agent.models.clone(),
         efforts: agent.efforts.clone(),
+        resumes: agent.resumes,
         fingerprint: spec_fingerprint(&agent.spec),
     }
 }

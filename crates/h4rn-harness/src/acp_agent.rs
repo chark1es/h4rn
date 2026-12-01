@@ -356,6 +356,7 @@ pub async fn probe_acp_agent(agent: &AcpAgentSpec) -> AcpAgentProbe {
         modes: Vec::new(),
         efforts: Vec::new(),
         error: None,
+        resumes: false,
     };
     let Some(program) = resolve_acp_command(&agent.command) else {
         probe.error = Some(format!(
@@ -419,6 +420,7 @@ async fn read_probe(
 ) -> Result<(), crate::acp::AcpError> {
     let info = client.initialize().await?;
     probe.version = (!info.agent_version.trim().is_empty()).then(|| info.agent_version.clone());
+    probe.resumes = info.capabilities.supports_load() || info.capabilities.supports_resume();
     // The picker must offer the catalogue a start will select from. A
     // generic agent's v1 `configOptions` win over a legacy
     // `models`/`modes` object it also publishes, exactly as at startup, so
@@ -486,9 +488,11 @@ mod tests {
                 serde_json::from_str(&line.expect("a frame")).expect("json")
             };
             let initialize = next(lines.next_line().await.expect("read"));
-            answer(vec![
-                json!({"jsonrpc": "2.0", "id": initialize["id"], "result": {"protocolVersion": 1}}),
-            ])
+            answer(vec![json!({
+                "jsonrpc": "2.0",
+                "id": initialize["id"],
+                "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}
+            })])
             .await;
             let new_session = next(lines.next_line().await.expect("read"));
             assert_eq!(new_session["method"], "session/new");
@@ -522,12 +526,14 @@ mod tests {
             modes: Vec::new(),
             efforts: Vec::new(),
             error: None,
+            resumes: false,
         };
         read_probe(&client, workspace.path(), &mut probe)
             .await
             .expect("the probe exchange");
         agent.await.expect("agent");
         assert_eq!(probe.efforts, vec!["low", "max"]);
+        assert!(probe.resumes, "an agent that loads sessions resumes them");
         client.kill();
     }
 

@@ -64,6 +64,9 @@ pub struct AgentSnapshot {
     pub models: Vec<AcpAgentModel>,
     /// Thinking levels its last successful probe's session offered.
     pub efforts: Vec<String>,
+    /// Whether its last successful probe found it can load or resume a
+    /// session.
+    pub resumes: bool,
     /// Identifies the configuration: a probe of another one says nothing
     /// about this one.
     pub fingerprint: String,
@@ -872,6 +875,13 @@ impl crate::threads::ReportedEfforts for HarnessModelService {
 
     fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
         HarnessModelService::agent_reported_efforts(self, agent_id, model)
+    }
+
+    fn agent_resumes(&self, agent_id: &str) -> bool {
+        self.agents
+            .as_ref()
+            .and_then(|agents| agents.agent(agent_id))
+            .is_some_and(|agent| agent.resumes)
     }
 }
 

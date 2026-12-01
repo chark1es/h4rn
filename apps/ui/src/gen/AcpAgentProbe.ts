@@ -46,4 +46,4 @@ efforts: Array<string>,
 /**
  * Why the probe did not complete, when it did not.
  */
-error?: string, };
+error?: string, resumes?: boolean, };
