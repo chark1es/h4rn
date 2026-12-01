@@ -803,15 +803,18 @@ impl DaemonBuilder {
             &self.config.data_dir,
         ));
         let publisher = Arc::clone(&relay_dialer) as Arc<dyn crate::alerts::ActivityPublisher>;
-        let alerts = Arc::new(crate::alerts::AgentAlertService::new(
-            alert_settings,
-            Some(Arc::clone(&manager) as Arc<dyn crate::alerts::ThreadLookup>),
-            publisher,
-            Some(crate::alerts::WorktreeRoots::configured(
-                Arc::clone(&worktree_settings),
-                self.config.data_dir.clone(),
-            )),
-        ));
+        let alerts = Arc::new(
+            crate::alerts::AgentAlertService::new(
+                alert_settings,
+                Some(Arc::clone(&manager) as Arc<dyn crate::alerts::ThreadLookup>),
+                publisher,
+                Some(crate::alerts::WorktreeRoots::configured(
+                    Arc::clone(&worktree_settings),
+                    self.config.data_dir.clone(),
+                )),
+            )
+            .with_hosts(Arc::clone(&hosts)),
+        );
 
         Ok(Daemon {
             config: self.config,
@@ -1256,6 +1259,7 @@ impl Daemon {
                 Arc::clone(&remote.client),
                 mcp.peers(),
                 Arc::clone(&remote.devices),
+                Arc::clone(&self.hosts),
             )));
             remote_tasks.push(tokio::spawn(crate::remote::run_relay(
                 state.clone(),

@@ -962,6 +962,7 @@ function allMockHosts(): HostSummary[] {
       harnesses: ["claude_code", "codex", "opencode"],
       latency_ms: 12,
       path: "direct",
+      enabled: true,
     },
     {
       host_id: "orion",
@@ -972,6 +973,7 @@ function allMockHosts(): HostSummary[] {
       harnesses: ["codex", "claude_code"],
       latency_ms: 42,
       path: "relay",
+      enabled: true,
     },
     {
       host_id: "atlas-wsl",
@@ -982,6 +984,7 @@ function allMockHosts(): HostSummary[] {
       harnesses: ["codex", "opencode"],
       latency_ms: 18,
       path: "direct",
+      enabled: true,
     },
     {
       host_id: "buildbox",
@@ -992,6 +995,7 @@ function allMockHosts(): HostSummary[] {
       harnesses: ["claude_code", "antigravity"],
       latency_ms: null,
       path: null,
+      enabled: true,
     },
   ];
 }

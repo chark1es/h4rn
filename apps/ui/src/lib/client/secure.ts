@@ -95,6 +95,12 @@ export type SecureTransportOptions = {
    * so an expired access token never becomes a dead transport.
    */
   mintRelayUrl?: (() => Promise<string | null>) | null;
+  /**
+   * Says whether the remote machine may be dialed at all, before any path is
+   * tried. A refusal closes this attempt with `relayHostDisabled` and opens
+   * nothing (ADR-057).
+   */
+  admit?: (() => Promise<boolean>) | null;
 };
 
 /**
@@ -184,6 +190,17 @@ export class SecureTransport implements Transport {
     try {
       await loadTransportWasm();
       if (this.closedByUs) return;
+
+      if (this.options.remote && this.options.admit) {
+        const admitted = await this.options.admit();
+        if (this.closedByUs) return;
+        if (!admitted) {
+          this.finishClose(4403, "This machine is switched off.", true, {
+            kind: "relayHostDisabled",
+          });
+          return;
+        }
+      }
 
       const resolved = await this.resolveConfig();
       // A wake may have replaced this transport while its config was being
@@ -522,6 +539,12 @@ export class SecureTransport implements Transport {
       return;
     }
     if (event.type === "error") {
+      if (event.error?.code === "host_disabled") {
+        // The machine's main host is switched off (ADR-057): name that and
+        // the way back, in the reader's language, rather than relay text.
+        this.handlers?.onError({ kind: "relayHostDisabled" });
+        return;
+      }
       this.handlers?.onError({
         kind: "relayError",
         message: event.error?.hint ?? event.error?.message ?? undefined,

@@ -20,4 +20,13 @@ kind: MachineHostKind,
 /**
  * WSL distribution name, when `kind = wsl`.
  */
-distro: string | null, };
+distro: string | null, 
+/**
+ * Whether the account owner left this host switched on (ADR-057).
+ *
+ * A disabled host drops out of host menus and pickers, refuses relay
+ * sessions when it is the machine's main host, sends no phone alerts and
+ * is skipped by peer discovery. A Connect server older than the switch
+ * does not send the field, so a missing value reads as enabled.
+ */
+enabled: boolean, };

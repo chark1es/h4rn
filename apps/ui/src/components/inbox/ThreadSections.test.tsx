@@ -98,6 +98,7 @@ function seed(threads: ThreadSummary[]) {
         harnesses: ["claude_code"],
         latency_ms: null,
         path: null,
+        enabled: true,
       },
     },
     threads: Object.fromEntries(threads.map((item) => [item.thread_id, item])),

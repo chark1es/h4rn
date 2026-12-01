@@ -18,6 +18,7 @@ pub(super) mod git_actions;
 pub(super) mod guest;
 pub(super) mod harness_models;
 pub(super) mod harness_versions;
+pub(super) mod hosts;
 pub(super) mod import;
 pub(super) mod mcp;
 pub(super) mod network_access;
@@ -100,6 +101,7 @@ declare_services! {
     Schedules => schedules,
     Import => import,
     ThreadLifecycle => thread_lifecycle,
+    Hosts => hosts,
 }
 
 /// Spawns every registered service's forwarder for one connection.

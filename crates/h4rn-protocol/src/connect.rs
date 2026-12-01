@@ -504,6 +504,28 @@ pub struct MachineHost {
     pub kind: MachineHostKind,
     /// WSL distribution name, when `kind = wsl`.
     pub distro: Option<String>,
+    /// Whether the account owner left this host switched on (ADR-057).
+    ///
+    /// A disabled host drops out of host menus and pickers, refuses relay
+    /// sessions when it is the machine's main host, sends no phone alerts and
+    /// is skipped by peer discovery. A Connect server older than the switch
+    /// does not send the field, so a missing value reads as enabled.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// Body of `PUT /v1/machines/:id/hosts/:host_id/enabled` (ADR-057).
+///
+/// The switch is account-wide: every signed-in device of the owner sees the
+/// same answer, because Connect stores it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MachineHostEnabledUpdate {
+    /// The new state.
+    pub enabled: bool,
 }
 
 /// One host a daemon reports for its machine.
@@ -547,6 +569,28 @@ pub struct MachineSummary {
     /// machine is online.
     #[serde(default)]
     pub addresses: Vec<String>,
+}
+
+impl MachineSummary {
+    /// The machine's main host: the daemon's own host.
+    ///
+    /// That is the first `kind = host` entry. A daemon that runs inside WSL
+    /// reports itself as a distribution, so its first entry is its own.
+    pub fn main_host(&self) -> Option<&MachineHost> {
+        self.hosts
+            .iter()
+            .find(|host| host.kind == MachineHostKind::Host)
+            .or_else(|| self.hosts.first())
+    }
+
+    /// Whether the machine's main host is switched on.
+    ///
+    /// A machine whose main host is disabled cannot be connected to, does not
+    /// alert and is not a peer (ADR-057). Its WSL distributions have their own
+    /// switches and do not decide this.
+    pub fn main_host_enabled(&self) -> bool {
+        self.main_host().is_none_or(|host| host.enabled)
+    }
 }
 
 /// Body of `PUT /v1/machines/:id/addresses`.
@@ -1168,6 +1212,57 @@ mod tests {
     use chrono::TimeZone as _;
 
     use super::*;
+
+    #[test]
+    fn a_host_from_an_older_connect_reads_as_enabled() {
+        let host: MachineHost = serde_json::from_value(serde_json::json!({
+            "id": "h1",
+            "name": "atlas",
+            "kind": "host",
+            "distro": null,
+        }))
+        .expect("an older host row still parses");
+        assert!(host.enabled);
+    }
+
+    #[test]
+    fn only_the_main_host_decides_whether_a_machine_is_enabled() {
+        let host = |kind, enabled| MachineHost {
+            id: "h".into(),
+            name: "h".into(),
+            kind,
+            distro: None,
+            enabled,
+        };
+        let mut machine = MachineSummary {
+            id: "m".into(),
+            name: "atlas".into(),
+            online: true,
+            last_seen: None,
+            daemon_device_id: None,
+            hosts: vec![
+                host(MachineHostKind::Host, true),
+                host(MachineHostKind::Wsl, false),
+            ],
+            addresses: Vec::new(),
+        };
+        assert!(
+            machine.main_host_enabled(),
+            "a disabled distro leaves the machine on"
+        );
+        machine.hosts[0].enabled = false;
+        machine.hosts[1].enabled = true;
+        assert!(!machine.main_host_enabled());
+
+        // A daemon inside WSL reports itself as its only, distro, host.
+        machine.hosts = vec![host(MachineHostKind::Wsl, false)];
+        assert!(!machine.main_host_enabled());
+        machine.hosts.clear();
+        assert!(
+            machine.main_host_enabled(),
+            "nothing listed, nothing switched off"
+        );
+    }
 
     #[test]
     fn relay_frames_encode_payloads_as_base64() {

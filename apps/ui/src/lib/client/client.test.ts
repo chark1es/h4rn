@@ -393,6 +393,26 @@ describe("H4rnClient", () => {
     expect(events.map((envelope) => envelope.seq)).toEqual([3, 4]);
   });
 
+  it("delivers a host list change that reuses the current sequence", async () => {
+    const transport = new FakeTransport();
+    const { client, events } = harness(() => transport);
+
+    client.start();
+    await settle();
+
+    transport.emit(5, { type: "agent_state_changed", thread_id: "t1", state: "thinking" });
+    // A host switched off for the account (ADR-057): transient, so it carries
+    // the daemon's watermark instead of a new sequence number.
+    transport.emit(5, { type: "hosts_changed", hosts: [] });
+    transport.emit(6, { type: "agent_state_changed", thread_id: "t1", state: "done" });
+
+    expect(events.map((envelope) => envelope.event.type)).toEqual([
+      "agent_state_changed",
+      "hosts_changed",
+      "agent_state_changed",
+    ]);
+  });
+
   it("joins a frame the daemon split for the transport", async () => {
     const transport = new FakeTransport();
     const { client, events } = harness(() => transport);

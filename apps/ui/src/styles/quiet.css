@@ -3013,6 +3013,18 @@
   align-items: center;
   gap: 8px;
 }
+/* A WSL distribution's row, indented under its machine. */
+.q-cell-sub {
+  padding-inline-start: 24px;
+}
+/* A host switched off (ADR-057): still listed, so it can be switched back on,
+   but quieter than the hosts in use. The switch keeps full strength. */
+.q-tbl tr.q-host-off .q-cell-id {
+  color: var(--fg-3);
+}
+.q-tbl tr.q-host-off .q-host-mark {
+  opacity: 0.5;
+}
 
 /* States */
 .q-banner {

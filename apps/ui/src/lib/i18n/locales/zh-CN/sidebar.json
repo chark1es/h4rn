@@ -80,7 +80,9 @@
     "manage": "管理主机",
     "toasts": {
       "machineGone": "该机器已不可用。",
-      "selectFailed": "无法选择该机器。"
+      "selectFailed": "无法选择该机器。",
+      "switchedOff": "{{name}} 已停用，h4rn 已与它断开连接。",
+      "machineOff": "{{name}} 已停用。请在“设置 → 主机与设备”中启用后再连接。"
     },
     "errors": {
       "noNoiseKey": "{{name}} 尚未发布其连接密钥。请在该机器上重新运行 {{command}}。"

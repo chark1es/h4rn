@@ -78,6 +78,7 @@ import {
 } from "@/lib/drafts";
 import { HARNESS_LABELS, harnessLabel, harnessSeed, machineSeed } from "@/lib/entities";
 import { projectName } from "@/lib/grouping";
+import { hostEnabled } from "@/lib/host-switch";
 import { titleWithShortcut } from "@/lib/keybindings";
 import { NewThreadDraftSession } from "@/lib/newThreadDraft";
 import {
@@ -113,7 +114,7 @@ export function InboxDetailEmpty() {
   const onlineHosts = useMemo(
     () =>
       Object.values(hosts)
-        .filter((host) => host.online)
+        .filter((host) => host.online && hostEnabled(host))
         .sort((a, b) => a.name.localeCompare(b.name)),
     [hosts],
   );

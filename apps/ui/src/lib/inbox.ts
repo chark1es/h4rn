@@ -18,6 +18,7 @@
  */
 import type { HarnessKind, HostId, ThreadSection, ThreadSummary } from "@/gen";
 import { harnessLabel, harnessSlug } from "@/lib/entities";
+import { hostEnabled } from "@/lib/host-switch";
 import type { Route } from "@/lib/router";
 import type { AppState, DropOverlay, ThreadFilterState } from "@/lib/store/appStore";
 import { withPlacement } from "@/lib/threadDrop";
@@ -418,6 +419,7 @@ export function harnessOptions(state: AppState): Array<{ harness: HarnessKind; h
   const seen = new Set<string>();
   const options: Array<{ harness: HarnessKind; host: HostId }> = [];
   for (const host of Object.values(state.hosts)) {
+    if (!hostEnabled(host)) continue;
     for (const harness of host.harnesses) {
       const key = `${host.host_id}:${harness}`;
       if (seen.has(key)) continue;

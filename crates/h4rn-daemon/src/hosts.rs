@@ -5,12 +5,19 @@
 //! the distribution itself is the host. Each entry gets its own stable id so
 //! `machine:<id>` blobatar seeds never alias the Windows host with a distro.
 
+use std::collections::HashSet;
 use std::process::Command;
+use std::sync::{Arc, RwLock};
 
 use chrono::Utc;
-use h4rn_protocol::{HarnessKind, HostId, HostSummary};
+use h4rn_protocol::{HarnessKind, HostId, HostSummary, MachineHost, MachineHostKind};
+use tokio::sync::broadcast;
 
 use crate::harnesses::HarnessCatalog;
+
+/// Pending host-list notices per receiver. Each one says only "re-read", so a
+/// handful is plenty: a lagged receiver still sees a later notice.
+const HOST_CHANGE_CAPACITY: usize = 8;
 
 /// Resolved host inventory for one daemon.
 #[derive(Clone)]
@@ -18,6 +25,12 @@ pub struct HostInventory {
     local: HostSummary,
     extra: Vec<HostSummary>,
     catalog: std::sync::Arc<dyn HarnessCatalog>,
+    /// Hosts the account owner switched off in Connect (ADR-057), shared by
+    /// every clone so the peer sync's update reaches the server and alerts.
+    disabled: Arc<RwLock<HashSet<HostId>>>,
+    /// Fires when a switch changes the client host list, so every connected
+    /// client re-reads it without waiting for a reconnect (ADR-057).
+    changes: broadcast::Sender<()>,
 }
 
 impl HostInventory {
@@ -44,6 +57,7 @@ impl HostInventory {
             harnesses: catalog.available(),
             latency_ms: None,
             path: None,
+            enabled: true,
         };
 
         let mut extra = Vec::new();
@@ -64,6 +78,7 @@ impl HostInventory {
                     harnesses: Vec::new(),
                     latency_ms: None,
                     path: None,
+                    enabled: true,
                 });
             }
         }
@@ -72,6 +87,8 @@ impl HostInventory {
             local,
             extra,
             catalog,
+            disabled: Arc::default(),
+            changes: broadcast::channel(HOST_CHANGE_CAPACITY).0,
         }
     }
 
@@ -110,21 +127,109 @@ impl HostInventory {
         !self.is_local(host) && self.extra.iter().any(|entry| &entry.host_id == host)
     }
 
-    /// Current host summaries, with fresh `last_seen` and harness lists.
+    /// Every host this daemon knows, with fresh `last_seen` and harness
+    /// lists and each host's switch. This is the list reported to Connect, so
+    /// a switched-off distribution stays listed there and can be switched on
+    /// again.
     pub fn summaries(&self) -> Vec<HostSummary> {
         let now = Utc::now();
+        let disabled = self.disabled_set();
         let mut local = self.local.clone();
         local.online = true;
         local.last_seen = now;
         local.harnesses = self.catalog.available();
+        local.enabled = !disabled.contains(&local.host_id);
 
         let mut summaries = Vec::with_capacity(1 + self.extra.len());
         summaries.push(local);
         summaries.extend(self.extra.iter().cloned().map(|mut entry| {
             entry.last_seen = now;
+            entry.enabled = !disabled.contains(&entry.host_id);
             entry
         }));
         summaries
+    }
+
+    /// The hosts a client is shown (`hello`, `list_hosts`).
+    ///
+    /// A WSL distribution switched off in Connect is left out. The daemon's
+    /// own host is always listed, since a client needs it to talk to the
+    /// daemon at all; it carries `enabled: false` instead and clients hide
+    /// it (ADR-057).
+    pub fn client_summaries(&self) -> Vec<HostSummary> {
+        self.summaries()
+            .into_iter()
+            .filter(|summary| summary.enabled || self.is_local(&summary.host_id))
+            .collect()
+    }
+
+    /// Whether the account owner left `host` switched on.
+    pub fn is_enabled(&self, host: &HostId) -> bool {
+        !self.disabled_set().contains(host)
+    }
+
+    /// Applies Connect's switches for this daemon's own machine. Returns
+    /// whether anything changed.
+    ///
+    /// Connect names hosts by the name and kind this daemon reported, so the
+    /// match is on those rather than on a derived id.
+    pub fn apply_switches(&self, hosts: &[MachineHost]) -> bool {
+        let mut off = HashSet::new();
+        for summary in self.summaries() {
+            let wsl = summary.platform.starts_with("wsl:");
+            let switched_off = hosts.iter().any(|host| {
+                !host.enabled
+                    && host.name == summary.name
+                    && (host.kind == MachineHostKind::Wsl) == wsl
+            });
+            if switched_off {
+                off.insert(summary.host_id);
+            }
+        }
+        let mut disabled = self
+            .disabled
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *disabled == off {
+            return false;
+        }
+        *disabled = off;
+        drop(disabled);
+        // No client connected is not an error: the next `hello` carries the
+        // new list anyway.
+        let _ = self.changes.send(());
+        true
+    }
+
+    /// Notices that the client host list changed (a host switched on or
+    /// off). Each notice means "re-read `client_summaries`"; a receiver that
+    /// lagged still gets the newest one.
+    pub fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    fn disabled_set(&self) -> HashSet<HostId> {
+        self.disabled
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Adds a WSL distribution entry, as a Windows daemon detects them.
+    #[cfg(test)]
+    pub(crate) fn with_wsl_entry(mut self, distro: &str) -> Self {
+        self.extra.push(HostSummary {
+            host_id: host_id_for(distro, Some(distro)),
+            name: distro.to_owned(),
+            platform: format!("wsl:{distro}"),
+            online: false,
+            last_seen: Utc::now(),
+            harnesses: Vec::new(),
+            latency_ms: None,
+            path: None,
+            enabled: true,
+        });
+        self
     }
 
     /// Harnesses available on this host.
@@ -328,5 +433,93 @@ mod tests {
         // Connect publishes only the name and kind; the peer derives its host
         // id from them, so the two views must agree.
         assert_eq!(host_id_for(&local.name, None), id);
+    }
+
+    fn connect_host(name: &str, kind: MachineHostKind, enabled: bool) -> MachineHost {
+        MachineHost {
+            id: format!("id-{name}"),
+            name: name.into(),
+            kind,
+            distro: (kind == MachineHostKind::Wsl).then(|| name.to_owned()),
+            enabled,
+        }
+    }
+
+    #[test]
+    fn a_switched_off_distro_leaves_the_client_list_but_not_connects() {
+        let catalog = std::sync::Arc::new(StaticHarnessCatalog::new());
+        let inventory = HostInventory::detect(catalog)
+            .with_local(HostId::new("host_atlas"), "atlas")
+            .with_wsl_entry("Ubuntu")
+            .with_wsl_entry("Debian");
+        let ubuntu = host_id_for("Ubuntu", Some("Ubuntu"));
+        // A clone, as the server and the peer sync each hold one.
+        let server_view = inventory.clone();
+        assert!(inventory.apply_switches(&[
+            connect_host("atlas", MachineHostKind::Host, true),
+            connect_host("Ubuntu", MachineHostKind::Wsl, false),
+            connect_host("Debian", MachineHostKind::Wsl, true),
+        ]));
+
+        let shown: Vec<HostId> = server_view
+            .client_summaries()
+            .into_iter()
+            .map(|host| host.host_id)
+            .collect();
+        assert!(!shown.contains(&ubuntu), "{shown:?}");
+        assert_eq!(shown.len(), 2);
+        assert!(!server_view.is_enabled(&ubuntu));
+
+        // Connect still hears about it, so it can be switched back on.
+        let reported = server_view.summaries();
+        let entry = reported
+            .iter()
+            .find(|host| host.host_id == ubuntu)
+            .expect("still reported");
+        assert!(!entry.enabled);
+
+        // The same answer again changes nothing; switching it on restores it.
+        assert!(!inventory.apply_switches(&[connect_host("Ubuntu", MachineHostKind::Wsl, false)]));
+        assert!(inventory.apply_switches(&[connect_host("Ubuntu", MachineHostKind::Wsl, true)]));
+        assert_eq!(server_view.client_summaries().len(), 3);
+    }
+
+    #[test]
+    fn a_switch_change_notifies_every_clone_once() {
+        let catalog = std::sync::Arc::new(StaticHarnessCatalog::new());
+        let inventory = HostInventory::detect(catalog)
+            .with_local(HostId::new("host_atlas"), "atlas")
+            .with_wsl_entry("Ubuntu");
+        // The server's forwarders subscribe through their own clone.
+        let mut server_side = inventory.clone().subscribe();
+        let off = [connect_host("Ubuntu", MachineHostKind::Wsl, false)];
+
+        assert!(inventory.apply_switches(&off));
+        assert!(server_side.try_recv().is_ok(), "a change is announced");
+        // The same answer again is not news.
+        assert!(!inventory.apply_switches(&off));
+        assert!(server_side.try_recv().is_err(), "no change, no notice");
+
+        assert!(inventory.apply_switches(&[connect_host("Ubuntu", MachineHostKind::Wsl, true)]));
+        assert!(
+            server_side.try_recv().is_ok(),
+            "switching back on is announced"
+        );
+    }
+
+    #[test]
+    fn a_switched_off_local_host_stays_listed_as_disabled() {
+        let catalog = std::sync::Arc::new(StaticHarnessCatalog::new());
+        let inventory =
+            HostInventory::detect(catalog).with_local(HostId::new("host_atlas"), "atlas");
+        // A distro of the same name is a different host.
+        inventory.apply_switches(&[connect_host("atlas", MachineHostKind::Wsl, false)]);
+        assert!(inventory.is_enabled(&inventory.local_id()));
+
+        inventory.apply_switches(&[connect_host("atlas", MachineHostKind::Host, false)]);
+        let hosts = inventory.client_summaries();
+        assert_eq!(hosts.len(), 1, "the daemon never drops its own host");
+        assert_eq!(hosts[0].host_id, inventory.local_id());
+        assert!(!hosts[0].enabled);
     }
 }

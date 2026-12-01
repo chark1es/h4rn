@@ -660,7 +660,7 @@ describe("host offline", () => {
     id: string,
     name: string,
     online: boolean,
-    hosts: MachineSummary["hosts"] = [{ id, name, kind: "host", distro: null }],
+    hosts: MachineSummary["hosts"] = [{ id, name, kind: "host", distro: null, enabled: true }],
   ): MachineSummary {
     return {
       id,
@@ -752,8 +752,8 @@ describe("host offline", () => {
     // The transport reached the machine, not one row of it: a relay that has
     // not caught up must not split the Windows host from its WSL distro.
     const windows = machine("m_atlas", "atlas", false, [
-      { id: "h_windows", name: "atlas", kind: "host", distro: null },
-      { id: "h_wsl", name: "Ubuntu", kind: "wsl", distro: "Ubuntu" },
+      { id: "h_windows", name: "atlas", kind: "host", distro: null, enabled: true },
+      { id: "h_wsl", name: "Ubuntu", kind: "wsl", distro: "Ubuntu", enabled: true },
     ]);
     const next = hostPresence(
       source({
@@ -766,12 +766,29 @@ describe("host offline", () => {
     expect(next?.h_wsl?.online).toBe(true);
   });
 
+  it("raises nothing for a host switched off in Connect", () => {
+    // A switched-off distro leaves presence on its own; a switched-off main
+    // host takes the whole machine with it, since nothing can reach it.
+    const windows = machine("m_atlas", "atlas", false, [
+      { id: "h_windows", name: "atlas", kind: "host", distro: null, enabled: true },
+      { id: "h_wsl", name: "Ubuntu", kind: "wsl", distro: "Ubuntu", enabled: false },
+    ]);
+    const orion = machine("m_orion", "orion", false, [
+      { id: "h_orion", name: "orion", kind: "host", distro: null, enabled: false },
+      { id: "h_arch", name: "Arch", kind: "wsl", distro: "Arch", enabled: true },
+    ]);
+    const next = hostPresence(
+      source({ connectedMachineId: null, localHostName: null, machines: [windows, orion] }),
+    );
+    expect(Object.keys(next ?? {})).toEqual(["h_windows"]);
+  });
+
   it("marks only the named host when the name fallback matched", () => {
     // Without a verified id the name says just which host answered. A sibling
     // WSL distro keeps the relay's answer rather than riding on the match.
     const windows = machine("m_atlas", "atlas", false, [
-      { id: "h_windows", name: "atlas", kind: "host", distro: null },
-      { id: "h_wsl", name: "Ubuntu", kind: "wsl", distro: "Ubuntu" },
+      { id: "h_windows", name: "atlas", kind: "host", distro: null, enabled: true },
+      { id: "h_wsl", name: "Ubuntu", kind: "wsl", distro: "Ubuntu", enabled: true },
     ]);
     const next = hostPresence(
       source({

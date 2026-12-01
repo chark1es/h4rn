@@ -322,6 +322,9 @@ pub struct AgentAlertService {
     publisher: Arc<dyn ActivityPublisher>,
     /// Where this daemon may have put worktree checkouts, when known.
     worktree_roots: Option<WorktreeRoots>,
+    /// The host switches from Connect, when this daemon has an inventory. A
+    /// thread on a switched-off host alerts no one (ADR-057).
+    hosts: Option<Arc<crate::hosts::HostInventory>>,
     published: Mutex<HashMap<ThreadId, ThreadAlerts>>,
     watcher: Mutex<Option<JoinHandle<()>>>,
 }
@@ -347,9 +350,16 @@ impl AgentAlertService {
             manager,
             publisher,
             worktree_roots,
+            hosts: None,
             published: Mutex::new(HashMap::new()),
             watcher: Mutex::new(None),
         }
+    }
+
+    /// Mutes threads on hosts the account owner switched off in Connect.
+    pub fn with_hosts(mut self, hosts: Arc<crate::hosts::HostInventory>) -> Self {
+        self.hosts = Some(hosts);
+        self
     }
 
     /// The current switch.
@@ -549,10 +559,18 @@ impl AgentAlertService {
         }
     }
 
-    /// The thread an alert may name, or `None` for a subagent's thread.
+    /// The thread an alert may name, or `None` for a subagent's thread or a
+    /// thread on a switched-off host.
     async fn alertable_thread(&self, thread_id: &ThreadId) -> Option<ActivityThread> {
         let summary = self.manager.as_ref()?.thread_summary(thread_id).await?;
         if summary.parent_thread_id.is_some() {
+            return None;
+        }
+        if self
+            .hosts
+            .as_ref()
+            .is_some_and(|hosts| !hosts.is_enabled(&summary.host))
+        {
             return None;
         }
         let roots = self
@@ -999,6 +1017,57 @@ mod tests {
         assert!(
             recorder.sent.lock().await.is_empty(),
             "a subagent's own thread named itself instead of its parent"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thread_on_a_switched_off_host_alerts_no_one() {
+        use h4rn_protocol::{HostId, MachineHost, MachineHostKind};
+
+        let recorder = Arc::new(Recorder::default());
+        let thread_id = ThreadId::new("th_test");
+        let mut lookup = Lookup::default();
+        let mut on_distro = summary(&thread_id, None);
+        on_distro.host = crate::hosts::host_id_for("Ubuntu", Some("Ubuntu"));
+        lookup.summaries.insert(thread_id.clone(), on_distro);
+        let hosts = Arc::new(
+            crate::hosts::HostInventory::detect(Arc::new(
+                crate::harnesses::StaticHarnessCatalog::new(),
+            ))
+            .with_local(HostId::new("host_atlas"), "atlas")
+            .with_wsl_entry("Ubuntu"),
+        );
+        let store = Arc::new(AgentAlertSettingsStore::in_memory());
+        let service = Arc::new(
+            AgentAlertService::new(
+                store,
+                Some(Arc::new(lookup) as Arc<dyn ThreadLookup>),
+                Arc::clone(&recorder) as Arc<dyn ActivityPublisher>,
+                None,
+            )
+            .with_hosts(Arc::clone(&hosts)),
+        );
+        service.set_enabled(true).await.expect("enable");
+        let switch = |enabled| {
+            vec![MachineHost {
+                id: "h".into(),
+                name: "Ubuntu".into(),
+                kind: MachineHostKind::Wsl,
+                distro: Some("Ubuntu".into()),
+                enabled,
+            }]
+        };
+
+        hosts.apply_switches(&switch(false));
+        observe(&service, turn_started("turn_1")).await;
+        assert!(recorder.sent.lock().await.is_empty());
+
+        hosts.apply_switches(&switch(true));
+        observe(&service, turn_started("turn_2")).await;
+        assert_eq!(
+            recorder.sent.lock().await.len(),
+            1,
+            "switched back on, the distro's thread alerts again"
         );
     }
 

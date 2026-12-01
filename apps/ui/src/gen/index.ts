@@ -161,6 +161,7 @@ export type * from "./LoginStartRequest";
 export type * from "./LoginStartResponse";
 export type * from "./LogoutRequest";
 export type * from "./MachineHost";
+export type * from "./MachineHostEnabledUpdate";
 export type * from "./MachineHostInput";
 export type * from "./MachineHostKind";
 export type * from "./MachineHostsUpdate";

@@ -3837,3 +3837,423 @@ async fn an_approved_grant_whose_device_was_revoked_answers_device_revoked() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "denied", "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// Host switch (ADR-057)
+// ---------------------------------------------------------------------------
+
+/// Reports `hosts` for the daemon's machine, as a daemon does every few seconds.
+async fn report_hosts(state: &AppState, daemon: &Actor, hosts: serde_json::Value) {
+    let machine_id = daemon.device.machine_id.expect("daemon machine");
+    let (status, body) = send(
+        state,
+        request(
+            Method::PUT,
+            &format!("/v1/machines/{machine_id}/hosts"),
+            Some(daemon),
+            Some(serde_json::json!({ "hosts": hosts })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// The machine's hosts as `/v1/machines` shows them to `actor`.
+async fn listed_hosts(state: &AppState, actor: &Actor, machine_id: Uuid) -> Vec<serde_json::Value> {
+    let (status, machines) = send(
+        state,
+        request(Method::GET, "/v1/machines", Some(actor), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{machines}");
+    machines
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|machine| machine["id"] == machine_id.to_string())
+        .expect("the machine is listed")["hosts"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn host_named<'a>(hosts: &'a [serde_json::Value], name: &str) -> &'a serde_json::Value {
+    hosts
+        .iter()
+        .find(|host| host["name"] == name)
+        .unwrap_or_else(|| panic!("no host named {name}: {hosts:?}"))
+}
+
+fn switch_request(actor: &Actor, machine_id: Uuid, host_id: &str, enabled: bool) -> Request<Body> {
+    request(
+        Method::PUT,
+        &format!("/v1/machines/{machine_id}/hosts/{host_id}/enabled"),
+        Some(actor),
+        Some(serde_json::json!({ "enabled": enabled })),
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires H4RN_TEST_DATABASE_URL (use ./scripts/test-connect.sh)"]
+async fn a_host_switch_is_account_wide_owner_only_and_survives_reports() {
+    let state = test_state().await;
+    let subject = Uuid::now_v7().to_string();
+    let daemon = actor_with_subject(
+        &state,
+        ConnectDeviceKind::Daemon,
+        Some("switch-box"),
+        &subject,
+    )
+    .await;
+    let desktop = actor_with_subject(&state, ConnectDeviceKind::Desktop, None, &subject).await;
+    let phone = actor_with_subject(&state, ConnectDeviceKind::Mobile, None, &subject).await;
+    let stranger = actor(&state, ConnectDeviceKind::Desktop, None).await;
+    let machine_id = daemon.device.machine_id.expect("daemon machine");
+    let hosts = serde_json::json!([
+        {"name": "windows", "kind": "host", "distro": null},
+        {"name": "Ubuntu", "kind": "wsl", "distro": "Ubuntu"},
+    ]);
+    report_hosts(&state, &daemon, hosts.clone()).await;
+
+    let listed = listed_hosts(&state, &desktop, machine_id).await;
+    assert!(
+        listed.iter().all(|host| host["enabled"] == true),
+        "{listed:?}"
+    );
+    let ubuntu = host_named(&listed, "Ubuntu")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let windows = host_named(&listed, "windows")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Another account's device sees the machine as missing, not forbidden.
+    let (status, body) = send(
+        &state,
+        switch_request(&stranger, machine_id, &ubuntu, false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "machine_not_found");
+    // A daemon does not switch hosts, its own included.
+    let (status, body) = send(&state, switch_request(&daemon, machine_id, &ubuntu, false)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    // A host id that is not one of this machine's rows.
+    let (status, body) = send(
+        &state,
+        switch_request(&desktop, machine_id, &Uuid::now_v7().to_string(), false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "host_not_found");
+
+    // The owner's desktop switches the distro off ...
+    let (status, body) = send(&state, switch_request(&desktop, machine_id, &ubuntu, false)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+    assert_eq!(body["id"], ubuntu);
+    // ... and the owner's phone sees the same answer: the switch is the account's.
+    let seen = listed_hosts(&state, &phone, machine_id).await;
+    assert_eq!(host_named(&seen, "Ubuntu")["enabled"], false);
+    assert_eq!(host_named(&seen, "windows")["enabled"], true);
+    // A distro's switch leaves its machine reachable.
+    assert!(state.store.machine_enabled(machine_id).await.unwrap());
+
+    // The daemon's next report keeps both the switch and the host's id.
+    report_hosts(&state, &daemon, hosts.clone()).await;
+    let after = listed_hosts(&state, &desktop, machine_id).await;
+    assert_eq!(host_named(&after, "Ubuntu")["enabled"], false);
+    assert_eq!(host_named(&after, "Ubuntu")["id"], ubuntu);
+    assert_eq!(host_named(&after, "windows")["id"], windows);
+
+    // A distro that leaves and comes back is still off.
+    report_hosts(
+        &state,
+        &daemon,
+        serde_json::json!([{"name": "windows", "kind": "host", "distro": null}]),
+    )
+    .await;
+    assert_eq!(listed_hosts(&state, &desktop, machine_id).await.len(), 1);
+    report_hosts(&state, &daemon, hosts.clone()).await;
+    let back = listed_hosts(&state, &desktop, machine_id).await;
+    assert_eq!(host_named(&back, "Ubuntu")["enabled"], false);
+    // The daemon's own host is still listed first.
+    assert_eq!(back[0]["name"], "windows");
+
+    // Switching the main host off switches the machine off, and a switched-off
+    // daemon takes no part in skill sync.
+    let (status, _) = send(&state, switch_request(&phone, machine_id, &windows, false)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!state.store.machine_enabled(machine_id).await.unwrap());
+    let (status, body) = send(
+        &state,
+        request(
+            Method::POST,
+            "/v1/skills/sync/pull",
+            Some(&daemon),
+            Some(serde_json::json!({"since": null})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "host_disabled");
+
+    let (status, _) = send(&state, switch_request(&desktop, machine_id, &windows, true)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(state.store.machine_enabled(machine_id).await.unwrap());
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE target_id = $1
+         AND action IN ('machine.host_enabled', 'machine.host_disabled')",
+    )
+    .bind(machine_id.to_string())
+    .fetch_one(state.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(audited, 3);
+}
+
+/// A relay socket for `actor` on a real listener.
+async fn relay_socket(
+    base: &str,
+    actor: &Actor,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    let timestamp = Utc::now().timestamp();
+    let nonce = random_b64(16);
+    let proof = SigningKey::from_bytes(&actor.seed)
+        .sign(canonical_proof("GET", "/relay", timestamp, &nonce).as_bytes())
+        .to_bytes();
+    let url = format!(
+        "{base}/relay?access_token={}&proof={}&timestamp={timestamp}&nonce={nonce}",
+        actor.access,
+        b64(&proof),
+    );
+    let (socket, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .expect("relay socket");
+    socket
+}
+
+/// The next relay event that `want` accepts, skipping presence and snapshots.
+async fn next_event<S>(
+    socket: &mut S,
+    want: impl Fn(&h4rn_protocol::RelayServerEvent) -> bool,
+) -> h4rn_protocol::RelayServerEvent
+where
+    S: futures::Stream<
+            Item = Result<
+                tokio_tungstenite::tungstenite::Message,
+                tokio_tungstenite::tungstenite::Error,
+            >,
+        > + Unpin,
+{
+    use futures::StreamExt as _;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let message = tokio::time::timeout_at(deadline, socket.next())
+            .await
+            .expect("relay event in time")
+            .expect("socket open")
+            .expect("socket message");
+        let tokio_tungstenite::tungstenite::Message::Text(text) = message else {
+            continue;
+        };
+        let event: h4rn_protocol::RelayServerEvent =
+            serde_json::from_str(&text).expect("relay event JSON");
+        if want(&event) {
+            return event;
+        }
+    }
+}
+
+async fn send_frame<S>(socket: &mut S, frame: &h4rn_protocol::RelayFrame)
+where
+    S: futures::Sink<tokio_tungstenite::tungstenite::Message> + Unpin,
+    S::Error: std::fmt::Debug,
+{
+    use futures::SinkExt as _;
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::to_string(frame).unwrap().into(),
+        ))
+        .await
+        .expect("send frame");
+}
+
+fn is_open(event: &h4rn_protocol::RelayServerEvent) -> bool {
+    matches!(event, h4rn_protocol::RelayServerEvent::Frame { frame } if frame.kind == h4rn_protocol::RelayFrameKind::Open)
+}
+
+fn is_error(event: &h4rn_protocol::RelayServerEvent) -> bool {
+    matches!(event, h4rn_protocol::RelayServerEvent::Error { .. })
+}
+
+#[tokio::test]
+#[ignore = "requires H4RN_TEST_DATABASE_URL (use ./scripts/test-connect.sh)"]
+async fn a_switched_off_machine_takes_no_relay_sessions_and_sends_no_alerts() {
+    use h4rn_protocol::{
+        AgentAlertState, RelayFrame, RelayFrameKind, RelayServerEvent, RelayService, ThreadId,
+    };
+
+    let push = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "test-access-token",
+            "expires_in": 3600,
+        })))
+        .mount(&push)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/projects/demo/messages:send"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"name": "x"})))
+        .mount(&push)
+        .await;
+    let fcm_account = service_account(&push, "demo");
+    let fcm_base = push.uri();
+    let state = test_state_with(|config| {
+        config.fcm_service_account = Some(fcm_account);
+        config.fcm_token_url = format!("{fcm_base}/token");
+        config.fcm_url = fcm_base;
+        config.push_group_window_ms = 50;
+    })
+    .await;
+
+    let subject = Uuid::now_v7().to_string();
+    let owner = actor_with_subject(
+        &state,
+        ConnectDeviceKind::Daemon,
+        Some("switch-a"),
+        &subject,
+    )
+    .await;
+    let peer = actor_with_subject(
+        &state,
+        ConnectDeviceKind::Daemon,
+        Some("switch-b"),
+        &subject,
+    )
+    .await;
+    let phone = actor_with_subject(&state, ConnectDeviceKind::Mobile, None, &subject).await;
+    state
+        .store
+        .register_push_device(
+            phone.user.id,
+            &phone.device.id.to_string(),
+            "switch-token",
+            "android",
+            None,
+            None,
+        )
+        .await
+        .expect("register phone");
+    let machine_a = owner.device.machine_id.expect("machine a");
+    report_hosts(
+        &state,
+        &owner,
+        serde_json::json!([{"name": "atlas", "kind": "host", "distro": null}]),
+    )
+    .await;
+    let main = listed_hosts(&state, &phone, machine_a).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server_state = state.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router(server_state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .ok();
+    });
+    let base = format!("ws://{address}");
+    let mut a = relay_socket(&base, &owner).await;
+    let mut b = relay_socket(&base, &peer).await;
+    // Both daemons are registered once each has its own snapshot.
+    for socket in [&mut a, &mut b] {
+        next_event(socket, |event| {
+            matches!(event, RelayServerEvent::Snapshot { .. })
+        })
+        .await;
+    }
+
+    // Switched on, a peer session opens and reaches machine A's daemon.
+    send_frame(
+        &mut b,
+        &RelayFrame::open_service("conn-on", machine_a.to_string(), RelayService::SecureMcp),
+    )
+    .await;
+    next_event(&mut a, is_open).await;
+
+    // Switching A's main host off closes that session at both ends ...
+    let (status, body) = send(&state, switch_request(&phone, machine_a, &main, false)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let closed = |event: &RelayServerEvent| {
+        matches!(event, RelayServerEvent::Frame { frame }
+            if frame.kind == RelayFrameKind::Close && frame.conn_id == "conn-on")
+    };
+    next_event(&mut a, closed).await;
+    next_event(&mut b, closed).await;
+
+    // ... and a new one is refused with a code the client can name.
+    send_frame(
+        &mut b,
+        &RelayFrame::open_service("conn-off", machine_a.to_string(), RelayService::SecureMcp),
+    )
+    .await;
+    let RelayServerEvent::Error { error, .. } = next_event(&mut b, is_error).await else {
+        unreachable!()
+    };
+    assert_eq!(error.code, "host_disabled");
+
+    // A switched-off machine's alerts wake no phone.
+    let activity = |transition: &str| RelayFrame {
+        conn_id: String::new(),
+        kind: RelayFrameKind::Activity,
+        payload: serde_json::to_vec(&alert_activity(
+            &ThreadId::new_uuid_v7(),
+            AgentAlertState::Completed,
+            Utc::now(),
+            transition,
+        ))
+        .unwrap(),
+    };
+    let sends = || async {
+        push.received_requests()
+            .await
+            .expect("requests")
+            .into_iter()
+            .filter(|request| request.url.path().ends_with("messages:send"))
+            .count()
+    };
+    send_frame(&mut a, &activity("while-off")).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(sends().await, 0, "a switched-off machine sent an alert");
+
+    // Switched back on, the same path alerts and opens again.
+    let (status, _) = send(&state, switch_request(&phone, machine_a, &main, true)).await;
+    assert_eq!(status, StatusCode::OK);
+    send_frame(&mut a, &activity("while-on")).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while sends().await == 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        sends().await,
+        1,
+        "the switched-on machine's alert never went out"
+    );
+    send_frame(
+        &mut b,
+        &RelayFrame::open_service("conn-again", machine_a.to_string(), RelayService::SecureMcp),
+    )
+    .await;
+    next_event(&mut a, is_open).await;
+
+    server.abort();
+}

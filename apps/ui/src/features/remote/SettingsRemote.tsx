@@ -17,9 +17,11 @@ import { EntityAvatar } from "@/components/agent/EntityAvatar";
 import { ChipSelect } from "@/components/common/ChipSelect";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { RefreshButton } from "@/components/common/RefreshButton";
+import { Switch } from "@/components/ui/switch";
 import type {
   ConnectDevice,
   HostSummary,
+  MachineHost,
   MachineSummary,
   PairingConfirmation,
   PairScope,
@@ -27,6 +29,7 @@ import type {
 import { useNow } from "@/hooks/use-now";
 import { harnessLabel, machineSeed } from "@/lib/entities";
 import { rememberNeighbours } from "@/lib/focus";
+import { hostEnabled, machineEnabled, mainHost } from "@/lib/host-switch";
 import { formatList, formatNumber, formatRelativeTime, i18n } from "@/lib/i18n";
 import { getClient, navigate, pushToast, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
@@ -54,6 +57,7 @@ import {
   refresh,
   renameDevice,
   revokeDevice,
+  setHostEnabled,
   shellKind,
   useRemote,
 } from "./remoteStore";
@@ -109,7 +113,33 @@ function RelayUnreachable({ connectUrl }: { connectUrl: string }) {
 // Hosts
 // ---------------------------------------------------------------------------
 
-function MachineRows({
+/**
+ * A host's account-wide switch (ADR-057). Its accessible name says which host;
+ * the switch itself says on or off.
+ */
+function HostSwitch({
+  host,
+  onChange,
+}: {
+  host: MachineHost;
+  onChange: (enabled: boolean) => void;
+}) {
+  const { t } = useTranslation(["settings", "common"]);
+  return (
+    <Switch
+      checked={hostEnabled(host)}
+      aria-label={t("hosts.switch.label", { name: host.name })}
+      onCheckedChange={onChange}
+    />
+  );
+}
+
+/**
+ * Every host on the account, one row each: a machine's main host first, its
+ * WSL distributions indented under it. Each row has its own switch; a host
+ * switched off stays here, muted, so it can be switched back on.
+ */
+export function MachineRows({
   machines,
   activeId,
   connection,
@@ -123,6 +153,20 @@ function MachineRows({
   now: number;
 }) {
   const { t } = useTranslation(["settings", "common"]);
+  const [confirming, setConfirming] = useState<{
+    machineId: string;
+    hostId: string;
+    name: string;
+  } | null>(null);
+  const toggle = (machine: MachineSummary, host: MachineHost, enabled: boolean) => {
+    // Switching off the machine this device is connected to ends the session,
+    // so it asks first. Everything else moves at once.
+    if (!enabled && machine.id === activeId && mainHost(machine)?.id === host.id) {
+      setConfirming({ machineId: machine.id, hostId: host.id, name: machine.name });
+      return;
+    }
+    void setHostEnabled(machine.id, host.id, enabled);
+  };
   return (
     <div className="q-group">
       <div className="q-group-head">
@@ -133,48 +177,51 @@ function MachineRows({
         <thead>
           <tr>
             <th>{t("hosts.table.machine")}</th>
-            <th>{t("hosts.table.hosts")}</th>
             <th>{t("hosts.table.connection")}</th>
             <th>{t("hosts.table.presence")}</th>
             <th className="r">{t("hosts.table.latency")}</th>
             <th />
+            <th className="r">{t("hosts.table.enabled")}</th>
           </tr>
         </thead>
         <tbody>
-          {machines.map((machine) => {
+          {machines.flatMap((machine) => {
             const active = machine.id === activeId;
+            const on = machineEnabled(machine);
             const online = active ? connection.status === "online" : machine.online;
-            return (
-              <tr key={machine.id} className="hov" aria-current={active ? "true" : undefined}>
+            const main = mainHost(machine);
+            const rows = [
+              <tr
+                key={machine.id}
+                className={cn("hov", !on && "q-host-off")}
+                aria-current={active ? "true" : undefined}
+              >
                 <td>
                   <span className="q-cell-id">
-                    <EntityAvatar
-                      seed={machineSeed(machine.id)}
-                      kind="machine"
-                      label={machine.name}
-                      size={18}
-                    />
+                    <span className="q-host-mark grid size-4.5 shrink-0 place-items-center">
+                      <EntityAvatar
+                        seed={machineSeed(machine.id)}
+                        kind="machine"
+                        label={machine.name}
+                        size={18}
+                      />
+                    </span>
                     <span className="font-medium">{machine.name}</span>
                   </span>
                 </td>
-                <td data-label={t("hosts.table.hosts")} className="q-muted">
-                  {machine.hosts.length === 0
-                    ? t("hosts.noHosts")
-                    : formatList(
-                        machine.hosts.map((host) => host.name),
-                        "conjunction",
-                        "narrow",
-                      )}
-                </td>
                 <td data-label={t("hosts.table.connection")} className="q-muted">
-                  {active
-                    ? pathLabel(connection.transport)
-                    : machine.online
-                      ? t("hosts.reachable")
-                      : "—"}
+                  {!on
+                    ? "—"
+                    : active
+                      ? pathLabel(connection.transport)
+                      : machine.online
+                        ? t("hosts.reachable")
+                        : "—"}
                 </td>
                 <td data-label={t("hosts.table.presence")}>
-                  {online ? (
+                  {!on ? (
+                    <Health tone="off">{t("hosts.disabled")}</Health>
+                  ) : online ? (
                     <Health tone="on">{t("hosts.online")}</Health>
                   ) : (
                     <Health tone="danger">
@@ -183,10 +230,10 @@ function MachineRows({
                   )}
                 </td>
                 <td data-label={t("hosts.table.latency")} className="r q-num q-muted">
-                  {active ? latencyText(connection.latencyMs) : "—"}
+                  {active && on ? latencyText(connection.latencyMs) : "—"}
                 </td>
-                <td className="r pr-0">
-                  {active ? (
+                <td className="r">
+                  {!on ? null : active ? (
                     <button type="button" className="q-btn secondary" onClick={forgetMachine}>
                       {t("hosts.disconnect")}
                     </button>
@@ -204,11 +251,75 @@ function MachineRows({
                     </button>
                   )}
                 </td>
-              </tr>
-            );
+                <td className="r pr-0">
+                  {main ? (
+                    <HostSwitch
+                      host={main}
+                      onChange={(enabled) => toggle(machine, main, enabled)}
+                    />
+                  ) : null}
+                </td>
+              </tr>,
+            ];
+            for (const host of machine.hosts) {
+              if (host.id === main?.id) continue;
+              const hostOn = hostEnabled(host);
+              rows.push(
+                <tr key={host.id} className={cn("hov", !hostOn && "q-host-off")}>
+                  <td>
+                    {/* A distro sits under its machine, its smaller avatar in
+                        the same 18px slot so the names line up. */}
+                    <span className="q-cell-id q-cell-sub">
+                      <span className="q-host-mark grid size-4.5 shrink-0 place-items-center">
+                        <EntityAvatar
+                          seed={machineSeed(host.id)}
+                          kind="machine"
+                          label={host.name}
+                          size={16}
+                        />
+                      </span>
+                      <span className="font-medium">{host.name}</span>
+                    </span>
+                  </td>
+                  <td data-label={t("hosts.table.connection")} className="q-muted">
+                    —
+                  </td>
+                  <td data-label={t("hosts.table.presence")}>
+                    {hostOn ? (
+                      <span className="q-muted">—</span>
+                    ) : (
+                      <Health tone="off">{t("hosts.disabled")}</Health>
+                    )}
+                  </td>
+                  <td data-label={t("hosts.table.latency")} className="r q-num q-muted">
+                    —
+                  </td>
+                  <td />
+                  <td className="r pr-0">
+                    <HostSwitch
+                      host={host}
+                      onChange={(enabled) => toggle(machine, host, enabled)}
+                    />
+                  </td>
+                </tr>,
+              );
+            }
+            return rows;
           })}
         </tbody>
       </table>
+      <ConfirmDialog
+        open={confirming !== null}
+        title={t("hosts.switch.confirmTitle", { name: confirming?.name ?? "" })}
+        description={t("hosts.switch.confirmBody")}
+        confirmLabel={t("hosts.switch.confirm")}
+        onOpenChange={(open) => {
+          if (!open) setConfirming(null);
+        }}
+        onConfirm={() => {
+          if (confirming) void setHostEnabled(confirming.machineId, confirming.hostId, false);
+        }}
+      />
     </div>
   );
 }
@@ -388,15 +499,18 @@ export function LiveHostsForm({ pairing: pairFirst = false }: { pairing?: boolea
             </tr>
           ) : null}
           {rows.map((host: HostSummary) => {
-            const online = host.online && connection.status === "online";
+            // The daemon keeps its own host listed when it is switched off,
+            // marked so; Machines above has its switch.
+            const on = hostEnabled(host);
+            const online = on && host.online && connection.status === "online";
             const isActiveHost = host.host_id === hostId;
             return (
-              <tr key={host.host_id} className="hov">
+              <tr key={host.host_id} className={cn("hov", !on && "q-host-off")}>
                 <td>
                   <span className="q-cell-id">
                     {/* A WSL host's smaller avatar sits in the same 18px slot, so
                         every name starts on one column. */}
-                    <span className="grid size-4.5 shrink-0 place-items-center">
+                    <span className="q-host-mark grid size-4.5 shrink-0 place-items-center">
                       <EntityAvatar
                         seed={machineSeed(host.host_id)}
                         kind="machine"
@@ -414,7 +528,9 @@ export function LiveHostsForm({ pairing: pairFirst = false }: { pairing?: boolea
                   {online ? pathLabel(host.path ?? connection.transport) : "—"}
                 </td>
                 <td data-label={t("hosts.table.presence")}>
-                  {online ? (
+                  {!on ? (
+                    <Health tone="off">{t("hosts.disabled")}</Health>
+                  ) : online ? (
                     <Health tone="on">{t("hosts.online")}</Health>
                   ) : (
                     <Health tone="off">

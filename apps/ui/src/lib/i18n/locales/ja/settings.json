@@ -493,9 +493,18 @@
     "reachable": "接続可能",
     "online": "オンライン",
     "offline": "オフライン",
+    "disabled": "無効",
     "connecting": "接続中…",
     "disconnect": "接続を切る",
     "connect": "接続",
+    "switch": {
+      "label": "{{name}} の有効化",
+      "confirmTitle": "{{name}} を無効にしますか？",
+      "confirmBody": "このマシンとの接続が切れます。もう一度有効にするまで、このアカウントでサインインしているすべてのデバイスで無効のままです。",
+      "confirm": "無効にする",
+      "enableFailed": "{{name}} を有効にできませんでした。",
+      "disableFailed": "{{name}} を無効にできませんでした。"
+    },
     "loadingHosts": "ホストを読み込み中…",
     "noHostsYet": "応答しているホストはまだありません。デーモンを起動するか、上でリモートマシンに接続してください。",
     "noneInstalled": "インストールなし",
@@ -514,7 +523,8 @@
       "connection": "接続",
       "presence": "状態",
       "harnesses": "Harness",
-      "latency": "レイテンシ"
+      "latency": "レイテンシ",
+      "enabled": "有効"
     }
   },
   "network": {

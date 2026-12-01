@@ -122,6 +122,7 @@ function host(hostId: string, name: string): HostSummary {
     harnesses: ["claude_code"],
     latency_ms: null,
     path: null,
+    enabled: true,
   };
 }
 
@@ -318,6 +319,25 @@ describe("NewThreadDialog drafts", () => {
 
     await waitFor(() => expect(textarea().value).toBe("for beta"));
     expect(screen.getByRole("combobox", { name: "Host: beta" })).toBeTruthy();
+  });
+
+  it("does not offer a host switched off in Connect", async () => {
+    mock.state.hosts = {
+      host_a: host("host_a", "alpha"),
+      host_b: { ...host("host_b", "beta"), enabled: false },
+    };
+    mock.state.localHostId = null;
+
+    render(<NewThreadDialog />);
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Host: alpha" })).toBeTruthy());
+
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Host: alpha" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    await screen.findByRole("option", { name: /alpha/ });
+    expect(screen.queryByRole("option", { name: /beta/ })).toBeNull();
   });
 
   it("rebinds a chosen host that stops being eligible", async () => {

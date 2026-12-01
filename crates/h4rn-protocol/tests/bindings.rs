@@ -11,10 +11,10 @@ use h4rn_protocol::connect::{
     AuditEntry, AuditPage, ConnectDevice, ConnectErrorBody, ConnectMeResponse,
     ConnectSessionTokens, ConnectUser, DeviceGrantPollResponse, DeviceGrantStartResponse,
     DeviceRenameRequest, LoginCompleteRequest, LoginCompleteResponse, LoginStartRequest,
-    LoginStartResponse, LogoutRequest, MachineHost, MachineHostInput, MachineHostsUpdate,
-    MachineSummary, PairingClaimRequest, PairingClaimResponse, PairingCreateRequest,
-    PairingCreateResponse, PairingInfo, PairingPayload, PresenceUpdate, ProviderInfo,
-    PushDeviceRegistration, RefreshRequest, RelayFrame, RelayServerEvent, UsageEvent,
+    LoginStartResponse, LogoutRequest, MachineHost, MachineHostEnabledUpdate, MachineHostInput,
+    MachineHostsUpdate, MachineSummary, PairingClaimRequest, PairingClaimResponse,
+    PairingCreateRequest, PairingCreateResponse, PairingInfo, PairingPayload, PresenceUpdate,
+    ProviderInfo, PushDeviceRegistration, RefreshRequest, RelayFrame, RelayServerEvent, UsageEvent,
 };
 use h4rn_protocol::skills::{
     SkillSyncAck, SkillSyncConflict, SkillSyncEntry, SkillSyncPull, SkillSyncPullResponse,
@@ -96,6 +96,7 @@ fn export_typescript_bindings() {
     LoginStartResponse::export_all_to(&dir).expect("export login start");
     LogoutRequest::export_all_to(&dir).expect("export logout");
     MachineHost::export_all_to(&dir).expect("export machine host");
+    MachineHostEnabledUpdate::export_all_to(&dir).expect("export machine host enabled update");
     MachineHostInput::export_all_to(&dir).expect("export machine host input");
     MachineHostsUpdate::export_all_to(&dir).expect("export machine hosts update");
     MachineSummary::export_all_to(&dir).expect("export machine summary");
