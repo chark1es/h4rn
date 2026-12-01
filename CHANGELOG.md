@@ -5,7 +5,21 @@ All notable changes to h4rn are recorded here. The format follows
 
 ## Unreleased
 
+### Added
+
+- **Pick a reasoning effort wherever you pick a model, ACP agents included.** The start screen's
+  model menu now lists the chosen model's own effort levels and starts the thread with the one you
+  pick. A configured ACP agent shows the levels it advertises (its `thought_level` option) in the
+  New thread dialog and the composer, for the model those levels describe. A model whose CLI says
+  it has no effort control offers none.
+
 ### Fixed
+
+- **An ACP agent's effort levels stay current.** When switching an agent's model, mode or level
+  changed which levels it offers, h4rn kept the old list, so the picker offered levels the agent
+  then refused. h4rn now applies the agent's replies and announcements in the order it sent them,
+  refreshes the thread's list after every switch, and clears a saved level the new model does not
+  offer, so the next turn does not fail to start.
 
 - **Updating h4rn no longer leaves the old daemon running.** On Windows the installer used to
   start while the bundled `h4rnd` kept running, so the binary could not be replaced and the
