@@ -21,6 +21,12 @@ All notable changes to h4rn are recorded here. The format follows
   refreshes the thread's list after every switch, and clears a saved level the new model does not
   offer, so the next turn does not fail to start.
 
+- **Windows paths no longer start with `\\?\`.** The Add project folder browser showed `\\?\C:\`
+  and listed every folder with that prefix, and new projects were saved with it. Folder paths now
+  read `C:\...`, projects saved earlier display without the prefix, and re-adding one of them
+  finds the existing project instead of adding a duplicate. Cloning into such a folder failed
+  with "could not create work tree dir"; it now works, and the preview joins the folder with `\`.
+
 - **Updating h4rn no longer leaves the old daemon running.** On Windows the installer used to
   start while the bundled `h4rnd` kept running, so the binary could not be replaced and the
   relaunched app reconnected to the old daemon. The app now stops the daemon first (gracefully,

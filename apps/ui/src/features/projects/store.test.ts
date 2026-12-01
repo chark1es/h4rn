@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ThreadSummary } from "@/gen";
 
-import { sidebarProjects } from "./store";
+import { shortPath, sidebarProjects } from "./store";
 
 function thread(
   overrides: Partial<ThreadSummary> & Pick<ThreadSummary, "thread_id" | "workspace_path">,
@@ -86,5 +86,18 @@ describe("sidebar projects", () => {
     });
 
     expect(groups.map((group) => group.name).sort()).toEqual(["api", "docs"]);
+  });
+});
+
+describe("shortPath", () => {
+  it("drops the Windows verbatim prefix", () => {
+    expect(shortPath("\\\\?\\C:\\")).toBe("C:\\");
+    expect(shortPath("\\\\?\\C:\\Users\\me\\repo")).toBe("C:\\Users\\me\\repo");
+    expect(shortPath("\\\\?\\UNC\\server\\share\\repo")).toBe("\\\\server\\share\\repo");
+  });
+
+  it("still shortens home paths", () => {
+    expect(shortPath("/home/me/repo")).toBe("~/repo");
+    expect(shortPath("/srv/code", "/srv")).toBe("~/code");
   });
 });
