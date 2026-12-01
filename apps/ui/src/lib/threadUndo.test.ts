@@ -61,6 +61,18 @@ describe("planThreadUndo", () => {
   it("un-settles plainly when the thread is unknown", () => {
     expect(planThreadUndo("settle", null)).toEqual([{ action: "unsettle" }]);
   });
+
+  it("moves a thread on an older daemon back to its old tab and pin", () => {
+    expect(planThreadUndo("settle", { legacyTab: "working", pinnedAt: null })).toEqual([
+      { action: "legacyMove", tab: "working", pinned: false },
+    ]);
+    expect(planThreadUndo("settle", { legacyTab: "done", pinnedAt: null })).toEqual([
+      { action: "legacyMove", tab: "done", pinned: false },
+    ]);
+    expect(planThreadUndo("settle", { legacyTab: "working", pinnedAt: "" })).toEqual([
+      { action: "legacyMove", tab: "working", pinned: true },
+    ]);
+  });
 });
 
 describe("executeThreadUndo", () => {

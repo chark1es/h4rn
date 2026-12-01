@@ -4,7 +4,19 @@ import type { HostSummary, ThreadSummary } from "@/gen";
 const fake = vi.hoisted(() => {
   const response: { current: unknown } = { current: null };
   const request = vi.fn(async (_request: unknown) => response.current);
-  return { response, request, client: { request } };
+  // The connection hooks `startConnection` registers; a test fires `ready`.
+  const ready: { current: ((info: unknown) => void) | null } = { current: null };
+  const client = {
+    request,
+    onStatus: () => () => undefined,
+    onEvent: () => () => undefined,
+    onReady: (listener: (info: unknown) => void) => {
+      ready.current = listener;
+      return () => undefined;
+    },
+    start: () => undefined,
+  };
+  return { response, request, ready, client };
 });
 
 vi.mock("@/lib/client/config", () => ({
@@ -41,6 +53,7 @@ import {
   setThreadAutoSettle,
   settleThread,
   snoozeThread,
+  startConnection,
   steerOldestQueued,
   store,
   syncQueueWithSummary,
@@ -554,6 +567,52 @@ describe("stored lifecycle (ADR-056)", () => {
       { type: "pin_thread", thread_id: "thread_back", order_key: "c" },
       { type: "snooze", thread_id: "thread_back", until: "2999-01-01T00:00:00.000Z" },
     ]);
+  });
+
+  it.each([
+    { name: "a Working thread", patch: { tab: "working" as const }, tab: "working", pinned: false },
+    { name: "a Done thread", patch: { tab: "done" as const }, tab: "done", pinned: false },
+    {
+      name: "a pinned Working thread",
+      patch: { tab: "working" as const, pinned: true },
+      tab: "working",
+      pinned: true,
+    },
+  ])("undoes a settle on an older daemon by moving $name back", async ({ patch, tab, pinned }) => {
+    seed("thread_legacy_back", patch, 1);
+    await settleThread("thread_legacy_back");
+    fake.request.mockClear();
+    expect(undoLatestThreadAction()).toBe(true);
+    await vi.waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()).toEqual([
+      { type: "set_thread_tab", thread_id: "thread_legacy_back", tab, pinned },
+    ]);
+  });
+
+  it("withdraws a pending Undo when the connection is ready again", async () => {
+    seed("thread_reconnect", { tab: "done" });
+    await settleThread("thread_reconnect");
+    startConnection();
+    expect(fake.ready.current).not.toBeNull();
+    fake.response.current = { type: "threads", threads: [] };
+    fake.ready.current?.({
+      reconnected: true,
+      hosts: [],
+      localHostId: "atlas",
+      daemonTimezone: "",
+      threadLifecycle: 2,
+      serverVersion: "test",
+      deviceId: "device_test",
+      daemonMachineId: null,
+    });
+    fake.request.mockClear();
+    // The Undo was planned from the list before the reconnect; it must not fire.
+    expect(undoLatestThreadAction()).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // A reconnect reloads the list and open logs, and restores nothing.
+    expect(
+      sent().filter((request) => !["list_threads", "get_thread"].includes(request.type)),
+    ).toEqual([]);
   });
 
   it("offers no Undo for an action the daemon refused", async () => {

@@ -40,6 +40,7 @@ import {
   executeThreadUndo,
   invalidateUndo,
   planThreadUndo,
+  resetThreadUndo,
   setUndoNoticeView,
   showUndoNotice,
   type ThreadUndoPlan,
@@ -899,6 +900,10 @@ export function startConnection(): void {
     // Queue rows are keyed by the daemon's revision counter, which starts over
     // with a new daemon: a reconnect refetches them from scratch.
     setState({ ...getState(), queues: {} });
+    // An Undo offered before the connection dropped was planned from the old
+    // list; the list is re-seeded now, so it is withdrawn rather than replayed
+    // over whatever the daemon says the threads look like.
+    resetThreadUndo();
     void loadThreads().then(() => {
       const current = getState();
       if (info.reconnected) {
@@ -1377,6 +1382,9 @@ export function threadLifecycleSupported(state: AppState = getState()): boolean 
 /** The thread as an Undo plan reads it, from its summary before the action. */
 function undoState(summary: ThreadSummary | undefined): UndoThreadState | null {
   if (!summary) return null;
+  if (!threadLifecycleSupported()) {
+    return { pinnedAt: summary.pinned ? "" : null, legacyTab: summary.tab };
+  }
   return {
     pinnedAt: summary.pinned_at ?? (summary.pinned ? "" : null),
     pinOrderKey: summary.pin_order_key ?? null,
@@ -1465,6 +1473,15 @@ function runUndoStep(threadId: ThreadId, step: ThreadUndoStep): Promise<boolean>
       });
     case "snooze":
       return sendSnooze(threadId, step.snoozedUntil);
+    case "legacyMove":
+      if (step.pinned) return sendPin(threadId);
+      invalidateUndo("settle", threadId);
+      return runThreadAction(threadId, "unsettle", {
+        type: "set_thread_tab",
+        thread_id: threadId,
+        tab: step.tab,
+        pinned: false,
+      });
   }
 }
 

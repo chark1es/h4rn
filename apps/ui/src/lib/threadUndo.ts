@@ -20,7 +20,16 @@ export type ThreadUndoStep =
   | { action: "unsnooze" }
   | { action: "pin"; orderKey?: string }
   | { action: "reorderActive"; orderKey: string }
-  | { action: "snooze"; snoozedUntil: string };
+  | { action: "snooze"; snoozedUntil: string }
+  /**
+   * A daemon older than ADR-056 places a thread only by moving it between
+   * its three tabs, so a settle is undone by moving it back to the tab (and
+   * pin) it had.
+   */
+  | { action: "legacyMove"; tab: LegacyTab; pinned: boolean };
+
+/** The tabs of a daemon older than ADR-056. */
+export type LegacyTab = "working" | "done" | "settled";
 
 export type ThreadUndoPlan = readonly [ThreadUndoStep, ...ThreadUndoStep[]];
 
@@ -31,6 +40,11 @@ export type UndoThreadState = {
   activeOrderKey?: string | null;
   unsettledAt?: string | null;
   snoozedUntil?: string | null;
+  /**
+   * Set only for a daemon older than ADR-056: the legacy tab the thread was
+   * in, which is all such a daemon can restore.
+   */
+  legacyTab?: LegacyTab | null;
 };
 
 export type UndoKind = "settle" | "snooze" | "pin";
@@ -48,6 +62,15 @@ export function planThreadUndo(
   const snooze: ThreadUndoStep[] =
     thread?.snoozedUntil != null ? [{ action: "snooze", snoozedUntil: thread.snoozedUntil }] : [];
   if (action === "unpin") return [pin, ...snooze];
+  // An older daemon's settle is a move between tabs: it keeps the snooze and
+  // knows no order keys, so moving back to the old tab and pin is the whole
+  // Undo. Its protocol has no request that clears a hand-set move (Reopen
+  // is not a request there), so the restored move, like the settle it
+  // undoes, holds until the thread's next turn starts.
+  if (thread?.legacyTab != null) {
+    const pinned = thread.pinnedAt != null;
+    return [{ action: "legacyMove", tab: pinned ? "working" : thread.legacyTab, pinned }];
+  }
   // Settling clears a manual Active position; a pinned thread is placed by its pin instead.
   const placement: ThreadUndoStep[] =
     thread?.pinnedAt != null
@@ -227,11 +250,15 @@ export function releaseUndoShortcut(): void {
   shortcutClaimed = false;
 }
 
-/** Clears every pending Undo; tests and a reconnect use it. */
+/**
+ * Clears every pending Undo and takes its notice down. A reconnect uses it
+ * (the store's ready handler), and so do tests.
+ */
 export function resetThreadUndo(): void {
   clearTimeout(expiry);
   live = [];
   currentActions.clear();
   shortcutClaimed = false;
+  if (shown !== null) view.show(null);
   shown = null;
 }
