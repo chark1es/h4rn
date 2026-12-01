@@ -41,6 +41,14 @@ const MAX_FAILED_READS: u32 = 8;
 const MAX_FAILED_WAKES: u32 = 8;
 /// Shortest pause applied when a forge reports a rate limit without a reset.
 const DEFAULT_RATE_LIMIT_PAUSE_SECS: u64 = 120;
+/// How often the auto-settle sweep reads a linked PR that has not ended.
+///
+/// Shared by every thread that links the PR, and only for threads that are
+/// otherwise ready to settle, so a quiet sidebar costs a handful of reads an
+/// hour at most.
+pub const PR_STATE_CHECK_INTERVAL: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
+/// The longest the sweep waits after repeated failed reads of one PR.
+const PR_STATE_MAX_BACKOFF: chrono::TimeDelta = chrono::TimeDelta::hours(6);
 
 /// One durable thread → pull request link.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -492,6 +500,9 @@ pub struct PrLinkService {
     /// A settle ended watches in memory that are not saved yet; the settle
     /// hook that follows saves them.
     settle_unsaved: std::sync::atomic::AtomicBool,
+    /// When the auto-settle sweep may next read each linked PR, and what the
+    /// last read found. Daemon memory: a restart reads again.
+    state_checks: Mutex<HashMap<PrKey, PrStateCheck>>,
     /// An interleaving point between a snapshot and its journal write.
     ///
     /// Test-only: production never installs one, so this costs one option
@@ -515,6 +526,7 @@ impl PrLinkService {
             poller: Mutex::new(None),
             persist: tokio::sync::Mutex::new(()),
             settle_unsaved: std::sync::atomic::AtomicBool::new(false),
+            state_checks: Mutex::new(HashMap::new()),
             #[cfg(test)]
             persist_pause: Mutex::new(None),
         })
@@ -778,12 +790,230 @@ impl PrLinkService {
                 .get_pr(&record.account_id, &record.repo, record.number)
                 .await
             {
-                Ok(pr) => (Some(pr.summary), None),
+                Ok(pr) => {
+                    // A fresh read is the truth: keep the cached outcome in
+                    // step when it changed (a merge, a close, a reopen).
+                    let outcome = PrLinkOutcome::from_summary(&pr.summary, Utc::now());
+                    if outcome.map(|outcome| outcome.state)
+                        != record.outcome.map(|outcome| outcome.state)
+                    {
+                        self.store_outcome(&record.repo, record.number, outcome.as_ref())
+                            .await;
+                    }
+                    (Some(pr.summary), None)
+                }
                 Err(error) => (None, Some(error.message())),
             };
             pulls.push(self.thread_pull(record, summary, error));
         }
         Ok(pulls)
+    }
+
+    /// Records how a PR ended (or that it is open again) on every thread
+    /// that links it, so one read serves them all.
+    async fn store_outcome(
+        &self,
+        repo: &ForgeRepoRef,
+        number: u32,
+        outcome: Option<&PrLinkOutcome>,
+    ) {
+        let rows = match self.journal.pr_links_for_pr(repo, number).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(%error, number, "could not read the links to cache a pull request's outcome");
+                return;
+            }
+        };
+        for row in rows {
+            if let Err(error) = self
+                .journal
+                .set_pr_link_outcome(&row.thread_id, repo, number, outcome)
+                .await
+            {
+                tracing::warn!(%error, number, "could not cache a pull request's outcome");
+            }
+        }
+    }
+
+    /// The auto-settle facts for a thread's links, from the journal and this
+    /// daemon's last reads only; never from the forge.
+    async fn settle_link_facts(&self, thread_id: &ThreadId) -> h4rn_core::LinkFacts {
+        let watched = PrLinkService::is_watched(self, thread_id);
+        let records = match self.records(thread_id).await {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(%error, thread = %thread_id, "could not read pull-request links for auto-settle");
+                // An unreadable list counts as a link whose state is unknown:
+                // "keep threads with a pull request" keeps the thread, and no
+                // pull request settles it.
+                return h4rn_core::LinkFacts {
+                    has_link: true,
+                    watched,
+                    pull_request: h4rn_core::PullRequestOutcome::NotEnded,
+                };
+            }
+        };
+        let facts: Vec<h4rn_core::PullRequestLinkFact> = {
+            let checks = self
+                .state_checks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            records
+                .iter()
+                .map(|record| h4rn_core::PullRequestLinkFact {
+                    linked_at: record.linked_at,
+                    state: match record.outcome {
+                        Some(PrLinkOutcome {
+                            state: PrLinkEnd::Merged,
+                            merged_at,
+                            ..
+                        }) => h4rn_core::PullRequestLinkState::Merged { at: merged_at },
+                        Some(PrLinkOutcome {
+                            state: PrLinkEnd::Closed,
+                            closed_at,
+                            checked_at,
+                            ..
+                        }) => h4rn_core::PullRequestLinkState::Closed {
+                            at: closed_at,
+                            checked_at,
+                        },
+                        None => match checks.get(&PrKey::from_record(record)) {
+                            Some(check) if check.open => h4rn_core::PullRequestLinkState::Open,
+                            _ => h4rn_core::PullRequestLinkState::Unknown,
+                        },
+                    },
+                })
+                .collect()
+        };
+        h4rn_core::LinkFacts {
+            has_link: !records.is_empty(),
+            watched,
+            pull_request: h4rn_core::pull_request_outcome(&facts),
+        }
+    }
+
+    /// Reads the thread's linked PRs the auto-settle rules still need.
+    ///
+    /// A merged PR is never read again. A PR with no cached outcome is read
+    /// at most once per [`PR_STATE_CHECK_INTERVAL`], shared by every thread
+    /// linking it, and a failed or rate-limited read waits longer each time.
+    /// With `confirm_closed`, a cached close older than
+    /// [`h4rn_core::CLOSED_PULL_REQUEST_CONFIRM_WINDOW`] is read again so a
+    /// reopen is noticed before the close settles anything; that read skips
+    /// the interval but not a backoff.
+    ///
+    /// Returns whether a read changed what the rules see (an outcome found,
+    /// cleared or confirmed), so the caller can sweep again at once.
+    pub async fn refresh_pull_requests(
+        &self,
+        thread_id: &ThreadId,
+        now: DateTime<Utc>,
+        confirm_closed: bool,
+    ) -> bool {
+        let Ok(records) = self.records(thread_id).await else {
+            return false;
+        };
+        let mut learned = false;
+        for record in records {
+            let confirming = match record.outcome {
+                Some(PrLinkOutcome {
+                    state: PrLinkEnd::Merged,
+                    ..
+                }) => continue,
+                Some(PrLinkOutcome {
+                    state: PrLinkEnd::Closed,
+                    checked_at,
+                    ..
+                }) => {
+                    if !confirm_closed
+                        || now - checked_at <= h4rn_core::CLOSED_PULL_REQUEST_CONFIRM_WINDOW
+                    {
+                        continue;
+                    }
+                    true
+                }
+                None => false,
+            };
+            let key = PrKey::from_record(&record);
+            let due = {
+                let checks = self
+                    .state_checks
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                checks.get(&key).is_none_or(|check| {
+                    // A clock that went backwards must not stall reads.
+                    let waiting =
+                        now < check.next_at && check.next_at - now <= PR_STATE_MAX_BACKOFF;
+                    !waiting || (confirming && check.failures == 0)
+                })
+            };
+            if !due {
+                continue;
+            }
+            match self
+                .source
+                .get_pr(&record.account_id, &record.repo, record.number)
+                .await
+            {
+                Ok(pr) => {
+                    let outcome = PrLinkOutcome::from_summary(&pr.summary, now);
+                    self.store_outcome(&record.repo, record.number, outcome.as_ref())
+                        .await;
+                    let mut checks = self
+                        .state_checks
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    checks.insert(
+                        key,
+                        PrStateCheck {
+                            next_at: now + PR_STATE_CHECK_INTERVAL,
+                            failures: 0,
+                            open: outcome.is_none(),
+                        },
+                    );
+                    // An end found or confirmed, or a cached end cleared by
+                    // a reopen. Open after unknown changes no decision.
+                    learned |= outcome.is_some() || record.outcome.is_some();
+                }
+                Err(error) => {
+                    let mut checks = self
+                        .state_checks
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let check = checks.entry(key).or_insert(PrStateCheck {
+                        next_at: now,
+                        failures: 0,
+                        open: false,
+                    });
+                    check.failures = check.failures.saturating_add(1);
+                    let exponent = check.failures.saturating_sub(1).min(16);
+                    let mut wait = PR_STATE_CHECK_INTERVAL
+                        .checked_mul(1 << exponent)
+                        .unwrap_or(PR_STATE_MAX_BACKOFF)
+                        .min(PR_STATE_MAX_BACKOFF);
+                    if let PrSourceError::RateLimited {
+                        retry_after: Some(seconds),
+                    } = &error
+                    {
+                        let asked = chrono::TimeDelta::seconds(
+                            i64::try_from(*seconds).unwrap_or(i64::MAX / 1000),
+                        )
+                        .min(PR_STATE_MAX_BACKOFF);
+                        wait = wait.max(asked);
+                    }
+                    check.next_at = now + wait;
+                    // A failed read says nothing about the PR: what the rules
+                    // see falls back to unknown until a read succeeds.
+                    check.open = false;
+                    tracing::debug!(
+                        number = record.number,
+                        error = %error.message(),
+                        "could not read a linked pull request for auto-settle"
+                    );
+                }
+            }
+        }
+        learned
     }
 
     /// Threads that link to one PR, for the PR page.
@@ -1457,6 +1687,17 @@ fn matching_keys(watches: &WatchRegistry, repo: &ForgeRepoRef, number: u32) -> V
         .collect()
 }
 
+/// When the auto-settle sweep may read one PR again, and what it found.
+#[derive(Clone, Copy, Debug)]
+struct PrStateCheck {
+    /// The next read waits until then (the interval, or a backoff).
+    next_at: DateTime<Utc>,
+    /// Failed or rate-limited reads in a row.
+    failures: u32,
+    /// The last read found the PR open (not cached across restarts).
+    open: bool,
+}
+
 /// Identity of one watched PR.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct PrKey {
@@ -2047,24 +2288,21 @@ impl crate::threads::SettleHook for PrLinkService {
 }
 
 /// The auto-settle sweep asks whether a thread has a stored link (for "keep
-/// threads with a pull request") and whether it is watched (a watch holds
-/// settlement).
+/// threads with a pull request"), whether it is watched (a watch holds
+/// settlement), and how its linked PRs ended (a merge or a close settles it).
 #[async_trait]
 impl crate::threads::LinkFactsSource for PrLinkService {
     async fn link_facts(&self, thread_id: &ThreadId) -> h4rn_core::LinkFacts {
-        let has_link = match self.records(thread_id).await {
-            Ok(records) => !records.is_empty(),
-            Err(error) => {
-                tracing::warn!(%error, thread = %thread_id, "could not read pull-request links for auto-settle");
-                // An unreadable list counts as a link, so "keep threads
-                // with a pull request" errs on keeping the thread.
-                true
-            }
-        };
-        h4rn_core::LinkFacts {
-            has_link,
-            watched: PrLinkService::is_watched(self, thread_id),
-        }
+        self.settle_link_facts(thread_id).await
+    }
+
+    async fn refresh_pull_requests(
+        &self,
+        thread_id: &ThreadId,
+        now: DateTime<Utc>,
+        confirm_closed: bool,
+    ) -> bool {
+        PrLinkService::refresh_pull_requests(self, thread_id, now, confirm_closed).await
     }
 
     fn is_watched(&self, thread_id: &ThreadId) -> bool {
@@ -3494,6 +3732,313 @@ mod tests {
         service.poll_once().await;
         assert_eq!(sink.wakes().len(), 1, "{:?}", sink.wakes());
         assert!(sink.wakes()[0].1.contains("was merged"));
+    }
+
+    /// Links `thread_id` to PR 7 at an exact time.
+    async fn link_at(service: &Arc<PrLinkService>, thread_id: &ThreadId, linked_at: DateTime<Utc>) {
+        service
+            .journal
+            .upsert_pr_link(&PrLinkRecord {
+                thread_id: thread_id.clone(),
+                account_id: "acct_1".into(),
+                repo: repo(),
+                number: 7,
+                linked_at,
+                outcome: None,
+            })
+            .await
+            .expect("link");
+    }
+
+    fn set_pr(source: &MockSource, state: ForgePrState, ended: Option<DateTime<Utc>>) {
+        source.set(|mock| {
+            mock.pr.summary.state = state;
+            mock.pr.summary.merged_at = (state == ForgePrState::Merged).then_some(ended).flatten();
+            mock.pr.summary.closed_at = (state == ForgePrState::Closed).then_some(ended).flatten();
+            mock.error = None;
+        });
+    }
+
+    async fn outcome_of(
+        service: &Arc<PrLinkService>,
+        thread_id: &ThreadId,
+    ) -> Option<PrLinkOutcome> {
+        service.records(thread_id).await.expect("records")[0].outcome
+    }
+
+    #[tokio::test]
+    async fn settle_reads_keep_to_the_interval_and_back_off_on_failures() {
+        let (service, source, _sink) = service().await;
+        let thread_id = thread("th_cadence");
+        link_at(&service, &thread_id, at(0)).await;
+        let start = at(10);
+        let minutes = |n: i64| start + chrono::TimeDelta::minutes(n);
+
+        assert!(
+            !service
+                .refresh_pull_requests(&thread_id, start, false)
+                .await
+        );
+        assert_eq!(source.get_pr_calls(), 1);
+        let facts = crate::threads::LinkFactsSource::link_facts(&*service, &thread_id).await;
+        assert_eq!(facts.pull_request, h4rn_core::PullRequestOutcome::NotEnded);
+        service
+            .refresh_pull_requests(&thread_id, minutes(9), false)
+            .await;
+        assert_eq!(source.get_pr_calls(), 1, "inside the interval");
+        service
+            .refresh_pull_requests(&thread_id, minutes(10), false)
+            .await;
+        assert_eq!(source.get_pr_calls(), 2);
+
+        // Failed reads wait 10, then 20 minutes.
+        source.set(|mock| mock.error = Some(PrSourceError::Other("offline".into())));
+        service
+            .refresh_pull_requests(&thread_id, minutes(20), false)
+            .await;
+        assert_eq!(source.get_pr_calls(), 3);
+        service
+            .refresh_pull_requests(&thread_id, minutes(29), false)
+            .await;
+        assert_eq!(source.get_pr_calls(), 3);
+        service
+            .refresh_pull_requests(&thread_id, minutes(30), false)
+            .await;
+        assert_eq!(source.get_pr_calls(), 4);
+        service
+            .refresh_pull_requests(&thread_id, minutes(49), false)
+            .await;
+        assert_eq!(source.get_pr_calls(), 4, "the wait doubled");
+        // A rate limit that asks for an hour gets the hour.
+        source.set(|mock| {
+            mock.error = Some(PrSourceError::RateLimited {
+                retry_after: Some(3600),
+            });
+        });
+        service
+            .refresh_pull_requests(&thread_id, minutes(50), false)
+            .await;
+        assert_eq!(source.get_pr_calls(), 5);
+        service
+            .refresh_pull_requests(&thread_id, minutes(109), false)
+            .await;
+        assert_eq!(source.get_pr_calls(), 5, "the forge asked for an hour");
+        // A failed read knows nothing: the link is unknown, not open.
+        let facts = crate::threads::LinkFactsSource::link_facts(&*service, &thread_id).await;
+        assert_eq!(facts.pull_request, h4rn_core::PullRequestOutcome::NotEnded);
+
+        set_pr(&source, ForgePrState::Merged, Some(minutes(100)));
+        assert!(
+            service
+                .refresh_pull_requests(&thread_id, minutes(110), false)
+                .await
+        );
+        assert_eq!(source.get_pr_calls(), 6);
+        let facts = crate::threads::LinkFactsSource::link_facts(&*service, &thread_id).await;
+        assert_eq!(
+            facts.pull_request,
+            h4rn_core::PullRequestOutcome::Ended(h4rn_core::PullRequestLinkState::Merged {
+                at: Some(minutes(100))
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_merge_is_kept_for_every_linking_thread_and_never_read_again() {
+        let (service, source, _sink) = service().await;
+        let first = thread("th_first");
+        let second = thread("th_second");
+        link_at(&service, &first, at(0)).await;
+        link_at(&service, &second, at(1)).await;
+        set_pr(&source, ForgePrState::Merged, Some(at(40)));
+
+        assert!(service.refresh_pull_requests(&first, at(50), false).await);
+        assert_eq!(source.get_pr_calls(), 1);
+        let cached = outcome_of(&service, &second)
+            .await
+            .expect("cached for both");
+        assert_eq!(cached.state, PrLinkEnd::Merged);
+        assert_eq!(cached.merged_at, Some(at(40)));
+
+        let much_later = at(50) + chrono::TimeDelta::days(30);
+        service
+            .refresh_pull_requests(&second, much_later, true)
+            .await;
+        service
+            .refresh_pull_requests(&first, much_later, true)
+            .await;
+        assert_eq!(source.get_pr_calls(), 1, "a merged PR is final");
+    }
+
+    #[tokio::test]
+    async fn a_reopened_pr_clears_its_cached_close() {
+        let (service, source, _sink) = service().await;
+        let thread_id = thread("th_reopen");
+        link_at(&service, &thread_id, at(0)).await;
+        set_pr(&source, ForgePrState::Closed, Some(at(40)));
+        assert!(
+            service
+                .refresh_pull_requests(&thread_id, at(50), false)
+                .await
+        );
+        assert_eq!(
+            outcome_of(&service, &thread_id)
+                .await
+                .map(|outcome| outcome.state),
+            Some(PrLinkEnd::Closed)
+        );
+
+        // The PR is reopened on the forge. A plain sweep read leaves a cached
+        // close alone; only a confirmation reads it again.
+        set_pr(&source, ForgePrState::Open, None);
+        let later = at(50) + chrono::TimeDelta::minutes(5);
+        assert!(
+            !service
+                .refresh_pull_requests(&thread_id, later, false)
+                .await
+        );
+        assert_eq!(source.get_pr_calls(), 1);
+        // The confirmation skips the ten-minute interval.
+        assert!(service.refresh_pull_requests(&thread_id, later, true).await);
+        assert_eq!(source.get_pr_calls(), 2);
+        assert_eq!(outcome_of(&service, &thread_id).await, None);
+        let facts = crate::threads::LinkFactsSource::link_facts(&*service, &thread_id).await;
+        assert_eq!(facts.pull_request, h4rn_core::PullRequestOutcome::NotEnded);
+    }
+
+    #[tokio::test]
+    async fn a_fresh_close_needs_no_confirmation_read() {
+        let (service, source, _sink) = service().await;
+        let thread_id = thread("th_fresh");
+        link_at(&service, &thread_id, at(0)).await;
+        set_pr(&source, ForgePrState::Closed, Some(at(40)));
+        service
+            .refresh_pull_requests(&thread_id, at(50), false)
+            .await;
+        service
+            .refresh_pull_requests(&thread_id, at(50) + chrono::TimeDelta::seconds(90), true)
+            .await;
+        assert_eq!(source.get_pr_calls(), 1, "a read 90 s old is current");
+    }
+
+    #[tokio::test]
+    async fn linking_an_already_merged_pr_records_it_and_it_never_settles_the_thread() {
+        let (service, source, sink) = service().await;
+        let thread_id = thread("th_late");
+        sink.add(&thread_id);
+        set_pr(&source, ForgePrState::Merged, Some(at(5)));
+        service
+            .link(&thread_id, None, &repo(), 7)
+            .await
+            .expect("link");
+        assert_eq!(
+            outcome_of(&service, &thread_id)
+                .await
+                .map(|outcome| outcome.state),
+            Some(PrLinkEnd::Merged)
+        );
+        let facts = crate::threads::LinkFactsSource::link_facts(&*service, &thread_id).await;
+        assert!(facts.has_link);
+        assert_eq!(
+            facts.pull_request,
+            h4rn_core::PullRequestOutcome::None,
+            "linked after it merged: a record of finished work"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_merged_link_settles_a_real_thread_from_the_sweep() {
+        use h4rn_harness::FakeHarness;
+
+        use crate::harnesses::StaticHarnessCatalog;
+        use crate::threads::{NewThread, ThreadManagerOptions};
+
+        let workspace = tempfile::tempdir().expect("temp dir");
+        let host = h4rn_protocol::HostId::new("host_test");
+        let journal: Arc<dyn Journal> =
+            Arc::new(SqliteJournal::in_memory().await.expect("journal"));
+        let manager = Arc::new(
+            ThreadManager::open(
+                journal.clone(),
+                Arc::new(StaticHarnessCatalog::with(Arc::new(FakeHarness::new()))),
+                host.clone(),
+                ThreadManagerOptions {
+                    tick_interval: Duration::from_secs(3600),
+                    ..ThreadManagerOptions::default()
+                },
+                None,
+            )
+            .await
+            .expect("manager"),
+        );
+        let created = manager
+            .create_thread(NewThread {
+                thread_id: None,
+                parent_thread_id: None,
+                subagent_id: None,
+                host,
+                harness: h4rn_protocol::HarnessKind::ClaudeCode,
+                agent_id: None,
+                workspace_path: workspace.path().display().to_string(),
+                model: "fake-model".into(),
+                prompt: "first".into(),
+                attachments: Vec::new(),
+                runtime_mode: h4rn_protocol::RuntimeMode::ApprovalRequired,
+                reasoning_effort: None,
+                fast: false,
+                worktree: None,
+            })
+            .await
+            .expect("create");
+        let thread_id = created.thread_id;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let summary = manager.thread_summary(&thread_id).await.expect("summary");
+                if summary.lifecycle.last_turn_completed_at.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first turn finished");
+        // Past the two-second exit grace and any queued-turn window.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let source = MockSource::new();
+        let grants = Arc::new(
+            crate::mcp_server::OAuthStore::open(&tempfile::tempdir().expect("tempdir").keep())
+                .expect("grant store"),
+        );
+        let sink = Arc::new(ThreadWakeSink::new(Arc::clone(&manager), grants));
+        let service = PrLinkService::new(journal, source.clone(), sink);
+        manager.set_link_facts_source(
+            Arc::clone(&service) as Arc<dyn crate::threads::LinkFactsSource>
+        );
+        service
+            .link_known(&thread_id, "acct_1", &repo(), 7)
+            .await
+            .expect("link");
+        set_pr(
+            &source,
+            ForgePrState::Merged,
+            Some(Utc::now() + chrono::TimeDelta::seconds(1)),
+        );
+
+        manager.sweep_settlement_and_read_for_test().await;
+        let summary = manager.thread_summary(&thread_id).await.expect("summary");
+        assert_eq!(
+            summary.lifecycle.settled_override,
+            Some(SettledOverride::Settled),
+            "the merge settled the thread"
+        );
+        assert_eq!(source.get_pr_calls(), 1);
+        assert_eq!(
+            outcome_of(&service, &thread_id)
+                .await
+                .map(|outcome| outcome.state),
+            Some(PrLinkEnd::Merged)
+        );
     }
 
     #[tokio::test]

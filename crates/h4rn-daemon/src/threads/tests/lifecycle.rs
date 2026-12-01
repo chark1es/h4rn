@@ -1867,3 +1867,266 @@ async fn a_neighbour_key_that_fails_to_save_does_not_undo_the_answer_for_a_moved
     );
     manager.shutdown().await;
 }
+
+// ---- Settling from pull requests ------------------------------------------
+
+/// Pull-request link facts a test sets per thread, standing in for the
+/// journal and the forge. A refresh records who asked and, when the test
+/// queued one, moves the thread's facts to what the "read" found.
+#[derive(Default)]
+struct PullRequestLinks {
+    facts: std::sync::Mutex<HashMap<String, h4rn_core::LinkFacts>>,
+    after_read: std::sync::Mutex<HashMap<String, h4rn_core::LinkFacts>>,
+    reads: std::sync::Mutex<Vec<(String, bool)>>,
+}
+
+impl PullRequestLinks {
+    fn set(&self, thread_id: &ThreadId, outcome: h4rn_core::PullRequestOutcome) {
+        self.facts.lock().unwrap().insert(
+            thread_id.as_str().to_owned(),
+            h4rn_core::LinkFacts {
+                has_link: true,
+                watched: false,
+                pull_request: outcome,
+            },
+        );
+    }
+
+    fn after_read(&self, thread_id: &ThreadId, outcome: h4rn_core::PullRequestOutcome) {
+        self.after_read.lock().unwrap().insert(
+            thread_id.as_str().to_owned(),
+            h4rn_core::LinkFacts {
+                has_link: true,
+                watched: false,
+                pull_request: outcome,
+            },
+        );
+    }
+
+    fn reads(&self) -> Vec<(String, bool)> {
+        self.reads.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl LinkFactsSource for PullRequestLinks {
+    async fn link_facts(&self, thread_id: &ThreadId) -> h4rn_core::LinkFacts {
+        self.facts
+            .lock()
+            .unwrap()
+            .get(thread_id.as_str())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    async fn refresh_pull_requests(
+        &self,
+        thread_id: &ThreadId,
+        _now: DateTime<Utc>,
+        confirm_closed: bool,
+    ) -> bool {
+        self.reads
+            .lock()
+            .unwrap()
+            .push((thread_id.as_str().to_owned(), confirm_closed));
+        let next = self.after_read.lock().unwrap().remove(thread_id.as_str());
+        match next {
+            Some(facts) => {
+                self.facts
+                    .lock()
+                    .unwrap()
+                    .insert(thread_id.as_str().to_owned(), facts);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn is_watched(&self, _thread_id: &ThreadId) -> bool {
+        false
+    }
+}
+
+fn merged_at(at: DateTime<Utc>) -> h4rn_core::PullRequestOutcome {
+    h4rn_core::PullRequestOutcome::Ended(h4rn_core::PullRequestLinkState::Merged { at: Some(at) })
+}
+
+fn closed_at(at: DateTime<Utc>, checked_at: DateTime<Utc>) -> h4rn_core::PullRequestOutcome {
+    h4rn_core::PullRequestOutcome::Ended(h4rn_core::PullRequestLinkState::Closed {
+        at: Some(at),
+        checked_at,
+    })
+}
+
+async fn sweep_and_read(manager: &ThreadManager) {
+    manager.sweep_settlement_and_read_for_test().await;
+}
+
+#[tokio::test]
+async fn the_sweep_reads_pull_requests_only_for_threads_ready_to_settle() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, _clock) = clocked_manager(&host).await;
+    let links = Arc::new(PullRequestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let mut events = manager.subscribe();
+    let ready = finished_thread(&manager, &mut events, workspace.path(), &host, "ready").await;
+    let pinned = finished_thread(&manager, &mut events, workspace.path(), &host, "pinned").await;
+    manager.pin_thread(&pinned, None).await.expect("pin");
+    let never = finished_thread(&manager, &mut events, workspace.path(), &host, "never").await;
+    manager
+        .set_thread_auto_settle(&never, false)
+        .await
+        .expect("never");
+    let settled = finished_thread(&manager, &mut events, workspace.path(), &host, "done").await;
+    manager.settle_thread(&settled).await.expect("settle");
+    let unlinked = finished_thread(&manager, &mut events, workspace.path(), &host, "none").await;
+    for thread in [&ready, &pinned, &never, &settled] {
+        links.set(thread, h4rn_core::PullRequestOutcome::NotEnded);
+    }
+
+    sweep_and_read(&manager).await;
+    assert_eq!(links.reads(), vec![(ready.as_str().to_owned(), false)]);
+    for thread in [&ready, &pinned, &never, &unlinked] {
+        assert!(!state_of(&manager, thread).await.is_settled());
+    }
+
+    // With inactivity at Never and settle-on-merge off nothing settles on its
+    // own, so nothing is read.
+    manager
+        .set_thread_lifecycle_settings(h4rn_protocol::ThreadLifecycleSettings {
+            auto_settle_after_days: None,
+            settle_on_merge: false,
+            ..Default::default()
+        })
+        .await
+        .expect("settings");
+    sweep_and_read(&manager).await;
+    assert_eq!(links.reads().len(), 1, "no new read");
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_merge_found_in_the_background_settles_the_thread_at_its_last_activity() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let links = Arc::new(PullRequestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let hook = Arc::new(RecordingHook::default());
+    manager.set_settle_hook(Arc::clone(&hook) as Arc<dyn SettleHook>);
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "pr").await;
+    let early = finished_thread(&manager, &mut events, workspace.path(), &host, "early").await;
+    let state = state_of(&manager, &thread_id).await;
+    let completed_at = state.last_turn_completed_at.expect("completed");
+    let authored_at = state.last_user_authored_at.expect("typed");
+    clock.advance(chrono::TimeDelta::minutes(5));
+
+    links.set(&thread_id, h4rn_core::PullRequestOutcome::NotEnded);
+    links.after_read(&thread_id, merged_at(clock.now()));
+    // This one merged before the person last wrote in the thread.
+    let early_authored = state_of(&manager, &early)
+        .await
+        .last_user_authored_at
+        .expect("typed");
+    links.set(
+        &early,
+        merged_at(early_authored - chrono::TimeDelta::seconds(1)),
+    );
+
+    sweep_and_read(&manager).await;
+    let state = state_of(&manager, &thread_id).await;
+    assert!(state.is_settled(), "the merge settled it");
+    assert_eq!(
+        state.settled_at,
+        Some(completed_at.max(authored_at)),
+        "settled_at is the last activity, as in T3"
+    );
+    assert_eq!(hook.seen(), vec![thread_id.clone()]);
+    assert!(!state_of(&manager, &early).await.is_settled());
+
+    // Settle-on-merge off leaves a merged thread to inactivity.
+    manager
+        .set_thread_lifecycle_settings(h4rn_protocol::ThreadLifecycleSettings {
+            settle_on_merge: false,
+            ..Default::default()
+        })
+        .await
+        .expect("settings");
+    let later = finished_thread(&manager, &mut events, workspace.path(), &host, "later").await;
+    clock.advance(chrono::TimeDelta::minutes(5));
+    links.set(&later, merged_at(clock.now()));
+    sweep_and_read(&manager).await;
+    assert!(!state_of(&manager, &later).await.is_settled());
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stale_close_is_read_again_before_it_settles_and_a_reopen_keeps_the_thread() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let links = Arc::new(PullRequestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let mut events = manager.subscribe();
+    let closed = finished_thread(&manager, &mut events, workspace.path(), &host, "closed").await;
+    let reopened = finished_thread(&manager, &mut events, workspace.path(), &host, "again").await;
+    clock.advance(chrono::TimeDelta::minutes(30));
+    let ended = clock.now() - chrono::TimeDelta::minutes(20);
+    let read = clock.now() - chrono::TimeDelta::minutes(10);
+    links.set(&closed, closed_at(ended, read));
+    links.set(&reopened, closed_at(ended, read));
+    // The confirming reads: one still closed, one open again.
+    links.after_read(&closed, closed_at(ended, clock.now()));
+    links.after_read(&reopened, h4rn_core::PullRequestOutcome::NotEnded);
+
+    sweep_and_read(&manager).await;
+    // The reopened one is then read like any open pull request (the link
+    // source's cadence decides when); only the confirmations count here.
+    let mut reads: Vec<_> = links
+        .reads()
+        .into_iter()
+        .filter(|(_, confirm)| *confirm)
+        .collect();
+    reads.sort();
+    let mut expected = vec![
+        (closed.as_str().to_owned(), true),
+        (reopened.as_str().to_owned(), true),
+    ];
+    expected.sort();
+    assert_eq!(reads, expected, "both closes were confirmed first");
+    assert!(state_of(&manager, &closed).await.is_settled());
+    assert!(
+        !state_of(&manager, &reopened).await.is_settled(),
+        "a reopened pull request does not settle its thread"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_decision_is_made_again_under_the_lock() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let links = Arc::new(PullRequestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let hook = Arc::new(RecordingHook::default());
+    manager.set_settle_hook(Arc::clone(&hook) as Arc<dyn SettleHook>);
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "pr").await;
+    clock.advance(chrono::TimeDelta::minutes(5));
+    links.set(&thread_id, merged_at(clock.now()));
+
+    let (pause, sweep) = sweep_paused_at_decision(&manager).await;
+    // Another link appeared meanwhile and its pull request is still open.
+    links.set(&thread_id, h4rn_core::PullRequestOutcome::NotEnded);
+    pause.resume.notify_one();
+    sweep.await.expect("sweep");
+    assert!(
+        !state_of(&manager, &thread_id).await.is_settled(),
+        "the locked decision reads the links as they are now"
+    );
+    assert!(hook.seen().is_empty());
+    manager.shutdown().await;
+}
