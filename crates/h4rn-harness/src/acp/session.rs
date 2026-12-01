@@ -31,9 +31,10 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::acp::{
-    AcpClient, AcpError, AcpEvent, AcpLocation, AcpMcpServer, AcpMode, AcpPermissionOption,
-    AcpPermissionRequest, AcpServerInfo, AcpSessionInfo, AcpToolCall, AcpToolKind, AcpToolStatus,
-    AcpUpdate, AcpUsage, AgentCapabilities, ENV_MCP_STDIO_BRIDGE, PromptContent,
+    AcpClient, AcpConfigSnapshot, AcpError, AcpEvent, AcpLocation, AcpMcpServer, AcpMode,
+    AcpPermissionOption, AcpPermissionRequest, AcpServerInfo, AcpSessionInfo, AcpToolCall,
+    AcpToolKind, AcpToolStatus, AcpUpdate, AcpUsage, AgentCapabilities, ENV_MCP_STDIO_BRIDGE,
+    PromptContent,
 };
 use crate::attachments::{self, AttachmentClass, AttachmentDelivery};
 use crate::{
@@ -246,6 +247,9 @@ impl AcpSession {
         } else {
             session
         };
+        // An option list the agent announced after its opening reply is newer
+        // than that reply.
+        fold_config(client, &mut session, None);
 
         // A resumed session already has the thread's model and mode. When the
         // reply names no catalogue there is nothing to validate them against,
@@ -258,7 +262,7 @@ impl AcpSession {
             match session.resolve_model(requested) {
                 Some(model_id) => {
                     if session.current_model_id.as_deref() != Some(model_id.as_str()) {
-                        match session.model_config_id.as_deref() {
+                        let config = match session.model_config_id.as_deref() {
                             Some(config_id) => client
                                 .set_config_option(&session.session_id, config_id, &model_id)
                                 .await
@@ -266,12 +270,16 @@ impl AcpSession {
                             None => client
                                 .set_model(&session.session_id, &model_id)
                                 .await
+                                .map(|()| None)
                                 .map_err(|error| map_acp_error(error, policy.harness))?,
-                        }
+                        };
                         // The selection succeeded: the session now runs this
                         // model, so its controls must name it rather than the
                         // model the agent restored on resume.
                         session.current_model_id = Some(model_id);
+                        // The new model can offer other thinking levels; the
+                        // effort below is checked against these.
+                        fold_config(client, &mut session, config);
                     }
                 }
                 None => {
@@ -296,7 +304,7 @@ impl AcpSession {
             .or_else(|| advertised_mode_for(spec.runtime_mode, &session.modes));
         if let Some(mode_id) = resolved_mode {
             if session.current_mode_id.as_deref() != Some(mode_id.as_str()) {
-                match session.mode_config_id.as_deref() {
+                let config = match session.mode_config_id.as_deref() {
                     Some(config_id) => client
                         .set_config_option(&session.session_id, config_id, &mode_id)
                         .await
@@ -304,8 +312,11 @@ impl AcpSession {
                     None => client
                         .set_mode(&session.session_id, &mode_id)
                         .await
+                        .map(|()| None)
                         .map_err(|error| map_acp_error(error, policy.harness))?,
-                }
+                };
+                session.current_mode_id = Some(mode_id);
+                fold_config(client, &mut session, config);
             }
         } else if resumed && session.modes.is_empty() {
             // The reply carried no modes: the agent kept whatever native mode
@@ -360,7 +371,10 @@ impl AcpSession {
         }
 
         // A thread that asked for an effort must get it or be refused; an
-        // agent with no effort option cannot honour one.
+        // agent with no effort option cannot honour one. The levels are the
+        // ones on offer now: the model switch above, or an announcement the
+        // agent sent before a legacy `set_model` reply, can have changed them.
+        fold_config(client, &mut session, None);
         if let Some(requested) = spec
             .reasoning_effort
             .as_deref()
@@ -375,11 +389,7 @@ impl AcpSession {
                     ),
                 });
             };
-            let Some(value) = session
-                .efforts
-                .iter()
-                .find(|value| value.eq_ignore_ascii_case(requested))
-            else {
+            let Some((value, wire)) = session.resolve_effort(requested) else {
                 return Err(HarnessError::Unsupported {
                     harness: policy.harness,
                     feature: format!(
@@ -388,11 +398,13 @@ impl AcpSession {
                     ),
                 });
             };
-            client
-                .set_config_option(&session.session_id, config_id, value)
+            let config_id = config_id.to_string();
+            let config = client
+                .set_config_option(&session.session_id, &config_id, &wire)
                 .await
                 .map_err(|error| map_acp_error(error, policy.harness))?;
-            session.current_effort = Some(value.clone());
+            session.current_effort = Some(value);
+            fold_config(client, &mut session, config);
         }
 
         let events = client.take_events().ok_or(HarnessError::Protocol {
@@ -446,6 +458,25 @@ impl AcpSession {
 
     fn set_state(&self, state: AgentState) {
         lock(&self.shared).state = state;
+    }
+
+    /// Folds what the agent announced since the last fold (and `reply`, a
+    /// `session/set_config_option` answer), so a selection is checked against
+    /// what the agent offers now.
+    fn fold_config(&mut self, reply: Option<AcpConfigSnapshot>) {
+        fold_config(&self.client, &mut self.info, reply);
+    }
+}
+
+/// Folds `reply` and the newest `config_option_update`, in the order the agent
+/// wrote them: each is a full list, so the newer frame's list is the truth and
+/// an older one is never applied over it.
+fn fold_config(client: &AcpClient, session: &mut AcpSessionInfo, reply: Option<AcpConfigSnapshot>) {
+    if let Some(reply) = reply {
+        session.apply_config_at(reply.seq, reply.config);
+    }
+    if let Some(update) = client.latest_config_update() {
+        session.apply_config_at(update.seq, update.config);
     }
 }
 
@@ -545,29 +576,40 @@ impl HarnessSession for AcpSession {
     }
 
     fn controls(&self) -> Option<crate::SessionControls> {
-        let modes = self
-            .info
+        // An option list the agent announced after the last fold is read from
+        // a copy: `controls` cannot mutate, and the next `set_*` folds it for
+        // real.
+        let folded;
+        let info = match self.client.latest_config_update() {
+            Some(update) if update.seq > self.info.config_seq => {
+                let mut copy = self.info.clone();
+                copy.apply_config_at(update.seq, update.config);
+                folded = copy;
+                &folded
+            }
+            _ => &self.info,
+        };
+        let modes = info
             .modes
             .iter()
             .filter_map(|mode| runtime_mode_for_id(&mode.id))
             .collect::<Vec<_>>();
         Some(crate::SessionControls {
             modes,
-            models: (!self.info.models.is_empty()).then(|| {
-                self.info
-                    .models
+            models: (!info.models.is_empty()).then(|| {
+                info.models
                     .iter()
                     .map(|model| model.model_id.clone())
                     .collect()
             }),
-            current_model: self.info.current_model_id.clone(),
+            current_model: info.current_model_id.clone(),
             default_models: self
                 .policy
                 .default_models
                 .iter()
                 .map(|alias| (*alias).to_string())
                 .collect(),
-            efforts: self.info.efforts.clone(),
+            efforts: info.efforts.clone(),
             fast: None,
             // An ACP agent's handshake names models, not their service tiers.
             fast_by_model: Default::default(),
@@ -578,6 +620,9 @@ impl HarnessSession for AcpSession {
             // the next start cannot honour either.
             switch_effort: true,
             switch_fast: false,
+            // The option list this snapshot describes, in the agent's order.
+            version: info.config_seq,
+            resumes: self.capabilities.supports_load() || self.capabilities.supports_resume(),
         })
     }
 
@@ -588,6 +633,7 @@ impl HarnessSession for AcpSession {
                 message: "session is shut down".into(),
             });
         }
+        self.fold_config(None);
         let Some(mode_id) = advertised_mode_for(mode, &self.info.modes) else {
             return Err(HarnessError::Unsupported {
                 harness: self.policy.harness,
@@ -609,10 +655,15 @@ impl HarnessSession for AcpSession {
                     .set_config_option(&self.session_id, config_id, &mode_id)
                     .await
             }
-            None => self.client.set_mode(&self.session_id, &mode_id).await,
+            None => self
+                .client
+                .set_mode(&self.session_id, &mode_id)
+                .await
+                .map(|()| None),
         };
-        result.map_err(|error| map_acp_error(error, self.policy.harness))?;
+        let config = result.map_err(|error| map_acp_error(error, self.policy.harness))?;
         self.info.current_mode_id = Some(mode_id);
+        self.fold_config(config);
         Ok(())
     }
 
@@ -640,6 +691,7 @@ impl HarnessSession for AcpSession {
                 ),
             });
         }
+        self.fold_config(None);
         let Some(model_id) = self.info.resolve_model(model) else {
             return Err(HarnessError::Unsupported {
                 harness: self.policy.harness,
@@ -652,33 +704,40 @@ impl HarnessSession for AcpSession {
                     .set_config_option(&self.session_id, config_id, &model_id)
                     .await
             }
-            None => self.client.set_model(&self.session_id, &model_id).await,
+            None => self
+                .client
+                .set_model(&self.session_id, &model_id)
+                .await
+                .map(|()| None),
         };
-        result.map_err(|error| map_acp_error(error, self.policy.harness))?;
+        let config = result.map_err(|error| map_acp_error(error, self.policy.harness))?;
         self.info.current_model_id = Some(model_id);
+        // A model switch often changes the thinking levels on offer.
+        self.fold_config(config);
         Ok(())
     }
 
     async fn set_reasoning_effort(&mut self, effort: Option<&str>) -> Result<(), HarnessError> {
+        if self.closed || self.shutting_down.load(Ordering::SeqCst) {
+            return Err(HarnessError::Transport {
+                harness: self.policy.harness,
+                message: "session is shut down".into(),
+            });
+        }
         let Some(effort) = effort.map(str::trim).filter(|effort| !effort.is_empty()) else {
             return Err(HarnessError::Unsupported {
                 harness: self.policy.harness,
                 feature: "resetting reasoning effort on a live session; restart the session".into(),
             });
         };
+        self.fold_config(None);
         let Some(config_id) = self.info.effort_config_id.clone() else {
             return Err(HarnessError::Unsupported {
                 harness: self.policy.harness,
                 feature: format!("reasoning effort `{effort}`; the agent exposes no effort option"),
             });
         };
-        let Some(value) = self
-            .info
-            .efforts
-            .iter()
-            .find(|value| value.eq_ignore_ascii_case(effort))
-            .cloned()
-        else {
+        let Some((value, wire)) = self.info.resolve_effort(effort) else {
             return Err(HarnessError::Unsupported {
                 harness: self.policy.harness,
                 feature: format!(
@@ -687,11 +746,13 @@ impl HarnessSession for AcpSession {
                 ),
             });
         };
-        self.client
-            .set_config_option(&self.session_id, &config_id, &value)
+        let config = self
+            .client
+            .set_config_option(&self.session_id, &config_id, &wire)
             .await
             .map_err(|error| map_acp_error(error, self.policy.harness))?;
         self.info.current_effort = Some(value);
+        self.fold_config(config);
         Ok(())
     }
 
@@ -1287,6 +1348,13 @@ fn spawn_event_bridge(
                     running = Some(generation);
                     Vec::new()
                 }
+                // An option change describes the session, not a turn. The
+                // reader already recorded the list; tell the daemon to read
+                // the controls again, whenever it arrives.
+                AcpEvent::SessionUpdate {
+                    update: AcpUpdate::ConfigOptions { config },
+                    ..
+                } if config.is_array() => vec![HarnessEvent::ControlsChanged],
                 AcpEvent::SessionUpdate { generation, .. } if running != Some(generation) => {
                     tracing::debug!(
                         target: "h4rn_harness::acp",
@@ -2398,6 +2466,10 @@ mod tests {
             Some("m-restored"),
             "the session says which model it is really running"
         );
+        assert!(
+            controls.resumes,
+            "an agent that loads sessions resumes this one"
+        );
         session.shutdown().await.expect("shutdown");
     }
 
@@ -2550,6 +2622,814 @@ mod tests {
             .expect("start session")
             .into_session();
         agent.await.expect("agent");
+        session.shutdown().await.expect("shutdown");
+    }
+
+    /// A v1 `configOptions` list with a model select and a thought-level
+    /// select offering `levels`.
+    fn model_and_levels(model: &str, levels: &[&str]) -> Value {
+        json!([
+            {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": model,
+                "options": [
+                    {"value": "m1", "name": "One"},
+                    {"value": "m2", "name": "Two"}
+                ]
+            },
+            {
+                "id": "thought",
+                "name": "Thinking",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": levels[0],
+                "options": levels
+                    .iter()
+                    .map(|level| json!({"value": level, "name": level}))
+                    .collect::<Vec<_>>()
+            }
+        ])
+    }
+
+    /// Answers `initialize` and `session/new` with `config` as the session's
+    /// option list.
+    async fn open_with_config(
+        reader: &mut BufReader<tokio::io::DuplexStream>,
+        writer: &mut tokio::io::DuplexStream,
+        result: Value,
+    ) {
+        let initialize = next_frame(reader).await;
+        send_frame(
+            writer,
+            json!({"jsonrpc": "2.0", "id": initialize["id"], "result": {"protocolVersion": 1}}),
+        )
+        .await;
+        let new_session = next_frame(reader).await;
+        assert_eq!(new_session["method"], "session/new");
+        send_frame(
+            writer,
+            json!({"jsonrpc": "2.0", "id": new_session["id"], "result": result}),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_model_switch_reply_updates_the_thinking_levels() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({
+                    "sessionId": "s-1",
+                    "configOptions": model_and_levels("m1", &["low", "medium", "high"])
+                }),
+            )
+            .await;
+            let model = next_frame(&mut reader).await;
+            assert_eq!(model["method"], "session/set_config_option");
+            assert_eq!(model["params"]["value"], "m2");
+            // The agent answers with its full updated list: m2 offers fewer
+            // thinking levels.
+            send_frame(
+                &mut writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": model["id"],
+                    "result": {"configOptions": model_and_levels("m2", &["low", "high"])}
+                }),
+            )
+            .await;
+        });
+
+        let mut session = AcpSession::start(
+            &client,
+            &acp_spec(workspace.path()),
+            policy(),
+            workspace.path(),
+        )
+        .await
+        .expect("start session")
+        .into_session();
+        assert_eq!(
+            session.controls().expect("controls").efforts,
+            vec!["low", "medium", "high"]
+        );
+        assert!(
+            !session.controls().expect("controls").resumes,
+            "an agent without load or resume starts afresh"
+        );
+        session.set_model("m2").await.expect("switch model");
+        agent.await.expect("agent");
+
+        let controls = session.controls().expect("controls");
+        assert_eq!(controls.current_model.as_deref(), Some("m2"));
+        assert_eq!(
+            controls.efforts,
+            vec!["low", "high"],
+            "the controls offer what the new model offers"
+        );
+        let refused = session
+            .set_reasoning_effort(Some("medium"))
+            .await
+            .expect_err("m2 dropped medium");
+        assert!(
+            matches!(&refused, HarnessError::Unsupported { feature, .. } if feature.contains("low, high")),
+            "the refusal names the new list: {refused:?}"
+        );
+        session.shutdown().await.expect("shutdown");
+    }
+
+    /// Starts a session that selects `m2` and asks for `effort`, where `m1`
+    /// (the agent's default) offers low/high and `m2` offers `m2_levels`.
+    /// Returns the start's outcome and the effort selection the agent saw, if
+    /// any (`expect_effort` says whether one should come).
+    async fn start_m2_with_effort(
+        effort: &str,
+        m2_levels: &'static [&'static str],
+        expect_effort: bool,
+    ) -> (Result<Box<dyn HarnessSession>, HarnessError>, Option<Value>) {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({
+                    "sessionId": "s-1",
+                    "configOptions": model_and_levels("m1", &["low", "high"])
+                }),
+            )
+            .await;
+            let model = next_frame(&mut reader).await;
+            assert_eq!(model["method"], "session/set_config_option");
+            assert_eq!(model["params"]["configId"], "model");
+            assert_eq!(model["params"]["value"], "m2");
+            send_frame(
+                &mut writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": model["id"],
+                    "result": {"configOptions": model_and_levels("m2", m2_levels)}
+                }),
+            )
+            .await;
+            if !expect_effort {
+                return None;
+            }
+            let effort = next_frame(&mut reader).await;
+            assert_eq!(effort["method"], "session/set_config_option");
+            send_frame(
+                &mut writer,
+                json!({"jsonrpc": "2.0", "id": effort["id"], "result": {}}),
+            )
+            .await;
+            Some(effort["params"].clone())
+        });
+
+        let mut spec = acp_spec(workspace.path());
+        spec.model = "m2".into();
+        spec.reasoning_effort = Some(effort.into());
+        let started = AcpSession::start(&client, &spec, policy(), workspace.path())
+            .await
+            .map(StartedAcpSession::into_session);
+        let seen = agent.await.expect("agent");
+        (started, seen)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_start_effort_is_checked_against_the_selected_models_levels() {
+        // Only the selected model offers `max`: the start honours it.
+        let (started, seen) = start_m2_with_effort("max", &["low", "high", "max"], true).await;
+        let mut session = started.expect("m2 offers max");
+        let seen = seen.expect("an effort selection");
+        assert_eq!(seen["configId"], "thought");
+        assert_eq!(seen["value"], "max");
+        let controls = session.controls().expect("controls");
+        assert_eq!(controls.current_model.as_deref(), Some("m2"));
+        assert_eq!(controls.efforts, vec!["low", "high", "max"]);
+        session.shutdown().await.expect("shutdown");
+
+        // The selected model dropped `high`: the start is refused with the
+        // levels the agent offers now, and no effort is sent.
+        let (started, seen) = start_m2_with_effort("high", &["low", "max"], false).await;
+        let error = started.err().expect("m2 dropped high");
+        assert!(
+            matches!(&error, HarnessError::Unsupported { feature, .. } if feature.contains("low, max")),
+            "the refusal names the new list: {error:?}"
+        );
+        assert!(seen.is_none());
+    }
+
+    /// A `config_option_update` notification carrying `config`.
+    fn config_update(config: Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-1",
+                "update": {"sessionUpdate": "config_option_update", "configOptions": config}
+            }
+        })
+    }
+
+    /// Polls the controls until `efforts` are on offer (the reader runs on its
+    /// own task), failing after a bounded wait.
+    async fn wait_for_efforts(session: &dyn HarnessSession, efforts: &[&str]) {
+        for _ in 0..400 {
+            if session.controls().expect("controls").efforts == efforts {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!(
+            "the controls never offered {efforts:?}: {:?}",
+            session.controls().expect("controls").efforts
+        );
+    }
+
+    /// Waits for the session to report that its controls changed.
+    async fn next_controls_changed(events: &mut BoxStream<'static, HarnessEvent>) {
+        let wait = async {
+            while let Some(event) = events.next().await {
+                if event == HarnessEvent::ControlsChanged {
+                    return;
+                }
+            }
+            panic!("the event stream ended first");
+        };
+        tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .expect("a controls-changed event");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reply_newer_than_a_queued_update_wins() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({
+                    "sessionId": "s-1",
+                    "configOptions": model_and_levels("m1", &["low", "high"])
+                }),
+            )
+            .await;
+            let model = next_frame(&mut reader).await;
+            assert_eq!(model["params"]["value"], "m2");
+            // The agent announces an intermediate list, then answers with the
+            // final one: the answer is newer.
+            send_frame(
+                &mut writer,
+                config_update(model_and_levels("m1", &["stale"])),
+            )
+            .await;
+            send_frame(
+                &mut writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": model["id"],
+                    "result": {"configOptions": model_and_levels("m2", &["low", "max"])}
+                }),
+            )
+            .await;
+            (reader, writer)
+        });
+
+        let mut session = AcpSession::start(
+            &client,
+            &acp_spec(workspace.path()),
+            policy(),
+            workspace.path(),
+        )
+        .await
+        .expect("start session")
+        .into_session();
+        let mut events = session.events();
+        session.set_model("m2").await.expect("switch model");
+        let _agent_io = agent.await.expect("agent");
+        assert_eq!(
+            session.controls().expect("controls").efforts,
+            vec!["low", "max"]
+        );
+
+        // The bridge delivers the older announcement afterwards; it must not
+        // put the stale list back.
+        next_controls_changed(&mut events).await;
+        let controls = session.controls().expect("controls");
+        assert_eq!(controls.efforts, vec!["low", "max"]);
+        assert_eq!(controls.current_model.as_deref(), Some("m2"));
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_update_after_a_reply_wins() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({
+                    "sessionId": "s-1",
+                    "configOptions": model_and_levels("m1", &["low", "high"])
+                }),
+            )
+            .await;
+            let model = next_frame(&mut reader).await;
+            send_frame(
+                &mut writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": model["id"],
+                    "result": {"configOptions": model_and_levels("m2", &["low"])}
+                }),
+            )
+            .await;
+            send_frame(
+                &mut writer,
+                config_update(model_and_levels("m2", &["low", "ultra"])),
+            )
+            .await;
+            (reader, writer)
+        });
+
+        let mut session = AcpSession::start(
+            &client,
+            &acp_spec(workspace.path()),
+            policy(),
+            workspace.path(),
+        )
+        .await
+        .expect("start session")
+        .into_session();
+        let mut events = session.events();
+        session.set_model("m2").await.expect("switch model");
+        let _agent_io = agent.await.expect("agent");
+        next_controls_changed(&mut events).await;
+        wait_for_efforts(session.as_ref(), &["low", "ultra"]).await;
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_announced_list_decides_which_effort_is_accepted() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let (announce_tx, announce_rx) = tokio::sync::oneshot::channel::<()>();
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({
+                    "sessionId": "s-1",
+                    "configOptions": model_and_levels("m1", &["low", "high"])
+                }),
+            )
+            .await;
+            announce_rx.await.expect("announce");
+            send_frame(
+                &mut writer,
+                config_update(model_and_levels("m1", &["low", "max"])),
+            )
+            .await;
+            let effort = next_frame(&mut reader).await;
+            assert_eq!(effort["method"], "session/set_config_option");
+            assert_eq!(effort["params"]["configId"], "thought");
+            assert_eq!(effort["params"]["value"], "max");
+            send_frame(
+                &mut writer,
+                json!({"jsonrpc": "2.0", "id": effort["id"], "result": {}}),
+            )
+            .await;
+            (reader, writer)
+        });
+
+        let mut session = AcpSession::start(
+            &client,
+            &acp_spec(workspace.path()),
+            policy(),
+            workspace.path(),
+        )
+        .await
+        .expect("start session")
+        .into_session();
+        announce_tx.send(()).expect("agent waiting");
+        wait_for_efforts(session.as_ref(), &["low", "max"]).await;
+
+        let refused = session
+            .set_reasoning_effort(Some("high"))
+            .await
+            .expect_err("the agent dropped high");
+        assert!(
+            matches!(&refused, HarnessError::Unsupported { feature, .. } if feature.contains("low, max")),
+            "the refusal names the announced list: {refused:?}"
+        );
+        session
+            .set_reasoning_effort(Some("max"))
+            .await
+            .expect("the agent now offers max");
+        let _agent_io = agent.await.expect("agent");
+        session.shutdown().await.expect("shutdown");
+        // Like its siblings, the effort switch refuses a shut-down session
+        // instead of writing to it.
+        assert!(matches!(
+            session.set_reasoning_effort(Some("low")).await,
+            Err(HarnessError::Transport { .. })
+        ));
+    }
+
+    /// A thought-level option offering `levels`, as one `configOptions` list.
+    fn levels_only(levels: &[&str]) -> Value {
+        json!([{
+            "id": "thought",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": levels[0],
+            "options": levels.iter().map(|level| json!({"value": level})).collect::<Vec<_>>()
+        }])
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_effort_is_sent_back_in_the_agents_own_spelling() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({"sessionId": "s-1", "configOptions": levels_only(&["low", " high "])}),
+            )
+            .await;
+            let mut sent = Vec::new();
+            for _ in 0..2 {
+                let effort = next_frame(&mut reader).await;
+                assert_eq!(effort["method"], "session/set_config_option");
+                sent.push(effort["params"]["value"].clone());
+                send_frame(
+                    &mut writer,
+                    json!({"jsonrpc": "2.0", "id": effort["id"], "result": {}}),
+                )
+                .await;
+            }
+            sent
+        });
+
+        let mut spec = acp_spec(workspace.path());
+        spec.reasoning_effort = Some("HIGH".into());
+        let mut session = AcpSession::start(&client, &spec, policy(), workspace.path())
+            .await
+            .expect("start session")
+            .into_session();
+        // The level is shown and matched trimmed...
+        assert_eq!(
+            session.controls().expect("controls").efforts,
+            vec!["low", "high"]
+        );
+        session
+            .set_reasoning_effort(Some("high"))
+            .await
+            .expect("switch in place");
+        // ...but the agent gets its own value back, at start and in place.
+        assert_eq!(
+            agent.await.expect("agent"),
+            vec![json!(" high "), json!(" high ")]
+        );
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_load_reply_without_options_keeps_an_announced_list() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let agent = tokio::spawn(async move {
+            let initialize = next_frame(&mut reader).await;
+            send_frame(
+                &mut writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": initialize["id"],
+                    "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}
+                }),
+            )
+            .await;
+            let load = next_frame(&mut reader).await;
+            assert_eq!(load["method"], "session/load");
+            // The agent restores its options with an announcement, then
+            // answers the load with no list of its own.
+            send_frame(&mut writer, config_update(levels_only(&["low", "max"]))).await;
+            send_frame(
+                &mut writer,
+                json!({"jsonrpc": "2.0", "id": load["id"], "result": {}}),
+            )
+            .await;
+            let effort = next_frame(&mut reader).await;
+            assert_eq!(effort["method"], "session/set_config_option");
+            assert_eq!(effort["params"]["value"], "max");
+            send_frame(
+                &mut writer,
+                json!({"jsonrpc": "2.0", "id": effort["id"], "result": {}}),
+            )
+            .await;
+        });
+
+        let mut spec = acp_spec(workspace.path());
+        spec.resume_id = Some("s-old".into());
+        // The reply names no modes; only full access needs no confirmation.
+        spec.runtime_mode = RuntimeMode::FullAccess;
+        spec.reasoning_effort = Some("max".into());
+        let mut session = AcpSession::start(&client, &spec, policy(), workspace.path())
+            .await
+            .expect("the announced list offers max")
+            .into_session();
+        agent.await.expect("agent");
+        assert_eq!(
+            session.controls().expect("controls").efforts,
+            vec!["low", "max"]
+        );
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_switch_reply_without_options_keeps_an_announced_list() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({
+                    "sessionId": "s-1",
+                    "configOptions": model_and_levels("m1", &["low", "high"])
+                }),
+            )
+            .await;
+            let model = next_frame(&mut reader).await;
+            assert_eq!(model["params"]["value"], "m2");
+            send_frame(
+                &mut writer,
+                config_update(model_and_levels("m2", &["low", "max"])),
+            )
+            .await;
+            send_frame(
+                &mut writer,
+                json!({"jsonrpc": "2.0", "id": model["id"], "result": {}}),
+            )
+            .await;
+        });
+
+        let mut session = AcpSession::start(
+            &client,
+            &acp_spec(workspace.path()),
+            policy(),
+            workspace.path(),
+        )
+        .await
+        .expect("start session")
+        .into_session();
+        session.set_model("m2").await.expect("switch model");
+        agent.await.expect("agent");
+        assert_eq!(
+            session.controls().expect("controls").efforts,
+            vec!["low", "max"]
+        );
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_update_before_a_legacy_model_reply_is_checked_at_start() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({
+                    "sessionId": "s-1",
+                    "models": {
+                        "availableModels": [
+                            {"modelId": "a", "name": "A"},
+                            {"modelId": "b", "name": "B"}
+                        ],
+                        "currentModelId": "a"
+                    },
+                    "configOptions": [{
+                        "id": "thought",
+                        "category": "thought_level",
+                        "type": "select",
+                        "currentValue": "low",
+                        "options": [{"value": "low"}, {"value": "high"}]
+                    }]
+                }),
+            )
+            .await;
+            let model = next_frame(&mut reader).await;
+            assert_eq!(model["method"], "session/set_model");
+            // Model b offers other levels; the agent says so before it
+            // answers the legacy call, whose reply carries no list.
+            send_frame(
+                &mut writer,
+                config_update(json!([{
+                    "id": "thought",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": "low",
+                    "options": [{"value": "low"}, {"value": "max"}]
+                }])),
+            )
+            .await;
+            send_frame(
+                &mut writer,
+                json!({"jsonrpc": "2.0", "id": model["id"], "result": {}}),
+            )
+            .await;
+            let effort = next_frame(&mut reader).await;
+            assert_eq!(effort["params"]["value"], "max");
+            send_frame(
+                &mut writer,
+                json!({"jsonrpc": "2.0", "id": effort["id"], "result": {}}),
+            )
+            .await;
+        });
+
+        let mut spec = acp_spec(workspace.path());
+        spec.model = "b".into();
+        spec.reasoning_effort = Some("max".into());
+        let mut session = AcpSession::start(&client, &spec, policy(), workspace.path())
+            .await
+            .expect("b offers max")
+            .into_session();
+        agent.await.expect("agent");
+        let controls = session.controls().expect("controls");
+        assert_eq!(controls.current_model.as_deref(), Some("b"));
+        assert_eq!(controls.efforts, vec!["low", "max"]);
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_config_option_update_changes_the_thinking_levels() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let (announce_tx, announce_rx) = tokio::sync::oneshot::channel::<()>();
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({
+                    "sessionId": "s-1",
+                    "configOptions": model_and_levels("m1", &["low", "high"])
+                }),
+            )
+            .await;
+            announce_rx.await.expect("announce");
+            send_frame(
+                &mut writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "s-1",
+                        "update": {
+                            "sessionUpdate": "config_option_update",
+                            "configOptions": model_and_levels("m1", &["minimal", "low", "high", "xhigh"])
+                        }
+                    }
+                }),
+            )
+            .await;
+            (reader, writer)
+        });
+
+        let mut session = AcpSession::start(
+            &client,
+            &acp_spec(workspace.path()),
+            policy(),
+            workspace.path(),
+        )
+        .await
+        .expect("start session")
+        .into_session();
+        assert_eq!(
+            session.controls().expect("controls").efforts,
+            vec!["low", "high"]
+        );
+        announce_tx.send(()).expect("agent waiting");
+        let _agent_io = agent.await.expect("agent");
+
+        // The update arrives outside any turn; the bridge keeps it anyway.
+        let mut efforts = Vec::new();
+        for _ in 0..200 {
+            efforts = session.controls().expect("controls").efforts;
+            if efforts.len() == 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(efforts, vec!["minimal", "low", "high", "xhigh"]);
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_config_refresh_keeps_a_legacy_model_selection() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (client, mut reader, mut writer) = acp_pair(workspace.path());
+
+        let levels = |current: &str| {
+            json!([{
+                "id": "thought",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": current,
+                "options": [
+                    {"value": "low", "name": "Low"},
+                    {"value": "high", "name": "High"},
+                    {"value": "max", "name": "Max"}
+                ]
+            }])
+        };
+        let opening = levels("low");
+        let after = levels("high");
+        let agent = tokio::spawn(async move {
+            open_with_config(
+                &mut reader,
+                &mut writer,
+                json!({
+                    "sessionId": "s-1",
+                    "models": {
+                        "availableModels": [
+                            {"modelId": "a", "name": "A"},
+                            {"modelId": "b", "name": "B"}
+                        ],
+                        "currentModelId": "a"
+                    },
+                    "configOptions": opening
+                }),
+            )
+            .await;
+            let model = next_frame(&mut reader).await;
+            assert_eq!(model["method"], "session/set_model");
+            assert_eq!(model["params"]["modelId"], "b");
+            send_frame(
+                &mut writer,
+                json!({"jsonrpc": "2.0", "id": model["id"], "result": {}}),
+            )
+            .await;
+            let effort = next_frame(&mut reader).await;
+            assert_eq!(effort["method"], "session/set_config_option");
+            assert_eq!(effort["params"]["value"], "high");
+            send_frame(
+                &mut writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": effort["id"],
+                    "result": {"configOptions": after}
+                }),
+            )
+            .await;
+        });
+
+        let mut session = AcpSession::start(
+            &client,
+            &acp_spec(workspace.path()),
+            policy(),
+            workspace.path(),
+        )
+        .await
+        .expect("start session")
+        .into_session();
+        session.set_model("b").await.expect("switch model");
+        session
+            .set_reasoning_effort(Some("high"))
+            .await
+            .expect("switch effort");
+        agent.await.expect("agent");
+
+        let controls = session.controls().expect("controls");
+        assert_eq!(
+            controls.current_model.as_deref(),
+            Some("b"),
+            "the refresh does not revert to the opening reply's model"
+        );
+        assert_eq!(
+            controls.models.as_deref(),
+            Some(&["a".to_string(), "b".to_string()][..])
+        );
+        assert_eq!(controls.efforts, vec!["low", "high", "max"]);
         session.shutdown().await.expect("shutdown");
     }
 

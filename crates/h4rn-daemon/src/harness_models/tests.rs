@@ -107,6 +107,7 @@ async fn the_cache_survives_a_restart_and_a_failed_probe_keeps_it() {
         description: None,
         is_default: false,
         efforts: Vec::new(),
+        effort_unsupported: false,
     }]);
     service.refresh(Some(HarnessKind::ClaudeCode), true);
     let ready = next_settled(&mut events).await;
@@ -634,6 +635,8 @@ fn agent(id: &str, installed: bool, models: &[&str]) -> AgentSnapshot {
                 name: model.to_uppercase(),
             })
             .collect(),
+        efforts: Vec::new(),
+        resumes: None,
         fingerprint: format!("{id}-v1"),
     }
 }
@@ -661,10 +664,9 @@ async fn next_agent(
 
 #[tokio::test]
 async fn each_configured_agent_lists_its_stored_models_after_the_default_alias() {
-    let agents = FakeAgents::with(vec![
-        agent("one", true, &["m1", "m2"]),
-        agent("gone", false, &["old"]),
-    ]);
+    let mut one = agent("one", true, &["m1", "m2"]);
+    one.efforts = vec!["low".into(), "high".into()];
+    let agents = FakeAgents::with(vec![one, agent("gone", false, &["old"])]);
     let service = agent_service(&agents);
 
     // Cached reads never start an agent that already has a list.
@@ -678,6 +680,20 @@ async fn each_configured_agent_lists_its_stored_models_after_the_default_alias()
     let ids: Vec<&str> = one.models.iter().map(|model| model.id.as_str()).collect();
     assert_eq!(ids, ["default", "m1", "m2"]);
     assert!(one.models[0].is_default);
+    // The probe's thinking levels describe the session's default model only.
+    assert_eq!(one.models[0].efforts, ["low", "high"]);
+    assert!(one.models[1].efforts.is_empty());
+    // The thread manager reads the same answer for a thread on this agent.
+    assert_eq!(
+        service.agent_reported_efforts("one", "default"),
+        ["low", "high"]
+    );
+    assert!(service.agent_reported_efforts("one", "m1").is_empty());
+    assert!(
+        service
+            .agent_reported_efforts("missing", "default")
+            .is_empty()
+    );
     let gone = &lists[1];
     assert_eq!(gone.status, HarnessModelStatus::Unavailable);
     assert!(gone.models.is_empty());
@@ -871,6 +887,7 @@ fn model(id: &str, is_default: bool, efforts: &[&str]) -> HarnessModel {
         description: None,
         is_default,
         efforts: efforts.iter().map(|effort| (*effort).into()).collect(),
+        effort_unsupported: false,
     }
 }
 

@@ -203,14 +203,25 @@ pub struct AcpSessionInfo {
     /// The `configOptions` id that selects reasoning effort, when the agent
     /// exposes one.
     pub effort_config_id: Option<String>,
-    /// Effort values the agent offers; empty when it has no effort control.
+    /// Effort values the agent offers, trimmed; empty when it has no effort
+    /// control.
     pub efforts: Vec<String>,
+    /// The agent's own spelling of each of [`Self::efforts`], index for index,
+    /// which is what `session/set_config_option` must send back.
+    pub effort_wire_values: Vec<String>,
     /// The effort selected when the session opened.
     pub current_effort: Option<String>,
     /// Select options the agent exposes (model, thought level, mode, ...).
     pub config_options: Value,
     /// The raw reply, for diagnostics.
     pub raw: Value,
+    /// The client's sequence number for the frame the option list came from
+    /// (the opening reply, a `set_config_option` reply or an update). A list
+    /// from an older frame is never applied over it. `0` when unknown.
+    pub config_seq: u64,
+    /// Whether a legacy `models`/`modes` object wins over `configOptions`,
+    /// kept so a later config refresh is read under the same precedence.
+    legacy_first: bool,
 }
 
 impl AcpSessionInfo {
@@ -231,7 +242,10 @@ impl AcpSessionInfo {
     /// exposes through `configOptions` is the one `session/set_config_option`
     /// expects, so that is the catalogue and config id to use.
     pub fn prefer_config_options(self) -> Self {
-        Self::parse(&self.raw, &self.session_id, false)
+        Self {
+            config_seq: self.config_seq,
+            ..Self::parse(&self.raw, &self.session_id, false)
+        }
     }
 
     fn parse(result: &Value, fallback_id: &str, legacy_first: bool) -> Self {
@@ -336,18 +350,23 @@ impl AcpSessionInfo {
             legacy_current_mode.or(config_current_mode)
         };
 
-        let efforts = effort_option
+        // Trimmed for display and matching; the agent's exact value is kept to
+        // send back.
+        let (efforts, effort_wire_values): (Vec<String>, Vec<String>) = effort_option
             .map(|option| {
                 config_choices(option)
                     .into_iter()
                     .filter_map(|choice| string_field(choice, &["value"]))
-                    .filter(|value| !value.is_empty())
-                    .collect::<Vec<_>>()
+                    .map(|value| (value.trim().to_owned(), value))
+                    .filter(|(trimmed, _)| !trimmed.is_empty())
+                    .unzip()
             })
             .unwrap_or_default();
         let effort_config_id = effort_option.and_then(|option| string_field(option, &["id"]));
         let current_effort = effort_option
             .and_then(|option| string_field(option, &["currentValue", "current_value"]))
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
             .or_else(|| (!efforts.is_empty()).then(|| efforts[0].clone()));
 
         Self {
@@ -362,10 +381,90 @@ impl AcpSessionInfo {
             mode_config_id,
             effort_config_id,
             efforts,
+            effort_wire_values,
             current_effort,
             config_options,
             raw: result.clone(),
+            config_seq: 0,
+            legacy_first,
         }
+    }
+
+    /// The offered level `requested` names (case-insensitively), as the
+    /// trimmed level and the agent's exact value to send for it.
+    pub fn resolve_effort(&self, requested: &str) -> Option<(String, String)> {
+        let requested = requested.trim();
+        let index = self
+            .efforts
+            .iter()
+            .position(|level| level.eq_ignore_ascii_case(requested))?;
+        let wire = self
+            .effort_wire_values
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| self.efforts[index].clone());
+        Some((self.efforts[index].clone(), wire))
+    }
+
+    /// Folds the option list from the frame with sequence number `seq`, unless
+    /// a list from the same or a newer frame is already applied. Returns
+    /// whether it was applied.
+    pub fn apply_config_at(&mut self, seq: u64, config: Value) -> bool {
+        if seq <= self.config_seq || !config.is_array() {
+            return false;
+        }
+        self.config_seq = seq;
+        self.apply_config_options(config);
+        true
+    }
+
+    /// Folds a fresh `configOptions` list into this session's catalogues.
+    ///
+    /// ACP v1 agents answer `session/set_config_option`, and announce changes
+    /// with a `config_option_update`, with the full updated list: switching
+    /// model often changes, adds or removes the thought-level option. The list
+    /// is read under the precedence this session was parsed with. A model or
+    /// mode catalogue that comes from the legacy objects keeps the selection
+    /// h4rn tracked rather than reverting to the stale opening reply. A value
+    /// that is not an array is ignored.
+    fn apply_config_options(&mut self, config: Value) {
+        if !config.is_array() {
+            return;
+        }
+        let mut raw = match self.raw.clone() {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        raw.remove("config_options");
+        raw.insert("configOptions".into(), config);
+        // The legacy current ids in the opening reply are stale once h4rn has
+        // switched; the tracked ones are what the session runs now.
+        if let Some(current) = &self.current_model_id
+            && let Some(Value::Object(models)) = raw.get_mut("models")
+        {
+            models.remove("current_model_id");
+            models.insert("currentModelId".into(), Value::String(current.clone()));
+        }
+        if let Some(current) = &self.current_mode_id
+            && let Some(Value::Object(modes)) = raw.get_mut("modes")
+        {
+            modes.remove("current_mode_id");
+            modes.insert("currentModeId".into(), Value::String(current.clone()));
+        }
+        let raw = Value::Object(raw);
+        let parsed = Self::parse(&raw, &self.session_id, self.legacy_first);
+        self.models = parsed.models;
+        self.current_model_id = parsed.current_model_id.or(self.current_model_id.take());
+        self.model_config_id = parsed.model_config_id;
+        self.modes = parsed.modes;
+        self.current_mode_id = parsed.current_mode_id.or(self.current_mode_id.take());
+        self.mode_config_id = parsed.mode_config_id;
+        self.effort_config_id = parsed.effort_config_id;
+        self.efforts = parsed.efforts;
+        self.effort_wire_values = parsed.effort_wire_values;
+        self.current_effort = parsed.current_effort;
+        self.config_options = parsed.config_options;
+        self.raw = raw;
     }
 
     /// Finds the model id a requested slug refers to.
@@ -1740,16 +1839,41 @@ mod tests {
                     "type": "select",
                     "currentValue": "high",
                     "options": [
-                        {"value": "low", "name": "Low"},
-                        {"value": "high", "name": "High"}
+                        {"value": " low ", "name": "Low"},
+                        {"value": "high", "name": "High"},
+                        {"value": "  ", "name": "Blank"}
                     ]
                 }
             ]
         });
         let info = AcpSessionInfo::from_value(&result, "");
         assert_eq!(info.effort_config_id.as_deref(), Some("reasoning_effort"));
+        // Values are trimmed and a blank one is dropped.
         assert_eq!(info.efforts, vec!["low", "high"]);
         assert_eq!(info.current_effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn a_config_refresh_replaces_the_levels_and_ignores_a_non_array() {
+        let opening = json!({
+            "sessionId": "s-1",
+            "configOptions": [{
+                "id": "thought",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "low",
+                "options": [{"value": "low"}, {"value": "high"}]
+            }]
+        });
+        let mut info = AcpSessionInfo::from_value(&opening, "");
+        info.apply_config_options(json!({"not": "a list"}));
+        assert_eq!(info.efforts, vec!["low", "high"], "a non-array is ignored");
+
+        // The agent dropped its thought-level option entirely.
+        info.apply_config_options(json!([]));
+        assert!(info.efforts.is_empty());
+        assert_eq!(info.effort_config_id, None);
+        assert_eq!(info.session_id, "s-1");
     }
 
     #[test]

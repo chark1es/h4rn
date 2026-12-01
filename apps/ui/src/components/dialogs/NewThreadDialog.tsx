@@ -20,13 +20,23 @@ import { Textarea } from "@/components/ui/textarea";
 import { AttachmentTray } from "@/features/attachments/AttachmentTray";
 import { FILE_ACCEPT } from "@/features/attachments/picker";
 import { useAttachmentDrafts, useAttachShortcut } from "@/features/attachments/use-attachments";
-import { acpModeChoices, acpModelChoices, acpPickerOptions } from "@/features/harnesses/acpForm";
+import {
+  acpEffortChoices,
+  acpModeChoices,
+  acpModelChoices,
+  acpPickerOptions,
+} from "@/features/harnesses/acpForm";
 import {
   probeAcpAgent,
   useAcpAgents,
   useHarnesses,
   useHarnessVersions,
 } from "@/features/harnesses/harnessStore";
+import {
+  effortFromItemValue,
+  effortItemValue,
+  useEffortChoice,
+} from "@/features/models/effortChoice";
 import { ModelField } from "@/features/models/ModelField";
 import { useModelChoice } from "@/features/models/modelChoice";
 import { detectedModel, useHarnessModels } from "@/features/models/modelStore";
@@ -42,6 +52,8 @@ import { closeNewThread, createThread, useApp } from "@/lib/store/appStore";
 import { defaultThreadHostId, localOnlyHostOptions } from "@/lib/thread-hosts";
 import {
   effortLabel,
+  isDefaultModelChoice,
+  modelEffortsOf,
   newThreadFastSupported,
   threadEffortChoices,
   threadModeChoices,
@@ -149,7 +161,6 @@ export function NewThreadDialog() {
   const [workspace, setWorkspace] = useState(DEFAULT_NEW_THREAD_WORKSPACE);
   const threadSettings = useThreadSettings();
   const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>(threadSettings.defaultPermissionMode);
-  const [reasoningEffort, setReasoningEffort] = useState<string>("default");
   const [fast, setFast] = useState(false);
   /** Run in a new checkout instead of the project's main folder. */
   const [worktreeEnabled, setWorktreeEnabled] = useState(false);
@@ -322,14 +333,19 @@ export function NewThreadDialog() {
   // Effort and fast belong to one harness: switching harnesses keeps a value
   // the new one offers and otherwise returns to its default.
   // The levels come from the chosen model as the harness listed it.
-  const modelEfforts = detectedModel(detected, model.trim())?.efforts;
-  const efforts = threadEffortChoices(harness, undefined, modelEfforts);
+  // A configured agent's probe names the levels of its session's default
+  // model only: a fresh probe's answer (even an empty one), else the stored
+  // one. A concrete model shows no level until a session reports its own.
+  const modelEfforts = modelEffortsOf(detectedModel(detected, model.trim()));
+  const agentEfforts =
+    harness === "acp" && isDefaultModelChoice(model, detected)
+      ? acpEffortChoices(probe, probeFailed, selectedAgent?.efforts)
+      : undefined;
+  const efforts = threadEffortChoices(harness, undefined, modelEfforts, agentEfforts);
+  const [reasoningEffort, setReasoningEffort] = useEffortChoice(efforts);
   const effortKey = efforts.join(",");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new set of levels is a new model or harness, whose fast tier is its own.
   useEffect(() => {
-    const offered = effortKey.split(",").filter(Boolean);
-    setReasoningEffort((current) =>
-      current === "default" || offered.includes(current) ? current : "default",
-    );
     setFast(false);
   }, [effortKey]);
   // Fast belongs to the chosen model: the threads on this host are the only
@@ -426,7 +442,7 @@ export function NewThreadDialog() {
       prompt: draft.text.trim(),
       attachments: attachments.attachments,
       runtimeMode,
-      reasoningEffort: reasoningEffort === "default" ? null : reasoningEffort,
+      reasoningEffort,
       fast,
       worktree:
         worktreeEnabled && gitProject
@@ -549,6 +565,8 @@ export function NewThreadDialog() {
               ) : harness !== "acp" &&
                 HARNESS_THINKING[harness] &&
                 efforts.length === 0 &&
+                // A model whose CLI says it has no effort control gets no note.
+                modelEfforts !== null &&
                 harness in THINKING_KEYS ? (
                 <FieldNote>{t(THINKING_KEYS[harness as keyof typeof THINKING_KEYS])}</FieldNote>
               ) : null}
@@ -560,12 +578,15 @@ export function NewThreadDialog() {
                   id="new-thread-effort"
                   block
                   label={t("newThread.effort")}
-                  value={reasoningEffort}
+                  value={effortItemValue(reasoningEffort)}
                   options={[
-                    { value: "default", label: t("common:default") },
-                    ...efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
+                    { value: effortItemValue(null), label: t("common:default") },
+                    ...efforts.map((effort) => ({
+                      value: effortItemValue(effort),
+                      label: effortLabel(effort),
+                    })),
                   ]}
-                  onChange={setReasoningEffort}
+                  onChange={(value) => setReasoningEffort(effortFromItemValue(value))}
                 />
                 <FieldNote>{t("newThread.effortHint")}</FieldNote>
               </Field>

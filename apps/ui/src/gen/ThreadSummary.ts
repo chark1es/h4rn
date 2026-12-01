@@ -105,6 +105,14 @@ reasoning_effort?: string,
  */
 reasoning_efforts: Array<string>, 
 /**
+ * Whether a live session reported its effort catalogue.
+ *
+ * When true, `reasoning_efforts` is that catalogue even when it is empty
+ * (the session offers no level). When false, or from an older daemon, no
+ * live session has described one yet.
+ */
+reasoning_efforts_reported: boolean, 
+/**
  * Model ids the last session advertised.
  *
  * Kept with the thread, including across a daemon restart, so a thread

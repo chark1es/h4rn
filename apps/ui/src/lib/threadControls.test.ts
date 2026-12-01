@@ -5,9 +5,12 @@ import { setLocalePreference } from "@/lib/i18n";
 import {
   effortLabel,
   fastSupported,
+  isDefaultModelChoice,
   modeLabel,
+  modelEffortsOf,
   newThreadFastSupported,
   nonDefaultSettings,
+  reportedEfforts,
   runtimeModeForModeId,
   threadEffortChoices,
   threadFastSupported,
@@ -26,6 +29,7 @@ function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     model: "claude-sonnet-5-5",
     runtime_mode: "approval_required",
     reasoning_efforts: [],
+    reasoning_efforts_reported: false,
     models: [],
     fast: false,
     tab: "working",
@@ -116,6 +120,68 @@ describe("thread controls", () => {
     expect(threadEffortChoices("codex", ["high"], ["low", "medium"])).toEqual(["high"]);
     // Levels for a harness without a thread-level effort control.
     expect(threadEffortChoices("opencode", [], ["low"])).toEqual(["low"]);
+  });
+
+  it("uses an ACP agent's probed levels only before a session reports its own", () => {
+    // No session yet, on the default model: the probe's levels.
+    expect(threadEffortChoices("acp", undefined, undefined, ["low", "high"])).toEqual([
+      "low",
+      "high",
+    ]);
+    // A reported catalogue wins, and an empty one is an answer, not a gap.
+    expect(threadEffortChoices("acp", ["max"], [], ["low"])).toEqual(["max"]);
+    expect(threadEffortChoices("acp", [], [], ["low"])).toEqual([]);
+    // A concrete model (no probe levels passed) shows none.
+    expect(threadEffortChoices("acp", undefined, ["medium"], undefined)).toEqual([]);
+    // Only a configured agent has a probe.
+    expect(threadEffortChoices("opencode", [], [], ["low"])).toEqual([]);
+  });
+
+  it("offers no level for a model whose CLI says it has no effort control", () => {
+    const plain = {
+      id: "plain",
+      display_name: null,
+      description: null,
+      is_default: false,
+      efforts: [],
+      effort_unsupported: true,
+    };
+    expect(modelEffortsOf(plain)).toBeNull();
+    expect(modelEffortsOf({ ...plain, effort_unsupported: false, efforts: ["low"] })).toEqual([
+      "low",
+    ]);
+    expect(modelEffortsOf(undefined)).toBeUndefined();
+    // No harness-wide fallback, and not the live session's generic list.
+    expect(threadEffortChoices("claude_code", [], null)).toEqual([]);
+    expect(threadEffortChoices("claude_code", ["low", "high"], null)).toEqual([]);
+    // A model the CLI said nothing about keeps the harness's levels.
+    expect(threadEffortChoices("claude_code", [], undefined)).toContain("high");
+  });
+
+  it("knows the harness's default model and a reported catalogue", () => {
+    const detected = [
+      { id: "default", display_name: null, description: null, is_default: true, efforts: [] },
+      { id: "m-1", display_name: null, description: null, is_default: false, efforts: [] },
+    ];
+    expect(isDefaultModelChoice("", detected)).toBe(true);
+    expect(isDefaultModelChoice("default", detected)).toBe(true);
+    expect(isDefaultModelChoice("m-1", detected)).toBe(false);
+    expect(isDefaultModelChoice(" Default ", detected)).toBe(true);
+    expect(isDefaultModelChoice("DEFAULT", [])).toBe(true);
+    expect(
+      isDefaultModelChoice("m-2", [{ ...detected[1], id: "m-2", is_default: true }] as never),
+    ).toBe(true);
+
+    expect(reportedEfforts({ reasoning_efforts: [], reasoning_efforts_reported: true })).toEqual(
+      [],
+    );
+    expect(
+      reportedEfforts({ reasoning_efforts: [], reasoning_efforts_reported: false }),
+    ).toBeUndefined();
+    // An older daemon does not say; a list it sent was still reported.
+    expect(
+      reportedEfforts({ reasoning_efforts: ["low"], reasoning_efforts_reported: false }),
+    ).toEqual(["low"]);
   });
 
   it("offers fast mode only on Codex", () => {

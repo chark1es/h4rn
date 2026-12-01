@@ -45,6 +45,24 @@ struct StoredAgent {
     /// Reasoning-effort values from the last successful probe.
     #[serde(default)]
     efforts: Vec<String>,
+    /// Whether the last successful probe found the agent can load or resume
+    /// a session. `None` when no probe of this daemon answered it, including
+    /// a record written before the daemon asked.
+    #[serde(default)]
+    resumes: Option<bool>,
+    /// Which configuration this is, for this run of the daemon: every add or
+    /// edit takes a new one, so a fact remembered about an older
+    /// configuration can tell it is stale. Not persisted.
+    #[serde(skip)]
+    revision: u64,
+}
+
+/// The source of [`StoredAgent::revision`], shared by every agent list so a
+/// removed and re-added id never reuses one.
+static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Owns `acp-agents.json` for this daemon.
@@ -79,7 +97,11 @@ impl AcpAgentService {
             .agents
             .into_iter()
             .filter_map(|agent| match validated(agent.spec.clone()) {
-                Ok(spec) => Some(StoredAgent { spec, ..agent }),
+                Ok(spec) => Some(StoredAgent {
+                    spec,
+                    revision: next_revision(),
+                    ..agent
+                }),
                 Err(error) => {
                     tracing::warn!(
                         id = %agent.spec.id,
@@ -143,6 +165,8 @@ impl AcpAgentService {
             models: Vec::new(),
             modes: Vec::new(),
             efforts: Vec::new(),
+            resumes: None,
+            revision: next_revision(),
         });
         // Persist first: a failed save must leave the live list unchanged.
         save(&self.path, &next)?;
@@ -174,7 +198,9 @@ impl AcpAgentService {
         next[index].models.clear();
         next[index].modes.clear();
         next[index].efforts.clear();
+        next[index].resumes = None;
         next[index].spec = spec;
+        next[index].revision = next_revision();
         save(&self.path, &next)?;
         let updated = view(&next[index]);
         *agents = next;
@@ -237,6 +263,7 @@ impl AcpAgentService {
         agent.models = probe.models.clone();
         agent.modes = probe.modes.clone();
         agent.efforts = probe.efforts.clone();
+        agent.resumes = Some(probe.resumes);
         if let Err(error) = save(&self.path, &next) {
             tracing::warn!(error = %error.message, "could not persist an ACP agent's probe result");
         } else {
@@ -262,6 +289,22 @@ impl crate::harness_models::AgentModelSource for AcpAgentService {
             .find(|agent| agent.spec.id == id)
             .cloned()?;
         Some(model_snapshot(&stored))
+    }
+
+    fn agent_revision(&self, id: &str) -> Option<u64> {
+        lock(&self.agents)
+            .iter()
+            .find(|agent| agent.spec.id == id)
+            .map(|agent| agent.revision)
+    }
+
+    fn agent_resumes(&self, id: &str) -> Option<bool> {
+        // The stored probe fact alone: no command resolution on `PATH`, so a
+        // thread summary can ask on every update.
+        lock(&self.agents)
+            .iter()
+            .find(|agent| agent.spec.id == id)
+            .and_then(|agent| agent.resumes)
     }
 
     async fn probe(&self, id: &str) -> Result<(), String> {
@@ -369,6 +412,7 @@ fn view(agent: &StoredAgent) -> AcpAgent {
         version: agent.version.clone(),
         models: agent.models.clone(),
         modes: agent.modes.clone(),
+        efforts: agent.efforts.clone(),
     }
 }
 
@@ -558,6 +602,8 @@ fn model_snapshot(agent: &StoredAgent) -> crate::harness_models::AgentSnapshot {
         id: agent.spec.id.clone(),
         installed: resolve_acp_command(&agent.spec.command).is_some(),
         models: agent.models.clone(),
+        efforts: agent.efforts.clone(),
+        resumes: agent.resumes,
         fingerprint: spec_fingerprint(&agent.spec),
     }
 }
@@ -655,6 +701,37 @@ mod tests {
     }
 
     #[test]
+    fn an_older_record_does_not_claim_the_agent_starts_afresh() {
+        use crate::harness_models::AgentModelSource;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Written before the daemon asked whether the agent resumes.
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"agents": [{"id": "demo", "name": "Demo", "command": "demo-agent",
+                "models": [], "modes": [], "efforts": ["low"]}]}"#,
+        )
+        .expect("write the old list");
+        let service = AcpAgentService::open(dir.path()).expect("open");
+        let snapshot = service.agent("demo").expect("the agent");
+        assert_eq!(snapshot.efforts, ["low"]);
+        assert_eq!(
+            snapshot.resumes, None,
+            "never asked is not \"does not resume\""
+        );
+
+        // A probe's answer is stored as known.
+        {
+            let mut agents = lock(&service.agents);
+            agents[0].resumes = Some(true);
+        }
+        assert_eq!(
+            service.agent("demo").expect("the agent").resumes,
+            Some(true)
+        );
+    }
+
+    #[test]
     fn the_view_masks_environment_values_but_the_admin_spec_keeps_them() {
         let dir = tempfile::tempdir().expect("tempdir");
         let service = AcpAgentService::open(dir.path()).expect("open");
@@ -693,20 +770,30 @@ mod tests {
                 name: "Default".into(),
                 description: None,
             }];
+            agents[0].efforts = vec!["low".into(), "high".into()];
+            agents[0].resumes = Some(true);
         }
 
         let listed = service.list();
         assert_eq!(listed[0].version.as_deref(), Some("1.2.3"));
         assert_eq!(listed[0].models[0].id, "demo-model");
         assert_eq!(listed[0].modes[0].id, "default");
+        assert_eq!(listed[0].efforts, ["low", "high"]);
 
         // A command-line edit invalidates what the old command advertised.
+        let before = service.agent_revision("demo").expect("a revision");
         let mut next = spec("demo");
         next.command = "another-agent".into();
         let updated = service.update("demo", next).expect("update");
         assert!(updated.version.is_none());
         assert!(updated.models.is_empty());
         assert!(updated.modes.is_empty());
+        assert!(updated.efforts.is_empty());
+        // The capability is a probe result too: the new command is unknown.
+        use crate::harness_models::AgentModelSource;
+        assert_eq!(service.agent_resumes("demo"), None);
+        // ...and is a new configuration, so facts about the old one are stale.
+        assert_ne!(service.agent_revision("demo"), Some(before));
     }
 
     #[test]

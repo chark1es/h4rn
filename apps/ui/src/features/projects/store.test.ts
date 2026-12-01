@@ -17,6 +17,7 @@ function thread(
     model: "claude-sonnet-5",
     runtime_mode: "approval_required",
     reasoning_efforts: [],
+    reasoning_efforts_reported: false,
     models: [],
     fast: false,
     tab: "done",

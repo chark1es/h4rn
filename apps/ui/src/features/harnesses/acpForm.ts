@@ -184,6 +184,19 @@ export function acpModeChoices(
 }
 
 /**
+ * The thinking levels the new-thread picker reads for a configured agent, with
+ * the same probe/cache fallback as the model list.
+ */
+export function acpEffortChoices(
+  probe: { efforts?: string[] } | undefined,
+  probeFailed: boolean,
+  cached: string[] | undefined,
+): string[] {
+  const levels = probe && !probeFailed ? (probe.efforts ?? []) : (cached ?? []);
+  return levels.map((level) => level.trim()).filter((level) => level !== "");
+}
+
+/**
  * The model ids the new-thread picker offers for a configured agent.
  *
  * A probe that ran successfully is the fresh answer. A failed probe (a rejected

@@ -84,6 +84,13 @@ pub struct AcpAgent {
     /// Modes from the last successful probe.
     #[serde(default)]
     pub modes: Vec<AcpAgentMode>,
+    // Thinking levels (the ACP `thought_level` option's values) from the last
+    // successful probe. They describe the session's default model; empty when
+    // the agent exposes no thinking-level option. A plain comment, kept last:
+    // ts-rs writes a doc comment's field with a trailing space before it.
+    #[allow(missing_docs)]
+    #[serde(default)]
+    pub efforts: Vec<String>,
 }
 
 /// One model an agent advertised over ACP.
@@ -145,4 +152,12 @@ pub struct AcpAgentProbe {
     #[serde(default)]
     #[ts(optional)]
     pub error: Option<String>,
+    // Whether the agent can load or resume a session (its `initialize`
+    // capabilities). Such an agent continues a thread's conversation on the
+    // model it was running, so "its default model" names nothing a resumed
+    // thread can select. A plain comment, kept last: ts-rs writes a doc
+    // comment's field with a trailing space before it.
+    #[allow(missing_docs)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resumes: bool,
 }

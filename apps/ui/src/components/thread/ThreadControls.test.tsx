@@ -14,7 +14,12 @@ const mock = vi.hoisted(() => ({
     setThreadReasoningEffort: vi.fn(async () => true),
     setThreadRuntimeMode: vi.fn(async () => true),
   },
-  agents: [] as { id: string; modes: { id: string }[]; models: { id: string }[] }[],
+  agents: [] as {
+    id: string;
+    modes: { id: string }[];
+    models: { id: string }[];
+    efforts?: string[];
+  }[],
 }));
 
 vi.mock("@/lib/store/appStore", () => ({
@@ -44,6 +49,7 @@ function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     model: "claude-sonnet-5-5",
     runtime_mode: "approval_required",
     reasoning_efforts: [],
+    reasoning_efforts_reported: false,
     models: [],
     fast: false,
     tab: "working",
@@ -183,6 +189,64 @@ describe("ThreadControls", () => {
     // pretending the built-in four are available.
     expect(screen.queryByRole("menu", { name: "Permission mode" })).toBeNull();
     expect(screen.getByText(/the agent manages its own mode/)).toBeTruthy();
+  });
+
+  it("offers an agent's probed levels only on its default model, before a session", () => {
+    mock.agents = [{ id: "demo", modes: [], models: [{ id: "m-1" }], efforts: ["low", "high"] }];
+    const { unmount } = render(
+      <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "default" })} />,
+    );
+    fireEvent.click(screen.getByText("default"));
+    const levels = Array.from(
+      screen.getByLabelText("Reasoning effort").querySelectorAll('[role="option"]'),
+    ).map((row) => row.textContent);
+    expect(levels).toEqual(["Low", "High"]);
+    unmount();
+
+    // The probe said nothing about a concrete model's levels.
+    cleanup();
+    render(
+      <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "m-1" })} />,
+    );
+    fireEvent.click(screen.getByText("m-1"));
+    expect(screen.queryByLabelText("Reasoning effort")).toBeNull();
+  });
+
+  it("can always reset a saved level, even one no longer offered", () => {
+    mock.agents = [{ id: "demo", modes: [], models: [{ id: "m-1" }], efforts: [] }];
+    render(
+      <ThreadControls
+        summary={summary({
+          harness: "acp",
+          agent_id: "demo",
+          model: "m-1",
+          reasoning_effort: "max",
+          reasoning_efforts: [],
+          reasoning_efforts_reported: true,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByText("m-1"));
+    const reset = screen.getByRole("option", { name: /Harness default/ });
+    fireEvent.click(reset);
+    expect(mock.actions.setThreadReasoningEffort).toHaveBeenCalledWith("th_1", null);
+  });
+
+  it("trusts a live ACP session that reports no levels", () => {
+    mock.agents = [{ id: "demo", modes: [], models: [{ id: "m-1" }], efforts: ["low", "high"] }];
+    render(
+      <ThreadControls
+        summary={summary({
+          harness: "acp",
+          agent_id: "demo",
+          model: "default",
+          reasoning_efforts: [],
+          reasoning_efforts_reported: true,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByText("default"));
+    expect(screen.queryByLabelText("Reasoning effort")).toBeNull();
   });
 
   it("offers the agent's advertised modes and models in the composer", async () => {

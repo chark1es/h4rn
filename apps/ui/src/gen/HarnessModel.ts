@@ -28,4 +28,4 @@ is_default: boolean,
  * `supportedEffortLevels`, Codex's `supportedReasoningEfforts`), in the
  * CLI's order. Empty when the CLI reports none.
  */
-efforts: Array<string>, };
+efforts: Array<string>, effort_unsupported?: boolean, };

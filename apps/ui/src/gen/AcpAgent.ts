@@ -52,4 +52,4 @@ models: Array<AcpAgentModel>,
 /**
  * Modes from the last successful probe.
  */
-modes: Array<AcpAgentMode>, };
+modes: Array<AcpAgentMode>, efforts: Array<string>, };
