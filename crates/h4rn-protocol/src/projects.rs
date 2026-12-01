@@ -86,3 +86,97 @@ pub struct DirectoryListing {
     /// Whether the listed folder is itself a git work tree.
     pub git: bool,
 }
+
+/// Where `git clone` has got, as git itself reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CloneStage {
+    /// Started; git has not reported anything yet.
+    Connecting,
+    /// The remote is enumerating, counting or compressing objects.
+    Counting,
+    /// Objects are downloading.
+    Receiving,
+    /// Downloaded objects are being indexed.
+    Resolving,
+    /// Files are being written into the folder.
+    Checkout,
+}
+
+/// Whether a clone is still going and how it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CloneState {
+    /// git is running.
+    Running,
+    /// Cloned (or the folder already held this repository) and registered.
+    Done,
+    /// git failed or stalled; the partial folder was removed.
+    Failed,
+    /// Stopped on request; the partial folder was removed.
+    Cancelled,
+}
+
+/// One clone the daemon runs in the background, with its latest progress.
+///
+/// Progress arrives as [`ProjectCloneEvent`] frames; a client that reconnects
+/// reads the current list with `ListProjectClones`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProjectClone {
+    /// Identifies this clone, for Cancel.
+    pub clone_id: String,
+    /// Host that runs the clone.
+    pub host: HostId,
+    /// Repository being cloned, without any credentials in the URL.
+    pub url: String,
+    /// Absolute folder the repository goes into.
+    pub path: String,
+    /// Running, done, failed or cancelled.
+    pub state: CloneState,
+    /// The current stage.
+    pub stage: CloneStage,
+    /// How far the current stage is, 0 to 100, when git says.
+    pub stage_percent: Option<u8>,
+    /// The whole clone, 0 to 100: receiving is most of it, then resolving
+    /// and checkout. Absent until git reports a percentage.
+    pub percent: Option<u8>,
+    /// Bytes received so far, when git reports them.
+    #[ts(type = "number | null")]
+    pub received_bytes: Option<u64>,
+    /// Download speed in bytes per second, when git reports it.
+    #[ts(type = "number | null")]
+    pub bytes_per_second: Option<u64>,
+    /// git has printed nothing for a while; the speed is no longer current.
+    #[serde(default)]
+    pub stalled: bool,
+    /// Why it failed.
+    #[serde(default)]
+    pub error: Option<crate::ProtoError>,
+    /// The registered project, once the clone is done.
+    #[serde(default)]
+    pub project: Option<Project>,
+    /// The folder already held this repository, so it was opened instead of cloned.
+    #[serde(default)]
+    pub reused: bool,
+    /// When the clone started.
+    pub started_at: DateTime<Utc>,
+    /// When it ended.
+    #[serde(default)]
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// A transient clone progress frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProjectCloneEvent {
+    /// The clone's latest state.
+    pub clone: ProjectClone,
+}
+
+/// Where cloned repositories go on a host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProjectSettings {
+    /// The folder h4rn clones repositories into (`<root>/<repository>`), absolute.
+    pub managed_root: String,
+    /// The root used when none is set: `~/h4rn`, absolute.
+    pub default_managed_root: String,
+}

@@ -5,30 +5,61 @@
 //! running `git init`), or clone a repository. Every git call runs without a
 //! shell, with arguments as an array and `--` before user-supplied values, so
 //! a URL or folder name can never become an option.
+//!
+//! Clones run in the background ([`ProjectService::start_clone`]) and report
+//! progress as transient frames, so a big repository never meets a request
+//! timeout. Repositories go into one h4rn-managed folder, `~/h4rn` unless the
+//! person picks another ([`ProjectService::managed_root`]).
 
+mod clone;
+
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use h4rn_protocol::{
-    DirectoryEntry, DirectoryListing, HostId, ProjectSource, ProtoError, ProtoErrorCode,
+    CloneStage, CloneState, DirectoryEntry, DirectoryListing, HostId, ProjectClone,
+    ProjectCloneEvent, ProjectSettings, ProjectSource, ProtoError, ProtoErrorCode,
 };
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, broadcast, watch};
 
+pub use clone::{STALL_TIMEOUT, parse_progress};
 pub use h4rn_protocol::Project;
 
 const FILE: &str = "projects.json";
-/// A clone that has not finished in this long is stopped.
-const CLONE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// The managed folder's name under the home folder.
+const MANAGED_DIR: &str = "h4rn";
 /// Folders listed per directory; enough for any picker.
 const MAX_ENTRIES: usize = 500;
+/// How long an ended clone stays listed for a client that reconnects.
+const KEEP_ENDED: Duration = Duration::from_secs(10 * 60);
+/// At most one progress frame per clone this often; stage changes go at once.
+const FRAME_INTERVAL: Duration = Duration::from_millis(250);
+/// How long Cancel waits for git to stop and the folder to go.
+const CANCEL_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Default, Serialize, Deserialize)]
 struct ProjectsFile {
     projects: Vec<Project>,
+    /// The folder clones go into; absent means `~/h4rn`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    managed_root: Option<String>,
+}
+
+/// One background clone.
+struct CloneJob {
+    clone: ProjectClone,
+    /// Set to true to stop git.
+    cancel: watch::Sender<bool>,
+    /// Turns true once the clone has ended and its folder is settled.
+    ended: watch::Receiver<bool>,
+    /// The destination, compared while the clone runs.
+    path: PathBuf,
+    ended_at: Option<Instant>,
 }
 
 /// Owns `projects.json` for this host.
@@ -37,6 +68,11 @@ pub struct ProjectService {
     host: HostId,
     home: PathBuf,
     projects: Mutex<Vec<Project>>,
+    /// The managed folder the person chose; `None` is `~/h4rn`.
+    managed_root: std::sync::Mutex<Option<PathBuf>>,
+    clones: std::sync::Mutex<BTreeMap<String, CloneJob>>,
+    clone_events: broadcast::Sender<ProjectCloneEvent>,
+    stall_timeout: Duration,
     fs: Option<Arc<crate::fs::FsService>>,
 }
 
@@ -77,8 +113,19 @@ impl ProjectService {
             host,
             home,
             projects: Mutex::new(file.projects),
+            managed_root: std::sync::Mutex::new(file.managed_root.map(PathBuf::from)),
+            clones: std::sync::Mutex::new(BTreeMap::new()),
+            clone_events: broadcast::channel(256).0,
+            stall_timeout: STALL_TIMEOUT,
             fs: None,
         })
+    }
+
+    /// Stops a clone after this long without progress instead of
+    /// [`STALL_TIMEOUT`] (tests).
+    pub fn with_clone_stall_timeout(mut self, timeout: Duration) -> Self {
+        self.stall_timeout = timeout;
+        self
     }
 
     /// Lets the IDE browse every registered project folder.
@@ -176,13 +223,12 @@ impl ProjectService {
                         "Choose another folder name, or open the existing folder instead.",
                     ));
                 }
-                let target = path.display().to_string();
-                git(
-                    &parent,
-                    &["clone", "--quiet", "--", &url, &target],
-                    CLONE_TIMEOUT,
-                )
-                .await?;
+                // No total deadline: only a clone that stops making progress
+                // is stopped. Background clones report the same progress.
+                let (_cancel, never) = watch::channel(false);
+                clone::run(&parent, &url, &path, self.stall_timeout, never, |_| {})
+                    .await
+                    .map_err(clone::CloneFailure::into_error)?;
                 path
             }
         };
@@ -222,6 +268,348 @@ impl ProjectService {
             tracing::warn!(path = %project.path, %error, "the IDE cannot browse the new project");
         }
         Ok(project)
+    }
+
+    // ------------------------------------------------------------------
+    // The h4rn-managed folder
+    // ------------------------------------------------------------------
+
+    /// The folder h4rn clones repositories into, `<root>/<repository>`:
+    /// `~/h4rn` unless the person chose another in Settings. It may not exist
+    /// yet; whatever writes into it creates it. Other h4rn-owned folders (such
+    /// as a chat's working folder) belong under it too.
+    pub fn managed_root(&self) -> PathBuf {
+        lock(&self.managed_root)
+            .clone()
+            .unwrap_or_else(|| self.default_managed_root())
+    }
+
+    /// `~/h4rn`, the managed folder when none is set.
+    pub fn default_managed_root(&self) -> PathBuf {
+        self.home.join(MANAGED_DIR)
+    }
+
+    /// Where clones go, for Settings.
+    pub fn settings(&self) -> ProjectSettings {
+        ProjectSettings {
+            managed_root: self.managed_root().display().to_string(),
+            default_managed_root: self.default_managed_root().display().to_string(),
+        }
+    }
+
+    /// Changes the managed folder; `None` or an empty path goes back to `~/h4rn`.
+    /// Projects already cloned stay where they are.
+    pub async fn set_managed_root(
+        &self,
+        root: Option<&str>,
+    ) -> Result<ProjectSettings, ProtoError> {
+        let root = match root.map(str::trim).filter(|root| !root.is_empty()) {
+            Some(root) => Some(self.expand(root)?),
+            None => None,
+        };
+        if let Some(root) = &root
+            && root.exists()
+            && !root.is_dir()
+        {
+            return Err(invalid(
+                format!("{} is a file, not a folder", root.display()),
+                "Choose a folder for cloned repositories.",
+            ));
+        }
+        let root = root.filter(|root| *root != self.default_managed_root());
+        let projects = self.projects.lock().await;
+        let previous = std::mem::replace(&mut *lock(&self.managed_root), root);
+        if let Err(error) = self.save(&projects) {
+            *lock(&self.managed_root) = previous;
+            return Err(error);
+        }
+        Ok(self.settings())
+    }
+
+    // ------------------------------------------------------------------
+    // Background clones
+    // ------------------------------------------------------------------
+
+    /// Progress frames for every background clone.
+    pub fn subscribe_clones(&self) -> broadcast::Receiver<ProjectCloneEvent> {
+        self.clone_events.subscribe()
+    }
+
+    /// Running clones and the ones that ended in the last minutes, oldest first.
+    pub fn clones(&self) -> Vec<ProjectClone> {
+        let mut jobs = lock(&self.clones);
+        prune(&mut jobs);
+        jobs.values().map(|job| job.clone.clone()).collect()
+    }
+
+    /// Starts cloning `url` into `parent` (the managed folder when `None`)
+    /// and answers at once; progress arrives through [`Self::subscribe_clones`].
+    ///
+    /// The folder is `<parent>/<folder or repository name>`. When that folder
+    /// already holds the same repository it is opened as a project instead.
+    /// When it holds something else and no folder name was given,
+    /// `<repository>-<owner>` is tried before giving up.
+    pub async fn start_clone(
+        self: &Arc<Self>,
+        url: &str,
+        parent: Option<&str>,
+        folder: Option<&str>,
+        name: Option<String>,
+    ) -> Result<ProjectClone, ProtoError> {
+        let url = clone_url(url)?;
+        let parent = match parent.map(str::trim).filter(|parent| !parent.is_empty()) {
+            Some(parent) => self.existing_parent(parent)?,
+            None => {
+                let root = self.managed_root();
+                std::fs::create_dir_all(&root).map_err(|error| {
+                    ProtoError::new(
+                        ProtoErrorCode::Internal,
+                        format!("could not create {}: {error}", root.display()),
+                        "Choose another folder for cloned repositories in Settings.",
+                    )
+                })?;
+                root
+            }
+        };
+        let folder = folder
+            .map(str::trim)
+            .filter(|folder| !folder.is_empty())
+            .map(|folder| segment(folder).map(str::to_owned))
+            .transpose()?;
+        let busy: Vec<PathBuf> = lock(&self.clones)
+            .values()
+            .filter(|job| job.clone.state == CloneState::Running)
+            .map(|job| job.path.clone())
+            .collect();
+        let destination = clone_destination(&parent, &url, folder.as_deref(), &busy).await?;
+
+        let clone_id = format!("cln_{}", uuid::Uuid::now_v7().simple());
+        let (path, fresh) = match destination {
+            Destination::Reuse(path) => {
+                let project = self.register_folder(&path, name).await?;
+                let now = Utc::now();
+                let clone = ProjectClone {
+                    clone_id: clone_id.clone(),
+                    host: self.host.clone(),
+                    url: display_url(&url),
+                    path: project.path.clone(),
+                    state: CloneState::Done,
+                    stage: CloneStage::Checkout,
+                    stage_percent: Some(100),
+                    percent: Some(100),
+                    received_bytes: None,
+                    bytes_per_second: None,
+                    stalled: false,
+                    error: None,
+                    project: Some(project),
+                    reused: true,
+                    started_at: now,
+                    finished_at: Some(now),
+                };
+                let (cancel, _) = watch::channel(false);
+                let (_, ended) = watch::channel(true);
+                let mut jobs = lock(&self.clones);
+                prune(&mut jobs);
+                jobs.insert(
+                    clone_id,
+                    CloneJob {
+                        clone: clone.clone(),
+                        cancel,
+                        ended,
+                        path,
+                        ended_at: Some(Instant::now()),
+                    },
+                );
+                drop(jobs);
+                let _ = self.clone_events.send(ProjectCloneEvent {
+                    clone: clone.clone(),
+                });
+                return Ok(clone);
+            }
+            Destination::Clone { path, existed } => (path, !existed),
+        };
+
+        let clone = ProjectClone {
+            clone_id: clone_id.clone(),
+            host: self.host.clone(),
+            url: display_url(&url),
+            path: path.display().to_string(),
+            state: CloneState::Running,
+            stage: CloneStage::Connecting,
+            stage_percent: None,
+            percent: None,
+            received_bytes: None,
+            bytes_per_second: None,
+            stalled: false,
+            error: None,
+            project: None,
+            reused: false,
+            started_at: Utc::now(),
+            finished_at: None,
+        };
+        let (cancel, cancel_rx) = watch::channel(false);
+        let (ended_tx, ended) = watch::channel(false);
+        {
+            let mut jobs = lock(&self.clones);
+            prune(&mut jobs);
+            // Checked again under the lock: two starts for one folder race.
+            if jobs
+                .values()
+                .any(|job| job.clone.state == CloneState::Running && job.path == path)
+            {
+                return Err(already_cloning(&path));
+            }
+            jobs.insert(
+                clone_id.clone(),
+                CloneJob {
+                    clone: clone.clone(),
+                    cancel,
+                    ended,
+                    path: path.clone(),
+                    ended_at: None,
+                },
+            );
+        }
+        let _ = self.clone_events.send(ProjectCloneEvent {
+            clone: clone.clone(),
+        });
+
+        let service = Arc::clone(self);
+        tokio::spawn(async move {
+            service
+                .run_clone(clone_id, parent, url, path, fresh, name, cancel_rx)
+                .await;
+            let _ = ended_tx.send(true);
+        });
+        Ok(clone)
+    }
+
+    /// Stops a running clone, removes its partial folder and returns its
+    /// final state. An ended clone is returned as it is.
+    pub async fn cancel_clone(&self, clone_id: &str) -> Result<ProjectClone, ProtoError> {
+        let mut ended = {
+            let jobs = lock(&self.clones);
+            let job = jobs.get(clone_id).ok_or_else(|| {
+                ProtoError::plain(
+                    ProtoErrorCode::NotFound,
+                    format!("no clone {clone_id} on this host"),
+                )
+            })?;
+            if job.clone.state != CloneState::Running {
+                return Ok(job.clone.clone());
+            }
+            let _ = job.cancel.send(true);
+            job.ended.clone()
+        };
+        let _ = tokio::time::timeout(CANCEL_WAIT, ended.wait_for(|ended| *ended)).await;
+        lock(&self.clones)
+            .get(clone_id)
+            .map(|job| job.clone.clone())
+            .ok_or_else(|| internal("the clone disappeared while it was being cancelled"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_clone(
+        &self,
+        clone_id: String,
+        parent: PathBuf,
+        url: String,
+        path: PathBuf,
+        fresh: bool,
+        name: Option<String>,
+        cancel: watch::Receiver<bool>,
+    ) {
+        let mut last_frame: Option<Instant> = None;
+        let result = clone::run(&parent, &url, &path, self.stall_timeout, cancel, |tick| {
+            let mut jobs = lock(&self.clones);
+            let Some(job) = jobs.get_mut(&clone_id) else {
+                return;
+            };
+            let clone = &mut job.clone;
+            let urgent = match tick {
+                clone::Tick::Progress(line) => {
+                    let changed = clone.stage != line.stage;
+                    clone.stage = line.stage;
+                    clone.stage_percent = line.percent;
+                    if let Some(overall) = clone::overall_percent(line.stage, line.percent) {
+                        clone.percent = Some(clone.percent.map_or(overall, |old| old.max(overall)));
+                    }
+                    if line.bytes.is_some() {
+                        clone.received_bytes = line.bytes;
+                    }
+                    if line.stage == CloneStage::Receiving {
+                        clone.bytes_per_second = line.speed.or(clone.bytes_per_second);
+                    } else {
+                        clone.bytes_per_second = None;
+                    }
+                    clone.stalled = false;
+                    changed
+                }
+                clone::Tick::Stalled(stalled) => {
+                    clone.stalled = stalled;
+                    true
+                }
+            };
+            let due = last_frame.is_none_or(|at| at.elapsed() >= FRAME_INTERVAL);
+            if urgent || due {
+                last_frame = Some(Instant::now());
+                let _ = self.clone_events.send(ProjectCloneEvent {
+                    clone: clone.clone(),
+                });
+            }
+        })
+        .await;
+
+        let outcome = match result {
+            Ok(()) => match canonical(&path) {
+                Ok(canonical) => self.register(canonical, name).await.map_err(Some),
+                Err(error) => Err(Some(internal(format!(
+                    "could not open {}: {error}",
+                    path.display()
+                )))),
+            },
+            Err(clone::CloneFailure::Cancelled) => Err(None),
+            Err(failure) => Err(Some(failure.into_error())),
+        };
+        if outcome.is_err() {
+            discard_partial(&path, fresh);
+        }
+        let mut jobs = lock(&self.clones);
+        let Some(job) = jobs.get_mut(&clone_id) else {
+            return;
+        };
+        job.ended_at = Some(Instant::now());
+        let clone = &mut job.clone;
+        clone.finished_at = Some(Utc::now());
+        clone.stalled = false;
+        clone.bytes_per_second = None;
+        match outcome {
+            Ok(project) => {
+                clone.state = CloneState::Done;
+                clone.stage_percent = Some(100);
+                clone.percent = Some(100);
+                clone.path = project.path.clone();
+                clone.project = Some(project);
+            }
+            Err(None) => clone.state = CloneState::Cancelled,
+            Err(Some(error)) => {
+                clone.state = CloneState::Failed;
+                clone.error = Some(error);
+            }
+        }
+        let _ = self.clone_events.send(ProjectCloneEvent {
+            clone: clone.clone(),
+        });
+    }
+
+    async fn register_folder(
+        &self,
+        path: &Path,
+        name: Option<String>,
+    ) -> Result<Project, ProtoError> {
+        let path = canonical(path)
+            .map_err(|error| internal(format!("could not open {}: {error}", path.display())))?;
+        self.register(path, name).await
     }
 
     /// Renames one project.
@@ -338,8 +726,12 @@ impl ProjectService {
     }
 
     fn save(&self, projects: &[Project]) -> Result<(), ProtoError> {
+        let managed_root = lock(&self.managed_root)
+            .as_ref()
+            .map(|root| root.display().to_string());
         let body = serde_json::to_vec_pretty(&ProjectsFile {
             projects: projects.to_vec(),
+            managed_root,
         })
         .map_err(|error| internal(format!("could not encode projects: {error}")))?;
         let tmp = self.path.with_extension("json.tmp");
@@ -347,6 +739,182 @@ impl ProjectService {
             .and_then(|()| std::fs::rename(&tmp, &self.path))
             .map_err(|error| internal(format!("could not save projects: {error}")))
     }
+}
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Drops ended clones nobody needs any more.
+fn prune(jobs: &mut BTreeMap<String, CloneJob>) {
+    jobs.retain(|_, job| job.ended_at.is_none_or(|at| at.elapsed() < KEEP_ENDED));
+}
+
+fn already_cloning(path: &Path) -> ProtoError {
+    ProtoError::new(
+        ProtoErrorCode::Conflict,
+        format!("{} is already being cloned", path.display()),
+        "Wait for that clone to finish, or cancel it first.",
+    )
+}
+
+/// Removes what a failed or cancelled clone left. A folder that existed
+/// (empty) before the clone is kept, empty.
+fn discard_partial(path: &Path, fresh: bool) {
+    if let Err(error) = std::fs::remove_dir_all(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "could not remove a partial clone");
+        return;
+    }
+    if !fresh && let Err(error) = std::fs::create_dir(path) {
+        tracing::warn!(path = %path.display(), %error, "could not restore an empty folder");
+    }
+}
+
+/// Where a clone goes.
+#[derive(Debug, PartialEq, Eq)]
+enum Destination {
+    /// Clone into this folder; `existed` when it was already there, empty.
+    Clone { path: PathBuf, existed: bool },
+    /// The folder already holds this repository.
+    Reuse(PathBuf),
+}
+
+/// What a candidate folder holds.
+enum Occupant {
+    Free { existed: bool },
+    Same,
+    Other,
+}
+
+async fn occupant(path: &Path, url: &str) -> Occupant {
+    if !path.exists() {
+        return Occupant::Free { existed: false };
+    }
+    if !path.is_dir() {
+        return Occupant::Other;
+    }
+    if is_empty_dir(path) {
+        return Occupant::Free { existed: true };
+    }
+    if !path.join(".git").exists() {
+        return Occupant::Other;
+    }
+    match git_output(
+        path,
+        &["remote", "get-url", "origin"],
+        Duration::from_secs(10),
+    )
+    .await
+    {
+        Ok(origin) if same_repository(origin.trim(), url) => Occupant::Same,
+        _ => Occupant::Other,
+    }
+}
+
+/// Picks the folder for a clone of `url` under `parent`.
+async fn clone_destination(
+    parent: &Path,
+    url: &str,
+    folder: Option<&str>,
+    busy: &[PathBuf],
+) -> Result<Destination, ProtoError> {
+    let explicit = folder.is_some();
+    let name = match folder {
+        Some(folder) => folder.to_owned(),
+        None => repo_name(url).ok_or_else(|| {
+            invalid(
+                "could not tell the repository name from the URL",
+                "Type a folder name for the clone.",
+            )
+        })?,
+    };
+    let mut candidates = vec![name.clone()];
+    if !explicit && let Some(owner) = repo_owner(url) {
+        candidates.push(format!("{name}-{owner}"));
+    }
+    for candidate in candidates {
+        let path = parent.join(&candidate);
+        if busy.contains(&path) {
+            return Err(already_cloning(&path));
+        }
+        match occupant(&path, url).await {
+            Occupant::Free { existed } => return Ok(Destination::Clone { path, existed }),
+            Occupant::Same => return Ok(Destination::Reuse(path)),
+            Occupant::Other => {}
+        }
+    }
+    let path = parent.join(&name);
+    Err(invalid(
+        format!("{} already exists and holds something else", path.display()),
+        if explicit {
+            "Choose another folder name."
+        } else {
+            "Open Advanced and choose another folder name."
+        },
+    ))
+}
+
+/// A repository URL reduced to `host/owner/repo` (or a path for `file://`),
+/// so HTTPS, SSH and scp-style forms of one repository compare equal.
+fn repository_key(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    let (rest, scheme) = match url.split_once("://") {
+        Some((scheme, rest)) => (rest, Some(scheme)),
+        None => (url, None),
+    };
+    if scheme == Some("file") {
+        return rest.to_owned();
+    }
+    let (authority, path) = match scheme {
+        Some(_) => rest.split_once('/').unwrap_or((rest, "")),
+        // scp-style `git@github.com:owner/repo`.
+        None => rest.split_once(':').unwrap_or((rest, "")),
+    };
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = match host.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|char| char.is_ascii_digit()) => host,
+        _ => host,
+    };
+    format!(
+        "{}/{}",
+        host.to_ascii_lowercase(),
+        path.trim_matches('/').to_ascii_lowercase()
+    )
+}
+
+fn same_repository(left: &str, right: &str) -> bool {
+    repository_key(left) == repository_key(right)
+}
+
+/// `https://user:token@host/owner/repo` without the credentials.
+fn display_url(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest
+                .split_once('/')
+                .map_or((rest, None), |(a, p)| (a, Some(p)));
+            let host = authority.rsplit('@').next().unwrap_or(authority);
+            match path {
+                Some(path) => format!("{scheme}://{host}/{path}"),
+                None => format!("{scheme}://{host}"),
+            }
+        }
+        None => url.to_owned(),
+    }
+}
+
+/// The repository's owner, for a `<repo>-<owner>` folder name.
+fn repo_owner(url: &str) -> Option<String> {
+    let trimmed = url.trim().trim_end_matches('/');
+    let mut parts = trimmed.rsplit(['/', ':']);
+    parts.next()?;
+    let owner = parts.next()?;
+    segment(owner).ok().map(str::to_owned)
 }
 
 fn not_found(project_id: &str) -> ProtoError {
@@ -458,6 +1026,25 @@ async fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<(), ProtoEr
         message,
         "Check the URL and that this host can reach it; private repositories need git credentials on the host.",
     ))
+}
+
+/// Runs git and returns its standard output.
+async fn git_output(cwd: &Path, args: &[&str], timeout: Duration) -> Result<String, ProtoError> {
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(timeout, command.output())
+        .await
+        .map_err(|_| internal(format!("git {} took too long and was stopped", args[0])))?
+        .map_err(|error| internal(format!("could not run git: {error}")))?;
+    if !output.status.success() {
+        return Err(internal(format!("git {} failed", args[0])));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[cfg(test)]
@@ -605,6 +1192,280 @@ mod tests {
         assert_eq!(
             repo_name("https://github.com/acme/web/").as_deref(),
             Some("web")
+        );
+    }
+
+    /// `git init` plus one commit, so a clone has something to check out.
+    fn origin_repo(path: &Path) -> bool {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::write(path.join("README.md"), "hello").unwrap();
+        let run = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(path)
+                .env("GIT_AUTHOR_NAME", "h4rn")
+                .env("GIT_AUTHOR_EMAIL", "h4rn@example.invalid")
+                .env("GIT_COMMITTER_NAME", "h4rn")
+                .env("GIT_COMMITTER_EMAIL", "h4rn@example.invalid")
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        run(&["init", "--quiet"])
+            && run(&["add", "."])
+            && run(&["commit", "--quiet", "-m", "first"])
+    }
+
+    async fn until_ended(
+        events: &mut broadcast::Receiver<ProjectCloneEvent>,
+        clone_id: &str,
+    ) -> ProjectClone {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.clone.clone_id == clone_id && event.clone.state != CloneState::Running {
+                    return event.clone;
+                }
+            }
+        })
+        .await
+        .expect("the clone ended")
+    }
+
+    /// A server that accepts connections and never answers, so git waits.
+    async fn silent_server() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        (format!("http://127.0.0.1:{port}/acme/huge.git"), task)
+    }
+
+    async fn wait_for_dir(path: &Path) {
+        for _ in 0..100 {
+            if path.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn clones_in_the_background_into_the_managed_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let origin = home.path().join("src/acme/api");
+        if !origin_repo(&origin) {
+            eprintln!("git is not available; skipping the clone test");
+            return;
+        }
+        let projects = Arc::new(service(data.path(), home.path()));
+        let mut events = projects.subscribe_clones();
+        let url = format!("file://{}", origin.display());
+
+        let started = projects.start_clone(&url, None, None, None).await.unwrap();
+        assert_eq!(started.state, CloneState::Running);
+        assert_eq!(started.stage, CloneStage::Connecting);
+        assert_eq!(Path::new(&started.path), home.path().join("h4rn/api"));
+
+        let done = until_ended(&mut events, &started.clone_id).await;
+        assert_eq!(done.state, CloneState::Done, "{:?}", done.error);
+        assert_eq!(done.percent, Some(100));
+        assert!(!done.reused);
+        let project = done.project.expect("registered");
+        assert!(project.git);
+        assert!(home.path().join("h4rn/api/README.md").exists());
+        assert_eq!(projects.list().await, vec![project.clone()]);
+        assert_eq!(projects.clones().len(), 1, "ended clones stay listed");
+
+        // The same repository again opens the folder it is already in.
+        let again = projects
+            .start_clone(&format!("{url}.git"), None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(again.state, CloneState::Done);
+        assert!(again.reused);
+        assert_eq!(again.project.unwrap().id, project.id);
+        assert_eq!(projects.list().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_folder_holding_something_else_gets_the_owner_suffix() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let origin = home.path().join("src/acme/api");
+        if !origin_repo(&origin) {
+            eprintln!("git is not available; skipping the clone test");
+            return;
+        }
+        std::fs::create_dir_all(home.path().join("h4rn/api")).unwrap();
+        std::fs::write(home.path().join("h4rn/api/notes.txt"), "mine").unwrap();
+        let projects = Arc::new(service(data.path(), home.path()));
+        let mut events = projects.subscribe_clones();
+        let url = format!("file://{}", origin.display());
+
+        let started = projects.start_clone(&url, None, None, None).await.unwrap();
+        assert_eq!(Path::new(&started.path), home.path().join("h4rn/api-acme"));
+        let done = until_ended(&mut events, &started.clone_id).await;
+        assert_eq!(done.state, CloneState::Done, "{:?}", done.error);
+        assert!(home.path().join("h4rn/api/notes.txt").exists(), "untouched");
+
+        // A folder name the person typed is never renamed behind their back.
+        let error = projects
+            .start_clone(&url, None, Some("api"), None)
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("holds something else"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_git_and_removes_the_partial_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        if !origin_repo(&home.path().join("probe")) {
+            eprintln!("git is not available; skipping the clone test");
+            return;
+        }
+        let (url, server) = silent_server().await;
+        let projects = Arc::new(service(data.path(), home.path()));
+        let started = projects.start_clone(&url, None, None, None).await.unwrap();
+        let target = PathBuf::from(&started.path);
+        wait_for_dir(&target).await;
+
+        // A second clone into the same folder is refused while one runs.
+        let busy = projects
+            .start_clone(&url, None, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(busy.code, ProtoErrorCode::Conflict);
+
+        let cancelled = projects.cancel_clone(&started.clone_id).await.unwrap();
+        assert_eq!(cancelled.state, CloneState::Cancelled);
+        assert!(cancelled.error.is_none());
+        assert!(!target.exists(), "the partial folder is removed");
+        assert!(projects.list().await.is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_silent_clone_is_stopped_by_the_stall_timeout() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        if !origin_repo(&home.path().join("probe")) {
+            eprintln!("git is not available; skipping the clone test");
+            return;
+        }
+        let (url, server) = silent_server().await;
+        let projects = Arc::new(
+            service(data.path(), home.path()).with_clone_stall_timeout(Duration::from_secs(1)),
+        );
+        let mut events = projects.subscribe_clones();
+        let parent = home.path().join("elsewhere");
+        std::fs::create_dir(&parent).unwrap();
+        let started = projects
+            .start_clone(&url, Some(&parent.display().to_string()), None, None)
+            .await
+            .unwrap();
+        assert_eq!(Path::new(&started.path), parent.join("huge"));
+        let ended = until_ended(&mut events, &started.clone_id).await;
+        assert_eq!(ended.state, CloneState::Failed);
+        let error = ended.error.unwrap();
+        assert!(error.message.contains("no progress"), "{error:?}");
+        assert!(!parent.join("huge").exists());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn the_managed_folder_can_move_and_come_back() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let projects = service(data.path(), home.path());
+        assert_eq!(projects.managed_root(), home.path().join("h4rn"));
+        let settings = projects.set_managed_root(Some("~/code")).await.unwrap();
+        assert_eq!(Path::new(&settings.managed_root), home.path().join("code"));
+        assert_eq!(
+            Path::new(&settings.default_managed_root),
+            home.path().join("h4rn")
+        );
+        // Saved with the project list.
+        assert_eq!(
+            service(data.path(), home.path()).managed_root(),
+            home.path().join("code")
+        );
+        assert!(projects.set_managed_root(Some("relative")).await.is_err());
+        std::fs::write(home.path().join("file"), "x").unwrap();
+        assert!(projects.set_managed_root(Some("~/file")).await.is_err());
+        projects.set_managed_root(None).await.unwrap();
+        assert_eq!(
+            service(data.path(), home.path()).managed_root(),
+            home.path().join("h4rn")
+        );
+    }
+
+    /// Clones a very large public repository until it is downloading, then
+    /// cancels. Needs the network: `cargo test -p h4rn-daemon -- --ignored big_clone`.
+    #[tokio::test]
+    #[ignore = "needs the network and downloads a large repository"]
+    async fn big_clone_reports_real_progress_and_cancels() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let projects = Arc::new(service(data.path(), home.path()));
+        let mut events = projects.subscribe_clones();
+        let started = projects
+            .start_clone("torvalds/linux", None, None, None)
+            .await
+            .unwrap();
+        let receiving = tokio::time::timeout(Duration::from_secs(240), async {
+            loop {
+                let clone = events.recv().await.unwrap().clone;
+                assert_eq!(clone.state, CloneState::Running, "{:?}", clone.error);
+                if clone.stage == CloneStage::Receiving
+                    && clone.received_bytes.unwrap_or(0) > 20 * 1024 * 1024
+                {
+                    return clone;
+                }
+            }
+        })
+        .await
+        .expect("the download started");
+        assert!(receiving.percent.is_some());
+        assert!(receiving.bytes_per_second.unwrap_or(0) > 0);
+        let cancelled = projects.cancel_clone(&started.clone_id).await.unwrap();
+        assert_eq!(cancelled.state, CloneState::Cancelled);
+        assert!(!Path::new(&started.path).exists());
+    }
+
+    #[test]
+    fn repository_urls_compare_across_forms() {
+        assert!(same_repository(
+            "git@github.com:Acme/API.git",
+            "https://github.com/acme/api"
+        ));
+        assert!(same_repository(
+            "ssh://git@github.com:22/acme/api.git",
+            "https://github.com/acme/api.git/"
+        ));
+        assert!(!same_repository(
+            "https://github.com/acme/api",
+            "https://github.com/other/api"
+        ));
+        assert!(!same_repository(
+            "https://gitlab.com/acme/api",
+            "https://github.com/acme/api"
+        ));
+        let with_token = format!("https://{}:{}@github.com/acme/api.git", "user", "fake");
+        assert_eq!(display_url(&with_token), "https://github.com/acme/api.git");
+        assert!(same_repository(&with_token, "https://github.com/acme/api"));
+        assert_eq!(
+            repo_owner("https://github.com/acme/api.git").as_deref(),
+            Some("acme")
+        );
+        assert_eq!(
+            repo_owner("git@github.com:acme/api.git").as_deref(),
+            Some("acme")
         );
     }
 

@@ -162,6 +162,13 @@ export async function loadProjects(): Promise<void> {
   }
 }
 
+/** Puts a project the daemon just registered (a finished clone) in the list. */
+export function rememberProject(project: Project): void {
+  set({
+    projects: [...state.projects.filter((entry) => entry.id !== project.id), project],
+  });
+}
+
 /** Adds a project; returns it, or null after showing why it failed. */
 export async function addProject(
   source: ProjectSource,

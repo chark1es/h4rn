@@ -271,10 +271,32 @@
       "clone": "{{path}} にクローンします。",
       "cloneIn": "{{path}} 内のフォルダーにクローンします。"
     },
-    "cloning": "{{host}} でクローンしています。大きなリポジトリでは数分かかることがあります。",
-    "cloningNoHost": "ホストでクローンしています。大きなリポジトリでは数分かかることがあります。",
     "added": "{{name}} を追加しました。",
     "addedBody": "{{path}} がサイドバーに表示され、最初のスレッドを開始できます。",
+    "clone": {
+      "advanced": "詳細設定",
+      "background": "バックグラウンドで続行",
+      "cancel": "クローンをキャンセル",
+      "retry": "再試行",
+      "barLabel": "{{name}} をクローン中",
+      "toastTitle": "{{name}} をクローン中",
+      "waiting": "サーバーを待っています",
+      "stalled": "しばらくデータが届いていません",
+      "percent": "{{percent}}%",
+      "received": "{{amount}} 受信済み",
+      "speed": "{{amount}}/秒",
+      "stage": {
+        "connecting": "接続しています",
+        "counting": "オブジェクトを数えています",
+        "receiving": "オブジェクトを受信しています",
+        "resolving": "差分を解決しています",
+        "checkout": "ファイルをチェックアウトしています"
+      },
+      "failed": "{{name}} をクローンできませんでした",
+      "failedBody": "クローンが終わる前に git が停止しました。",
+      "cancelFailed": "クローンをキャンセルできませんでした",
+      "reusedBody": "{{path}} にはすでにこのリポジトリがあったため、そのまま追加しました。"
+    },
     "submit": {
       "importing": "インポートしています…",
       "importCount_other": "{{count, number}} 件のプロジェクトをインポート",

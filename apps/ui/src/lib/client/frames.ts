@@ -2,6 +2,7 @@ import type {
   HarnessModelCatalog,
   HarnessUpdateEvent,
   ImportEvent,
+  ProjectCloneEvent,
   ProxyEvent,
   ScheduleEvent,
   UsageStreamEvent,
@@ -81,6 +82,21 @@ export function onImportFrame(listener: ImportListener): () => void {
 
 export function emitImportFrame(event: ImportEvent): void {
   for (const listener of importListeners) listener(event);
+}
+
+type ProjectCloneListener = (event: ProjectCloneEvent) => void;
+
+const projectCloneListeners = new Set<ProjectCloneListener>();
+
+export function onProjectCloneFrame(listener: ProjectCloneListener): () => void {
+  projectCloneListeners.add(listener);
+  return () => {
+    projectCloneListeners.delete(listener);
+  };
+}
+
+export function emitProjectCloneFrame(event: ProjectCloneEvent): void {
+  for (const listener of projectCloneListeners) listener(event);
 }
 
 type HarnessModelsListener = (catalog: HarnessModelCatalog) => void;

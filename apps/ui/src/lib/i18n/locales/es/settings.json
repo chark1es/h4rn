@@ -817,6 +817,14 @@
       "pathAbsolute": "El directorio de trabajo debe ser una ruta absoluta."
     }
   },
+  "clonedRepos": {
+    "heading": "Repositorios clonados",
+    "hint": "Los repositorios que clonas por URL van a una sola carpeta en esta máquina, cada uno en una carpeta con el nombre del repositorio. Los proyectos ya clonados se quedan donde están.",
+    "location": "Carpeta",
+    "locationHint": "Una ruta absoluta o que empiece por <code>~/</code>. Si se deja vacía se usa <code>{{path}}</code>.",
+    "saved": "Guardado en esta máquina.",
+    "reset": "Usar predeterminada"
+  },
   "worktrees": {
     "title": "Worktrees",
     "lead": "Los worktrees de Git que h4rn creó para hilos y subagentes, y aquellos en los que trabajaron tus hilos y sus subagentes. Limpiar elimina la copia del disco.",

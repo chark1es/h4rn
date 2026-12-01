@@ -119,7 +119,10 @@ pub use mcp::{
     OutsideAgentView,
 };
 pub use notifications::{AgentActivity, AgentAlertSettings, AgentAlertState};
-pub use projects::{DirectoryEntry, DirectoryListing, Project, ProjectSource};
+pub use projects::{
+    CloneStage, CloneState, DirectoryEntry, DirectoryListing, Project, ProjectClone,
+    ProjectCloneEvent, ProjectSettings, ProjectSource,
+};
 pub use proxy::*;
 pub use rewind::{
     PendingRewind, RewindMethod, RewindPlan, RewindSettings, RewoundPrompt, SessionRewind,

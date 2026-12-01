@@ -392,7 +392,8 @@ impl Client {
                 | ServerFrame::HarnessEvent { .. }
                 | ServerFrame::HarnessModelsEvent { .. }
                 | ServerFrame::ScheduleEvent { .. }
-                | ServerFrame::ImportEvent { .. } => {}
+                | ServerFrame::ImportEvent { .. }
+                | ServerFrame::ProjectCloneEvent { .. } => {}
             }
         }
     }

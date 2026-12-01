@@ -1746,7 +1746,52 @@ host: HostId,
 /**
  * Directory to list; `None` or `~` lists the home directory.
  */
-path: string | null, } | { "type": "get_guest_sharing", 
+path: string | null, } | { "type": "start_project_clone", 
+/**
+ * Host that clones.
+ */
+host: HostId, 
+/**
+ * Clone URL, or `owner/repo` for GitHub.
+ */
+url: string, 
+/**
+ * Existing folder to clone into; `None` uses the h4rn-managed root
+ * (see [`Self::GetProjectSettings`]), created when missing.
+ */
+parent: string | null, 
+/**
+ * Folder name; defaults to the repository name.
+ */
+folder: string | null, 
+/**
+ * Display name; defaults to the folder name.
+ */
+name: string | null, } | { "type": "cancel_project_clone", 
+/**
+ * Host that runs the clone.
+ */
+host: HostId, 
+/**
+ * Clone to stop.
+ */
+clone_id: string, } | { "type": "list_project_clones", 
+/**
+ * Host to ask.
+ */
+host: HostId, } | { "type": "get_project_settings", 
+/**
+ * Host to ask.
+ */
+host: HostId, } | { "type": "set_project_settings", 
+/**
+ * Host to change.
+ */
+host: HostId, 
+/**
+ * New root folder (`~` expands); `None` goes back to `~/h4rn`.
+ */
+managed_root: string | null, } | { "type": "get_guest_sharing", 
 /**
  * Thread to report.
  */

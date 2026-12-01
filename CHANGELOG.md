@@ -24,6 +24,12 @@ All notable changes to h4rn are recorded here. The format follows
   it, like T3 Code's `startFromOrigin`. It works with any git remote. When the repository has no
   remote or the remote cannot be reached, nothing is created and the draft offers to start from the
   local branch instead. A local thread never fetches, as in T3.
+- **Repositories clone into one h4rn folder, `~/h4rn`, without asking where.** **Add project →
+  Clone repository** takes a URL or `owner/repo` and clones it into `~/h4rn/<repository>`.
+  **Advanced** picks another folder for one clone, and **Settings → Worktrees → Cloned
+  repositories** moves the folder for good (projects already cloned stay where they are). When the
+  folder already holds the same repository, h4rn adds it as a project instead of failing; when it
+  holds something else, the clone goes into `<repository>-<owner>`.
 
 ### Changed
 
@@ -50,6 +56,13 @@ All notable changes to h4rn are recorded here. The format follows
   a text field had focus. Those pages now keep Show sidebar and New thread in a slim rail on the
   left, like T3 Code's top-bar toggle, and the shortcut works while typing (the terminal keeps
   Ctrl+B).
+- **Big clones work and show real progress, with Cancel.** A clone used to fail after 10 seconds in
+  the app (the request timed out while git kept going on the host) and showed only a spinner. Clones
+  now run in the background on the host: a progress bar shows git's stage, how much has arrived
+  and how fast, and **Cancel clone** stops git and removes the half-cloned folder. Closing the
+  dialog keeps the clone going in a notification with its own Cancel, and a dropped connection
+  picks the clone up again. The fixed 15-minute limit is gone: a clone stops only when git makes
+  no progress for 5 minutes.
 
 ## 1.3.0 — 2026-12-01
 

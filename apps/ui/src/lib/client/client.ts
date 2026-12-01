@@ -19,6 +19,7 @@ import {
   emitHarnessFrame,
   emitHarnessModelsFrame,
   emitImportFrame,
+  emitProjectCloneFrame,
   emitProxyFrame,
   emitScheduleFrame,
   emitUsageFrame,
@@ -1110,6 +1111,13 @@ export class H4rnClient {
     // current run instead of replaying this.
     if (frame.kind === "import_event") {
       emitImportFrame(frame.event);
+      return;
+    }
+
+    // A background clone's progress; a reconnecting client lists the clones
+    // instead of replaying this.
+    if (frame.kind === "project_clone_event") {
+      emitProjectCloneFrame(frame.event);
       return;
     }
 

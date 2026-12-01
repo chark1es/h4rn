@@ -276,10 +276,32 @@
       "clone": "Clones into {{path}}.",
       "cloneIn": "Clones into a folder in {{path}}."
     },
-    "cloning": "Cloning on {{host}}. A large repository can take a few minutes.",
-    "cloningNoHost": "Cloning on the host. A large repository can take a few minutes.",
     "added": "Added {{name}}.",
     "addedBody": "{{path}} is in the sidebar, ready for its first thread.",
+    "clone": {
+      "advanced": "Advanced",
+      "background": "Continue in background",
+      "cancel": "Cancel clone",
+      "retry": "Try again",
+      "barLabel": "Cloning {{name}}",
+      "toastTitle": "Cloning {{name}}",
+      "waiting": "Waiting for the server",
+      "stalled": "No data for a while",
+      "percent": "{{percent}}%",
+      "received": "{{amount}} received",
+      "speed": "{{amount}}/s",
+      "stage": {
+        "connecting": "Connecting",
+        "counting": "Counting objects",
+        "receiving": "Receiving objects",
+        "resolving": "Resolving deltas",
+        "checkout": "Checking out files"
+      },
+      "failed": "Could not clone {{name}}",
+      "failedBody": "git stopped before the clone finished.",
+      "cancelFailed": "Could not cancel the clone",
+      "reusedBody": "{{path}} already held this repository, so it was added as it is."
+    },
     "submit": {
       "importing": "Importing…",
       "importCount_one": "Import {{count, number}} project",

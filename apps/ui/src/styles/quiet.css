@@ -6249,6 +6249,95 @@ button.q-upd-notes:hover {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* Add project: the clone's Advanced options, and its progress. */
+.q-addp-adv {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+}
+.q-clone {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.q-clone-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--fg-2);
+}
+.q-clone-nm {
+  flex: none;
+  font-weight: 600;
+  color: var(--fg);
+}
+.q-clone-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.q-clone-bar {
+  position: relative;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+.q-clone-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--fg-2);
+  transform-origin: left;
+  transform: scaleX(0);
+  transition: transform var(--duration-popup) var(--ease-enter);
+}
+.q-clone-fill.failed {
+  background: var(--danger);
+}
+.q-clone-bar.indeterminate .q-clone-fill {
+  width: 30%;
+  transform: none;
+  animation: q-clone-slide 1.4s var(--ease-enter) infinite;
+}
+@keyframes q-clone-slide {
+  from {
+    left: -30%;
+  }
+  to {
+    left: 100%;
+  }
+}
+.q-clone-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+}
+.q-clone-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .q-clone-fill {
+    transition: none;
+  }
+  .q-clone-bar.indeterminate .q-clone-fill {
+    left: 0;
+    width: 100%;
+    opacity: 0.35;
+    animation: none;
+  }
+}
 
 /* Import: discovered projects, selection and run progress. */
 .q-imp {

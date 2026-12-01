@@ -271,10 +271,32 @@
       "clone": "克隆到 {{path}}。",
       "cloneIn": "克隆到 {{path}} 中的一个文件夹。"
     },
-    "cloning": "正在 {{host}} 上克隆。大型仓库可能需要几分钟。",
-    "cloningNoHost": "正在主机上克隆。大型仓库可能需要几分钟。",
     "added": "已添加 {{name}}。",
     "addedBody": "{{path}} 已在侧边栏中，可以开始第一个对话了。",
+    "clone": {
+      "advanced": "高级",
+      "background": "在后台继续",
+      "cancel": "取消克隆",
+      "retry": "重试",
+      "barLabel": "正在克隆 {{name}}",
+      "toastTitle": "正在克隆 {{name}}",
+      "waiting": "正在等待服务器",
+      "stalled": "暂时没有收到数据",
+      "percent": "{{percent}}%",
+      "received": "已接收 {{amount}}",
+      "speed": "{{amount}}/秒",
+      "stage": {
+        "connecting": "正在连接",
+        "counting": "正在统计对象",
+        "receiving": "正在接收对象",
+        "resolving": "正在处理增量",
+        "checkout": "正在检出文件"
+      },
+      "failed": "无法克隆 {{name}}",
+      "failedBody": "git 在克隆完成前停止了。",
+      "cancelFailed": "无法取消克隆",
+      "reusedBody": "{{path}} 中已有这个仓库，因此直接添加了它。"
+    },
     "submit": {
       "importing": "正在导入…",
       "importCount_other": "导入 {{count, number}} 个项目",
