@@ -519,6 +519,12 @@ impl DaemonBuilder {
                 .map_err(|error| anyhow::anyhow!("open the project list: {error}"))?
                 .with_fs(Arc::clone(&fs)),
         );
+        // New chats go in `<managed root>/chats`, so they follow the "Cloned
+        // repositories" setting; the root is read at each chat's start.
+        manager.set_managed_root({
+            let projects = Arc::clone(&projects);
+            Arc::new(move || projects.managed_root())
+        });
 
         let forge = ForgeService::open(&self.config.data_dir)
             .map_err(|error| anyhow::anyhow!("open the forge service: {error}"))?;

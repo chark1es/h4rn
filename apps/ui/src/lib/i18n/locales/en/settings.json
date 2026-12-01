@@ -808,7 +808,7 @@
   },
   "clonedRepos": {
     "heading": "Cloned repositories",
-    "hint": "Repositories you clone by URL go into one folder on this machine, each in a folder named after the repository. Projects already cloned stay where they are.",
+    "hint": "Repositories you clone by URL go into one folder on this machine, each in a folder named after the repository. New chats get their own folders in its chats folder. Projects and chats already there stay where they are.",
     "location": "Folder",
     "locationHint": "An absolute path or one starting with <code>~/</code>. Empty uses <code>{{path}}</code>.",
     "saved": "Saved on this machine.",

@@ -721,6 +721,9 @@ pub struct ThreadManager {
     inner: Arc<Inner>,
 }
 
+/// Reads the h4rn-managed folder (see `ProjectService::managed_root`).
+pub type ManagedRootSource = Arc<dyn Fn() -> std::path::PathBuf + Send + Sync>;
+
 /// How long a native fork may spend copying its source session.
 ///
 /// The deadline belongs to the copy itself and is absolute: it starts when the
@@ -808,6 +811,10 @@ struct Inner {
     text_generation: std::sync::OnceLock<Arc<dyn TextGeneration>>,
     /// Thread worktrees, installed once by the daemon assembly.
     worktrees: std::sync::OnceLock<Arc<crate::worktrees::create::WorktreeCreator>>,
+    /// The h4rn-managed folder (chats go in its `chats` folder), read at each
+    /// chat's start so a change in Settings applies to the next chat.
+    /// Installed once by the daemon assembly; without it chats use `~/h4rn`.
+    managed_root: std::sync::OnceLock<ManagedRootSource>,
     /// Effort levels the detected model lists report, installed once by the
     /// daemon assembly.
     reported_efforts: Arc<std::sync::OnceLock<Arc<dyn ReportedEfforts>>>,
@@ -4587,6 +4594,7 @@ impl ThreadManager {
             meter: std::sync::OnceLock::new(),
             text_generation: std::sync::OnceLock::new(),
             worktrees: std::sync::OnceLock::new(),
+            managed_root: std::sync::OnceLock::new(),
             reported_efforts: Arc::new(std::sync::OnceLock::new()),
             settle_hooks: std::sync::RwLock::new(Vec::new()),
             lifecycle_settings: std::sync::RwLock::new(Arc::new(
@@ -4720,6 +4728,22 @@ impl ThreadManager {
     /// silently running in the main checkout.
     pub fn set_worktree_creator(&self, creator: Arc<crate::worktrees::create::WorktreeCreator>) {
         let _ = self.inner.worktrees.set(creator);
+    }
+
+    /// Attaches the h4rn-managed folder, read each time a chat starts so new
+    /// chats follow the "Cloned repositories" setting. Called once by daemon
+    /// assembly; a builder that never attaches it keeps chats in `~/h4rn`.
+    pub fn set_managed_root(&self, source: ManagedRootSource) {
+        let _ = self.inner.managed_root.set(source);
+    }
+
+    /// The folder a new chat's own folder is made in.
+    fn chats_root(&self) -> Option<std::path::PathBuf> {
+        let managed = match self.inner.managed_root.get() {
+            Some(source) => source(),
+            None => dirs::home_dir()?.join(crate::projects::MANAGED_DIR),
+        };
+        Some(crate::chats::chats_root(&managed))
     }
 
     /// Installs the detected model lists whose effort levels a thread may
@@ -5545,7 +5569,7 @@ impl ThreadManager {
                     "this agent always runs in its own configured folder, so it cannot start a chat; start it in a project instead".into(),
                 ));
             }
-            let root = crate::chats::chats_root().ok_or_else(|| {
+            let root = self.chats_root().ok_or_else(|| {
                 ManagerError::Internal("this host has no home folder to keep chats in".into())
             })?;
             let prompt = request.prompt.clone();
@@ -20876,9 +20900,8 @@ mod tests {
     /// restart. A chat never gets a worktree.
     #[tokio::test]
     async fn a_chat_runs_in_its_own_new_folder() {
-        let chats = tempfile::tempdir().expect("chats");
-        let root = chats.path().join("h4rn").join("chats");
-        crate::chats::test_root::set(Some(root.clone()));
+        let managed = tempfile::tempdir().expect("managed root");
+        let root = managed.path().join("chats");
         let host = HostId::new("host_test");
         let journal = Arc::new(SqliteJournal::in_memory().await.expect("journal"));
         let manager = ThreadManager::open(
@@ -20893,6 +20916,12 @@ mod tests {
         )
         .await
         .expect("manager");
+        // Chats live under the managed root, read when each chat starts.
+        let managed_path = Arc::new(std::sync::Mutex::new(managed.path().to_path_buf()));
+        manager.set_managed_root({
+            let managed_path = Arc::clone(&managed_path);
+            Arc::new(move || managed_path.lock().expect("managed root").clone())
+        });
 
         let mut worktree = new_thread(host.clone(), std::path::Path::new(""), "a chat");
         worktree.chat = true;
@@ -20922,7 +20951,23 @@ mod tests {
         let journal: Arc<dyn Journal> = journal;
         let stored = persisted_meta(&journal, &created.thread_id).await;
         assert!(stored.chat, "the chat flag survives a restart");
-        crate::chats::test_root::set(None);
+
+        // Moving the managed folder in Settings moves the next chat; the
+        // first one keeps the folder it was made in.
+        let moved = managed.path().join("elsewhere");
+        *managed_path.lock().expect("managed root") = moved.clone();
+        let mut request = new_thread(host.clone(), std::path::Path::new(""), "Second chat");
+        request.chat = true;
+        let second = manager.create_thread(request).await.expect("second chat");
+        assert_eq!(
+            second.summary.workspace_path,
+            moved
+                .join("chats")
+                .join("second-chat")
+                .display()
+                .to_string()
+        );
+        assert!(folder.is_dir(), "the first chat keeps its folder");
     }
 
     /// Shutdown waits for a rollback that has already started, instead of

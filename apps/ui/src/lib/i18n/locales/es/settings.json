@@ -819,7 +819,7 @@
   },
   "clonedRepos": {
     "heading": "Repositorios clonados",
-    "hint": "Los repositorios que clonas por URL van a una sola carpeta en esta máquina, cada uno en una carpeta con el nombre del repositorio. Los proyectos ya clonados se quedan donde están.",
+    "hint": "Los repositorios que clonas por URL van a una sola carpeta en esta máquina, cada uno en una carpeta con el nombre del repositorio. Los chats nuevos tienen su propia carpeta dentro de su carpeta chats. Los proyectos y chats que ya existen se quedan donde están.",
     "location": "Carpeta",
     "locationHint": "Una ruta absoluta o que empiece por <code>~/</code>. Si se deja vacía se usa <code>{{path}}</code>.",
     "saved": "Guardado en esta máquina.",

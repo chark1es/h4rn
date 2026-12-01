@@ -32,7 +32,7 @@ pub use h4rn_protocol::Project;
 
 const FILE: &str = "projects.json";
 /// The managed folder's name under the home folder.
-const MANAGED_DIR: &str = "h4rn";
+pub const MANAGED_DIR: &str = "h4rn";
 /// Folders listed per directory; enough for any picker.
 const MAX_ENTRIES: usize = 500;
 /// How long an ended clone stays listed for a client that reconnects.
@@ -178,6 +178,7 @@ impl ProjectService {
                 let parent = self.existing_parent(&parent)?;
                 let folder = segment(&folder)?;
                 let path = parent.join(folder);
+                self.refuse_chats_root(&path)?;
                 match std::fs::create_dir(&path) {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -217,6 +218,7 @@ impl ProjectService {
                     })?,
                 };
                 let path = parent.join(&folder);
+                self.refuse_chats_root(&path)?;
                 if path.exists() && !is_empty_dir(&path) {
                     return Err(invalid(
                         format!("{} already exists", path.display()),
@@ -238,6 +240,7 @@ impl ProjectService {
     }
 
     async fn register(&self, path: PathBuf, name: Option<String>) -> Result<Project, ProtoError> {
+        self.refuse_chats_root(&path)?;
         let path_text = path.display().to_string();
         let mut projects = self.projects.lock().await;
         // A project added before paths were simplified on Windows is stored as
@@ -287,6 +290,24 @@ impl ProjectService {
     /// `~/h4rn`, the managed folder when none is set.
     pub fn default_managed_root(&self) -> PathBuf {
         self.home.join(MANAGED_DIR)
+    }
+
+    /// Where new chats get their folders, `<managed root>/chats`. It is never
+    /// a clone's folder or a project: a repository named `chats` clones to
+    /// `chats-<owner>` instead.
+    pub fn chats_root(&self) -> PathBuf {
+        crate::chats::chats_root(&self.managed_root())
+    }
+
+    /// Refuses the chats folder as a project or a clone's destination.
+    fn refuse_chats_root(&self, path: &Path) -> Result<(), ProtoError> {
+        if same_folder(path, &self.chats_root()) {
+            return Err(invalid(
+                format!("{} is where h4rn keeps chats", path.display()),
+                "Choose another folder. Chats are listed in the sidebar's Chats group.",
+            ));
+        }
+        Ok(())
     }
 
     /// Where clones go, for Settings.
@@ -381,7 +402,8 @@ impl ProjectService {
             .filter(|job| job.clone.state == CloneState::Running)
             .map(|job| job.path.clone())
             .collect();
-        let destination = clone_destination(&parent, &url, folder.as_deref(), &busy).await?;
+        let destination =
+            clone_destination(&parent, &url, folder.as_deref(), &busy, &self.chats_root()).await?;
 
         let clone_id = format!("cln_{}", uuid::Uuid::now_v7().simple());
         let (path, fresh) = match destination {
@@ -790,6 +812,13 @@ enum Occupant {
     Other,
 }
 
+/// Whether two paths name one folder, resolving links where they exist (a
+/// folder that does not exist yet compares as written).
+fn same_folder(left: &Path, right: &Path) -> bool {
+    let resolve = |path: &Path| canonical(path).unwrap_or_else(|_| path.to_path_buf());
+    left == right || resolve(left) == resolve(right)
+}
+
 async fn occupant(path: &Path, url: &str) -> Occupant {
     if !path.exists() {
         return Occupant::Free { existed: false };
@@ -816,11 +845,16 @@ async fn occupant(path: &Path, url: &str) -> Occupant {
 }
 
 /// Picks the folder for a clone of `url` under `parent`.
+///
+/// `reserved` (the chats folder) is never a destination: a repository named
+/// like it moves on to `<repository>-<owner>`, and a typed folder name that
+/// lands on it is refused.
 async fn clone_destination(
     parent: &Path,
     url: &str,
     folder: Option<&str>,
     busy: &[PathBuf],
+    reserved: &Path,
 ) -> Result<Destination, ProtoError> {
     let explicit = folder.is_some();
     let name = match folder {
@@ -838,6 +872,15 @@ async fn clone_destination(
     }
     for candidate in candidates {
         let path = parent.join(&candidate);
+        if same_folder(&path, reserved) {
+            if explicit {
+                return Err(invalid(
+                    format!("{} is where h4rn keeps chats", path.display()),
+                    "Choose another folder name.",
+                ));
+            }
+            continue;
+        }
         if busy.contains(&path) {
             return Err(already_cloning(&path));
         }
@@ -1319,6 +1362,85 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.message.contains("holds something else"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_repository_named_chats_never_takes_the_chats_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let origin = home.path().join("src/acme/chats");
+        if !origin_repo(&origin) {
+            eprintln!("git is not available; skipping the clone test");
+            return;
+        }
+        let projects = Arc::new(service(data.path(), home.path()));
+        assert_eq!(projects.chats_root(), home.path().join("h4rn/chats"));
+        let mut events = projects.subscribe_clones();
+        let url = format!("file://{}", origin.display());
+
+        // Even before any chat made the folder, the clone goes next to it.
+        let started = projects.start_clone(&url, None, None, None).await.unwrap();
+        assert_eq!(
+            Path::new(&started.path),
+            home.path().join("h4rn/chats-acme")
+        );
+        let done = until_ended(&mut events, &started.clone_id).await;
+        assert_eq!(done.state, CloneState::Done, "{:?}", done.error);
+        assert!(!home.path().join("h4rn/chats").exists());
+
+        // A typed folder name that lands on it is refused, not renamed.
+        let error = projects
+            .start_clone(&url, None, Some("chats"), None)
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("keeps chats"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn the_chats_folder_is_never_a_project() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let chats = home.path().join("h4rn/chats");
+        std::fs::create_dir_all(chats.join("plan-a-trip")).unwrap();
+        let projects = service(data.path(), home.path());
+
+        let error = projects
+            .add(
+                ProjectSource::Existing {
+                    path: chats.display().to_string(),
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("keeps chats"), "{error:?}");
+        let error = projects
+            .add(
+                ProjectSource::NewFolder {
+                    parent: home.path().join("h4rn").display().to_string(),
+                    name: "chats".into(),
+                    git_init: false,
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("keeps chats"), "{error:?}");
+        assert!(projects.list().await.is_empty());
+
+        // The chats folder follows the managed folder; the old one is just a folder.
+        projects.set_managed_root(Some("~/code")).await.unwrap();
+        assert_eq!(projects.chats_root(), home.path().join("code/chats"));
+        let old = projects
+            .add(
+                ProjectSource::Existing {
+                    path: chats.display().to_string(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(Path::new(&old.path), canonical(&chats).unwrap());
     }
 
     #[tokio::test]

@@ -1,10 +1,11 @@
 //! Folders for chats: threads that have no project.
 //!
 //! An agent always needs a working folder, so a chat gets its own new, empty
-//! folder under the daemon's managed chats folder, `~/h4rn/chats/<slug>` by
-//! default. The slug comes from the first prompt, so the folder is readable in
-//! a file browser. [`chats_root`] is the only place that names the chats
-//! folder.
+//! folder under the h4rn-managed folder, `<managed root>/chats/<slug>`
+//! (`~/h4rn/chats/<slug>` by default; the managed root is the "Cloned
+//! repositories" folder in Settings, see `ProjectService::managed_root`). The
+//! slug comes from the first prompt, so the folder is readable in a file
+//! browser. [`chats_root`] is the only place that names the chats folder.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,44 +13,18 @@ use std::path::{Path, PathBuf};
 /// How many numbered folders a slug may try before giving up.
 const MAX_SUFFIX: u32 = 1000;
 
-/// The folder chats are created in.
+/// The chats folder's name under the managed root.
+pub const CHATS_DIR: &str = "chats";
+
+/// The folder chats are created in: `<managed root>/chats`.
 ///
-/// This is the one place the location is decided: `<managed root>/chats`,
-/// where the managed root is `~/h4rn`. When the managed root becomes
-/// configurable, point this function at it and every new chat follows.
-/// Existing chats keep their folders; a thread records that it is a chat
-/// rather than inferring it from this path.
-pub fn chats_root() -> Option<PathBuf> {
-    #[cfg(test)]
-    if let Some(root) = test_root::get() {
-        return Some(root);
-    }
-    chats_root_in(dirs::home_dir().as_deref())
-}
-
-/// Test-only: points [`chats_root`] at a temporary folder, so no test writes
-/// under the real home folder.
-#[cfg(test)]
-pub(crate) mod test_root {
-    use std::path::PathBuf;
-    use std::sync::Mutex;
-
-    static ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-    pub(crate) fn set(root: Option<PathBuf>) {
-        *ROOT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = root;
-    }
-
-    pub(super) fn get() -> Option<PathBuf> {
-        ROOT.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-}
-
-/// [`chats_root`] for a given home folder; tests pass their own.
-pub fn chats_root_in(home: Option<&Path>) -> Option<PathBuf> {
-    home.map(|home| home.join("h4rn").join("chats"))
+/// This is the one place the location is decided. Changing the managed root
+/// in Settings moves where new chats go; existing chats keep their folders,
+/// because a thread records that it is a chat (and where it runs) rather than
+/// inferring it from this path. Clones and projects never take this folder
+/// (see `ProjectService::chats_root`).
+pub fn chats_root(managed_root: &Path) -> PathBuf {
+    managed_root.join(CHATS_DIR)
 }
 
 /// A short, readable folder name from the first prompt: up to five words,
@@ -147,12 +122,14 @@ mod tests {
 
     #[test]
     fn the_chats_folder_is_under_the_managed_root() {
-        let home = Path::new("/home/someone");
         assert_eq!(
-            chats_root_in(Some(home)),
-            Some(PathBuf::from("/home/someone/h4rn/chats"))
+            chats_root(Path::new("/home/someone/h4rn")),
+            PathBuf::from("/home/someone/h4rn/chats")
         );
-        assert_eq!(chats_root_in(None), None);
+        assert_eq!(
+            chats_root(Path::new("/srv/code")),
+            PathBuf::from("/srv/code/chats")
+        );
     }
 
     #[test]
