@@ -12,10 +12,9 @@ use h4rn_protocol::connect::{
     ConnectSessionTokens, ConnectUser, DeviceGrantPollResponse, DeviceGrantStartResponse,
     DeviceRenameRequest, LoginCompleteRequest, LoginCompleteResponse, LoginStartRequest,
     LoginStartResponse, LogoutRequest, MachineHost, MachineHostEnabledUpdate, MachineHostInput,
-    MachineHostsUpdate,
-    MachineSummary, PairingClaimRequest, PairingClaimResponse, PairingCreateRequest,
-    PairingCreateResponse, PairingInfo, PairingPayload, PresenceUpdate, ProviderInfo,
-    PushDeviceRegistration, RefreshRequest, RelayFrame, RelayServerEvent, UsageEvent,
+    MachineHostsUpdate, MachineSummary, PairingClaimRequest, PairingClaimResponse,
+    PairingCreateRequest, PairingCreateResponse, PairingInfo, PairingPayload, PresenceUpdate,
+    ProviderInfo, PushDeviceRegistration, RefreshRequest, RelayFrame, RelayServerEvent, UsageEvent,
 };
 use h4rn_protocol::skills::{
     SkillSyncAck, SkillSyncConflict, SkillSyncEntry, SkillSyncPull, SkillSyncPullResponse,

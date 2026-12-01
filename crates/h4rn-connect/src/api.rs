@@ -29,11 +29,12 @@ use h4rn_protocol::{
     ConnectSessionTokens, DeviceGrantPollRequest, DeviceGrantPollResponse, DeviceGrantStartRequest,
     DeviceGrantStartResponse, DeviceGrantStatus, DeviceRegistration, DeviceRenameRequest,
     GuestHttpRequest, LoginCompleteRequest, LoginCompleteResponse, LoginStartRequest,
-    LoginStartResponse, LogoutRequest, MachineAddressesUpdate, MachineHost, MachineHostsUpdate,
-    MachineSummary, PairScope, PairingClaimCodeRequest, PairingClaimRequest, PairingClaimResponse,
-    PairingCreateRequest, PairingCreateResponse, PairingInfo, ProviderInfo, PushDeviceRegistration,
-    RefreshRequest, RelayFrame, RelayFrameKind, RelayServerEvent, UsageBucket, UsageGroupBy,
-    UsageReport, UsageScope, UsageSyncRequest, UsageSyncResponse,
+    LoginStartResponse, LogoutRequest, MachineAddressesUpdate, MachineHost,
+    MachineHostEnabledUpdate, MachineHostsUpdate, MachineSummary, PairScope,
+    PairingClaimCodeRequest, PairingClaimRequest, PairingClaimResponse, PairingCreateRequest,
+    PairingCreateResponse, PairingInfo, ProviderInfo, PushDeviceRegistration, RefreshRequest,
+    RelayFrame, RelayFrameKind, RelayServerEvent, UsageBucket, UsageGroupBy, UsageReport,
+    UsageScope, UsageSyncRequest, UsageSyncResponse,
 };
 use h4rn_skills::SkillBundle;
 use tower_http::cors::{Any, CorsLayer};
@@ -154,6 +155,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/push/status", get(push_status))
         .route("/v1/machines", get(list_machines))
         .route("/v1/machines/{id}/hosts", put(update_hosts))
+        .route(
+            "/v1/machines/{id}/hosts/{host_id}/enabled",
+            put(set_host_enabled),
+        )
         .route("/v1/machines/{id}/addresses", put(update_addresses))
         .route("/v1/pairings", get(list_pairings).post(create_pairing))
         .route("/v1/pairings/claim", post(claim_pairing))
@@ -1495,6 +1500,103 @@ async fn update_hosts(
     Ok(Json(rows.iter().map(|row| row.to_wire()).collect()))
 }
 
+/// Switches one host of the caller's machine on or off (ADR-057).
+///
+/// The switch is account-wide, so any signed-in device of the owner may flip
+/// it; a daemon may not, since it would be switching itself. Another
+/// account's machine answers `machine_not_found`, exactly like one that does
+/// not exist. Switching a machine's main host off closes its open relay
+/// sessions, and every change is pushed to the owner's connected devices as a
+/// presence event so daemons re-read the machine list at once.
+async fn set_host_enabled(
+    State(state): State<AppState>,
+    authed: Authed,
+    Path((id, host_id)): Path<(String, String)>,
+    Json(request): Json<MachineHostEnabledUpdate>,
+) -> Result<Json<MachineHost>> {
+    if authed.device.kind == "daemon" {
+        return Err(AppError::forbidden(
+            "hosts_forbidden",
+            "a daemon may not switch hosts on or off",
+        ));
+    }
+    let not_found = || AppError::not_found("machine_not_found", "machine does not exist");
+    let machine_id = Uuid::parse_str(&id).map_err(|_| not_found())?;
+    let host_id = Uuid::parse_str(&host_id)
+        .map_err(|_| AppError::not_found("host_not_found", "the machine has no such host"))?;
+    let machine = state.store.machine(machine_id).await?;
+    if machine.user_id != authed.user.id {
+        return Err(not_found());
+    }
+    let was_enabled = state.store.machine_enabled(machine_id).await?;
+    let row = state
+        .store
+        .set_host_enabled(machine_id, host_id, request.enabled)
+        .await?;
+    let now_enabled = state.store.machine_enabled(machine_id).await?;
+    if was_enabled && !now_enabled {
+        state
+            .relay
+            .close_machine_sessions(machine_id, machine.daemon_device_id)
+            .await;
+    }
+    state
+        .store
+        .audit(
+            Some(authed.user.id),
+            Some(authed.device.id),
+            if request.enabled {
+                "machine.host_enabled"
+            } else {
+                "machine.host_disabled"
+            },
+            Some("machine"),
+            Some(&machine_id.to_string()),
+            serde_json::json!({"host": row.id.to_string(), "kind": row.kind}),
+        )
+        .await
+        .ok();
+    let online = state.relay.machine_online(machine_id).await;
+    let last_seen = match machine.daemon_device_id {
+        Some(device_id) => state
+            .store
+            .device(device_id)
+            .await
+            .ok()
+            .and_then(|device| device.last_seen),
+        None => None,
+    };
+    state
+        .relay
+        .broadcast_presence(
+            authed.user.id,
+            crate::store::presence_update(machine_id, online, last_seen),
+        )
+        .await;
+    Ok(Json(row.to_wire()))
+}
+
+/// Refuses a daemon whose machine's main host is switched off (ADR-057).
+///
+/// A disabled machine takes no part in cross-machine work: it neither sends
+/// nor receives synced skills.
+async fn require_enabled_daemon(state: &AppState, authed: &Authed) -> Result<()> {
+    if authed.device.kind != "daemon" {
+        return Ok(());
+    }
+    let Some(machine_id) = authed.device.machine_id else {
+        return Ok(());
+    };
+    if state.store.machine_enabled(machine_id).await? {
+        Ok(())
+    } else {
+        Err(AppError::forbidden(
+            "host_disabled",
+            "this machine's host is switched off",
+        ))
+    }
+}
+
 async fn update_addresses(
     State(state): State<AppState>,
     authed: Authed,
@@ -1736,6 +1838,7 @@ async fn skills_push(
     authed: Authed,
     Json(request): Json<SkillSyncPush>,
 ) -> Result<Json<SkillSyncPushResponse>> {
+    require_enabled_daemon(&state, &authed).await?;
     let mut accepted = Vec::new();
     let mut rejected = Vec::new();
 
@@ -1920,6 +2023,7 @@ async fn skills_pull(
     authed: Authed,
     Json(request): Json<SkillSyncPull>,
 ) -> Result<Json<SkillSyncPullResponse>> {
+    require_enabled_daemon(&state, &authed).await?;
     // The cursor is an opaque per-user sequence. A client that still holds an
     // RFC 3339 cursor from before the sequence existed cannot be mapped onto
     // the new order, so treat anything non-numeric as "no cursor" and replay

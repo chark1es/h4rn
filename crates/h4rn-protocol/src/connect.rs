@@ -572,16 +572,24 @@ pub struct MachineSummary {
 }
 
 impl MachineSummary {
-    /// Whether the machine's main host (`kind = host`) is switched on.
+    /// The machine's main host: the daemon's own host.
+    ///
+    /// That is the first `kind = host` entry. A daemon that runs inside WSL
+    /// reports itself as a distribution, so its first entry is its own.
+    pub fn main_host(&self) -> Option<&MachineHost> {
+        self.hosts
+            .iter()
+            .find(|host| host.kind == MachineHostKind::Host)
+            .or_else(|| self.hosts.first())
+    }
+
+    /// Whether the machine's main host is switched on.
     ///
     /// A machine whose main host is disabled cannot be connected to, does not
     /// alert and is not a peer (ADR-057). Its WSL distributions have their own
     /// switches and do not decide this.
     pub fn main_host_enabled(&self) -> bool {
-        self.hosts
-            .iter()
-            .filter(|host| host.kind == MachineHostKind::Host)
-            .all(|host| host.enabled)
+        self.main_host().is_none_or(|host| host.enabled)
     }
 }
 
@@ -1245,6 +1253,15 @@ mod tests {
         machine.hosts[0].enabled = false;
         machine.hosts[1].enabled = true;
         assert!(!machine.main_host_enabled());
+
+        // A daemon inside WSL reports itself as its only, distro, host.
+        machine.hosts = vec![host(MachineHostKind::Wsl, false)];
+        assert!(!machine.main_host_enabled());
+        machine.hosts.clear();
+        assert!(
+            machine.main_host_enabled(),
+            "nothing listed, nothing switched off"
+        );
     }
 
     #[test]
