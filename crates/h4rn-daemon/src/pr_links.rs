@@ -800,7 +800,24 @@ impl PrLinkService {
         self.journal.remove_pr_link(thread_id, repo, number).await?;
         self.unwatch_unpersisted(thread_id, repo, number);
         self.persist_watches().await;
+        self.forget_state_checks(repo, number).await;
         Ok(())
+    }
+
+    /// Drops the auto-settle read schedule of a PR no stored link uses any
+    /// more (under any account), so the schedule never outgrows the links.
+    async fn forget_state_checks(&self, repo: &ForgeRepoRef, number: u32) {
+        let accounts: HashSet<String> = match self.journal.pr_links_for_pr(repo, number).await {
+            Ok(rows) => rows.into_iter().map(|row| row.account_id).collect(),
+            // Kept for now; the age limit in `refresh_pull_requests` drops it.
+            Err(_) => return,
+        };
+        self.state_checks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|key, _| {
+                key.repo != *repo || key.number != number || accounts.contains(&key.account_id)
+            });
     }
 
     /// The links a thread holds, without reading the forge.
@@ -950,6 +967,14 @@ impl PrLinkService {
         now: DateTime<Utc>,
         confirm_closed: bool,
     ) -> bool {
+        // A schedule whose wait ran out long ago says nothing a fresh read
+        // would not: drop it, so PRs no candidate reads any more (a thread
+        // that settled or was deleted, a link re-made under another account)
+        // do not pile up in memory.
+        self.state_checks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|_, check| now - check.next_at <= PR_STATE_MAX_BACKOFF);
         let Ok(records) = self.records(thread_id).await else {
             return false;
         };
@@ -3992,6 +4017,44 @@ mod tests {
                 .and_then(|outcome| outcome.closed_at),
             Some(closed_again)
         );
+    }
+
+    fn state_check_count(service: &PrLinkService) -> usize {
+        service.state_checks.lock().unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn the_settle_read_schedule_is_dropped_with_the_last_link_and_when_stale() {
+        let (service, _source, sink) = service().await;
+        let first = thread("th_first");
+        let second = thread("th_second");
+        sink.add(&first);
+        sink.add(&second);
+        link_at(&service, &first, at(0)).await;
+        link_at(&service, &second, at(1)).await;
+        service.refresh_pull_requests(&first, at(10), false).await;
+        assert_eq!(state_check_count(&service), 1);
+
+        // Another thread still links the PR: its schedule stays.
+        service.unlink(&first, &repo(), 7).await.expect("unlink");
+        assert_eq!(state_check_count(&service), 1);
+        service.unlink(&second, &repo(), 7).await.expect("unlink");
+        assert_eq!(state_check_count(&service), 0, "no link uses it");
+
+        // A schedule nobody reads again ages out on the next read.
+        let third = thread("th_third");
+        link_at(&service, &third, at(2)).await;
+        service.refresh_pull_requests(&third, at(20), false).await;
+        assert_eq!(state_check_count(&service), 1);
+        let other = thread("th_other");
+        service
+            .refresh_pull_requests(&other, at(20) + chrono::TimeDelta::hours(6), false)
+            .await;
+        assert_eq!(state_check_count(&service), 1, "still within the window");
+        service
+            .refresh_pull_requests(&other, at(20) + chrono::TimeDelta::hours(7), false)
+            .await;
+        assert_eq!(state_check_count(&service), 0, "aged out");
     }
 
     #[tokio::test]
