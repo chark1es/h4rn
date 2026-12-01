@@ -185,8 +185,11 @@
     "autoSettle": "自动了结",
     "autoSettleFollow": "按设置",
     "autoSettleNever": "从不",
-    "updateDaemon": "在这台机器上更新 h4rn，才能为单个对话设置自动了结。",
-    "snoozeCustom": "自定义…"
+    "updateDaemon": "在这台机器上更新 h4rn，才能为单个对话设置自动了结并移动对话。",
+    "snoozeCustom": "自定义…",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "arrange": "排列对话…"
   },
   "snooze": {
     "inMinutes_other": "{{count, number}} 分钟后",
@@ -223,5 +226,26 @@
     "invalidDuration": "请输入大于零的时长。",
     "wakes": "将于 {{when}} 回来",
     "editOptions": "编辑稍后提醒选项"
+  },
+  "drag": {
+    "verbs": {
+      "pin": "置顶",
+      "unpin": "取消置顶",
+      "settle": "了结",
+      "unsettle": "取消了结",
+      "wake": "取消稍后提醒",
+      "reorder": "调整顺序"
+    }
+  },
+  "arrange": {
+    "title": "排列对话",
+    "hint": "拖动把手即可排序、置顶或了结。每次放下都会保存。",
+    "handle": "移动「{{title}}」",
+    "handleHint": "拖动，或使用操作来移动它。",
+    "emptyPinned": "把对话拖到这里即可置顶",
+    "emptyActive": "没有活跃的对话",
+    "settledDrop": "拖到这里即可了结",
+    "timeOrdered": "开启“进行中”分区时，活跃对话按回来的时间排列，因此只有在分区之间移动才会生效。",
+    "done": "完成"
   }
 }

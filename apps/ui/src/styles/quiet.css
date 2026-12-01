@@ -577,6 +577,9 @@
 .q-side-list {
   flex: 1;
   overflow: auto;
+  /* Pinning, unpinning or dropping a thread keeps the list where it was
+     (T3) instead of scrolling after the thread to its new place. */
+  overflow-anchor: none;
   min-height: 0;
   padding: 2px 8px 12px;
 }
@@ -7277,6 +7280,81 @@ button.q-upd-notes:hover {
   display: flex;
   flex-direction: column;
   min-height: 100%;
+}
+/* Dragging a thread (T3's sortable list): the dragged row is the real row,
+   lifted above the others, which slide aside to open the gap. Section
+   boundaries are named only while dragging, over the rows, never moving
+   them. */
+.q-inbox {
+  position: relative;
+}
+.q-inbox.dragging {
+  user-select: none;
+  cursor: grabbing;
+}
+.q-inbox.dragging [data-drag-slide] {
+  transition: transform var(--duration-popup) var(--ease-enter);
+}
+.q-inbox.dragging .q-row.lifted {
+  z-index: 3;
+  transition: none;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-popup);
+}
+.q-row.lifted .q-row-tools {
+  display: none;
+}
+.q-row-verb {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-tx);
+}
+/* A range action sweeping over rows (press Settle and drag). */
+.q-row.swept {
+  background: var(--accent-soft);
+}
+.q-drag-bound {
+  position: absolute;
+  right: 4px;
+  left: 4px;
+  z-index: 2;
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 0;
+  border-top: 1px solid var(--line-2);
+  pointer-events: none;
+}
+.q-drag-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg-side);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-3);
+  transform: translateY(-50%);
+}
+.q-drag-label[data-target],
+.q-shelf[data-drop-target] {
+  color: var(--accent-tx);
+}
+.q-drag-label[data-target] {
+  border-color: color-mix(in oklch, var(--accent) 40%, var(--line));
+}
+@media (prefers-reduced-motion: reduce) {
+  .q-inbox.dragging [data-drag-slide] {
+    transition: none;
+  }
 }
 .q-inbox-pinned + .q-inbox-active {
   margin-top: 6px;

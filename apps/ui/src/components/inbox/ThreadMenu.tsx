@@ -1,6 +1,9 @@
 import {
   AlarmClockIcon,
   AlarmClockOffIcon,
+  ArrowDownIcon,
+  ArrowDownUpIcon,
+  ArrowUpIcon,
   CircleCheckIcon,
   PinIcon,
   PinOffIcon,
@@ -24,14 +27,18 @@ import {
   MenuSubTrigger,
 } from "@/components/ui/menu";
 import { openGuestShare } from "@/features/guest/guestStore";
+import { openArrange } from "@/features/threads/arrange";
 import { openCustomSnooze } from "@/features/threads/customSnooze";
 import { useSnoozePresets } from "@/features/threads/lifecycleSettings";
+import { useThreadSettings } from "@/features/threads/settings";
 import type { ThreadSummary } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
 import { useNow } from "@/hooks/use-now";
 import type { CommandId } from "@/lib/keybindings";
 import { pickSnoozePreset, resolveSnoozePresets } from "@/lib/snooze";
 import {
+  moveContext,
+  moveThread,
   pinThread,
   requestUnpin,
   setThreadAutoSettle,
@@ -42,6 +49,7 @@ import {
   useApp,
   wakeThread,
 } from "@/lib/store/appStore";
+import { planMove } from "@/lib/threadDrop";
 import { threadMenuModel } from "@/lib/threadMenu";
 import { snoozeWhen, useSnoozeLabel } from "./snoozeText";
 
@@ -71,6 +79,17 @@ export function ThreadMenuItems({
   const shortcut = (command: CommandId) => (shortcuts ? command : undefined);
   const id = thread.thread_id;
   const inline = useIsPhone();
+  const { workingSection, groupByProject } = useThreadSettings();
+  const layout = { workingSection, groupByProject };
+  // Move up and Move down, where the thread's section keeps an order (T3).
+  // A string, so the selector's answer compares equal between renders.
+  const moves = useApp((state) => {
+    const context = moveContext(state, id, now, { workingSection, groupByProject });
+    if (!context) return "none";
+    const can = (destination: "up" | "down") =>
+      planMove({ ...context, movedId: id, destination }) !== null;
+    return `${can("up") ? "up" : ""}${can("down") ? "down" : ""}` || "ends";
+  });
   // The configured options, soonest first; the shortcut takes the first one.
   const snoozeItems = [
     ...presets.map((preset, index) => (
@@ -133,6 +152,29 @@ export function ThreadMenuItems({
             {t("menu.unpin")}
           </MenuItem>
         )}
+        {moves !== "none" ? (
+          <>
+            <MenuItem
+              icon={<ArrowUpIcon />}
+              disabled={!moves.includes("up")}
+              onSelect={() => void moveThread(id, "up", layout)}
+            >
+              {t("menu.moveUp")}
+            </MenuItem>
+            <MenuItem
+              icon={<ArrowDownIcon />}
+              disabled={!moves.includes("down")}
+              onSelect={() => void moveThread(id, "down", layout)}
+            >
+              {t("menu.moveDown")}
+            </MenuItem>
+          </>
+        ) : null}
+        {inline && lifecycle && !groupByProject ? (
+          <MenuItem icon={<ArrowDownUpIcon />} onSelect={openArrange}>
+            {t("menu.arrange")}
+          </MenuItem>
+        ) : null}
         {model.settle === "settle" ? (
           <MenuItem
             icon={<CircleCheckIcon />}

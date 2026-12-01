@@ -185,8 +185,11 @@
     "autoSettle": "自動整理",
     "autoSettleFollow": "設定に従う",
     "autoSettleNever": "しない",
-    "updateDaemon": "スレッドごとに自動整理を設定するには、このマシンの h4rn をアップデートしてください。",
-    "snoozeCustom": "カスタム…"
+    "updateDaemon": "スレッドごとの自動整理やスレッドの移動には、このマシンの h4rn をアップデートしてください。",
+    "snoozeCustom": "カスタム…",
+    "moveUp": "上へ移動",
+    "moveDown": "下へ移動",
+    "arrange": "スレッドを並べ替え…"
   },
   "snooze": {
     "inMinutes_other": "{{count, number}} 分後",
@@ -223,5 +226,26 @@
     "invalidDuration": "0 より大きい長さを入力してください。",
     "wakes": "{{when}} に戻ります",
     "editOptions": "スヌーズの選択肢を編集"
+  },
+  "drag": {
+    "verbs": {
+      "pin": "ピン留め",
+      "unpin": "ピン留めを外す",
+      "settle": "整理",
+      "unsettle": "整理を解除",
+      "wake": "スヌーズを解除",
+      "reorder": "並べ替え"
+    }
+  },
+  "arrange": {
+    "title": "スレッドを並べ替え",
+    "hint": "ハンドルをドラッグして並べ替え、ピン留め、整理ができます。ドロップするたびに保存されます。",
+    "handle": "「{{title}}」を移動",
+    "handleHint": "ドラッグするか、アクションで移動します。",
+    "emptyPinned": "ここにドロップしてピン留め",
+    "emptyActive": "アクティブなスレッドはありません",
+    "settledDrop": "ここにドロップして整理",
+    "timeOrdered": "作業中セクションがオンのとき、アクティブは戻ってきた順に並ぶため、セクション間の移動だけが反映されます。",
+    "done": "完了"
   }
 }

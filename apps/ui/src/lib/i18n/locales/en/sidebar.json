@@ -191,8 +191,11 @@
     "autoSettle": "Auto-settle behavior",
     "autoSettleFollow": "Follow settings",
     "autoSettleNever": "Never",
-    "updateDaemon": "Update h4rn on this machine to set auto-settle per thread.",
-    "snoozeCustom": "Custom…"
+    "updateDaemon": "Update h4rn on this machine to set auto-settle per thread and to move threads.",
+    "snoozeCustom": "Custom…",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "arrange": "Arrange threads…"
   },
   "snooze": {
     "inMinutes_one": "In {{count, number}} minute",
@@ -232,5 +235,26 @@
     "invalidDuration": "Enter a duration greater than zero.",
     "wakes": "Comes back {{when}}",
     "editOptions": "Edit snooze options"
+  },
+  "drag": {
+    "verbs": {
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "settle": "Settle",
+      "unsettle": "Un-settle",
+      "wake": "Wake",
+      "reorder": "Reorder"
+    }
+  },
+  "arrange": {
+    "title": "Arrange threads",
+    "hint": "Drag a handle to reorder, pin or settle. Each drop saves.",
+    "handle": "Move “{{title}}”",
+    "handleHint": "Drag, or use the actions to move it.",
+    "emptyPinned": "Drop a thread here to pin it",
+    "emptyActive": "No active threads",
+    "settledDrop": "Drop here to settle",
+    "timeOrdered": "Active is ordered by when threads came back while the Working section is on, so only moves between sections apply.",
+    "done": "Done"
   }
 }

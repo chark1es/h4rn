@@ -1,0 +1,370 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ThreadSummary } from "@/gen";
+import { getState, store } from "@/lib/store/appStore";
+
+const actions = vi.hoisted(() => ({
+  dropThread: vi.fn(async () => true),
+  settleThread: vi.fn(async () => true),
+  unsettleThread: vi.fn(async () => true),
+  wakeThread: vi.fn(async () => true),
+  moveThread: vi.fn(async () => true),
+}));
+
+vi.mock("@/lib/store/appStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/store/appStore")>()),
+  ...actions,
+}));
+
+import { setWorkingSection } from "@/features/threads/settings";
+import { partitionThreads } from "@/lib/inbox";
+import { ThreadSections } from "./ThreadSections";
+
+const ROW = 30;
+
+function thread(id: string, patch: Partial<ThreadSummary> = {}): ThreadSummary {
+  return {
+    thread_id: id,
+    parent_thread_id: null,
+    host: "host_a",
+    harness: "claude_code",
+    title: `Thread ${id}`,
+    workspace_path: "/code/app",
+    model: "m",
+    runtime_mode: "approval_required",
+    reasoning_efforts: [],
+    reasoning_efforts_reported: false,
+    models: [],
+    fast: false,
+    tab: "done",
+    placed_by_user: false,
+    pinned: false,
+    snoozed_until: null,
+    last_activity: "2026-01-01T00:00:00.000Z",
+    agent_state: "done",
+    usage: {
+      input_tokens: 0,
+      output_tokens: 0,
+      cached_input_tokens: 0,
+      cost_micros: 0,
+      duration_ms: 0,
+      generation_ms: 0,
+      tps: 0,
+    },
+    ttft_ms: null,
+    context_window: null,
+    context_fill_percent: null,
+    needs_attention: false,
+    pending_guest_requests: 0,
+    unread: false,
+    resume_at: null,
+    rewind: "handoff",
+    file_rewind: false,
+    limit: null,
+    queued_count: 0,
+    queue_revision: 0,
+    steer: false,
+    section: "active",
+    created_at: "2026-01-01T00:00:00.000Z",
+    working: false,
+    ...patch,
+  } as ThreadSummary;
+}
+
+const threads = [
+  thread("p1", { pinned: true, pinned_at: "2026-01-01T00:00:00Z", pin_order_key: "m" }),
+  thread("a1", { active_order_key: "f" }),
+  thread("a2", { active_order_key: "m" }),
+  thread("a3", { active_order_key: "t" }),
+  thread("s1", { settled_override: "settled", settled_at: "2026-01-01T00:00:00Z" }),
+];
+
+/** Lays the measured elements out top to bottom, `ROW` pixels each, in document order. */
+function stubLayout() {
+  const measured = () => [
+    ...document.querySelectorAll<HTMLElement>("[data-drag-item], [data-drag-marker]"),
+  ];
+  const topOf = (element: Element) => {
+    const index = measured().indexOf(element as HTMLElement);
+    return index === -1 ? 0 : index * ROW;
+  };
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    const top = topOf(this);
+    const height = measured().includes(this) ? ROW : 0;
+    return {
+      top,
+      bottom: top + height,
+      left: 0,
+      right: 200,
+      width: 200,
+      height,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    };
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return measured().includes(this) ? ROW : 0;
+  });
+}
+
+function renderList(options: { lifecycle?: number; query?: string; grouped?: boolean } = {}) {
+  const state = getState();
+  store.setState({
+    ...state,
+    threadLifecycle: options.lifecycle ?? 2,
+    dropOverlay: null,
+    threads: Object.fromEntries(threads.map((row) => [row.thread_id, row])),
+    ui: { ...state.ui, query: options.query ?? "" },
+  });
+  const parts = partitionThreads(threads, { now: Date.now(), workingSection: false });
+  return render(
+    <div className="q-scroll">
+      <ThreadSections
+        variant="side"
+        parts={parts}
+        hosts={{}}
+        selectedId={null}
+        revealId={null}
+        now={Date.now()}
+        showHost={false}
+        {...(options.grouped ? { folders: <div /> } : {})}
+      />
+    </div>,
+  );
+}
+
+const row = (id: string) => document.querySelector<HTMLElement>(`[data-drag-item="${id}"]`);
+
+function press(element: Element, clientY: number) {
+  fireEvent.pointerDown(element, {
+    button: 0,
+    pointerId: 1,
+    pointerType: "mouse",
+    clientX: 10,
+    clientY,
+  });
+}
+
+function moveTo(clientY: number) {
+  act(() => {
+    window.dispatchEvent(
+      new PointerEvent("pointermove", { pointerId: 1, clientX: 10, clientY, cancelable: true }),
+    );
+  });
+}
+
+function release(clientY: number) {
+  act(() => {
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, clientX: 10, clientY }));
+  });
+}
+
+beforeEach(() => {
+  setWorkingSection(false);
+  for (const action of Object.values(actions)) action.mockClear();
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  vi.stubGlobal("cancelAnimationFrame", () => undefined);
+  stubLayout();
+});
+
+afterEach(() => {
+  cleanup();
+  setWorkingSection(true);
+  store.setState({ ...getState(), threadLifecycle: 1, ui: { ...getState().ui, query: "" } });
+  vi.unstubAllGlobals();
+});
+
+// Layout: p1 0–30, a1 30–60, a2 60–90, a3 90–120, Settled header 120–150.
+
+describe("dragging a thread in the sidebar", () => {
+  it("pins at the drop position and shows Pin on the dragged row", () => {
+    renderList();
+    press(row("a3") as HTMLElement, 105);
+    moveTo(5);
+    expect(row("a3")?.classList.contains("lifted")).toBe(true);
+    expect(row("a3")?.textContent).toContain("Pin");
+    // The boundary labels show only while dragging; Pinned takes the accent.
+    expect(document.querySelector(".q-drag-label[data-target]")?.textContent).toBe("Pinned");
+    release(5);
+    expect(actions.dropThread).toHaveBeenCalledTimes(1);
+    const [id, plan, section] = actions.dropThread.mock.calls[0] as unknown as [
+      string,
+      { kind: string; orderKey?: string },
+      string,
+    ];
+    expect([id, plan.kind, section]).toEqual(["a3", "pin", "pinned"]);
+    expect((plan.orderKey ?? "") < "m").toBe(true);
+    expect(document.querySelector(".q-drag-bound")).toBeNull();
+  });
+
+  it("reorders within Active without a badge and slides the rows to open the gap", () => {
+    renderList();
+    press(row("a3") as HTMLElement, 105);
+    moveTo(60);
+    expect(row("a3")?.querySelector(".q-row-verb")).toBeNull();
+    expect(row("a3")?.querySelector(".q-row-status")).toBeNull();
+    expect(row("a2")?.style.transform).toBe(`translateY(${ROW}px)`);
+    expect(row("a1")?.style.transform).toBe("");
+    release(60);
+    const [, plan] = actions.dropThread.mock.calls[0] as unknown as [
+      string,
+      { kind: string; order: string[] },
+    ];
+    expect(plan.kind).toBe("move-active");
+    expect(plan.order).toEqual(["a1", "a3", "a2"]);
+  });
+
+  it("settles a thread dropped on the Settled header", () => {
+    renderList();
+    press(row("a1") as HTMLElement, 45);
+    moveTo(125);
+    expect(row("a1")?.textContent).toContain("Settle");
+    expect(
+      document
+        .querySelector('[data-drag-marker="settled-header"]')
+        ?.hasAttribute("data-drop-target"),
+    ).toBe(true);
+    release(125);
+    expect(actions.dropThread.mock.calls[0]?.slice(1)).toEqual([{ kind: "settle" }, "settled"]);
+  });
+
+  it("cancels on Escape and puts every row back", () => {
+    renderList();
+    press(row("a3") as HTMLElement, 105);
+    moveTo(60);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(row("a3")?.classList.contains("lifted")).toBe(false);
+    expect(row("a3")?.style.transform).toBe("");
+    expect(row("a2")?.style.transform).toBe("");
+    release(60);
+    expect(actions.dropThread).not.toHaveBeenCalled();
+  });
+
+  it("a press that does not move is a click, not a drag", () => {
+    renderList();
+    press(row("a2") as HTMLElement, 75);
+    moveTo(76);
+    release(76);
+    expect(row("a2")?.classList.contains("lifted")).toBe(false);
+    expect(actions.dropThread).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an older daemon", { lifecycle: 1 }],
+    ["a search", { query: "a" }],
+  ])("does not drag with %s", (_label, options) => {
+    renderList(options);
+    const target = row("a3");
+    if (target) {
+      press(target, 105);
+      moveTo(5);
+      release(5);
+    }
+    expect(document.querySelector(".lifted")).toBeNull();
+    expect(actions.dropThread).not.toHaveBeenCalled();
+  });
+
+  it("does not drag rows while grouped by project", () => {
+    renderList({ grouped: true });
+    // Grouped rows carry no drag wiring at all.
+    expect(row("p1")).toBeNull();
+    press(screen.getByText("Thread p1").closest(".q-row") as HTMLElement, 15);
+    moveTo(125);
+    release(125);
+    expect(actions.dropThread).not.toHaveBeenCalled();
+  });
+});
+
+describe("range action", () => {
+  it("press Settle and drag down settles every row in between", async () => {
+    renderList();
+    const settle = row("a1")?.querySelector<HTMLElement>(".q-row-tools button");
+    expect(settle?.getAttribute("aria-label")).toMatch(/Settle/);
+    fireEvent.pointerDown(settle as HTMLElement, {
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 190,
+      clientY: 45,
+    });
+    moveTo(100);
+    expect(["a1", "a2", "a3"].map((id) => row(id)?.classList.contains("swept"))).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    await act(async () => {
+      window.dispatchEvent(
+        new PointerEvent("pointerup", { pointerId: 1, clientX: 190, clientY: 100 }),
+      );
+    });
+    await act(async () => undefined);
+    expect(actions.settleThread.mock.calls.map((call) => (call as unknown[])[0])).toEqual([
+      "a1",
+      "a2",
+      "a3",
+    ]);
+    expect(document.querySelector(".swept")).toBeNull();
+  });
+
+  it("Escape cancels a sweep", () => {
+    renderList();
+    const settle = row("a1")?.querySelector<HTMLElement>(".q-row-tools button");
+    fireEvent.pointerDown(settle as HTMLElement, {
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 190,
+      clientY: 45,
+    });
+    moveTo(100);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(document.querySelector(".swept")).toBeNull();
+    release(100);
+    expect(actions.settleThread).not.toHaveBeenCalled();
+    expect(screen.queryByText("Pinned")).toBeNull();
+  });
+});
+
+describe("Move up and Move down", () => {
+  const openMenu = async (id: string) => {
+    await act(async () => {
+      fireEvent.contextMenu(row(id)?.querySelector('[role="option"]') as HTMLElement);
+    });
+  };
+
+  it("are in the menu of a thread in a keyed section, disabled at the ends", async () => {
+    renderList();
+    await openMenu("a1");
+    const up = screen.getByRole("menuitem", { name: "Move up" });
+    const down = screen.getByRole("menuitem", { name: "Move down" });
+    expect(up.hasAttribute("data-disabled")).toBe(true);
+    expect(down.hasAttribute("data-disabled")).toBe(false);
+    await act(async () => {
+      fireEvent.click(down);
+    });
+    expect(actions.moveThread).toHaveBeenCalledWith("a1", "down", {
+      workingSection: false,
+      groupByProject: false,
+    });
+  });
+
+  it("are not offered while Active is ordered by return time", async () => {
+    setWorkingSection(true);
+    renderList();
+    await openMenu("a2");
+    expect(screen.queryByRole("menuitem", { name: "Move up" })).toBeNull();
+  });
+});

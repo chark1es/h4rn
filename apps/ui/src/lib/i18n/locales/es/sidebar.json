@@ -197,8 +197,11 @@
     "autoSettle": "Resolución automática",
     "autoSettleFollow": "Seguir los ajustes",
     "autoSettleNever": "Nunca",
-    "updateDaemon": "Actualiza h4rn en esta máquina para elegir la resolución automática de cada hilo.",
-    "snoozeCustom": "Personalizado…"
+    "updateDaemon": "Actualiza h4rn en esta máquina para elegir la resolución automática de cada hilo y para mover hilos.",
+    "snoozeCustom": "Personalizado…",
+    "moveUp": "Subir",
+    "moveDown": "Bajar",
+    "arrange": "Ordenar hilos…"
   },
   "snooze": {
     "inMinutes_one": "En {{count, number}} minuto",
@@ -241,5 +244,26 @@
     "invalidDuration": "Introduce una duración mayor que cero.",
     "wakes": "Vuelve: {{when}}",
     "editOptions": "Editar opciones de posponer"
+  },
+  "drag": {
+    "verbs": {
+      "pin": "Fijar",
+      "unpin": "Desfijar",
+      "settle": "Resolver",
+      "unsettle": "Reabrir",
+      "wake": "Reactivar",
+      "reorder": "Reordenar"
+    }
+  },
+  "arrange": {
+    "title": "Ordenar hilos",
+    "hint": "Arrastra un asa para reordenar, fijar o resolver. Cada cambio se guarda al soltar.",
+    "handle": "Mover «{{title}}»",
+    "handleHint": "Arrástralo o usa las acciones para moverlo.",
+    "emptyPinned": "Suelta un hilo aquí para fijarlo",
+    "emptyActive": "No hay hilos activos",
+    "settledDrop": "Suelta aquí para resolver",
+    "timeOrdered": "Con la sección En curso activada, Activos se ordena por cuándo volvieron los hilos, así que solo cuentan los cambios entre secciones.",
+    "done": "Listo"
   }
 }
