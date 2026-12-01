@@ -53,6 +53,8 @@
     "title": "New thread",
     "hostLocalOnly": "Not yet: new threads run on this host",
     "noHarness": "No harness detected",
+    "harnesses": "Harnesses",
+    "acpAgents": "Agents",
     "agent": {
       "readingModels": "Reading the agent's models…",
       "probeFailed": "{{error}} Type a model or leave `default`.",
@@ -65,12 +67,7 @@
     },
     "proxyModels_one": "{{count, number}} model from {{profile}}; the harness routes through it.",
     "proxyModels_other": "{{count, number}} models from {{profile}}; the harness routes through it.",
-    "effort": "Reasoning effort",
-    "fastMode": "Fast mode",
     "fastHint": "Priority service tier. Higher usage.",
-    "mode": "Mode",
-    "modeManaged": "Mode is managed by the agent.",
-    "readingModes": "Reading the agent's modes…",
     "worktree": {
       "branchPlaceholder": "Branch name (optional)",
       "branchLabel": "New worktree branch name"
@@ -100,7 +97,6 @@
     "lede": "Works in {{path}} on {{host}}.",
     "chatPlaceholder": "Ask anything. Paste or drop images too.",
     "composer": "New thread message",
-    "fast": "Fast",
     "fetching": "Fetching the remote…",
     "branch": {
       "where": "Where the agent works",

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessKind, HarnessModel, HarnessModelCatalog, HostSummary } from "@/gen";
 
 const mock = vi.hoisted(() => {
@@ -115,7 +115,7 @@ import {
   readNewThreadDraft,
   writeNewThreadDraft,
 } from "@/lib/drafts";
-import { suggestionsOf } from "@/test/popups";
+import { installPopupStubs } from "@/test/popups";
 import { NewThreadView } from "./NewThreadView";
 
 function host(hostId: string, name: string): HostSummary {
@@ -169,11 +169,52 @@ function textarea(): HTMLTextAreaElement {
   return document.getElementById("new-thread-task") as HTMLTextAreaElement;
 }
 
-function modelField(): HTMLInputElement {
-  return document.getElementById("new-thread-model") as HTMLInputElement;
+/** The model trigger in the composer footer. */
+function modelTrigger(): HTMLElement {
+  const trigger = document.querySelector<HTMLElement>("[data-model-picker-trigger]");
+  if (!trigger) throw new Error("no model control");
+  return trigger;
+}
+
+/** The model id the draft will start with; "" when none is chosen. */
+function modelValue(): string {
+  return modelTrigger().getAttribute("data-value") ?? "";
+}
+
+/** Opens the model list, reads its rows, and closes it again. */
+async function modelChoicesShown(): Promise<string[]> {
+  await act(async () => {
+    fireEvent.click(modelTrigger());
+  });
+  const rows = screen
+    .getAllByRole("option")
+    .filter((row) => !row.closest("[hidden]"))
+    .map((row) => row.textContent ?? "");
+  await act(async () => {
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Model" }), { key: "Escape" });
+  });
+  return rows;
+}
+
+/** Picks a model from the list, typing it into the search (a listed id or a custom one). */
+async function chooseModel(id: string): Promise<void> {
+  await act(async () => {
+    fireEvent.click(modelTrigger());
+  });
+  fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: id } });
+  const rows = screen.getAllByRole("option").filter((row) => !row.closest("[hidden]"));
+  const row =
+    rows.find((candidate) => candidate.textContent?.includes(`“${id}”`)) ??
+    rows.find((candidate) => candidate.textContent?.includes(id));
+  if (!row) throw new Error(`no row for ${id}`);
+  await act(async () => {
+    fireEvent.click(row);
+  });
 }
 
 describe("NewThreadView drafts", () => {
+  beforeAll(installPopupStubs);
+
   beforeEach(() => {
     cleanup();
     flushDrafts();
@@ -400,19 +441,19 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
 
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Demo agent" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Demo agent" })).toBeTruthy(),
     );
-    const options = await suggestionsOf(screen.getByLabelText("Model"));
+    const options = await modelChoicesShown();
     expect(options).toEqual(["cached-model"]);
     expect(screen.getByText("the agent exited before the handshake")).toBeTruthy();
   });
@@ -451,20 +492,19 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Demo agent" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Demo agent" })).toBeTruthy(),
     );
 
-    const field = document.getElementById("new-thread-model") as HTMLInputElement;
-    expect(field.value).toBe("default");
+    expect(modelValue()).toBe("default");
   });
 
   it("offers only the approval modes the agent actually advertises", async () => {
@@ -501,18 +541,27 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
 
-    await waitFor(() => expect(screen.getByText("Mode is managed by the agent.")).toBeTruthy());
-    expect(screen.queryByRole("combobox", { name: "Mode: Approval required" })).toBeNull();
-    expect(screen.queryByText("Can be changed later from the composer.")).toBeNull();
+    // The permission control says the agent manages its mode instead of
+    // offering a row of modes it would refuse.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Harness: Demo agent" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("button", { name: /^Permissions:/ }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    expect(await screen.findByText(/the agent manages its own mode/)).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Permission mode" })).toBeNull();
   });
 
   it("shows no mode picker until the agent names any mode", async () => {
@@ -547,24 +596,66 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
 
-    await waitFor(() => expect(screen.getByText("Mode is managed by the agent.")).toBeTruthy());
-    for (const label of [
-      "Mode: Approval required",
-      "Mode: Auto-accept edits",
-      "Mode: Plan",
-      "Mode: Full access",
-    ]) {
-      expect(screen.queryByRole("button", { name: label })).toBeNull();
-    }
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Harness: Demo agent" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("button", { name: /^Permissions:/ }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    expect(await screen.findByText(/the agent manages its own mode/)).toBeTruthy();
+    expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
+  });
+
+  it("groups the harness menu: detected harnesses, then configured agents", async () => {
+    mock.state.hosts = {
+      host_a: { ...host("host_a", "atlas"), harnesses: ["claude_code", "codex"] },
+    };
+    mock.state.localHostId = "host_a";
+    mock.harness.loaded = true;
+    mock.harness.rows = [
+      { harness: "claude_code", installed: "2.1.329" },
+      { harness: "codex", installed: "0.171.0" },
+    ];
+    mock.harness.agents = [
+      {
+        id: "demo",
+        name: "Demo agent",
+        command: "demo-agent",
+        env: {},
+        working_dir: { kind: "thread_workspace" },
+        installed: true,
+        models: [],
+        modes: [],
+        version: null,
+        path: "/usr/bin/demo-agent",
+      },
+    ];
+
+    render(<NewThreadView />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    const rows = await screen.findAllByRole("menuitemradio");
+    expect(rows.map((row) => row.textContent)).toEqual(["Claude Code", "Codex", "Demo agent"]);
+    expect(screen.getByText("Harnesses")).toBeTruthy();
+    expect(screen.getByText("Agents")).toBeTruthy();
+    expect(rows[0]?.getAttribute("aria-checked")).toBe("true");
   });
 
   it("offers Plan at creation and keeps a Plan default", async () => {
@@ -574,11 +665,13 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
     // Claude Code has a real plan mode, so the draft offers it and does not
     // coerce the device's Plan default to the first row.
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Mode: Plan" })).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Permissions: Plan" })).toBeTruthy(),
+    );
   });
 
   it("offers the agent's own mode ids at creation", async () => {
@@ -614,19 +707,19 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
 
     // The daemon maps these ids to auto-accept-edits and full-access, so the
     // dialog offers them instead of deciding the agent manages its own mode.
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Mode: Auto-accept edits" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Permissions: Auto-accept edits" })).toBeTruthy(),
     );
   });
 
@@ -663,14 +756,14 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
     await waitFor(() =>
       expect(screen.getByText("This agent always runs in /srv/agent-home.")).toBeTruthy(),
     );
@@ -715,22 +808,24 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
 
-    const effort = await screen.findByRole("combobox", { name: "Reasoning effort: Default" });
+    const effort = await screen.findByRole("button", { name: "Reasoning effort: Default" });
     fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
-    const levels = (await screen.findAllByRole("option")).map((option) => option.textContent);
+    const levels = (await screen.findAllByRole("menuitemradio")).map(
+      (option) => option.textContent,
+    );
     expect(levels).toEqual(["Default", "Low", "High"]);
-    fireEvent.click(screen.getByRole("option", { name: "High" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "High" }));
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Reasoning effort: High" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Reasoning effort: High" })).toBeTruthy(),
     );
 
     fireEvent.change(textarea(), { target: { value: "think it through" } });
@@ -767,24 +862,24 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
 
-    const effort = await screen.findByRole("combobox", { name: "Reasoning effort: Default" });
+    const effort = await screen.findByRole("button", { name: "Reasoning effort: Default" });
     fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
     // The first "Default" sends nothing; the second is the agent's level.
-    const options = await screen.findAllByRole("option");
+    const options = await screen.findAllByRole("menuitemradio");
     expect(options.map((option) => option.textContent)).toEqual(["Default", "Default", "High"]);
     const level = options[1];
     if (!level) throw new Error("the agent's level is listed");
     fireEvent.click(level);
-    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
     fireEvent.change(textarea(), { target: { value: "use the default level" } });
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -828,18 +923,20 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
 
-    const effort = await screen.findByRole("combobox", { name: "Reasoning effort: Default" });
+    const effort = await screen.findByRole("button", { name: "Reasoning effort: Default" });
     fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
-    const levels = (await screen.findAllByRole("option")).map((option) => option.textContent);
+    const levels = (await screen.findAllByRole("menuitemradio")).map(
+      (option) => option.textContent,
+    );
     expect(levels).toEqual(["Default", "Minimal", "Max"]);
   });
 
@@ -869,20 +966,20 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
-    await screen.findByRole("combobox", { name: "Reasoning effort: Default" });
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
+    await screen.findByRole("button", { name: "Reasoning effort: Default" });
 
     // The probe described the default model only; a concrete one shows none.
-    fireEvent.change(modelField(), { target: { value: "demo-model" } });
+    await chooseModel("demo-model");
     await waitFor(() =>
-      expect(screen.queryByRole("combobox", { name: /Reasoning effort/ })).toBeNull(),
+      expect(screen.queryByRole("button", { name: /Reasoning effort/ })).toBeNull(),
     );
 
     // A probe that ran and found no level beats the stored list.
@@ -901,16 +998,16 @@ describe("NewThreadView drafts", () => {
     };
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
-    await waitFor(() => expect(modelField().value).toBe("default"));
-    expect(screen.queryByRole("combobox", { name: /Reasoning effort/ })).toBeNull();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
+    await waitFor(() => expect(modelValue()).toBe("default"));
+    expect(screen.queryByRole("button", { name: /Reasoning effort/ })).toBeNull();
   });
 
   it("shows no effort note for a model with no effort control", async () => {
@@ -924,10 +1021,10 @@ describe("NewThreadView drafts", () => {
     );
 
     render(<NewThreadView />);
-    await waitFor(() => expect(modelField().value).toBe("default"));
-    fireEvent.change(modelField(), { target: { value: "plain" } });
-    await waitFor(() => expect(modelField().value).toBe("plain"));
-    expect(screen.queryByRole("combobox", { name: /Reasoning effort/ })).toBeNull();
+    await waitFor(() => expect(modelValue()).toBe("default"));
+    await chooseModel("plain");
+    await waitFor(() => expect(modelValue()).toBe("plain"));
+    expect(screen.queryByRole("button", { name: /Reasoning effort/ })).toBeNull();
     expect(screen.queryByText("Effort")).toBeNull();
   });
 
@@ -965,13 +1062,13 @@ describe("NewThreadView drafts", () => {
     mock.harness.rows = [{ harness: "codex", installed: "0.171.0" }];
 
     render(<NewThreadView />);
-    await waitFor(() => expect(modelField().value).toBe("default"));
+    await waitFor(() => expect(modelValue()).toBe("default"));
     // The dialog never probes on open: the list is the daemon's cache.
     expect(mock.request).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "list_harness_models" }),
       expect.anything(),
     );
-    const options = await suggestionsOf(screen.getByLabelText("Model"));
+    const options = await modelChoicesShown();
     expect(options).toHaveLength(3);
     expect(options[0]).toContain("Default (Model C)");
     expect(options[1]).toContain("Model C");
@@ -989,12 +1086,12 @@ describe("NewThreadView drafts", () => {
     fireEvent.change(textarea(), { target: { value: "build it" } });
 
     // Nothing detected yet: no model is filled in on the person's behalf.
-    expect(modelField().value).toBe("");
+    expect(modelValue()).toBe("");
     const start = screen.getByRole("button", { name: "Start" }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
     expect(start.title).toBe("Choose a model first.");
 
-    fireEvent.change(modelField(), { target: { value: "my-model" } });
+    await chooseModel("my-model");
     await waitFor(() => expect(start.disabled).toBe(false));
     fireEvent.click(start);
     await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
@@ -1010,8 +1107,8 @@ describe("NewThreadView drafts", () => {
     mock.harness.rows = [{ harness: "codex", installed: "0.171.0" }];
 
     render(<NewThreadView />);
-    await waitFor(() => expect(modelField().value).toBe("default"));
-    fireEvent.change(modelField(), { target: { value: "model-d" } });
+    await waitFor(() => expect(modelValue()).toBe("default"));
+    await chooseModel("model-d");
 
     // ChipSelect fires onChange even for the row that is already selected.
     fireEvent.pointerDown(screen.getByRole("combobox", { name: "Host: atlas" }), {
@@ -1021,7 +1118,7 @@ describe("NewThreadView drafts", () => {
     });
     fireEvent.click(await screen.findByRole("option", { name: /atlas/ }));
 
-    await waitFor(() => expect(modelField().value).toBe("model-d"));
+    await waitFor(() => expect(modelValue()).toBe("model-d"));
   });
 
   it("starts the new harness on its own default when the harness changes", async () => {
@@ -1036,18 +1133,18 @@ describe("NewThreadView drafts", () => {
     ];
 
     render(<NewThreadView />);
-    await waitFor(() => expect(modelField().value).toBe("default"));
-    fireEvent.change(modelField(), { target: { value: "model-a" } });
+    await waitFor(() => expect(modelValue()).toBe("default"));
+    await chooseModel("model-a");
 
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Codex/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Codex/ }));
 
     // Claude Code's model means nothing to Codex.
-    await waitFor(() => expect(modelField().value).toBe("default"));
+    await waitFor(() => expect(modelValue()).toBe("default"));
   });
 
   it("keeps a non-first harness and its typed model when the bound host is picked again", async () => {
@@ -1063,18 +1160,18 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Codex/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Codex/ }));
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Codex" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Codex" })).toBeTruthy(),
     );
-    fireEvent.change(modelField(), { target: { value: "gpt-6.2-astra" } });
+    await chooseModel("gpt-6.2-astra");
 
     // Picking the host that is already bound changes nothing, even though its
     // first detected harness is Claude Code.
@@ -1086,9 +1183,9 @@ describe("NewThreadView drafts", () => {
     fireEvent.click(await screen.findByRole("option", { name: /atlas/ }));
 
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Harness: Codex" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Harness: Codex" })).toBeTruthy(),
     );
-    expect(modelField().value).toBe("gpt-6.2-astra");
+    expect(modelValue()).toBe("gpt-6.2-astra");
   });
 
   it("adopts a detected list that arrives after the dialog opened", async () => {
@@ -1102,10 +1199,10 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() => expect(textarea().disabled).toBe(false));
-    expect(modelField().value).toBe("");
+    expect(modelValue()).toBe("");
 
     act(() => applyCatalog({ ...CODEX, revision: 20 }));
-    await waitFor(() => expect(modelField().value).toBe("default"));
+    await waitFor(() => expect(modelValue()).toBe("default"));
   });
 
   it("never overwrites a model the person typed when the list arrives", async () => {
@@ -1119,10 +1216,10 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     await waitFor(() => expect(textarea().disabled).toBe(false));
-    fireEvent.change(modelField(), { target: { value: "my-own-model" } });
+    await chooseModel("my-own-model");
 
     act(() => applyCatalog({ ...CODEX, revision: 20 }));
-    await waitFor(() => expect(modelField().value).toBe("my-own-model"));
+    await waitFor(() => expect(modelValue()).toBe("my-own-model"));
   });
   it("offers Local or New worktree only for a git project on the bound host", async () => {
     mock.state.hosts = { host_a: host("host_a", "atlas") };

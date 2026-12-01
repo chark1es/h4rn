@@ -52,6 +52,8 @@
     "title": "新对话",
     "hostLocalOnly": "暂不支持：新对话只在这台主机上运行",
     "noHarness": "未检测到 harness",
+    "harnesses": "Harness",
+    "acpAgents": "代理",
     "agent": {
       "readingModels": "正在读取智能体的模型…",
       "probeFailed": "{{error}} 请输入模型，或保留 `default`。",
@@ -63,12 +65,7 @@
       "modelLevel": "思考级别（模型名称的一部分）"
     },
     "proxyModels_other": "来自 {{profile}} 的 {{count, number}} 个模型；harness 通过它转发请求。",
-    "effort": "推理强度",
-    "fastMode": "快速模式",
     "fastHint": "优先服务层级，用量更高。",
-    "mode": "模式",
-    "modeManaged": "模式由智能体管理。",
-    "readingModes": "正在读取智能体的模式…",
     "worktree": {
       "branchPlaceholder": "分支名称（可选）",
       "branchLabel": "新 worktree 的分支名称"
@@ -98,7 +95,6 @@
     "lede": "在 {{host}} 上的 {{path}} 中工作。",
     "chatPlaceholder": "随便问。也可以粘贴或拖入图片。",
     "composer": "新对话消息",
-    "fast": "快速",
     "fetching": "正在获取远程仓库…",
     "branch": {
       "where": "智能体的工作位置",

@@ -54,6 +54,8 @@
     "title": "Nuevo hilo",
     "hostLocalOnly": "Todavía no: los hilos nuevos se ejecutan en este host",
     "noHarness": "No se detectó ningún harness",
+    "harnesses": "Harnesses",
+    "acpAgents": "Agentes",
     "agent": {
       "readingModels": "Leyendo los modelos del agente…",
       "probeFailed": "{{error}} Escribe un modelo o deja `default`.",
@@ -67,12 +69,7 @@
     "proxyModels_one": "{{count, number}} modelo de {{profile}}; el harness pasa por él.",
     "proxyModels_many": "{{count, number}} modelos de {{profile}}; el harness pasa por él.",
     "proxyModels_other": "{{count, number}} modelos de {{profile}}; el harness pasa por él.",
-    "effort": "Esfuerzo de razonamiento",
-    "fastMode": "Modo rápido",
     "fastHint": "Nivel de servicio prioritario. Más uso.",
-    "mode": "Modo",
-    "modeManaged": "El agente gestiona el modo.",
-    "readingModes": "Leyendo los modos del agente…",
     "worktree": {
       "branchPlaceholder": "Nombre de la rama (opcional)",
       "branchLabel": "Nombre de la rama del worktree nuevo"
@@ -102,7 +99,6 @@
     "lede": "Trabaja en {{path}} en {{host}}.",
     "chatPlaceholder": "Pregunta lo que quieras. También puedes pegar o soltar imágenes.",
     "composer": "Mensaje del nuevo hilo",
-    "fast": "Rápido",
     "fetching": "Obteniendo el remoto…",
     "branch": {
       "where": "Dónde trabaja el agente",

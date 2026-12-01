@@ -12,7 +12,8 @@ import {
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChipSelect } from "@/components/common/ChipSelect";
-import { SuggestInput } from "@/components/ui/autocomplete";
+import { HarnessPicker } from "@/components/thread/HarnessPicker";
+import { PermissionPicker } from "@/components/thread/PermissionPicker";
 import { Button } from "@/components/ui/button";
 import { ENTER, Kbd, MOD } from "@/components/ui/kbd";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
@@ -33,12 +34,10 @@ import {
   useHarnesses,
   useHarnessVersions,
 } from "@/features/harnesses/harnessStore";
-import {
-  effortFromItemValue,
-  effortItemValue,
-  useEffortChoice,
-} from "@/features/models/effortChoice";
-import { modelSuggestions, useModelStatus } from "@/features/models/ModelField";
+import { EffortPicker } from "@/features/models/EffortPicker";
+import { useEffortChoice } from "@/features/models/effortChoice";
+import { ModelStatus, useModelStatus } from "@/features/models/ModelField";
+import { ModelPicker, modelOptions } from "@/features/models/ModelPicker";
 import { useModelChoice } from "@/features/models/modelChoice";
 import { detectedModel, useHarnessModels } from "@/features/models/modelStore";
 import { shortPath, useProjects } from "@/features/projects/store";
@@ -55,7 +54,6 @@ import { NewThreadDraftSession, type NewThreadDraftSnapshot } from "@/lib/newThr
 import { closeNewThread, openNewThread, startThread, useApp } from "@/lib/store/appStore";
 import { defaultThreadHostId, localOnlyHostOptions } from "@/lib/thread-hosts";
 import {
-  effortLabel,
   isDefaultModelChoice,
   modelEffortsOf,
   newThreadFastSupported,
@@ -110,7 +108,7 @@ type EnvMode = "local" | "worktree";
  * offers to start from the local branch instead.
  */
 export function NewThreadView() {
-  const { t } = useTranslation(["dialogs", "common"]);
+  const { t } = useTranslation(["dialogs", "common", "composer"]);
   const open = useApp((state) => state.ui.newThreadOpen);
   const hosts = useApp((state) => state.hosts);
   const localHostId = useApp((state) => state.localHostId);
@@ -588,30 +586,41 @@ export function NewThreadView() {
       />
     ) : null;
 
+  const harnessName =
+    harness === "acp"
+      ? (selectedAgent?.name ?? t("newThread.agent.theAgent"))
+      : HARNESS_LABELS[harness];
+  // The same compact triggers as a thread's composer: the harness (or
+  // configured agent), the model grouped under it, the thinking level with
+  // the speed tier, and the permission mode.
   const controls = (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-1.5",
+        "q-tctrls",
         // One row on a phone that scrolls sideways, so the box keeps its height
         // and Start stays in thumb reach.
-        isPhone
-          ? "flex-1 flex-nowrap overflow-x-auto [scrollbar-width:none] [&>*]:shrink-0"
-          : "flex-wrap",
+        isPhone && "flex-1 overflow-x-auto [scrollbar-width:none] [&>*]:shrink-0",
       )}
     >
-      <ChipSelect
-        id="new-thread-harness"
-        size="chip"
+      <HarnessPicker
         label={t("fields.harness")}
         placeholder={t("newThread.noHarness")}
         value={harnessValue === harness && !harnessChoices.includes(harness) ? "" : harnessValue}
-        options={acpPickerOptions(
-          harnessChoices.map((option) => ({
-            value: option as string,
-            label: HARNESS_LABELS[option],
-          })),
-          agents,
-        )}
+        groups={[
+          {
+            key: "harnesses",
+            label: t("newThread.harnesses"),
+            options: harnessChoices.map((option) => ({
+              value: option as string,
+              label: HARNESS_LABELS[option],
+            })),
+          },
+          {
+            key: "agents",
+            label: t("newThread.acpAgents"),
+            options: acpPickerOptions([], agents),
+          },
+        ]}
         onChange={(next) => {
           if (next.startsWith("acp:")) {
             setHarness("acp");
@@ -622,63 +631,43 @@ export function NewThreadView() {
           setAgentId(null);
         }}
       />
-      <SuggestInput
-        id="new-thread-model"
-        aria-label={t("fields.model")}
-        value={model}
-        onValueChange={setModel}
+      <ModelPicker
+        label={t("fields.model")}
+        placeholder={t("common:models.choose")}
         // A probe from this device can name models the stored list does not
         // have yet.
-        suggestions={modelSuggestions(modelIds, detected)}
-        showLabel={t("common:showSuggestions")}
-        placeholder={t("common:models.choose")}
-        mono
-        className="w-44 max-w-full"
-        inputClassName="h-7 text-xs"
+        groups={[{ key: "harness", label: harnessName, options: modelOptions(modelIds, detected) }]}
+        value={model}
+        onPick={(next) => setModel(next.trim())}
+        footer={
+          <ModelStatus
+            harness={harness}
+            agentId={harness === "acp" ? agentId : null}
+            name={harnessName}
+            value={model}
+          />
+        }
       />
-      {efforts.length > 0 ? (
-        <ChipSelect
-          id="new-thread-effort"
-          size="chip"
-          label={t("newThread.effort")}
-          value={effortItemValue(reasoningEffort)}
-          options={[
-            { value: effortItemValue(null), label: t("common:default") },
-            ...efforts.map((effort) => ({
-              value: effortItemValue(effort),
-              label: effortLabel(effort),
-            })),
-          ]}
-          onChange={(value) => setReasoningEffort(effortFromItemValue(value))}
-        />
-      ) : null}
-      {fastAvailable ? (
-        <Tip label={t("newThread.fastHint")}>
-          <span className="inline-flex h-7 items-center gap-1.5 px-1 text-xs text-fg-2">
-            <Switch
-              id="new-thread-fast"
-              checked={fast}
-              aria-label={t("newThread.fastMode")}
-              onCheckedChange={() => setFast((value) => !value)}
-            />
-            {t("newThread.fast")}
-          </span>
-        </Tip>
-      ) : null}
-      {modeManagedByAgent ? (
-        <span id="new-thread-mode" className="px-1 text-xs text-fg-3">
-          {probing ? t("newThread.readingModes") : t("newThread.modeManaged")}
-        </span>
-      ) : (
-        <ChipSelect
-          id="new-thread-mode"
-          size="chip"
-          label={t("newThread.mode")}
-          value={runtimeMode}
-          options={runtimeModeChoices}
-          onChange={setRuntimeMode}
-        />
-      )}
+      <EffortPicker
+        efforts={efforts}
+        value={reasoningEffort}
+        onChange={setReasoningEffort}
+        defaultHint={t("composer:controls.harnessDefaultHint")}
+        fast={{
+          offered: fastAvailable,
+          value: fast,
+          onChange: setFast,
+          note: t("newThread.fastHint"),
+        }}
+      />
+      <PermissionPicker
+        modes={runtimeModeChoices}
+        value={runtimeMode}
+        onChange={setRuntimeMode}
+        // Quiet unless it differs from the mode new threads start in, as in
+        // a thread's composer.
+        showLabel={runtimeMode !== threadSettings.defaultPermissionMode}
+      />
     </div>
   );
 
@@ -913,8 +902,8 @@ export function NewThreadView() {
                   <PaperclipIcon className="q-icon" strokeWidth={1.5} aria-hidden />
                 </button>
               </Tip>
-              {controls}
               {isPhone ? null : <span className="grow" />}
+              {controls}
               <button
                 type="button"
                 className={cn("q-send", canStart && "ready")}

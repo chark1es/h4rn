@@ -263,6 +263,7 @@ export function ModelPicker({
         disabled={disabled}
         title={triggerTitle ?? (value || placeholder)}
         data-model-picker-trigger=""
+        data-value={value}
       >
         {/* The trigger names its control even before a model is chosen. */}
         <span className="sr-only">{triggerPrefix ?? `${label}: `}</span>

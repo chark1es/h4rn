@@ -52,6 +52,8 @@
     "title": "新しいスレッド",
     "hostLocalOnly": "未対応：新しいスレッドはこのホストで実行されます",
     "noHarness": "harness が検出されません",
+    "harnesses": "Harness",
+    "acpAgents": "エージェント",
     "agent": {
       "readingModels": "エージェントのモデルを読み取っています…",
       "probeFailed": "{{error}} モデルを入力するか、`default` のままにしてください。",
@@ -63,12 +65,7 @@
       "modelLevel": "思考レベル（モデル名の一部）"
     },
     "proxyModels_other": "{{profile}} のモデル {{count, number}} 件。harness はこれを経由します。",
-    "effort": "推論の強度",
-    "fastMode": "高速モード",
     "fastHint": "優先サービス階層。使用量が増えます。",
-    "mode": "モード",
-    "modeManaged": "モードはエージェントが管理します。",
-    "readingModes": "エージェントのモードを読み取っています…",
     "worktree": {
       "branchPlaceholder": "ブランチ名（任意）",
       "branchLabel": "新しい worktree のブランチ名"
@@ -98,7 +95,6 @@
     "lede": "{{host}} の {{path}} で作業します。",
     "chatPlaceholder": "何でも聞いてください。画像の貼り付けやドロップもできます。",
     "composer": "新しいスレッドのメッセージ",
-    "fast": "高速",
     "fetching": "リモートを取得中…",
     "branch": {
       "where": "エージェントの作業場所",
