@@ -18,7 +18,7 @@ import {
 } from "@/lib/inbox";
 import {
   openThread,
-  settleThread,
+  settleThreads,
   threadArrangeSupported,
   threadLifecycleSupported,
   unsettleThread,
@@ -224,10 +224,14 @@ export function ThreadSections({
     activeTimeOrdered: settings.workingSection,
     threads,
     onSweep: (action, keys) => {
+      // One Undo for the whole sweep, as T3 offers; un-settle and wake have none.
+      if (action === "settle") {
+        void settleThreads(keys);
+        return;
+      }
       void (async () => {
         for (const key of keys) {
-          if (action === "settle") await settleThread(key);
-          else if (action === "unsettle") await unsettleThread(key);
+          if (action === "unsettle") await unsettleThread(key);
           else await wakeThread(key);
         }
       })();

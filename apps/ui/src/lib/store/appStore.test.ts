@@ -57,6 +57,7 @@ import {
   sendQueuedNow,
   setThreadAutoSettle,
   settleThread,
+  settleThreads,
   snoozeThread,
   startConnection,
   steerOldestQueued,
@@ -574,6 +575,33 @@ describe("stored lifecycle (ADR-056)", () => {
       { type: "pin_thread", thread_id: "thread_back", order_key: "c" },
       { type: "snooze", thread_id: "thread_back", until: "2999-01-01T00:00:00.000Z" },
     ]);
+  });
+
+  it("settles a range with one Undo that restores every row", async () => {
+    const ids = ["thread_range_a", "thread_range_b", "thread_range_c"];
+    seed("thread_range_a", {
+      pinned: true,
+      pinned_at: "2026-01-01T00:00:00.000Z",
+      pin_order_key: "c",
+    });
+    seed("thread_range_b", { active_order_key: "m" });
+    seed("thread_range_c");
+    const before = shownToasts().length;
+    await settleThreads(ids);
+    expect(sent()).toEqual(ids.map((thread_id) => ({ type: "settle_thread", thread_id })));
+    const raised = shownToasts().slice(before);
+    expect(raised.map((toast) => toast.title)).toEqual(["Settled 3 threads"]);
+    fake.request.mockClear();
+    expect(undoLatestThreadAction()).toBe(true);
+    await vi.waitFor(() => expect(sent()).toHaveLength(5));
+    expect(sent()).toEqual(
+      expect.arrayContaining([
+        { type: "pin_thread", thread_id: "thread_range_a", order_key: "c" },
+        { type: "reorder_active_thread", thread_id: "thread_range_b", order_key: "m" },
+        { type: "unsettle_thread", thread_id: "thread_range_c", restore: true },
+      ]),
+    );
+    expect(undoLatestThreadAction()).toBe(false);
   });
 
   it.each([

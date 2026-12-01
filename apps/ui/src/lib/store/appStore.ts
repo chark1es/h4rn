@@ -54,9 +54,11 @@ import {
   resetThreadUndo,
   setUndoNoticeView,
   showUndoNotice,
+  showUndoNotices,
   type ThreadUndoPlan,
   type ThreadUndoStep,
   UNDO_WINDOW_MS,
+  type UndoEntry,
   type UndoThreadState,
   undoLatestThreadAction,
 } from "@/lib/threadUndo";
@@ -1599,6 +1601,27 @@ export function togglePin(threadId: ThreadId): void {
 
 /** Settles a thread and offers Undo, which puts it back where it was. */
 export async function settleThread(threadId: ThreadId): Promise<boolean> {
+  const { ok, undo } = await sendSettle(threadId);
+  if (undo) showUndoNotice(undo);
+  return ok;
+}
+
+/**
+ * Settles several threads, as the range action does (T3's `settleThreads`),
+ * and offers one Undo for all of them once they are done, rather than a
+ * notice that recounts with every row.
+ */
+export async function settleThreads(threadIds: readonly ThreadId[]): Promise<void> {
+  const undos: UndoEntry[] = [];
+  for (const threadId of threadIds) {
+    const { undo } = await sendSettle(threadId);
+    if (undo) undos.push(undo);
+  }
+  showUndoNotices(undos);
+}
+
+/** Settles one thread; on success, the Undo entry that puts it back. */
+async function sendSettle(threadId: ThreadId): Promise<{ ok: boolean; undo: UndoEntry | null }> {
   const plan = planThreadUndo("settle", undoState(getState().threads[threadId]));
   // An older unpin or snooze Undo would re-pin or re-snooze, which un-settles.
   invalidateUndo("pin", threadId);
@@ -1612,9 +1635,11 @@ export async function settleThread(threadId: ThreadId): Promise<boolean> {
         tab: "settled",
         pinned: false,
       });
-  if (ok) showUndoNotice({ action: "settled", claim, undo: undoWith(threadId, plan) });
-  else claim.finish();
-  return ok;
+  if (!ok) {
+    claim.finish();
+    return { ok, undo: null };
+  }
+  return { ok, undo: { action: "settled", claim, undo: undoWith(threadId, plan) } };
 }
 
 /** Brings a settled thread back to Active. */
