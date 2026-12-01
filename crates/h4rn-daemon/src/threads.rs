@@ -12996,7 +12996,7 @@ impl Inner {
         // an agent for nobody would leave a session no turn asked for, and a
         // failure would be blamed on whichever turn arrived next. The slot
         // returns to `None`, so a Send that arrives now starts its own session.
-        let (harness, snapshot, mut spec, generation, turn, mut started_settings) = {
+        let (harness, snapshot, mut spec, generation, turn, mut started_settings, launch_revision) = {
             let mut record = handle.lock().await;
             if record.closed || self.closed.load(Ordering::Relaxed) {
                 drop(record);
@@ -13094,6 +13094,18 @@ impl Inner {
             } else {
                 None
             };
+            // The configuration revision this launch runs, read with the
+            // command snapshot: what the session reports is about this
+            // configuration, even if the agent is edited while it starts.
+            let launch_revision = if harness_kind == HarnessKind::Acp {
+                record.meta.agent_id.as_deref().and_then(|agent_id| {
+                    self.reported_efforts
+                        .get()
+                        .and_then(|source| source.agent_revision(agent_id))
+                })
+            } else {
+                None
+            };
             if harness_kind == HarnessKind::Acp {
                 // One resolution: this fingerprint and the process this
                 // startup launches come from the same snapshot, so an edit in
@@ -13153,7 +13165,15 @@ impl Inner {
                     _ => None,
                 },
             };
-            (harness, snapshot, spec, generation, turn, started_settings)
+            (
+                harness,
+                snapshot,
+                spec,
+                generation,
+                turn,
+                started_settings,
+                launch_revision,
+            )
         };
 
         // CLIProxyAPI routing is applied only when the harness's toggle is on.
@@ -13353,10 +13373,7 @@ impl Inner {
                 && record.meta.harness == HarnessKind::Acp
             {
                 record.agent_facts = Some(AgentFacts {
-                    revision: self
-                        .reported_efforts
-                        .get()
-                        .and_then(|source| source.agent_revision(&agent_id)),
+                    revision: launch_revision,
                     agent_id,
                     resumes: controls.resumes,
                     default_models: controls.default_models.clone(),
@@ -35724,6 +35741,64 @@ mod tests {
         fn agent_revision(&self, agent_id: &str) -> Option<u64> {
             (agent_id == "demo").then(|| self.get().1)
         }
+    }
+
+    #[tokio::test]
+    async fn a_session_launched_before_an_edit_reports_for_the_old_configuration() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string()])
+            .with_default_model("default")
+            .with_resumable_sessions()
+            .with_start_gate();
+        let (harness, sessions) = harness.with_session_count();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let agent = Arc::new(EditableAgent {
+            levels: vec!["low".to_string(), "high".to_string()],
+            state: std::sync::Mutex::new((Some(true), 1)),
+        });
+        manager.set_reported_efforts(Arc::clone(&agent) as Arc<dyn ReportedEfforts>);
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+
+        // The agent is edited and the new configuration probed while the old
+        // command's session is still starting.
+        agent.set(Some(false), 2);
+        gate.release();
+        wait_for_idle(&manager, &thread_id).await;
+        let handle = manager.inner.handle(&thread_id).await.expect("handle");
+        let detached = {
+            let mut record = handle.lock().await;
+            let generation = record.session.generation().expect("a live session");
+            record.detach_session(generation)
+        };
+        if let Some(session) = detached {
+            let _ = session.lock().await.shutdown().await;
+        }
+
+        // The old session's "resumes" describes the old configuration; the
+        // edited agent's probe answers, and it starts afresh.
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(!summary.reasoning_efforts_reported);
+        manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect("the edited agent runs its default");
     }
 
     #[tokio::test]
