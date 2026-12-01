@@ -7228,17 +7228,17 @@ button.q-upd-notes:hover {
   background: var(--hover);
   color: var(--fg-2);
 }
-.q-shelf .ct {
+.q-shelf-ct {
   font-weight: 400;
 }
-.q-shelf .grow {
+.q-shelf-fill {
   flex: 1;
 }
-.q-shelf .chev {
+.q-shelf-chev {
   flex: none;
   transition: transform var(--duration-popup) var(--ease-enter);
 }
-.q-shelf[aria-expanded="false"] .chev {
+.q-shelf[aria-expanded="false"] .q-shelf-chev {
   transform: rotate(-90deg);
 }
 .q-shelf-more {
@@ -7273,14 +7273,14 @@ button.q-upd-notes:hover {
 .q-inbox .q-row-status {
   white-space: nowrap;
 }
+.q-ph-pg .q-row-pin {
+  width: 14px;
+  height: 14px;
+}
 .q-row:hover .q-row-pin,
 .q-row:has(.q-row-tools :focus-visible) .q-row-pin,
 .q-row:has(.q-row-tools [data-open]) .q-row-pin {
   visibility: hidden;
-}
-.q-ph-pg .q-row-pin {
-  width: 14px;
-  height: 14px;
 }
 /* Phone: the same headings at phone size, in thumb reach. */
 .q-ph-shelf {
@@ -7295,16 +7295,16 @@ button.q-upd-notes:hover {
   color: var(--fg-3);
   text-align: left;
 }
-.q-ph-shelf .ct {
+.q-ph-shelf-ct {
   font-weight: 400;
 }
-.q-ph-shelf .grow {
+.q-ph-shelf-fill {
   flex: 1;
 }
-.q-ph-shelf .chev {
+.q-ph-shelf-chev {
   transition: transform var(--duration-popup) var(--ease-enter);
 }
-.q-ph-shelf[aria-expanded="false"] .chev {
+.q-ph-shelf[aria-expanded="false"] .q-ph-shelf-chev {
   transform: rotate(-90deg);
 }
 .q-ph-shelf-more {

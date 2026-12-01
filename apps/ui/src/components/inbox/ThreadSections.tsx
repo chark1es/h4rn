@@ -83,18 +83,19 @@ function ShelfHeading({
   open: boolean;
 }) {
   const { t } = useTranslation("sidebar");
+  const base = variant === "phone" ? "q-ph-shelf" : "q-shelf";
   return (
     <button
       type="button"
-      className={variant === "phone" ? "q-ph-shelf" : "q-shelf"}
+      className={base}
       aria-expanded={open}
       onClick={() => toggleSection(section)}
     >
       <span>{t(`sections.${section}`)}</span>
-      <span className="ct q-num">{formatNumber(count)}</span>
-      <span className="grow" />
+      <span className={`${base}-ct q-num`}>{formatNumber(count)}</span>
+      <span className={`${base}-fill`} />
       <ChevronDownIcon
-        className={variant === "phone" ? "chev q-icon" : "chev q-icon s14"}
+        className={variant === "phone" ? `${base}-chev q-icon` : `${base}-chev q-icon s14`}
         strokeWidth={1.5}
         aria-hidden
       />
