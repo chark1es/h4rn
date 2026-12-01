@@ -12,7 +12,7 @@ const mock = vi.hoisted(() => {
     threads: Record<string, unknown>;
     ui: {
       newThreadOpen: boolean;
-      newThreadPreset: { host: string; workspace: string } | null;
+      newThreadPreset: { host: string; workspace?: string; chat?: boolean } | null;
     };
   } = {
     connection: { status: "online" },
@@ -58,12 +58,16 @@ const mock = vi.hoisted(() => {
     harness,
     attachments,
     createThread: vi.fn<(input: Record<string, unknown>) => Promise<boolean>>(),
+    /** The refusal a failed start reports. */
+    startError: { code: "conflict", message: "refused", hint: null } as Record<string, unknown>,
     closeNewThread: vi.fn(),
+    openNewThread: vi.fn(),
     request: vi.fn(async (_body: unknown): Promise<unknown> => undefined),
   };
 });
 
-vi.mock("@/features/projects/store", () => ({
+vi.mock("@/features/projects/store", async (importOriginal) => ({
+  shortPath: (await importOriginal<typeof import("@/features/projects/store")>()).shortPath,
   useProjects: (selector: (value: unknown) => unknown) =>
     selector({ projects: mock.projects, home: mock.home }),
 }));
@@ -71,8 +75,10 @@ vi.mock("@/features/projects/store", () => ({
 vi.mock("@/lib/store/appStore", () => ({
   getClient: () => ({ request: mock.request }),
   useApp: (selector: (state: unknown) => unknown) => selector(mock.state),
-  createThread: mock.createThread,
+  startThread: async (input: Record<string, unknown>) =>
+    (await mock.createThread(input)) ? { ok: true } : { ok: false, error: mock.startError },
   closeNewThread: mock.closeNewThread,
+  openNewThread: mock.openNewThread,
 }));
 
 vi.mock("@/features/harnesses/harnessStore", () => ({
@@ -104,13 +110,12 @@ import { applyCatalog, resetModelStoreForTests } from "@/features/models/modelSt
 import { setDefaultPermissionMode } from "@/features/threads/settings";
 import {
   DEFAULT_NEW_THREAD_WORKSPACE,
-  drafts,
   flushDrafts,
   readNewThreadDraft,
   writeNewThreadDraft,
 } from "@/lib/drafts";
 import { suggestionsOf } from "@/test/popups";
-import { NewThreadDialog } from "./NewThreadDialog";
+import { NewThreadView } from "./NewThreadView";
 
 function host(hostId: string, name: string): HostSummary {
   return {
@@ -163,20 +168,11 @@ function textarea(): HTMLTextAreaElement {
   return document.getElementById("new-thread-task") as HTMLTextAreaElement;
 }
 
-function folderField(): HTMLInputElement {
-  return document.getElementById("new-thread-workspace") as HTMLInputElement;
-}
-
 function modelField(): HTMLInputElement {
   return document.getElementById("new-thread-model") as HTMLInputElement;
 }
 
-function commitFolder(value: string): void {
-  fireEvent.change(folderField(), { target: { value } });
-  fireEvent.blur(folderField());
-}
-
-describe("NewThreadDialog drafts", () => {
+describe("NewThreadView drafts", () => {
   beforeEach(() => {
     cleanup();
     flushDrafts();
@@ -186,7 +182,8 @@ describe("NewThreadDialog drafts", () => {
     mock.state.localHostId = null;
     mock.state.threads = {};
     mock.state.ui.newThreadOpen = true;
-    mock.state.ui.newThreadPreset = null;
+    // The chooser (or a project's own action) names the folder.
+    mock.state.ui.newThreadPreset = { host: "host_a", workspace: DEFAULT_NEW_THREAD_WORKSPACE };
     mock.harness.agents = [];
     mock.harness.probes = {};
     mock.harness.probeErrors = {};
@@ -196,7 +193,9 @@ describe("NewThreadDialog drafts", () => {
     mock.projects = [];
     mock.home = null;
     mock.createThread.mockReset();
+    mock.startError = { code: "conflict", message: "refused", hint: null };
     mock.closeNewThread.mockReset();
+    mock.openNewThread.mockReset();
     // The daemon detected these at startup; the dialog never asks itself.
     resetModelStoreForTests({
       catalogs: { claude_code: CLAUDE, codex: CODEX },
@@ -213,7 +212,7 @@ describe("NewThreadDialog drafts", () => {
     mock.state.hosts = {};
     mock.state.localHostId = null;
 
-    const view = render(<NewThreadDialog />);
+    const view = render(<NewThreadView />);
 
     expect(textarea().disabled).toBe(true);
     expect(textarea().placeholder).toBe("Connecting…");
@@ -223,7 +222,7 @@ describe("NewThreadDialog drafts", () => {
 
     mock.state.hosts = { host_a: host("host_a", "atlas") };
     mock.state.localHostId = "host_a";
-    view.rerender(<NewThreadDialog />);
+    view.rerender(<NewThreadView />);
 
     await waitFor(() => expect(textarea().disabled).toBe(false));
     expect(textarea().placeholder).not.toBe("Connecting…");
@@ -233,17 +232,17 @@ describe("NewThreadDialog drafts", () => {
     mock.state.hosts = { host_a: host("host_a", "atlas") };
     mock.state.localHostId = "host_a";
 
-    const view = render(<NewThreadDialog />);
+    const view = render(<NewThreadView />);
     await waitFor(() => expect(textarea().disabled).toBe(false));
 
     mock.state.ui.newThreadOpen = false;
-    view.rerender(<NewThreadDialog />);
+    view.rerender(<NewThreadView />);
 
     // Reopen while no host is known yet: the old binding must not survive.
     mock.state.hosts = {};
     mock.state.localHostId = null;
     mock.state.ui.newThreadOpen = true;
-    view.rerender(<NewThreadDialog />);
+    view.rerender(<NewThreadView />);
 
     await waitFor(() => expect(textarea().disabled).toBe(true));
     expect(textarea().placeholder).toBe("Connecting…");
@@ -256,48 +255,14 @@ describe("NewThreadDialog drafts", () => {
     writeNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE, "saved prompt");
     flushDrafts();
 
-    const view = render(<NewThreadDialog />);
+    const view = render(<NewThreadView />);
     expect(textarea().value).toBe("");
 
     mock.state.hosts = { host_a: host("host_a", "atlas") };
     mock.state.localHostId = "host_a";
-    view.rerender(<NewThreadDialog />);
+    view.rerender(<NewThreadView />);
 
     await waitFor(() => expect(textarea().value).toBe("saved prompt"));
-    expect(folderField().value).toBe(DEFAULT_NEW_THREAD_WORKSPACE);
-  });
-
-  it("switches the prompt to a folder's draft only when the folder is committed", async () => {
-    writeNewThreadDraft("host_a", "~/code/web", "web work");
-    flushDrafts();
-    mock.state.hosts = { host_a: host("host_a", "atlas") };
-    mock.state.localHostId = "host_a";
-
-    render(<NewThreadDialog />);
-    await waitFor(() => expect(folderField().value).toBe(DEFAULT_NEW_THREAD_WORKSPACE));
-
-    fireEvent.change(folderField(), { target: { value: "~/code/web" } });
-    expect(textarea().value).toBe("");
-    expect(readNewThreadDraft("host_a", "~/code/web")).toBe("web work");
-
-    fireEvent.blur(folderField());
-    await waitFor(() => expect(textarea().value).toBe("web work"));
-    expect(folderField().value).toBe("~/code/web");
-  });
-
-  it("commits the folder on Enter", async () => {
-    writeNewThreadDraft("host_a", "~/code/web", "web work");
-    flushDrafts();
-    mock.state.hosts = { host_a: host("host_a", "atlas") };
-    mock.state.localHostId = "host_a";
-
-    render(<NewThreadDialog />);
-    await waitFor(() => expect(folderField().value).toBe(DEFAULT_NEW_THREAD_WORKSPACE));
-
-    fireEvent.change(folderField(), { target: { value: "~/code/web" } });
-    fireEvent.keyDown(folderField(), { key: "Enter" });
-
-    await waitFor(() => expect(textarea().value).toBe("web work"));
   });
 
   it("switches host and draft together when the user picks another online host", async () => {
@@ -306,7 +271,7 @@ describe("NewThreadDialog drafts", () => {
     mock.state.hosts = { host_a: host("host_a", "alpha"), host_b: host("host_b", "beta") };
     mock.state.localHostId = null;
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Host: alpha" })).toBeTruthy());
 
     fireEvent.pointerDown(screen.getByRole("combobox", { name: "Host: alpha" }), {
@@ -328,7 +293,7 @@ describe("NewThreadDialog drafts", () => {
     };
     mock.state.localHostId = null;
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Host: alpha" })).toBeTruthy());
 
     fireEvent.pointerDown(screen.getByRole("combobox", { name: "Host: alpha" }), {
@@ -347,7 +312,7 @@ describe("NewThreadDialog drafts", () => {
     mock.state.hosts = { host_a: host("host_a", "alpha"), host_b: host("host_b", "beta") };
     mock.state.localHostId = null;
 
-    const view = render(<NewThreadDialog />);
+    const view = render(<NewThreadView />);
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Host: alpha" })).toBeTruthy());
 
     fireEvent.pointerDown(screen.getByRole("combobox", { name: "Host: alpha" }), {
@@ -360,7 +325,7 @@ describe("NewThreadDialog drafts", () => {
 
     // The user's chosen host is gone; the dialog falls back to the default.
     mock.state.hosts = { host_a: host("host_a", "alpha") };
-    view.rerender(<NewThreadDialog />);
+    view.rerender(<NewThreadView />);
 
     await waitFor(() => expect(textarea().value).toBe("for alpha"));
     expect(screen.getByRole("combobox", { name: "Host: alpha" })).toBeTruthy();
@@ -372,7 +337,7 @@ describe("NewThreadDialog drafts", () => {
     mock.state.hosts = { host_remote: host("host_remote", "alpha") };
     mock.state.localHostId = null;
 
-    const view = render(<NewThreadDialog />);
+    const view = render(<NewThreadView />);
     await waitFor(() => expect(textarea().value).toBe(""));
     expect(screen.getByRole("combobox", { name: "Host: alpha" })).toBeTruthy();
 
@@ -381,7 +346,7 @@ describe("NewThreadDialog drafts", () => {
       host_local: host("host_local", "zulu"),
     };
     mock.state.localHostId = "host_local";
-    view.rerender(<NewThreadDialog />);
+    view.rerender(<NewThreadView />);
 
     await waitFor(() => expect(textarea().value).toBe("local draft"));
     expect(screen.getByRole("combobox", { name: "Host: zulu" })).toBeTruthy();
@@ -391,7 +356,7 @@ describe("NewThreadDialog drafts", () => {
     mock.state.hosts = {};
     mock.state.localHostId = null;
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     fireEvent.change(textarea(), { target: { value: "typed before a host" } });
     fireEvent.keyDown(textarea(), { key: "Enter", metaKey: true });
 
@@ -431,7 +396,7 @@ describe("NewThreadDialog drafts", () => {
       },
     };
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -482,7 +447,7 @@ describe("NewThreadDialog drafts", () => {
     };
     applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -532,7 +497,7 @@ describe("NewThreadDialog drafts", () => {
       },
     };
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -578,7 +543,7 @@ describe("NewThreadDialog drafts", () => {
       },
     };
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -605,14 +570,13 @@ describe("NewThreadDialog drafts", () => {
     mock.state.localHostId = "host_a";
     setDefaultPermissionMode("plan");
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
-    // Claude Code has a real plan mode, so the dialog offers it and does not
+    // Claude Code has a real plan mode, so the draft offers it and does not
     // coerce the device's Plan default to the first row.
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Mode: Plan" })).toBeTruthy());
-    expect(screen.getByText("Can be changed later from the composer.")).toBeTruthy();
   });
 
   it("offers the agent's own mode ids at creation", async () => {
@@ -646,7 +610,7 @@ describe("NewThreadDialog drafts", () => {
       },
     };
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -695,7 +659,7 @@ describe("NewThreadDialog drafts", () => {
 
     applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -705,8 +669,9 @@ describe("NewThreadDialog drafts", () => {
       pointerType: "mouse",
     });
     fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
-    await waitFor(() => expect(folderField().value).toBe("/srv/agent-home"));
-    expect(folderField().disabled).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByText("This agent always runs in /srv/agent-home.")).toBeTruthy(),
+    );
 
     fireEvent.change(textarea(), { target: { value: "build it" } });
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -746,7 +711,7 @@ describe("NewThreadDialog drafts", () => {
       native("acp", [listed("default", "Default", true), listed("demo-model", "Demo")], "demo"),
     );
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -798,7 +763,7 @@ describe("NewThreadDialog drafts", () => {
     mock.harness.probeErrors = { demo: "admin scope required" };
     applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -859,7 +824,7 @@ describe("NewThreadDialog drafts", () => {
     };
     applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -900,7 +865,7 @@ describe("NewThreadDialog drafts", () => {
       native("acp", [listed("default", "Default", true), listed("demo-model", "Demo")], "demo"),
     );
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -932,7 +897,7 @@ describe("NewThreadDialog drafts", () => {
         error: null,
       },
     };
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -956,7 +921,7 @@ describe("NewThreadDialog drafts", () => {
       ]),
     );
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() => expect(modelField().value).toBe("default"));
     fireEvent.change(modelField(), { target: { value: "plain" } });
     await waitFor(() => expect(modelField().value).toBe("plain"));
@@ -964,54 +929,13 @@ describe("NewThreadDialog drafts", () => {
     expect(screen.queryByText("Effort")).toBeNull();
   });
 
-  it("does not keep the Start-press flag after the pointer is cancelled", async () => {
-    writeNewThreadDraft("host_a", "~/code/web", "web work");
-    flushDrafts();
-    mock.state.hosts = { host_a: host("host_a", "atlas") };
-    mock.state.localHostId = "host_a";
-
-    render(<NewThreadDialog />);
-    await waitFor(() => expect(folderField().value).toBe(DEFAULT_NEW_THREAD_WORKSPACE));
-
-    const start = screen.getByRole("button", { name: "Start" });
-    fireEvent.pointerDown(start, { button: 0, pointerType: "mouse" });
-    fireEvent.pointerCancel(start, { button: 0, pointerType: "mouse" });
-
-    // The flag is gone, so leaving the folder field commits it and shows its draft.
-    commitFolder("~/code/web");
-    await waitFor(() => expect(textarea().value).toBe("web work"));
-  });
-
-  it("does not keep the Start-press flag after the dialog closes", async () => {
-    writeNewThreadDraft("host_a", "~/code/web", "web work");
-    flushDrafts();
-    mock.state.hosts = { host_a: host("host_a", "atlas") };
-    mock.state.localHostId = "host_a";
-
-    const view = render(<NewThreadDialog />);
-    await waitFor(() => expect(folderField().value).toBe(DEFAULT_NEW_THREAD_WORKSPACE));
-
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Start" }), {
-      button: 0,
-      pointerType: "mouse",
-    });
-    mock.state.ui.newThreadOpen = false;
-    view.rerender(<NewThreadDialog />);
-    mock.state.ui.newThreadOpen = true;
-    view.rerender(<NewThreadDialog />);
-    await waitFor(() => expect(textarea().disabled).toBe(false));
-
-    commitFolder("~/code/web");
-    await waitFor(() => expect(textarea().value).toBe("web work"));
-  });
-
   it("starts on the visible host and folder and clears the submitted draft", async () => {
     mock.createThread.mockResolvedValue(true);
     mock.state.hosts = { host_a: host("host_a", "atlas") };
     mock.state.localHostId = "host_a";
 
-    render(<NewThreadDialog />);
-    await waitFor(() => expect(folderField().value).toBe(DEFAULT_NEW_THREAD_WORKSPACE));
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
 
     fireEvent.change(textarea(), { target: { value: "build it" } });
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -1021,188 +945,13 @@ describe("NewThreadDialog drafts", () => {
       host: "host_a",
       workspacePath: DEFAULT_NEW_THREAD_WORKSPACE,
       prompt: "build it",
+      chat: false,
+      worktree: null,
+      fromDraft: true,
     });
-    await waitFor(() => expect(mock.closeNewThread).toHaveBeenCalled());
-    expect(readNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE)).toBe("");
-  });
-
-  it("starts with the folder on screen without swapping the visible text", async () => {
-    writeNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE, "default work");
-    flushDrafts();
-    mock.createThread.mockResolvedValue(true);
-    mock.state.hosts = { host_a: host("host_a", "atlas") };
-    mock.state.localHostId = "host_a";
-
-    render(<NewThreadDialog />);
-    await waitFor(() => expect(textarea().value).toBe("default work"));
-
-    // The folder is typed but not committed: Start still sends the text that
-    // is on screen, to the folder on screen.
-    fireEvent.change(folderField(), { target: { value: "~/code/api" } });
-    expect(textarea().value).toBe("default work");
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-
-    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
-    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
-      host: "host_a",
-      workspacePath: "~/code/api",
-      prompt: "default work",
-    });
-    await waitFor(() => expect(mock.closeNewThread).toHaveBeenCalled());
-    // Only the slot the text came from is cleared.
-    expect(readNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE)).toBe("");
-    expect(readNewThreadDraft("host_a", "~/code/api")).toBe("");
-    // The folder that was used is the one the next open starts in.
-    expect(drafts.readLastWorkspace("host_a")).toBe("~/code/api");
-  });
-
-  it("starts with the folder on screen even when pressing Start blurs the field", async () => {
-    writeNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE, "default work");
-    flushDrafts();
-    mock.createThread.mockResolvedValue(true);
-    mock.state.hosts = { host_a: host("host_a", "atlas") };
-    mock.state.localHostId = "host_a";
-
-    render(<NewThreadDialog />);
-    await waitFor(() => expect(textarea().value).toBe("default work"));
-
-    fireEvent.change(folderField(), { target: { value: "~/code/api" } });
-    const start = screen.getByRole("button", { name: "Start" });
-    // A real press focuses the button, blurring the folder field first.
-    fireEvent.pointerDown(start, { button: 0, pointerType: "mouse" });
-    fireEvent.blur(folderField());
-    fireEvent.pointerUp(start, { button: 0, pointerType: "mouse" });
-    expect(textarea().value).toBe("default work");
-    fireEvent.click(start);
-
-    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
-    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
-      workspacePath: "~/code/api",
-      prompt: "default work",
-    });
-    expect(readNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE)).toBe("");
-  });
-
-  it("clears only the submitted folder when the folder changes while Start waits", async () => {
-    writeNewThreadDraft("host_a", "~/code/api", "api work");
-    writeNewThreadDraft("host_a", "~/code/web", "web work");
-    flushDrafts();
-    let finish: (ok: boolean) => void = () => undefined;
-    mock.createThread.mockReturnValue(
-      new Promise<boolean>((resolve) => {
-        finish = resolve;
-      }),
+    await waitFor(() =>
+      expect(readNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE)).toBe(""),
     );
-    mock.state.hosts = { host_a: host("host_a", "atlas") };
-    mock.state.localHostId = "host_a";
-
-    render(<NewThreadDialog />);
-    await waitFor(() => expect(folderField().value).toBe(DEFAULT_NEW_THREAD_WORKSPACE));
-
-    commitFolder("~/code/api");
-    await waitFor(() => expect(textarea().value).toBe("api work"));
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
-
-    commitFolder("~/code/web");
-    await waitFor(() => expect(textarea().value).toBe("web work"));
-
-    await act(async () => {
-      finish(true);
-    });
-
-    expect(readNewThreadDraft("host_a", "~/code/api")).toBe("");
-    expect(readNewThreadDraft("host_a", "~/code/web")).toBe("web work");
-  });
-
-  it("offers a worktree only for a git project on the bound host", async () => {
-    mock.state.hosts = { host_a: host("host_a", "atlas") };
-    mock.state.localHostId = "host_a";
-    mock.home = "/home/you";
-
-    const view = render(<NewThreadDialog />);
-    await waitFor(() => expect(textarea().disabled).toBe(false));
-    expect(screen.queryByLabelText("Run in a new worktree")).toBeNull();
-
-    // A folder that is not a repository has no worktree to make.
-    mock.projects = [{ host: "host_a", path: "/home/you/code", git: false }];
-    view.rerender(<NewThreadDialog />);
-    expect(screen.queryByLabelText("Run in a new worktree")).toBeNull();
-
-    mock.projects = [{ host: "host_a", path: "/home/you/code", git: true }];
-    view.rerender(<NewThreadDialog />);
-    expect(screen.getByLabelText("Run in a new worktree")).toBeTruthy();
-
-    // A project on another machine is not this thread's.
-    mock.projects = [{ host: "host_b", path: "/home/you/code", git: true }];
-    view.rerender(<NewThreadDialog />);
-    expect(screen.queryByLabelText("Run in a new worktree")).toBeNull();
-  });
-
-  it("expands the typed home path the way the daemon does", async () => {
-    mock.state.hosts = { host_a: host("host_a", "atlas") };
-    mock.state.localHostId = "host_a";
-    mock.home = "/home/you";
-    mock.projects = [{ host: "host_a", path: "/home/you/code/api", git: true }];
-
-    const view = render(<NewThreadDialog />);
-    await waitFor(() => expect(textarea().disabled).toBe(false));
-    // The default folder `~/code` is not the project, so no option yet.
-    expect(screen.queryByLabelText("Run in a new worktree")).toBeNull();
-
-    commitFolder("~/code/api");
-    await waitFor(() => expect(screen.getByLabelText("Run in a new worktree")).toBeTruthy());
-
-    // A subfolder of the registered repository is inside it, so the daemon
-    // resolves it to the same repository and the option stays.
-    commitFolder("~/code/api/packages/web");
-    await waitFor(() => expect(screen.getByLabelText("Run in a new worktree")).toBeTruthy());
-
-    // Without the host's home there is no honest expansion, so no offer.
-    mock.home = null;
-    view.rerender(<NewThreadDialog />);
-    expect(screen.queryByLabelText("Run in a new worktree")).toBeNull();
-  });
-
-  it("starts in a generated worktree when asked", async () => {
-    mock.createThread.mockResolvedValue(true);
-    mock.state.hosts = { host_a: host("host_a", "atlas") };
-    mock.state.localHostId = "host_a";
-    mock.projects = [{ host: "host_a", path: DEFAULT_NEW_THREAD_WORKSPACE, git: true }];
-
-    render(<NewThreadDialog />);
-    await waitFor(() => expect(textarea().disabled).toBe(false));
-    fireEvent.click(screen.getByLabelText("Run in a new worktree"));
-    expect(screen.getByLabelText("New worktree branch name")).toBeTruthy();
-    fireEvent.change(textarea(), { target: { value: "build it" } });
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-
-    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
-    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
-      workspacePath: DEFAULT_NEW_THREAD_WORKSPACE,
-      worktree: true,
-    });
-  });
-
-  it("sends a named branch when one is typed", async () => {
-    mock.createThread.mockResolvedValue(true);
-    mock.state.hosts = { host_a: host("host_a", "atlas") };
-    mock.state.localHostId = "host_a";
-    mock.projects = [{ host: "host_a", path: DEFAULT_NEW_THREAD_WORKSPACE, git: true }];
-
-    render(<NewThreadDialog />);
-    await waitFor(() => expect(textarea().disabled).toBe(false));
-    fireEvent.click(screen.getByLabelText("Run in a new worktree"));
-    fireEvent.change(screen.getByLabelText("New worktree branch name"), {
-      target: { value: "feature/login" },
-    });
-    fireEvent.change(textarea(), { target: { value: "build it" } });
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-
-    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
-    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
-      worktree: "feature/login",
-    });
   });
 
   it("starts on the harness's own default and lists what it detected", async () => {
@@ -1213,7 +962,7 @@ describe("NewThreadDialog drafts", () => {
     mock.harness.loaded = true;
     mock.harness.rows = [{ harness: "codex", installed: "0.171.0" }];
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() => expect(modelField().value).toBe("default"));
     // The dialog never probes on open: the list is the daemon's cache.
     expect(mock.request).not.toHaveBeenCalledWith(
@@ -1233,7 +982,7 @@ describe("NewThreadDialog drafts", () => {
     mock.state.hosts = { host_a: host("host_a", "atlas") };
     mock.state.localHostId = "host_a";
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() => expect(textarea().disabled).toBe(false));
     fireEvent.change(textarea(), { target: { value: "build it" } });
 
@@ -1258,7 +1007,7 @@ describe("NewThreadDialog drafts", () => {
     mock.harness.loaded = true;
     mock.harness.rows = [{ harness: "codex", installed: "0.171.0" }];
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() => expect(modelField().value).toBe("default"));
     fireEvent.change(modelField(), { target: { value: "model-d" } });
 
@@ -1284,7 +1033,7 @@ describe("NewThreadDialog drafts", () => {
       { harness: "codex", installed: "0.171.0" },
     ];
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() => expect(modelField().value).toBe("default"));
     fireEvent.change(modelField(), { target: { value: "model-a" } });
 
@@ -1310,7 +1059,7 @@ describe("NewThreadDialog drafts", () => {
       { harness: "codex", installed: "0.171.0" },
     ];
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
     );
@@ -1349,7 +1098,7 @@ describe("NewThreadDialog drafts", () => {
     mock.harness.loaded = true;
     mock.harness.rows = [{ harness: "codex", installed: "0.171.0" }];
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() => expect(textarea().disabled).toBe(false));
     expect(modelField().value).toBe("");
 
@@ -1366,11 +1115,218 @@ describe("NewThreadDialog drafts", () => {
     mock.harness.loaded = true;
     mock.harness.rows = [{ harness: "codex", installed: "0.171.0" }];
 
-    render(<NewThreadDialog />);
+    render(<NewThreadView />);
     await waitFor(() => expect(textarea().disabled).toBe(false));
     fireEvent.change(modelField(), { target: { value: "my-own-model" } });
 
     act(() => applyCatalog({ ...CODEX, revision: 20 }));
     await waitFor(() => expect(modelField().value).toBe("my-own-model"));
+  });
+  it("offers Local or New worktree only for a git project on the bound host", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.home = "/home/you";
+    mock.state.ui.newThreadPreset = { host: "host_a", workspace: "~/code" };
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    expect(screen.queryByRole("radio", { name: "New worktree" })).toBeNull();
+
+    // A folder that is not a repository has no worktree to make.
+    mock.projects = [{ host: "host_a", path: "/home/you/code", git: false }];
+    view.rerender(<NewThreadView />);
+    expect(screen.queryByRole("radio", { name: "New worktree" })).toBeNull();
+    expect(screen.getByText("Not a git project: runs in ~/code.")).toBeTruthy();
+
+    mock.projects = [{ host: "host_a", path: "/home/you/code", git: true }];
+    view.rerender(<NewThreadView />);
+    expect(screen.getByRole("radio", { name: "New worktree" })).toBeTruthy();
+
+    // A project on another machine is not this thread's.
+    mock.projects = [{ host: "host_b", path: "/home/you/code", git: true }];
+    view.rerender(<NewThreadView />);
+    expect(screen.queryByRole("radio", { name: "New worktree" })).toBeNull();
+  });
+
+  it("starts a new worktree from origin by default, with a named branch", async () => {
+    mock.createThread.mockResolvedValue(true);
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.projects = [{ host: "host_a", path: DEFAULT_NEW_THREAD_WORKSPACE, git: true }];
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    // Local is the default: the thread runs in the project's own checkout.
+    expect(screen.queryByLabelText("New worktree branch name")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "New worktree" }));
+    fireEvent.change(screen.getByLabelText("New worktree branch name"), {
+      target: { value: "feature/login" },
+    });
+    const origin = screen.getByRole("switch", {
+      name: "Start the worktree from the remote's default branch",
+    });
+    expect(origin.getAttribute("aria-checked")).toBe("true");
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      workspacePath: DEFAULT_NEW_THREAD_WORKSPACE,
+      worktree: "feature/login",
+      startFromOrigin: true,
+    });
+  });
+
+  it("remembers a worktree that starts from the local branch", async () => {
+    mock.createThread.mockResolvedValue(true);
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.projects = [{ host: "host_a", path: DEFAULT_NEW_THREAD_WORKSPACE, git: true }];
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.click(screen.getByRole("radio", { name: "New worktree" }));
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Start the worktree from the remote's default branch" }),
+    );
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      worktree: true,
+      startFromOrigin: false,
+    });
+
+    // The next draft on this device starts with the same choice.
+    view.unmount();
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.click(screen.getByRole("radio", { name: "New worktree" }));
+    expect(
+      screen
+        .getByRole("switch", { name: "Start the worktree from the remote's default branch" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("never asks the remote for a local thread", async () => {
+    mock.createThread.mockResolvedValue(true);
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.projects = [{ host: "host_a", path: DEFAULT_NEW_THREAD_WORKSPACE, git: true }];
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      worktree: null,
+      startFromOrigin: false,
+    });
+  });
+
+  it("offers the local branch when the remote cannot be reached", async () => {
+    mock.createThread.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    mock.startError = {
+      code: "origin_unavailable",
+      message: "could not reach the remote `origin`: offline",
+      hint: null,
+    };
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.projects = [{ host: "host_a", path: DEFAULT_NEW_THREAD_WORKSPACE, git: true }];
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.click(screen.getByRole("radio", { name: "New worktree" }));
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("could not reach the remote `origin`: offline");
+    // The text is still there to send again.
+    expect(textarea().value).toBe("build it");
+
+    fireEvent.click(screen.getByRole("button", { name: "Start from local branch" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(2));
+    expect(mock.createThread.mock.calls[1]?.[0]).toMatchObject({
+      worktree: true,
+      startFromOrigin: false,
+    });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("starts a chat with no folder and no branch controls", async () => {
+    mock.createThread.mockResolvedValue(true);
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.projects = [{ host: "host_a", path: DEFAULT_NEW_THREAD_WORKSPACE, git: true }];
+    mock.state.ui.newThreadPreset = { host: "host_a", chat: true };
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    expect(screen.getByRole("heading", { name: "New chat" })).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "New worktree" })).toBeNull();
+    expect(
+      screen.getByText("Runs in its own new folder. A chat has no branch or worktree."),
+    ).toBeTruthy();
+
+    fireEvent.change(textarea(), { target: { value: "plan a trip" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      chat: true,
+      workspacePath: "",
+      worktree: null,
+      startFromOrigin: false,
+    });
+    // A chat is never remembered as the last folder used.
+    expect(
+      Object.keys(window.localStorage).filter((key) => key.startsWith("h4rn.newThread.workspace.")),
+    ).toEqual([]);
+  });
+
+  it("moves to the other project's own draft when the project changes", async () => {
+    writeNewThreadDraft("host_a", "~/code/web", "web work");
+    flushDrafts();
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.change(textarea(), { target: { value: "api work" } });
+
+    // The header's project button reopens the chooser.
+    fireEvent.click(screen.getByRole("button", { name: /Change project/ }));
+    expect(mock.openNewThread).toHaveBeenCalledWith();
+
+    mock.state.ui.newThreadPreset = { host: "host_a", workspace: "~/code/web" };
+    view.rerender(<NewThreadView />);
+    await waitFor(() => expect(textarea().value).toBe("web work"));
+    expect(readNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE)).toBe("api work");
+  });
+
+  it("keeps Start disabled until a project is chosen", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.newThreadPreset = null;
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    const start = screen.getByRole("button", { name: "Start" }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe("Choose a project first.");
+  });
+
+  it("closes on Escape", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(mock.closeNewThread).toHaveBeenCalled();
   });
 });

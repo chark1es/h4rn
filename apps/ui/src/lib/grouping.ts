@@ -16,10 +16,23 @@ export type ProjectGroup = {
   threads: ThreadSummary[];
 };
 
+/**
+ * The folder part of the chats group's key. Chats have no project, so every
+ * chat on a host shares one sidebar group instead of one per chat folder; no
+ * real path starts with a NUL.
+ */
+export const CHATS_FOLDER = "\u0000chats";
+
 export function projectKey(
-  thread: Pick<ThreadSummary, "host" | "workspace_path" | "project_path">,
+  thread: Pick<ThreadSummary, "host" | "workspace_path" | "project_path" | "chat">,
 ): string {
+  if (thread.chat) return `${thread.host}\u0000${CHATS_FOLDER}`;
   return `${thread.host}\u0000${thread.project_path ?? thread.workspace_path}`;
+}
+
+/** Whether a group key is a host's chats group. */
+export function isChatsKey(key: string): boolean {
+  return key.endsWith(`\u0000${CHATS_FOLDER}`);
 }
 
 export function projectName(workspacePath: string): string {

@@ -50,7 +50,6 @@
   },
   "newThread": {
     "title": "新しいスレッド",
-    "description": "実行する場所を選んでから、タスクを説明してください。「開始」以降のすべてがストリームに表示されます。",
     "hostLocalOnly": "未対応：新しいスレッドはこのホストで実行されます",
     "noHarness": "harness が検出されません",
     "agent": {
@@ -65,48 +64,72 @@
     },
     "proxyModels_other": "{{profile}} のモデル {{count, number}} 件。harness はこれを経由します。",
     "effort": "推論の強度",
-    "effortHint": "未設定なら harness の既定値を使います。",
-    "speed": "速度",
     "fastMode": "高速モード",
     "fastHint": "優先サービス階層。使用量が増えます。",
     "mode": "モード",
     "modeManaged": "モードはエージェントが管理します。",
     "readingModes": "エージェントのモードを読み取っています…",
-    "agentDecides": "承認はエージェントが自分で判断します。",
-    "modeLater": "後からコンポーザーで変更できます。",
-    "where": "場所",
-    "whereNote": {
-      "fixed": "このエージェントは常に設定済みのディレクトリで実行されます。",
-      "git": "エージェントはここで作業します。依頼すれば専用のチェックアウトで作業します。",
-      "plain": "エージェントはこのディレクトリで作業します。"
-    },
     "worktree": {
-      "toggle": "新しい worktree で実行",
       "branchPlaceholder": "ブランチ名（任意）",
-      "branchLabel": "新しい worktree のブランチ名",
-      "named": "別のチェックアウトで {{branch}} から開始し、{{workspace}} には手を加えません。",
-      "daemonNames": "ブランチ名はデーモンが付け、メインのチェックアウトには手を加えません。",
-      "off": "別のブランチとチェックアウトを使うと、このスレッドの変更がメインフォルダーに入りません。"
+      "branchLabel": "新しい worktree のブランチ名"
     },
-    "chars_other": "{{count, number}} 文字",
-    "attach": "添付",
     "attachFiles": "ファイルを添付",
     "attachTitle": "ファイルを添付（Ctrl/Cmd U）",
-    "attached_other": "{{count, number}} 件添付済み",
     "reconnectToAttach": "ファイルを添付するには再接続してください。",
     "pickHostFirst": "先にオンラインのホストを選んでください。",
     "placeholder": "タスクを説明してください。ファイルとホストは @、コマンドは / で指定できます。画像の貼り付けやドロップもできます。",
     "connecting": "接続しています…",
-    "starts": "<host>{{host}}</host> の <path>{{path}}</path> で <cmd>{{command}}</cmd> を開始します。",
-    "startsAgent": "<host>{{host}}</host> の <path>{{path}}</path> で <cmd>{{command}}</cmd>（{{agent}}）を開始します。",
     "pairHost": "スレッドを開始する前に、オンラインのホストをペアリングしてください。",
     "startShortcut": "開始",
-    "offline": "オフライン",
     "starting": "開始しています…",
     "start": "開始",
     "reconnectToStart": "スレッドを開始するには再接続してください。",
     "noHostAvailable": "利用できるオンラインのホストがありません。",
-    "describeFirst": "先にタスクを説明してください。"
+    "describeFirst": "先にタスクを説明してください。",
+    "chatTitle": "新しいチャット",
+    "close": "新しいスレッドを閉じる",
+    "changeProject": "プロジェクトを変更",
+    "changeProjectNamed": "プロジェクトを変更（{{name}}）",
+    "chooseProject": "プロジェクトを選択",
+    "chooseFirst": "先にプロジェクトを選択してください。",
+    "chooseLede": "開始するプロジェクトを選択してください。",
+    "chatHeading": "チャットを開始",
+    "chatLede": "プロジェクトなし。エージェントは専用の新しい空のフォルダーで作業します。",
+    "lede": "{{host}} の {{path}} で作業します。",
+    "chatPlaceholder": "何でも聞いてください。画像の貼り付けやドロップもできます。",
+    "composer": "新しいスレッドのメッセージ",
+    "fast": "高速",
+    "fetching": "リモートを取得中…",
+    "branch": {
+      "where": "エージェントの作業場所",
+      "local": "ローカル",
+      "worktree": "新しい worktree",
+      "localHint": "{{path}} のチェックアウトで作業します。",
+      "fromOrigin": "リモートから",
+      "fromOriginLabel": "リモートのデフォルトブランチから worktree を作成",
+      "fromOriginHint": "先にリモートを取得し、そのデフォルトブランチ（origin/main など）からブランチを作成するので、スレッドは今公開されている内容から始まります。オフのときはローカルのチェックアウトからブランチを作成します。",
+      "chatFolder": "専用の新しいフォルダーで実行します。チャットにはブランチや worktree がありません。",
+      "fixed": "このエージェントは常に {{path}} で実行されます。",
+      "plain": "git プロジェクトではありません：{{path}} で実行します。"
+    },
+    "origin": {
+      "title": "リモートから開始できませんでした。",
+      "retry": "再試行",
+      "local": "ローカルブランチから開始"
+    },
+    "chooser": {
+      "title": "新しいスレッドの場所…",
+      "description": "新しいスレッドのプロジェクトを選ぶか、プロジェクトなしのチャットを開始するか、プロジェクトを追加します。",
+      "placeholder": "プロジェクトを検索…",
+      "empty": "一致するプロジェクトはありません。",
+      "noProject": "プロジェクトなし",
+      "noProjectHint": "専用フォルダーでのチャット",
+      "addProject": "プロジェクトを追加…",
+      "addProjectHint": "フォルダーを開くか、リポジトリをクローン",
+      "current": "現在",
+      "onHost": "{{host}} の {{path}}",
+      "choose": "選択"
+    }
   },
   "git": {
     "failed": "git の操作が完了しませんでした。",
@@ -208,10 +231,22 @@
     "descriptionNoHost": "プロジェクトはホスト上のフォルダーです。そこで開始したスレッドはその下に表示されます。",
     "howTo": "プロジェクトの追加方法",
     "modes": {
-      "open": { "label": "フォルダーを開く", "hint": "ホストにすでにあるフォルダー" },
-      "new": { "label": "新しいフォルダー", "hint": "空のプロジェクトを作成" },
-      "clone": { "label": "リポジトリをクローン", "hint": "git の URL から" },
-      "import": { "label": "インポート", "hint": "Claude Code または Codex から" }
+      "open": {
+        "label": "フォルダーを開く",
+        "hint": "ホストにすでにあるフォルダー"
+      },
+      "new": {
+        "label": "新しいフォルダー",
+        "hint": "空のプロジェクトを作成"
+      },
+      "clone": {
+        "label": "リポジトリをクローン",
+        "hint": "git の URL から"
+      },
+      "import": {
+        "label": "インポート",
+        "hint": "Claude Code または Codex から"
+      }
     },
     "upFolder": "1 つ上のフォルダー",
     "homeFolder": "ホームフォルダー",

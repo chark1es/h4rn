@@ -51,7 +51,6 @@
   },
   "newThread": {
     "title": "New thread",
-    "description": "Pick where it runs, then describe the task. Everything after Start is visible in the stream.",
     "hostLocalOnly": "Not yet: new threads run on this host",
     "noHarness": "No harness detected",
     "agent": {
@@ -67,50 +66,72 @@
     "proxyModels_one": "{{count, number}} model from {{profile}}; the harness routes through it.",
     "proxyModels_other": "{{count, number}} models from {{profile}}; the harness routes through it.",
     "effort": "Reasoning effort",
-    "effortHint": "Uses the harness default when unset.",
-    "speed": "Speed",
     "fastMode": "Fast mode",
     "fastHint": "Priority service tier. Higher usage.",
     "mode": "Mode",
     "modeManaged": "Mode is managed by the agent.",
     "readingModes": "Reading the agent's modes…",
-    "agentDecides": "The agent decides its own approvals.",
-    "modeLater": "Can be changed later from the composer.",
-    "where": "Where",
-    "whereNote": {
-      "fixed": "This agent always runs in its configured directory.",
-      "git": "The agent works here, or in its own checkout when you ask for one.",
-      "plain": "The agent works in this directory."
-    },
     "worktree": {
-      "toggle": "Run in a new worktree",
       "branchPlaceholder": "Branch name (optional)",
-      "branchLabel": "New worktree branch name",
-      "named": "Starts on {{branch}} in a separate checkout, leaving {{workspace}} untouched.",
-      "daemonNames": "The daemon names the branch and leaves your main checkout untouched.",
-      "off": "A separate branch and checkout keep this thread's changes out of the main folder."
+      "branchLabel": "New worktree branch name"
     },
-    "chars_one": "{{count, number}} char",
-    "chars_other": "{{count, number}} chars",
-    "attach": "Attach",
     "attachFiles": "Attach files",
     "attachTitle": "Attach files (Ctrl/Cmd U)",
-    "attached_one": "{{count, number}} attached",
-    "attached_other": "{{count, number}} attached",
     "reconnectToAttach": "Reconnect to attach files.",
     "pickHostFirst": "Pick an online host first.",
     "placeholder": "Describe the task. Use @ for files and hosts, / for commands. Paste or drop images too.",
     "connecting": "Connecting…",
-    "starts": "Starts <cmd>{{command}}</cmd> on <host>{{host}}</host> in <path>{{path}}</path>.",
-    "startsAgent": "Starts <cmd>{{command}}</cmd> ({{agent}}) on <host>{{host}}</host> in <path>{{path}}</path>.",
     "pairHost": "Pair an online host before starting a thread.",
     "startShortcut": "start",
-    "offline": "Offline",
     "starting": "Starting…",
     "start": "Start",
     "reconnectToStart": "Reconnect to start a thread.",
     "noHostAvailable": "No online host is available.",
-    "describeFirst": "Describe the task first."
+    "describeFirst": "Describe the task first.",
+    "chatTitle": "New chat",
+    "close": "Close new thread",
+    "changeProject": "Change project",
+    "changeProjectNamed": "Change project ({{name}})",
+    "chooseProject": "Choose a project",
+    "chooseFirst": "Choose a project first.",
+    "chooseLede": "Choose a project to start in.",
+    "chatHeading": "Start a chat",
+    "chatLede": "No project. The agent works in a new, empty folder of its own.",
+    "lede": "Works in {{path}} on {{host}}.",
+    "chatPlaceholder": "Ask anything. Paste or drop images too.",
+    "composer": "New thread message",
+    "fast": "Fast",
+    "fetching": "Fetching the remote…",
+    "branch": {
+      "where": "Where the agent works",
+      "local": "Local",
+      "worktree": "New worktree",
+      "localHint": "Works in your checkout at {{path}}.",
+      "fromOrigin": "From origin",
+      "fromOriginLabel": "Start the worktree from the remote's default branch",
+      "fromOriginHint": "Fetches the remote first and branches from its default branch (like origin/main), so the thread starts on what is published now. Off: branches from your local checkout.",
+      "chatFolder": "Runs in its own new folder. A chat has no branch or worktree.",
+      "fixed": "This agent always runs in {{path}}.",
+      "plain": "Not a git project: runs in {{path}}."
+    },
+    "origin": {
+      "title": "Couldn't start from the remote.",
+      "retry": "Try again",
+      "local": "Start from local branch"
+    },
+    "chooser": {
+      "title": "New thread in…",
+      "description": "Choose the project for the new thread, start a chat with no project, or add a project.",
+      "placeholder": "Search projects…",
+      "empty": "No matching projects.",
+      "noProject": "No project",
+      "noProjectHint": "A chat in its own folder",
+      "addProject": "Add project…",
+      "addProjectHint": "Open a folder or clone a repository",
+      "current": "Current",
+      "onHost": "{{path}} on {{host}}",
+      "choose": "Choose"
+    }
   },
   "git": {
     "failed": "The git action did not finish.",
@@ -215,10 +236,22 @@
     "descriptionNoHost": "A project is a folder on a host. Threads you start there are listed under it.",
     "howTo": "How to add the project",
     "modes": {
-      "open": { "label": "Open folder", "hint": "A folder already on the host" },
-      "new": { "label": "New folder", "hint": "Create an empty project" },
-      "clone": { "label": "Clone repository", "hint": "From a git URL" },
-      "import": { "label": "Import", "hint": "From Claude Code or Codex" }
+      "open": {
+        "label": "Open folder",
+        "hint": "A folder already on the host"
+      },
+      "new": {
+        "label": "New folder",
+        "hint": "Create an empty project"
+      },
+      "clone": {
+        "label": "Clone repository",
+        "hint": "From a git URL"
+      },
+      "import": {
+        "label": "Import",
+        "hint": "From Claude Code or Codex"
+      }
     },
     "upFolder": "Up one folder",
     "homeFolder": "Home folder",

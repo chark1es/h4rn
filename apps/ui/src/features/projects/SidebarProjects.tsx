@@ -4,6 +4,7 @@ import {
   CopyIcon,
   EllipsisIcon,
   FolderPlusIcon,
+  MessageSquareDashedIcon,
   PencilIcon,
   PinIcon,
   SquarePenIcon,
@@ -39,6 +40,7 @@ import {
   addProject,
   folderOf,
   moveProject,
+  newThreadTargetOf,
   PROJECT_SORTS,
   type ProjectSort,
   removeProject,
@@ -144,7 +146,7 @@ export function ProjectGroupSection({
   const active = group.threads.some((thread) => thread.thread_id === selectedId);
   const hostName = hosts[group.host]?.name ?? group.host;
   const folder = folderOf(group);
-  const newThreadHere = () => openNewThread({ host: group.host, workspace: folder });
+  const newThreadHere = () => openNewThread(newThreadTargetOf(group));
   // Projects are registered with this daemon, so only its own folders can be kept.
   const localHost = useApp((state) => state.localHostId === group.host);
 
@@ -195,12 +197,18 @@ export function ProjectGroupSection({
             type="button"
             className="q-pg-tog"
             aria-expanded={!closed}
-            title={folder}
+            title={group.chat ? undefined : folder}
             onClick={() => toggleProject(group.key)}
           >
-            <span className="q-pmono" aria-hidden="true">
-              {monogram(group.name)}
-            </span>
+            {group.chat ? (
+              <span className="q-pmono" aria-hidden="true">
+                <MessageSquareDashedIcon className="q-icon s12" strokeWidth={1.5} />
+              </span>
+            ) : (
+              <span className="q-pmono" aria-hidden="true">
+                {monogram(group.name)}
+              </span>
+            )}
             <span className="nm">{group.name}</span>
             <span className="hn">{hostName}</span>
             <span className="grow" />
@@ -228,9 +236,9 @@ export function ProjectGroupSection({
               </Tip>
               <MenuContent align="end" className="w-56">
                 <MenuItem icon={<SquarePenIcon />} onSelect={newThreadHere}>
-                  {t("projects.newThreadHere")}
+                  {group.chat ? t("chats.new") : t("projects.newThreadHere")}
                 </MenuItem>
-                {group.project ? (
+                {group.chat ? null : group.project ? (
                   <MenuItem icon={<PencilIcon />} onSelect={() => setRenaming(true)}>
                     {t("projects.rename")}
                   </MenuItem>
@@ -252,19 +260,21 @@ export function ProjectGroupSection({
                     {t("projects.keep")}
                   </MenuItem>
                 )}
-                <MenuItem
-                  icon={<CopyIcon />}
-                  onSelect={() => {
-                    void navigator.clipboard?.writeText(folder);
-                    pushToast({
-                      title: t("projects.toasts.pathCopied"),
-                      description: folder,
-                      variant: "info",
-                    });
-                  }}
-                >
-                  {t("projects.copyPath")}
-                </MenuItem>
+                {group.chat ? null : (
+                  <MenuItem
+                    icon={<CopyIcon />}
+                    onSelect={() => {
+                      void navigator.clipboard?.writeText(folder);
+                      pushToast({
+                        title: t("projects.toasts.pathCopied"),
+                        description: folder,
+                        variant: "info",
+                      });
+                    }}
+                  >
+                    {t("projects.copyPath")}
+                  </MenuItem>
+                )}
                 {group.project ? (
                   <>
                     <MenuSeparator />
@@ -293,11 +303,19 @@ export function ProjectGroupSection({
                 ) : null}
               </MenuContent>
             </Menu>
-            <Tip label={t("projects.newThreadInTitle", { name: group.name })}>
+            <Tip
+              label={
+                group.chat ? t("chats.new") : t("projects.newThreadInTitle", { name: group.name })
+              }
+            >
               <button
                 type="button"
                 className="q-ibtn q-pg-add"
-                aria-label={t("projects.newThreadInLabel", { name: group.name, host: hostName })}
+                aria-label={
+                  group.chat
+                    ? t("chats.newLabel")
+                    : t("projects.newThreadInLabel", { name: group.name, host: hostName })
+                }
                 onClick={newThreadHere}
               >
                 <SquarePenIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
