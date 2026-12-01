@@ -56,10 +56,6 @@
   },
   "threadActions": {
     "theHost": "主机",
-    "moveToSettled": "在 {{host}} 上了结失败。",
-    "moveToDone": "在 {{host}} 上移到“已完成”失败。",
-    "moveToWorking": "在 {{host}} 上移到“进行中”失败。",
-    "acknowledge": "在 {{host}} 上确认失败。",
     "settle": "在 {{host}} 上了结失败。",
     "pin": "在 {{host}} 上置顶失败。",
     "unpin": "在 {{host}} 上取消置顶失败。",
@@ -73,7 +69,10 @@
     "fastOff": "在 {{host}} 上关闭快速模式失败。",
     "rename": "在 {{host}} 上重命名失败。",
     "switchHarness": "在 {{host}} 上切换 harness 失败。",
-    "rewind": "在 {{host}} 上回退失败。"
+    "rewind": "在 {{host}} 上回退失败。",
+    "unsettle": "在 {{host}} 上取消了结对话失败。",
+    "autoSettle": "在 {{host}} 上更改对话的自动了结失败。",
+    "reorder": "在 {{host}} 上恢复对话位置失败。"
   },
   "approval": {
     "approveFailed": "无法向 {{host}} 发送批准。",
@@ -344,5 +343,14 @@
     "requestFailed": "IndexedDB 请求失败。",
     "writeFailed": "IndexedDB 写入失败。",
     "writeAborted": "IndexedDB 写入被中止。"
+  },
+  "undo": {
+    "settled_other": "已了结 {{count, number}} 个对话",
+    "snoozed_other": "已让 {{count, number}} 个对话稍后提醒",
+    "unpinned_other": "已取消置顶 {{count, number}} 个对话",
+    "undone_settled_other": "已撤消了结 {{count, number}} 个对话",
+    "undone_snoozed_other": "已撤消 {{count, number}} 个对话的稍后提醒",
+    "undone_unpinned_other": "已撤消取消置顶 {{count, number}} 个对话",
+    "action": "撤消"
   }
 }

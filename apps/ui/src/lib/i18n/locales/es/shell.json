@@ -56,10 +56,6 @@
   },
   "threadActions": {
     "theHost": "el host",
-    "moveToSettled": "No se pudo resolver el hilo en {{host}}.",
-    "moveToDone": "No se pudo mover el hilo a «Terminado» en {{host}}.",
-    "moveToWorking": "No se pudo mover el hilo a «En curso» en {{host}}.",
-    "acknowledge": "No se pudo confirmar el hilo en {{host}}.",
     "settle": "No se pudo resolver el hilo en {{host}}.",
     "pin": "No se pudo fijar el hilo en {{host}}.",
     "unpin": "No se pudo desfijar el hilo en {{host}}.",
@@ -73,7 +69,10 @@
     "fastOff": "No se pudo desactivar el modo rápido en {{host}}.",
     "rename": "No se pudo cambiar el nombre del hilo en {{host}}.",
     "switchHarness": "No se pudo cambiar de harness en {{host}}.",
-    "rewind": "No se pudo rebobinar el hilo en {{host}}."
+    "rewind": "No se pudo rebobinar el hilo en {{host}}.",
+    "unsettle": "No se pudo reabrir el hilo en {{host}}.",
+    "autoSettle": "No se pudo cambiar la resolución automática del hilo en {{host}}.",
+    "reorder": "No se pudo restaurar la posición del hilo en {{host}}."
   },
   "approval": {
     "approveFailed": "No se pudo enviar la aprobación a {{host}}.",
@@ -346,5 +345,26 @@
     "requestFailed": "La solicitud a IndexedDB falló.",
     "writeFailed": "La escritura en IndexedDB falló.",
     "writeAborted": "La escritura en IndexedDB se interrumpió."
+  },
+  "undo": {
+    "settled_one": "{{count, number}} hilo resuelto",
+    "settled_many": "{{count, number}} hilos resueltos",
+    "settled_other": "{{count, number}} hilos resueltos",
+    "snoozed_one": "{{count, number}} hilo pospuesto",
+    "snoozed_many": "{{count, number}} hilos pospuestos",
+    "snoozed_other": "{{count, number}} hilos pospuestos",
+    "unpinned_one": "{{count, number}} hilo desfijado",
+    "unpinned_many": "{{count, number}} hilos desfijados",
+    "unpinned_other": "{{count, number}} hilos desfijados",
+    "undone_settled_one": "Se deshizo la resolución de {{count, number}} hilo",
+    "undone_settled_many": "Se deshizo la resolución de {{count, number}} hilos",
+    "undone_settled_other": "Se deshizo la resolución de {{count, number}} hilos",
+    "undone_snoozed_one": "Se deshizo la posposición de {{count, number}} hilo",
+    "undone_snoozed_many": "Se deshizo la posposición de {{count, number}} hilos",
+    "undone_snoozed_other": "Se deshizo la posposición de {{count, number}} hilos",
+    "undone_unpinned_one": "Se volvió a fijar {{count, number}} hilo",
+    "undone_unpinned_many": "Se volvieron a fijar {{count, number}} hilos",
+    "undone_unpinned_other": "Se volvieron a fijar {{count, number}} hilos",
+    "action": "Deshacer"
   }
 }

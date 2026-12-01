@@ -56,10 +56,6 @@
   },
   "threadActions": {
     "theHost": "the host",
-    "moveToSettled": "Settling failed on {{host}}.",
-    "moveToDone": "Moving to Done failed on {{host}}.",
-    "moveToWorking": "Moving to Working failed on {{host}}.",
-    "acknowledge": "Acknowledging failed on {{host}}.",
     "settle": "Settling failed on {{host}}.",
     "pin": "Pinning failed on {{host}}.",
     "unpin": "Unpinning failed on {{host}}.",
@@ -73,7 +69,10 @@
     "fastOff": "Turning off fast mode failed on {{host}}.",
     "rename": "Renaming failed on {{host}}.",
     "switchHarness": "Switching harness failed on {{host}}.",
-    "rewind": "Rewinding failed on {{host}}."
+    "rewind": "Rewinding failed on {{host}}.",
+    "unsettle": "Un-settling failed on {{host}}.",
+    "autoSettle": "Changing auto-settle failed on {{host}}.",
+    "reorder": "Restoring the thread’s place failed on {{host}}."
   },
   "approval": {
     "approveFailed": "Couldn't send Go to {{host}}.",
@@ -345,5 +344,20 @@
     "requestFailed": "The IndexedDB request failed.",
     "writeFailed": "The IndexedDB write failed.",
     "writeAborted": "The IndexedDB write was aborted."
+  },
+  "undo": {
+    "settled_one": "Settled {{count, number}} thread",
+    "settled_other": "Settled {{count, number}} threads",
+    "snoozed_one": "Snoozed {{count, number}} thread",
+    "snoozed_other": "Snoozed {{count, number}} threads",
+    "unpinned_one": "Unpinned {{count, number}} thread",
+    "unpinned_other": "Unpinned {{count, number}} threads",
+    "undone_settled_one": "Undid settle of {{count, number}} thread",
+    "undone_settled_other": "Undid settle of {{count, number}} threads",
+    "undone_snoozed_one": "Undid snooze of {{count, number}} thread",
+    "undone_snoozed_other": "Undid snooze of {{count, number}} threads",
+    "undone_unpinned_one": "Undid unpin of {{count, number}} thread",
+    "undone_unpinned_other": "Undid unpin of {{count, number}} threads",
+    "action": "Undo"
   }
 }
