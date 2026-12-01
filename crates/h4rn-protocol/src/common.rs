@@ -233,10 +233,10 @@ pub struct ThreadLifecycleSettings {
     #[serde(default = "default_auto_settle_days")]
     #[ts(type = "number | null")]
     pub auto_settle_after_days: Option<u8>,
-    /// Settle a thread when its linked pull request merges.
-    ///
-    /// Stored now; acting on it needs cached pull-request outcomes, which a
-    /// later change adds.
+    /// Settle a thread when its linked pull request merges after the
+    /// person's last message (T3 Code's `sidebarAutoSettleOnMerge`). A closed
+    /// pull request settles the thread either way. Daemons that speak
+    /// `thread_lifecycle >= 4` act on it; older ones only store it.
     #[serde(default = "default_true")]
     pub settle_on_merge: bool,
     /// Keep any thread with a linked pull request out of inactivity settling.

@@ -944,6 +944,7 @@ fn candidates_follow_t3s_rules() {
     let watched = LinkFacts {
         has_link: true,
         watched: true,
+        ..LinkFacts::default()
     };
     assert!(!is_auto_settlement_candidate(&idle, watched, now));
 
@@ -979,6 +980,7 @@ fn keep_pull_requests_blocks_inactivity_settling_for_linked_threads() {
     let linked = LinkFacts {
         has_link: true,
         watched: false,
+        ..LinkFacts::default()
     };
     assert!(resolve_auto_settlement_at(&idle, linked, now, &auto(Some(7))).is_some());
     let keep = ThreadLifecycleSettings {
@@ -1351,4 +1353,305 @@ fn guest_requests_count_by_id() {
     ]);
     assert_eq!(two.pending_guest_requests, 1);
     assert!(two.guest_requests.contains("greq_2"));
+}
+
+// ---- Settling from pull requests (T3's `resolveAutoSettlementAt`) ----------
+
+fn merged(at_s: i64) -> PullRequestLinkState {
+    PullRequestLinkState::Merged { at: Some(at(at_s)) }
+}
+
+fn closed(at_s: i64, checked_s: i64) -> PullRequestLinkState {
+    PullRequestLinkState::Closed {
+        at: Some(at(at_s)),
+        checked_at: at(checked_s),
+    }
+}
+
+fn link(linked_s: i64, state: PullRequestLinkState) -> PullRequestLinkFact {
+    PullRequestLinkFact {
+        linked_at: at(linked_s),
+        state,
+    }
+}
+
+fn pr_facts(links: &[PullRequestLinkFact]) -> LinkFacts {
+    LinkFacts {
+        has_link: !links.is_empty(),
+        watched: false,
+        pull_request: pull_request_outcome(links),
+    }
+}
+
+/// A thread the person wrote in at 10 s whose turn finished at 20 s.
+fn quiet_thread() -> ThreadState {
+    state_after(&finished(10, 20))
+}
+
+#[test]
+fn a_merge_after_the_last_user_message_settles_at_the_last_activity() {
+    let state = quiet_thread();
+    let facts = pr_facts(&[link(5, merged(100))]);
+    // Long before the inactivity days, settled_at is the last activity.
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(200), &auto(Some(7))),
+        Some(at(20))
+    );
+    // A merge exactly at the last message counts.
+    let at_message = pr_facts(&[link(5, merged(10))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, at_message, at(200), &auto(Some(7))),
+        Some(at(20))
+    );
+}
+
+#[test]
+fn a_merge_before_the_last_user_message_does_not_settle() {
+    let state = quiet_thread();
+    let facts = pr_facts(&[link(1, merged(9))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(200), &auto(Some(7))),
+        None
+    );
+    // Inactivity still settles it later.
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(21 + 7 * DAY), &auto(Some(7))),
+        Some(at(20))
+    );
+}
+
+#[test]
+fn only_a_message_the_person_wrote_moves_the_pr_anchor() {
+    let mut events = finished(10, 20);
+    events.push(ThreadEvent::MessageReceived {
+        source: MessageSource::Automatic,
+        at: at(50),
+    });
+    let state = state_after(&events);
+    // An automatic wake at 50 is not the person coming back.
+    let facts = pr_facts(&[link(5, merged(40))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(200), &auto(Some(7))),
+        Some(at(50))
+    );
+}
+
+#[test]
+fn a_pr_that_ended_before_the_thread_existed_does_not_settle_it() {
+    let state = apply_all(ThreadState::new(at(100)), &finished(110, 120));
+    let facts = pr_facts(&[link(105, merged(99))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(200), &auto(Some(7))),
+        None
+    );
+}
+
+#[test]
+fn a_fresh_close_settles_and_a_stale_one_is_read_again_first() {
+    let state = quiet_thread();
+    let now = at(1000);
+    let fresh = pr_facts(&[link(5, closed(100, 1000 - 60))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, fresh, now, &auto(Some(7))),
+        Some(at(20))
+    );
+    assert!(!needs_close_confirmation(
+        &state,
+        fresh,
+        now,
+        &auto(Some(7))
+    ));
+
+    let stale = pr_facts(&[link(5, closed(100, 1000 - 121))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, stale, now, &auto(Some(7))),
+        None
+    );
+    assert!(needs_close_confirmation(&state, stale, now, &auto(Some(7))));
+
+    // A close the person wrote after needs no read: it would not settle.
+    let old = pr_facts(&[link(5, closed(9, 0))]);
+    assert!(!needs_close_confirmation(&state, old, now, &auto(Some(7))));
+}
+
+#[test]
+fn a_closed_pr_settles_even_with_settle_on_merge_off() {
+    let state = quiet_thread();
+    let off = ThreadLifecycleSettings {
+        settle_on_merge: false,
+        ..auto(Some(7))
+    };
+    let facts = pr_facts(&[link(5, closed(100, 199))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(200), &off),
+        Some(at(20))
+    );
+}
+
+#[test]
+fn settle_on_merge_off_leaves_a_merged_thread_to_inactivity() {
+    let state = quiet_thread();
+    let off = ThreadLifecycleSettings {
+        settle_on_merge: false,
+        ..auto(Some(7))
+    };
+    let facts = pr_facts(&[link(5, merged(100))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(200), &off),
+        None
+    );
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(21 + 7 * DAY), &off),
+        Some(at(20))
+    );
+}
+
+#[test]
+fn with_inactivity_never_and_settle_on_merge_off_nothing_settles() {
+    let state = quiet_thread();
+    let off = ThreadLifecycleSettings {
+        settle_on_merge: false,
+        ..auto(None)
+    };
+    let facts = pr_facts(&[link(5, closed(100, 199))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(200), &off),
+        None
+    );
+    assert!(!needs_close_confirmation(&state, facts, at(200), &off));
+    // Never alone still lets a merge settle.
+    let merged_facts = pr_facts(&[link(5, merged(100))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, merged_facts, at(200), &auto(None)),
+        Some(at(20))
+    );
+}
+
+#[test]
+fn an_open_link_blocks_pr_settling_but_not_inactivity() {
+    let state = quiet_thread();
+    let facts = pr_facts(&[link(5, merged(100)), link(6, PullRequestLinkState::Open)]);
+    assert_eq!(facts.pull_request, PullRequestOutcome::NotEnded);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(200), &auto(Some(7))),
+        None
+    );
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(21 + 7 * DAY), &auto(Some(7))),
+        Some(at(20))
+    );
+}
+
+#[test]
+fn an_unknown_link_blocks_pr_settling_but_not_inactivity() {
+    let state = quiet_thread();
+    let facts = pr_facts(&[link(5, merged(100)), link(6, PullRequestLinkState::Unknown)]);
+    assert_eq!(facts.pull_request, PullRequestOutcome::NotEnded);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(200), &auto(Some(7))),
+        None
+    );
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(21 + 7 * DAY), &auto(Some(7))),
+        Some(at(20))
+    );
+}
+
+#[test]
+fn a_link_added_after_its_pr_ended_is_ignored() {
+    let state = quiet_thread();
+    // Linked at 150 a PR that merged at 100: a record of finished work.
+    let late = pr_facts(&[link(150, merged(100))]);
+    assert_eq!(late.pull_request, PullRequestOutcome::None);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, late, at(200), &auto(Some(7))),
+        None
+    );
+    // Next to a counted link it changes nothing, even though it ended later.
+    let mixed = pr_facts(&[link(150, merged(100)), link(5, merged(60))]);
+    assert_eq!(mixed.pull_request, PullRequestOutcome::Ended(merged(60)));
+    // An ended PR with no time counts as ended before the link.
+    let untimed = pr_facts(&[link(5, PullRequestLinkState::Merged { at: None })]);
+    assert_eq!(untimed.pull_request, PullRequestOutcome::None);
+}
+
+#[test]
+fn keep_pull_requests_still_lets_a_merge_settle() {
+    let state = quiet_thread();
+    let keep = ThreadLifecycleSettings {
+        keep_pull_requests: true,
+        ..auto(Some(7))
+    };
+    let facts = pr_facts(&[link(5, merged(100))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, facts, at(200), &keep),
+        Some(at(20))
+    );
+    // But a merge before the last message leaves the thread kept for good.
+    let early = pr_facts(&[link(1, merged(9))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, early, at(1000 * DAY), &keep),
+        None
+    );
+    let open = pr_facts(&[link(1, PullRequestLinkState::Open)]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, open, at(1000 * DAY), &keep),
+        None
+    );
+}
+
+#[test]
+fn the_link_that_ended_last_decides() {
+    let state = quiet_thread();
+    let off = ThreadLifecycleSettings {
+        settle_on_merge: false,
+        ..auto(Some(7))
+    };
+    // Closed at 100, then another merged at 150: the merge decides, and with
+    // settle-on-merge off nothing settles.
+    let merge_last = pr_facts(&[link(5, closed(100, 199)), link(6, merged(150))]);
+    assert_eq!(
+        merge_last.pull_request,
+        PullRequestOutcome::Ended(merged(150))
+    );
+    assert_eq!(
+        resolve_auto_settlement_at(&state, merge_last, at(200), &off),
+        None
+    );
+    // The other way round the close decides and settles.
+    let close_last = pr_facts(&[link(5, merged(100)), link(6, closed(150, 199))]);
+    assert_eq!(
+        resolve_auto_settlement_at(&state, close_last, at(200), &off),
+        Some(at(20))
+    );
+    // Of two merges, the later one is picked whatever the link order.
+    let both = pr_facts(&[link(5, merged(300)), link(6, merged(150))]);
+    assert_eq!(both.pull_request, PullRequestOutcome::Ended(merged(300)));
+}
+
+#[test]
+fn a_pr_does_not_settle_a_thread_that_is_not_a_candidate() {
+    let facts = pr_facts(&[link(5, merged(100))]);
+    let pinned = state_after(
+        &[
+            finished(10, 20),
+            vec![ThreadEvent::Pinned {
+                order_key: None,
+                at: at(30),
+            }],
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        resolve_auto_settlement_at(&pinned, facts, at(200), &auto(Some(7))),
+        None
+    );
+    let watched = LinkFacts {
+        watched: true,
+        ..facts
+    };
+    assert_eq!(
+        resolve_auto_settlement_at(&quiet_thread(), watched, at(200), &auto(Some(7))),
+        None
+    );
 }

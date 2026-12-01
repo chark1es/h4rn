@@ -45,6 +45,18 @@ head_sha: string | null,
  */
 updated_at: string, 
 /**
+ * When the PR merged. Set only while the state is merged; a forge that
+ * does not report the time (Bitbucket Cloud) falls back to `updated_at`.
+ */
+merged_at?: string, 
+/**
+ * When the PR was closed (declined or abandoned on some forges). Set
+ * while the state is closed, and also on a merged PR when the forge
+ * reports it; a closed PR whose forge gives no time falls back to
+ * `updated_at`. A reopened PR has none.
+ */
+closed_at?: string, 
+/**
  * Browser URL.
  */
 web_url: string, 

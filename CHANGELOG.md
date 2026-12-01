@@ -7,6 +7,19 @@ All notable changes to h4rn are recorded here. The format follows
 
 ### Added
 
+- **Threads settle when their pull request merges or closes, as in T3 Code.** When a thread's
+  linked pull request merges or closes after your last message, the thread moves to Settled at the
+  next sweep, even while your apps are closed. **Settings → Threads → Auto-settle → Settle threads
+  whose pull request merged** turns this off for merges (it is on by default); a pull request closed
+  after your last message still settles the thread while **Settle inactive threads** is on. A pull request you link after it already merged does not settle the
+  thread, an open one leaves only inactivity to settle it, and a reopened one is noticed before
+  anything settles, including one that is reopened and merged after a close that did not count. h4rn
+  checks a linked pull request only while its thread could settle at all (no pin, no Never, nothing
+  pending, no watch), at most every ten minutes, and backs off when the forge fails; a rate limit
+  pauses every check on that account until the forge's wait is over. Pull
+  request summaries now say when a pull request merged or closed (Bitbucket Cloud, which does not
+  report it, uses the last update, capped at the first time h4rn saw the pull request end).
+
 - **Pick a reasoning effort wherever you pick a model, ACP agents included.** The start screen's
   model menu now lists the chosen model's own effort levels and starts the thread with the one you
   pick. A configured ACP agent shows the levels it advertises (its `thought_level` option) in the
@@ -50,6 +63,11 @@ All notable changes to h4rn are recorded here. The format follows
   all agree. Self-hosters: upgrading the relay applies migration `0010_host_enabled.sql`.
 
 ### Fixed
+
+- **Two daemons opening one older journal at the same time wait less for each other.** h4rn now
+  adds a table's missing columns in one locked step instead of one step per column, so a daemon
+  that starts while another is upgrading the same journal waits for the write lock a few times,
+  not once per new column, and does not give up with "database is locked".
 
 - **An ACP agent's effort levels stay current.** When switching an agent's model, mode or level
   changed which levels it offers, h4rn kept the old list, so the picker offered levels the agent

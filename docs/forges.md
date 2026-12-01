@@ -605,10 +605,46 @@ is local and append-only.
 
 A thread can hold any number of pull requests from any of its forges. A link is
 the account, repository and number; the thread journal stores it in
-`daemon_pr_links`, so links survive a daemon restart. The PR's state is never
-part of the link: `ListThreadPullRequests` reads each linked PR from the forge
-and returns it with the link, and a failed read is returned as an `error` with
-no summary rather than as stale state.
+`daemon_pr_links`, so links survive a daemon restart. The PR's live state is
+never part of the link: `ListThreadPullRequests` reads each linked PR from the
+forge and returns it with the link, and a failed read is returned as an `error`
+with no summary rather than as stale state.
+
+The one exception is how a PR **ended**, which auto-settle needs (ADR-056).
+The link row keeps `state`, `merged_at`, `closed_at` and `checked_at`, set only
+when a read found the PR merged or closed and cleared when a read finds it
+open again. An open PR is never cached as open. A merged PR is final; a closed
+one can be reopened, so the auto-settle sweep reads it again before a close
+settles a thread. Nothing shown to the person comes from these columns: the
+badge and the panel still read the forge.
+
+`ForgePrSummary` carries `merged_at` and `closed_at` for this. GitHub, GitLab
+and Gitea/Forgejo report both times. Azure DevOps reports one `closedDate`,
+used as the merge time of a completed PR and the close time of an abandoned
+one. Bitbucket Cloud reports neither, so a merged or declined PR there falls
+back to `updated_on`, its last change. Any forge falls back to the last update
+the same way when the time is missing. An open or draft PR has neither time.
+
+A fallback time moves: a comment or a branch deletion after the merge changes
+`updated_on`, and a PR that merged before the person's last message could then
+look as if it merged after it. So the daemon never caches an end time later
+than the read that first saw the PR ended, and while the PR stays merged or
+closed a later read never moves the cached time later; it only moves
+`checked_at`. A read that finds the PR open clears the row, so a close after a
+reopen gets its own time. This applies to every forge, since a forge with real
+times never reports one later than the read anyway.
+
+The auto-settle sweep reads a linked PR only for a thread that is a candidate
+to settle (not pinned, not set to Never, nothing pending, no watch), however
+long it has been idle,
+from a background task rather than the sweep itself, at most once every ten
+minutes per PR, shared by every thread that links it. A failed read waits ten
+minutes, then twenty, doubling up to six hours; a rate limit waits at least
+as long as the forge asked, and pauses the sweep's reads of every PR on that
+account, not just the one that hit it. A merged PR is never read for this
+again. A closed PR is, at the same cadence, even when its close does not
+settle the thread (it closed before the link or before your last message),
+since it can be reopened and merged.
 
 - `LinkPullRequest` validates the PR with the forge, stores the link and returns
   the current state. `UnlinkPullRequest` removes the link and ends any watch.

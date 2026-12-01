@@ -2154,6 +2154,7 @@ async fn a_finished_subagent_with_a_background_task_blocks_the_restore() {
             h4rn_core::LinkFacts {
                 has_link: *thread_id == self.0,
                 watched: *thread_id == self.0,
+                ..h4rn_core::LinkFacts::default()
             }
         }
 

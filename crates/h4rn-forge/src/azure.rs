@@ -48,8 +48,9 @@ use h4rn_protocol::{
 use serde_json::{Value, json};
 
 use crate::common::{
-    azure_check_status, azure_policy_status, azure_thread_resolved, duration_ms, finish_checks,
-    optional_text, parse_datetime, parse_optional_datetime, split_message, text, validate_repo,
+    azure_check_status, azure_policy_status, azure_thread_resolved, duration_ms, end_times,
+    finish_checks, lenient_datetime, optional_text, parse_datetime, parse_optional_datetime,
+    split_message, text, validate_repo,
 };
 use crate::error::{ForgeError, Result};
 use crate::http::{ForgeHttp, basic_auth_header};
@@ -1070,7 +1071,7 @@ fn pr_state(value: &Value) -> ForgePrState {
     }
 }
 
-fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
+pub(crate) fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
     let number = value["pullRequestId"].as_u64()? as u32;
     // Azure does not update a PR's creation date, so a closed PR uses its
     // closed date and an active one keeps the creation date. `lastMergeCommit`
@@ -1083,11 +1084,18 @@ fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> 
                 .ok()
                 .flatten()
         })?;
+    let state = pr_state(value);
+    // `closedDate` is when a PR completed (merged) or was abandoned (closed).
+    let ended_at = lenient_datetime(value, "closedDate");
+    let (merged_at, closed_at) = match state {
+        ForgePrState::Merged => end_times(state, ended_at, None, updated_at),
+        _ => end_times(state, None, ended_at, updated_at),
+    };
     Some(ForgePrSummary {
         repo: repo.clone(),
         number,
         title: text(value, "title"),
-        state: pr_state(value),
+        state,
         author: optional_text(&value["createdBy"], "displayName")
             .or_else(|| optional_text(&value["createdBy"], "uniqueName"))
             .unwrap_or_default(),
@@ -1095,6 +1103,8 @@ fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> 
         base_branch: ref_branch(&text(value, "targetRefName")),
         head_sha: optional_text(&value["lastMergeSourceCommit"], "commitId"),
         updated_at,
+        merged_at,
+        closed_at,
         web_url: pr_web_url(repo, value, number),
         checks: ForgeChecksState::Unknown,
         review: ForgeReviewState::Pending,

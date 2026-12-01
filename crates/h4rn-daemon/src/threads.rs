@@ -222,6 +222,22 @@ pub trait LinkFactsSource: Send + Sync {
     /// Whether the thread has a stored link, and whether it is watched.
     async fn link_facts(&self, thread_id: &ThreadId) -> h4rn_core::LinkFacts;
 
+    /// Reads the thread's linked pull requests that the auto-settle rules
+    /// still need, from the forge, at the source's own slow cadence.
+    ///
+    /// Called outside every record lock, from a background task, never from
+    /// the tick itself. With `confirm_closed` a cached close is read again
+    /// before it settles anything. Returns whether what
+    /// [`Self::link_facts`] reports changed.
+    async fn refresh_pull_requests(
+        &self,
+        _thread_id: &ThreadId,
+        _now: DateTime<Utc>,
+        _confirm_closed: bool,
+    ) -> bool {
+        false
+    }
+
     /// Whether a pull request is watched for the thread right now.
     ///
     /// A cheap read of the live watch registry: the tick asks it for every
@@ -792,6 +808,9 @@ struct Inner {
     /// Set when something the sweep reads changed (a turn ended, a setting
     /// changed), so the next tick sweeps at once.
     settlement_sweep_requested: AtomicBool,
+    /// The background read of linked pull requests the sweep asked for; at
+    /// most one runs at a time, so the tick never waits on a forge.
+    pull_request_refresh: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// True until the first tick after start, which tells the settle hooks
     /// about every thread that is already settled (a guest link or watch a
     /// crash left behind).
@@ -4562,6 +4581,7 @@ impl ThreadManager {
             link_facts: std::sync::OnceLock::new(),
             last_settlement_sweep: std::sync::Mutex::new(None),
             settlement_sweep_requested: AtomicBool::new(false),
+            pull_request_refresh: std::sync::Mutex::new(None),
             settle_hooks_after_restart: AtomicBool::new(true),
             grant_authority: std::sync::OnceLock::new(),
             redactor: std::sync::OnceLock::new(),
@@ -4756,6 +4776,26 @@ impl ThreadManager {
             .map_err(ManagerError::InvalidRequest)?;
         self.inner.request_settlement_sweep();
         Ok(saved)
+    }
+
+    /// Runs one auto-settle sweep, waits for the pull-request read it
+    /// started, and sweeps again when that read asked for it, as the next
+    /// tick would.
+    #[cfg(test)]
+    pub(crate) async fn sweep_settlement_and_read_for_test(&self) {
+        self.inner
+            .settlement_sweep_requested
+            .store(false, Ordering::Relaxed);
+        self.inner.sweep_settlement().await;
+        self.inner.wait_pull_request_refresh().await;
+        if self
+            .inner
+            .settlement_sweep_requested
+            .swap(false, Ordering::Relaxed)
+        {
+            self.inner.sweep_settlement().await;
+            self.inner.wait_pull_request_refresh().await;
+        }
     }
 
     /// Names the source of pull-request link facts for the auto-settle sweep.
@@ -11045,6 +11085,17 @@ impl ThreadManager {
         if let Some(handle) = self
             .inner
             .ticker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            handle.abort();
+        }
+        // A pull-request read for auto-settle is only a read; its result
+        // would be read again after a restart.
+        if let Some(handle) = self
+            .inner
+            .pull_request_refresh
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
@@ -18127,7 +18178,7 @@ impl Inner {
 
     /// Runs the auto-settle sweep every [`SETTLEMENT_SWEEP_INTERVAL`] of the
     /// manager's clock, or at once when something asked for it.
-    async fn sweep_settlement_if_due(&self) {
+    async fn sweep_settlement_if_due(self: &Arc<Self>) {
         let now = self.now();
         let requested = self
             .settlement_sweep_requested
@@ -18151,14 +18202,23 @@ impl Inner {
 
     /// Settles every thread T3's rules say is ready (ADR-056).
     ///
-    /// A top-level thread settles after the configured days of inactivity,
-    /// with `settled_at` backdated to its last activity. A subagent child
-    /// settles with its parent, in the same sweep however deep it is. The
-    /// decision is made again under the thread's record lock right before
-    /// the append, from settings and link facts read there and then, so a
-    /// message, pin, explicit un-settle, a setting changed to Never or a
-    /// watch started while the sweep ran always wins.
-    async fn sweep_settlement(&self) {
+    /// A top-level thread settles when a linked pull request merged or
+    /// closed after the person's last message, or after the configured days
+    /// of inactivity, with `settled_at` backdated to its last activity. A
+    /// subagent child settles with its parent, in the same sweep however
+    /// deep it is. The decision is made again under the thread's record lock
+    /// right before the append, from settings and link facts read there and
+    /// then, so a message, pin, explicit un-settle, a setting changed to
+    /// Never or a watch started while the sweep ran always wins.
+    ///
+    /// The sweep never reads a forge. For every top-level candidate (not
+    /// pinned, not Never, nothing pending, no watch), however long it has
+    /// been idle, it asks a background task to read the links that have not
+    /// ended (at the link source's slow cadence) or a close that needs
+    /// confirming; when that task learns something, it asks for another
+    /// sweep.
+    async fn sweep_settlement(self: &Arc<Self>) {
+        let mut refresh: Vec<(ThreadId, bool)> = Vec::new();
         let handles: Vec<(String, ThreadHandle)> = {
             let threads = self.threads.lock().await;
             threads
@@ -18226,29 +18286,50 @@ impl Inner {
                 None => false,
             };
             // A cheap check first, so links are read only for a thread that
-            // would otherwise settle.
-            {
+            // is a candidate at all: not pinned, not Never, nothing pending.
+            let (child_ready, candidate, settings) = {
                 let settings = self.lifecycle_settings_store().get().await;
                 let record = handle.lock().await;
                 let now = self.now();
-                let maybe = if child_of_settled {
-                    h4rn_core::is_auto_settlement_candidate(
-                        &record.state,
-                        h4rn_core::LinkFacts::default(),
-                        now,
-                    )
-                } else {
-                    h4rn_core::resolve_auto_settlement_at(
-                        &record.state,
-                        h4rn_core::LinkFacts::default(),
-                        now,
-                        &settings,
-                    )
-                    .is_some()
-                };
-                if !maybe {
+                let ready = h4rn_core::is_auto_settlement_candidate(
+                    &record.state,
+                    h4rn_core::LinkFacts::default(),
+                    now,
+                );
+                // A top-level thread's links are read from candidacy alone,
+                // never from what default link facts would decide: past the
+                // inactivity horizon with "keep threads with a pull request"
+                // on, only a fresh read can find the merge that settles it.
+                let candidate =
+                    (ready && !child_of_settled && h4rn_core::auto_settlement_enabled(&settings))
+                        .then(|| record.state.clone());
+                (child_of_settled && ready, candidate, settings)
+            };
+            if let Some(state) = candidate {
+                // The link facts are a journal read, made with no record
+                // lock held; the locked decision below reads them again.
+                let facts = self.link_facts(&thread_id).await;
+                let now = self.now();
+                // A watched thread is not a candidate: its pull request is
+                // already polled, and the watch holds settlement.
+                if !h4rn_core::is_auto_settlement_candidate(&state, facts, now) {
                     continue;
                 }
+                if facts.has_link {
+                    // Every linked candidate is read at the link source's
+                    // cadence, not only an open one: a close the rules ignore
+                    // today (before the link, or before the person's last
+                    // message) can be reopened and merged, as T3 Code sees.
+                    // The source never reads a merged PR again.
+                    let confirm =
+                        h4rn_core::needs_close_confirmation(&state, facts, now, &settings);
+                    refresh.push((thread_id.clone(), confirm));
+                }
+                if h4rn_core::resolve_auto_settlement_at(&state, facts, now, &settings).is_none() {
+                    continue;
+                }
+            } else if !child_ready {
+                continue;
             }
             #[cfg(test)]
             self.pause_sweep().await;
@@ -18303,6 +18384,58 @@ impl Inner {
                 settled_ids.insert(thread_id.as_str().to_owned());
                 self.fire_settle_hooks(&thread_id).await;
             }
+        }
+        self.refresh_pull_requests(refresh);
+    }
+
+    /// Reads the linked pull requests the sweep asked for, in the background.
+    ///
+    /// One task at a time: while one runs, a later sweep's request is
+    /// dropped and asked again a minute later, and the link source's own
+    /// cadence decides which PRs a task actually reads. A task that learned
+    /// how a PR ended (or that one reopened) asks for a sweep at once.
+    fn refresh_pull_requests(self: &Arc<Self>, threads: Vec<(ThreadId, bool)>) {
+        if threads.is_empty() {
+            return;
+        }
+        let Some(source) = self.link_facts.get().cloned() else {
+            return;
+        };
+        let mut slot = self
+            .pull_request_refresh
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        *slot = Some(tokio::spawn(async move {
+            let mut learned = false;
+            for (thread_id, confirm_closed) in threads {
+                let now = match weak.upgrade() {
+                    Some(inner) if !inner.closed.load(Ordering::Relaxed) => inner.now(),
+                    _ => return,
+                };
+                learned |= source
+                    .refresh_pull_requests(&thread_id, now, confirm_closed)
+                    .await;
+            }
+            if learned && let Some(inner) = weak.upgrade() {
+                inner.request_settlement_sweep();
+            }
+        }));
+    }
+
+    /// Waits for the background pull-request read the last sweep started.
+    #[cfg(test)]
+    pub(crate) async fn wait_pull_request_refresh(&self) {
+        let task = self
+            .pull_request_refresh
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(task) = task {
+            let _ = task.await;
         }
     }
 

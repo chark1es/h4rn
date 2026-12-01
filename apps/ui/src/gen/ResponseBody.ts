@@ -168,7 +168,8 @@ daemon_timezone: string,
  * `SettleThread`, `PinThread`, `VisitThread` and related requests.
  * `3` adds a drag's whole move in one request (`placement` and
  * `section_keys`) and the shared snooze options in
- * `ThreadLifecycleSettings`.
+ * `ThreadLifecycleSettings`. `4` settles threads from their linked
+ * pull requests' merges and closes, honouring `settle_on_merge`.
  */
 thread_lifecycle?: number, } | { "type": "hosts", 
 /**

@@ -1,0 +1,13 @@
+{
+  "pullRequestId": 8,
+  "status": "abandoned",
+  "isDraft": false,
+  "title": "Try another approach",
+  "createdBy": {"displayName": "Alice", "uniqueName": "alice@example.com"},
+  "creationDate": "2026-11-20T09:00:00.0000000Z",
+  "closedDate": "2026-11-22T08:15:00.0000000Z",
+  "sourceRefName": "refs/heads/alice/other",
+  "targetRefName": "refs/heads/main",
+  "lastMergeSourceCommit": {"commitId": "1f2c1d0e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d"},
+  "repository": {"webUrl": "https://dev.azure.com/acme/platform/_git/widget"}
+}

@@ -26,8 +26,9 @@ use h4rn_protocol::{
 use serde_json::{Value, json};
 
 use crate::common::{
-    context_matches, duration_ms, finish_checks, gitea_check_status, map_commit_gh_like,
-    optional_text, parse_datetime, parse_optional_datetime, text, validate_repo,
+    context_matches, duration_ms, end_times, finish_checks, gitea_check_status, lenient_datetime,
+    map_commit_gh_like, optional_text, parse_datetime, parse_optional_datetime, text,
+    validate_repo,
 };
 use crate::error::{ForgeError, Result};
 use crate::http::ForgeHttp;
@@ -567,7 +568,7 @@ fn urlencode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
 }
 
-fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
+pub(crate) fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
     let number = value["number"].as_u64()? as u32;
     let updated_at = parse_datetime(&value["updated_at"], "updated_at").ok()?;
     let draft = value["draft"].as_bool().unwrap_or(false);
@@ -583,6 +584,12 @@ fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> 
     } else {
         ForgePrState::Open
     };
+    let (merged_at, closed_at) = end_times(
+        state,
+        lenient_datetime(value, "merged_at"),
+        lenient_datetime(value, "closed_at"),
+        updated_at,
+    );
     Some(ForgePrSummary {
         repo: repo.clone(),
         number,
@@ -593,6 +600,8 @@ fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> 
         base_branch: text(&value["base"], "ref"),
         head_sha: optional_text(&value["head"], "sha"),
         updated_at,
+        merged_at,
+        closed_at,
         web_url: optional_text(value, "html_url").unwrap_or_default(),
         checks: ForgeChecksState::Unknown,
         review: ForgeReviewState::Pending,

@@ -14,6 +14,8 @@ vi.mock("@/lib/store/appStore", () => ({
   getClient: () => ({ request: mock.request }),
   pushToast: vi.fn(),
   threadLifecycleSupported: (state: { threadLifecycle: number }) => state.threadLifecycle >= 2,
+  threadPullRequestSettleSupported: (state: { threadLifecycle: number }) =>
+    state.threadLifecycle >= 4,
   useApp: (selector: (state: unknown) => unknown) =>
     selector({ connection: { status: "online" }, threadLifecycle: mock.lifecycle }),
 }));
@@ -121,16 +123,46 @@ describe("Settings → Threads → Auto-settle", () => {
     await waitFor(() => expect(sent().at(-1)?.keep_pull_requests).toBe(true));
   });
 
-  it("shows settling on a merged pull request as not available yet, never as on", async () => {
+  it("shows and saves settling on a merged pull request on a daemon that does it", async () => {
+    mock.lifecycle = 4;
     render(<AutoSettleSettings />);
     const merged = (await screen.findByRole("switch", {
       name: "Settle threads whose pull request merged",
     })) as HTMLElement;
+    expect(merged.getAttribute("aria-checked")).toBe("true");
+    expect(merged.hasAttribute("disabled")).toBe(false);
+    expect(
+      screen.getByText(/even with this off, as long as Settle inactive threads is on/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Not available yet/)).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(merged);
+    });
+    await waitFor(() => expect(sent().at(-1)?.settle_on_merge).toBe(false));
+    expect(
+      screen
+        .getByRole("switch", { name: "Settle threads whose pull request merged" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("keeps settling on a merge off and locked on a daemon that cannot do it", async () => {
+    mock.lifecycle = 3;
+    render(<AutoSettleSettings />);
+    const merged = (await screen.findByRole("switch", {
+      name: "Settle threads whose pull request merged",
+    })) as HTMLElement;
+    // The older daemon stores `true` but never acts on it.
     expect(merged.getAttribute("aria-checked")).toBe("false");
     expect(merged.hasAttribute("disabled") || merged.getAttribute("aria-disabled") === "true").toBe(
       true,
     );
-    expect(screen.getByText(/h4rn does not track when a linked pull request merges/)).toBeTruthy();
+    expect(screen.getByText(/Update h4rn on this machine to settle threads/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(merged);
+    });
+    expect(sent()).toEqual([]);
   });
 
   it("asks an older daemon nothing and says to update it", () => {

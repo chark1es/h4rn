@@ -1735,6 +1735,7 @@ impl crate::threads::LinkFactsSource for WatchedThreads {
         h4rn_core::LinkFacts {
             has_link: watched,
             watched,
+            ..h4rn_core::LinkFacts::default()
         }
     }
 

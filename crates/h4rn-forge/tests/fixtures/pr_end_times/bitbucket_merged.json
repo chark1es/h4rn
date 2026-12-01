@@ -1,0 +1,14 @@
+{
+  "id": 42,
+  "title": "Fix the widget",
+  "state": "MERGED",
+  "draft": false,
+  "author": {"nickname": "alice", "display_name": "Alice"},
+  "source": {"branch": {"name": "alice/fix"}, "commit": {"hash": "9f2c1d0e8a7b"}},
+  "destination": {"branch": {"name": "main"}, "commit": {"hash": "0a1b2c3d4e5f"}},
+  "merge_commit": {"hash": "5e6f7a8b9c0d"},
+  "closed_by": {"nickname": "bob", "display_name": "Bob"},
+  "created_on": "2026-11-20T09:00:00.000000+00:00",
+  "updated_on": "2026-11-21T10:00:00.123456+00:00",
+  "links": {"html": {"href": "https://bitbucket.org/acme/widget/pull-requests/42"}}
+}

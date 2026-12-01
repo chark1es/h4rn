@@ -10,11 +10,14 @@ pub mod lifecycle;
 pub mod store;
 
 pub use lifecycle::{
-    DEFAULT_STALE_BYPASS, DEFAULT_WORKING_EXIT_GRACE, LifecycleSettings, LinkFacts, MessageSource,
-    Phase, QUEUED_TURN_START_GRACE, SettleRefusal, ThreadEvent, ThreadState, UnsnoozeReason,
-    UsageLimit, apply_all, can_snooze, effective_snoozed, has_queued_turn_start, inactivity_anchor,
-    is_actionable, is_auto_settlement_candidate, is_snoozed, is_unread, is_valid_order_key,
-    is_working, is_working_with_background, needs_attention, raised_hand_while_snoozed,
-    resolve_auto_settlement_at, section, settle_refusal, tab_for, woke_at, working_with_grace,
+    CLOSED_PULL_REQUEST_CONFIRM_WINDOW, DEFAULT_STALE_BYPASS, DEFAULT_WORKING_EXIT_GRACE,
+    LifecycleSettings, LinkFacts, MessageSource, Phase, PullRequestLinkFact, PullRequestLinkState,
+    PullRequestOutcome, QUEUED_TURN_START_GRACE, SettleRefusal, ThreadEvent, ThreadState,
+    UnsnoozeReason, UsageLimit, activity_anchor, apply_all, auto_settlement_enabled, can_snooze,
+    effective_snoozed, has_queued_turn_start, inactivity_anchor, is_actionable,
+    is_auto_settlement_candidate, is_snoozed, is_unread, is_valid_order_key, is_working,
+    is_working_with_background, needs_attention, needs_close_confirmation, pull_request_outcome,
+    pull_request_settles, raised_hand_while_snoozed, resolve_auto_settlement_at, section,
+    settle_refusal, tab_for, woke_at, working_with_grace,
 };
 pub use store::{EventStore, InMemoryEventStore, SqliteEventStore, StoreError, StoredEvent};

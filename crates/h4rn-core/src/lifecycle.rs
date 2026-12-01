@@ -889,6 +889,100 @@ fn auto_resume_armed(state: &ThreadState) -> bool {
             .is_some_and(|limit| limit.auto_resume)
 }
 
+/// How long a closed pull request's read counts as current.
+///
+/// A closed PR can be reopened, so the sweep settles a thread on "closed"
+/// only from a read this recent; an older cached close is read again first.
+pub const CLOSED_PULL_REQUEST_CONFIRM_WINDOW: Duration = Duration::minutes(2);
+
+/// What the daemon knows about one linked pull request's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PullRequestLinkState {
+    /// Not read yet, or the last read failed.
+    Unknown,
+    /// Open (or a draft) at the last read. Never cached across reads.
+    Open,
+    /// Merged. Final.
+    Merged {
+        /// When it merged, if the forge said.
+        at: Option<DateTime<Utc>>,
+    },
+    /// Closed without merging. It can be reopened.
+    Closed {
+        /// When it closed, if the forge said.
+        at: Option<DateTime<Utc>>,
+        /// When the daemon last read it as closed.
+        checked_at: DateTime<Utc>,
+    },
+}
+
+impl PullRequestLinkState {
+    /// When the PR ended (T3 Code's `linkTerminalAtMs`), or `None` while it
+    /// has not ended or its forge gave no time.
+    pub fn ended_at(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Merged { at } | Self::Closed { at, .. } => *at,
+            Self::Unknown | Self::Open => None,
+        }
+    }
+
+    fn ended(&self) -> bool {
+        matches!(self, Self::Merged { .. } | Self::Closed { .. })
+    }
+}
+
+/// One stored link, as the auto-settle rules see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PullRequestLinkFact {
+    /// When the thread linked the PR.
+    pub linked_at: DateTime<Utc>,
+    /// What the daemon knows about the PR.
+    pub state: PullRequestLinkState,
+}
+
+/// What a thread's links say about settling it from a pull request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PullRequestOutcome {
+    /// No link counts: none is stored, or every one was linked after its PR
+    /// had already ended.
+    #[default]
+    None,
+    /// A counted link is open or its state is unknown, so only inactivity
+    /// can settle the thread.
+    NotEnded,
+    /// Every counted link ended; this is the one that ended last.
+    Ended(PullRequestLinkState),
+}
+
+/// Reduces a thread's links to the one outcome that decides (T3 Code's
+/// `settlementPullRequestLinks` and the start of `resolveAutoSettlementAt`).
+///
+/// A link added after its PR merged or closed records finished work, not an
+/// outcome the thread waits on, so it is ignored (an ended PR with no time
+/// counts as having ended before the link). Any open or unknown link means
+/// the work has not finished. Otherwise the link that ended last decides.
+pub fn pull_request_outcome(links: &[PullRequestLinkFact]) -> PullRequestOutcome {
+    let counted = links.iter().filter(|link| {
+        !link.state.ended()
+            || link
+                .state
+                .ended_at()
+                .is_some_and(|ended| ended >= link.linked_at)
+    });
+    let mut latest: Option<PullRequestLinkState> = None;
+    for link in counted {
+        if !link.state.ended() {
+            return PullRequestOutcome::NotEnded;
+        }
+        // A later end replaces the current pick; a tie keeps the first, as
+        // T3's reduce does.
+        if latest.is_none_or(|current| link.state.ended_at() > current.ended_at()) {
+            latest = Some(link.state);
+        }
+    }
+    latest.map_or(PullRequestOutcome::None, PullRequestOutcome::Ended)
+}
+
 /// What the daemon knows about a thread's pull-request links.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LinkFacts {
@@ -896,6 +990,8 @@ pub struct LinkFacts {
     pub has_link: bool,
     /// A pull request or branch is being watched for this thread.
     pub watched: bool,
+    /// What the links say about settling from a merge or a close.
+    pub pull_request: PullRequestOutcome,
 }
 
 /// Whether the sweep may consider the thread at all (T3's
@@ -919,14 +1015,11 @@ pub fn is_auto_settlement_candidate(
         && !effective_snoozed(state, now)
 }
 
-/// The moment inactivity is measured from (T3's `threadActivityAtMs`, then
-/// pushed later by a snooze that ended).
-///
-/// The latest of the last user-role message and the last turn's request,
-/// start and completion, floored at the thread's creation; then the later of
-/// that, the last early snooze wake, and a snooze timer that already passed.
-pub fn inactivity_anchor(state: &ThreadState, now: DateTime<Utc>) -> DateTime<Utc> {
-    let activity = [
+/// The thread's last activity (T3's `threadActivityAtMs`): the latest of the
+/// last user-role message and the last turn's request, start and completion,
+/// floored at the thread's creation.
+pub fn activity_anchor(state: &ThreadState) -> DateTime<Utc> {
+    [
         state.last_user_message_at,
         state.last_turn_requested_at,
         state.last_turn_started_at,
@@ -934,7 +1027,13 @@ pub fn inactivity_anchor(state: &ThreadState, now: DateTime<Utc>) -> DateTime<Ut
     ]
     .into_iter()
     .flatten()
-    .fold(state.created_at, DateTime::max);
+    .fold(state.created_at, DateTime::max)
+}
+
+/// The moment inactivity is measured from: [`activity_anchor`], pushed later
+/// by the last early snooze wake and a snooze timer that already passed.
+pub fn inactivity_anchor(state: &ThreadState, now: DateTime<Utc>) -> DateTime<Utc> {
+    let activity = activity_anchor(state);
     let timer_wake = state.snoozed_until.filter(|until| *until <= now);
     [state.last_snooze_wake_at, timer_wake]
         .into_iter()
@@ -942,19 +1041,91 @@ pub fn inactivity_anchor(state: &ThreadState, now: DateTime<Utc>) -> DateTime<Ut
         .fold(activity, DateTime::max)
 }
 
-/// When the sweep should settle the thread, or `None` (T3's
-/// `resolveAutoSettlementAt`, inactivity part).
+/// Whether an ended pull request settles the thread (T3's
+/// `pullRequestSettles`).
 ///
-/// The answer is backdated to [`inactivity_anchor`], so the Settled list sorts
-/// by when the thread actually went quiet.
+/// A closed PR always does and a merged one does when "settle on merge" is
+/// on, but only when it ended at or after the later of the thread's creation
+/// and the last message the person wrote: a PR that ended before they came
+/// back to the thread does not put it away. A close settles only from a read
+/// within [`CLOSED_PULL_REQUEST_CONFIRM_WINDOW`], so a reopen is noticed.
+pub fn pull_request_settles(
+    state: &ThreadState,
+    pull_request: PullRequestLinkState,
+    now: DateTime<Utc>,
+    settle_on_merge: bool,
+) -> bool {
+    let ended_at = match pull_request {
+        PullRequestLinkState::Merged { at } if settle_on_merge => at,
+        PullRequestLinkState::Closed { at, checked_at }
+            if now - checked_at <= CLOSED_PULL_REQUEST_CONFIRM_WINDOW =>
+        {
+            at
+        }
+        _ => return false,
+    };
+    let user_anchor = state
+        .last_user_authored_at
+        .map_or(state.created_at, |authored| authored.max(state.created_at));
+    ended_at.is_some_and(|ended| ended >= user_anchor)
+}
+
+/// Whether the sweep should read a cached close again before deciding: the
+/// thread would settle from a closed PR whose last read is too old to trust.
+pub fn needs_close_confirmation(
+    state: &ThreadState,
+    links: LinkFacts,
+    now: DateTime<Utc>,
+    settings: &ThreadLifecycleSettings,
+) -> bool {
+    let PullRequestOutcome::Ended(PullRequestLinkState::Closed { at, checked_at }) =
+        links.pull_request
+    else {
+        return false;
+    };
+    now - checked_at > CLOSED_PULL_REQUEST_CONFIRM_WINDOW
+        && auto_settlement_enabled(settings)
+        && is_auto_settlement_candidate(state, links, now)
+        && pull_request_settles(
+            state,
+            PullRequestLinkState::Closed {
+                at,
+                checked_at: now,
+            },
+            now,
+            settings.settle_on_merge,
+        )
+}
+
+/// Whether any automatic settling is on (T3's `autoSettlementConfigured`):
+/// with inactivity at Never and "settle on merge" off, nothing settles on
+/// its own, not even a closed PR.
+pub fn auto_settlement_enabled(settings: &ThreadLifecycleSettings) -> bool {
+    settings.settle_on_merge || settings.auto_settle_after_days.is_some()
+}
+
+/// When the sweep should settle the thread, or `None` (T3's
+/// `resolveAutoSettlementAt`).
+///
+/// A linked PR that merged or closed after the person's last message settles
+/// the thread at once ([`pull_request_settles`]). Otherwise it settles after
+/// the configured days of inactivity, unless "keep threads with a pull
+/// request" holds it. Either way the answer is backdated to the thread's last
+/// activity, so the Settled list sorts by when the thread actually went
+/// quiet: [`activity_anchor`] for a PR, [`inactivity_anchor`] for inactivity.
 pub fn resolve_auto_settlement_at(
     state: &ThreadState,
     links: LinkFacts,
     now: DateTime<Utc>,
     settings: &ThreadLifecycleSettings,
 ) -> Option<DateTime<Utc>> {
-    if !is_auto_settlement_candidate(state, links, now) {
+    if !auto_settlement_enabled(settings) || !is_auto_settlement_candidate(state, links, now) {
         return None;
+    }
+    if let PullRequestOutcome::Ended(pull_request) = links.pull_request
+        && pull_request_settles(state, pull_request, now, settings.settle_on_merge)
+    {
+        return Some(activity_anchor(state));
     }
     if settings.keep_pull_requests && links.has_link {
         return None;

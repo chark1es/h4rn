@@ -202,7 +202,8 @@
       "keepPullRequests": "Keep threads with a pull request",
       "keepPullRequestsHint": "Inactivity does not settle a thread with a linked pull request.",
       "merged": "Settle threads whose pull request merged",
-      "mergedHint": "Not available yet: h4rn does not track when a linked pull request merges.",
+      "mergedHint": "A thread settles once its linked pull request merges after your last message. One closed after your last message settles it even with this off, as long as Settle inactive threads is on.",
+      "mergedUpdateDaemon": "Update h4rn on this machine to settle threads when their pull request merges.",
       "note": "These rules run on this machine every minute, even while your apps are closed. Changing them does not bring back threads that already settled.",
       "updateDaemon": "Update h4rn on this machine to change auto-settle. Until then it settles threads after 24 hours idle, as before.",
       "failed": "The auto-settle rules did not change"

@@ -4,7 +4,9 @@
 //! repository validation and check aggregation.
 
 use chrono::{DateTime, Utc};
-use h4rn_protocol::{ForgeCheckStatus, ForgeChecks, ForgeChecksState, ForgeKind, ForgeRepoRef};
+use h4rn_protocol::{
+    ForgeCheckStatus, ForgeChecks, ForgeChecksState, ForgeKind, ForgePrState, ForgeRepoRef,
+};
 use serde_json::Value;
 
 use crate::error::{ForgeError, Result};
@@ -103,6 +105,31 @@ pub fn parse_optional_datetime(
         None | Some(Value::Null) => Ok(None),
         Some(value) => parse_datetime(value, field).map(Some),
     }
+}
+
+/// When a pull request merged and closed, as `ForgePrSummary` reports them.
+///
+/// `merged_at` is kept only while the state is merged, and `closed_at` while
+/// it is closed or merged, so a reopened PR never carries an old end time.
+/// A merged or closed PR whose forge gave no time for it falls back to
+/// `updated_at`, the last change the forge saw, which for an ended PR is at
+/// or after the end.
+pub fn end_times(
+    state: ForgePrState,
+    merged_at: Option<DateTime<Utc>>,
+    closed_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
+) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+    match state {
+        ForgePrState::Merged => (Some(merged_at.unwrap_or(updated_at)), closed_at),
+        ForgePrState::Closed => (None, Some(closed_at.unwrap_or(updated_at))),
+        ForgePrState::Open | ForgePrState::Draft => (None, None),
+    }
+}
+
+/// Parses an optional RFC 3339 field, treating a malformed value as absent.
+pub fn lenient_datetime(value: &Value, key: &str) -> Option<DateTime<Utc>> {
+    parse_optional_datetime(value.get(key), key).ok().flatten()
 }
 
 /// Returns the string at `key`, or an empty string.
