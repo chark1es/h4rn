@@ -3101,3 +3101,56 @@ typed the folder name, which is never changed behind their back. Two clones
 into one folder are refused while the first runs. The URL a snapshot carries
 has any credentials removed.
 
+
+## ADR-059: Chats have no project; a new worktree can start from origin
+
+**Status:** Accepted
+
+New thread now works like T3 Code's: choose a project (or none), then type
+in a draft. Two things in it needed the protocol.
+
+**Chats.** `CreateThread.chat` starts a thread with no project. The daemon
+ignores `workspace_path` and makes the chat a new, empty folder of its own,
+`<managed root>/chats/<slug from the first prompt>` (`fix-login`, then
+`fix-login-2`; the folder is removed again if the thread never starts). The
+managed root is the one from ADR-058, read when each chat starts, so moving
+it in Settings moves where new chats go. The journal stores the `chat` flag
+and `ThreadSummary.chat` reports it, so a chat stays a chat after a restart
+and after the managed root moves; nothing infers it from the path. A chat
+cannot use a worktree, an ACP agent with a fixed folder cannot start one, and
+a fork of a chat is a chat. The `chats` folder is reserved: a repository
+named `chats` clones to `chats-<owner>`, and it is never registered as a
+project. Clients group chats in their own Chats group.
+
+**Start from origin.** `CreateThread.start_from_origin` asks for a new
+worktree's branch to start from the remote's default branch, as T3 Code's
+`startFromOrigin` does: the daemon fetches the remote (the current branch's
+remote, else `origin`, else the only one), asks it for its default branch,
+and creates the branch from the fresh remote-tracking commit without
+tracking it. It applies only to a worktree on a new branch: a local thread
+runs in the project's own checkout and never fetches, as in T3, and an
+existing branch keeps its history. A repository with no usable remote, or a
+remote that cannot be reached within two minutes, is refused with the new
+`OriginUnavailable` error and nothing is created; the client offers to start
+from the local branch instead. Both fields default to false, so older
+clients and daemons keep their behaviour.
+
+## ADR-060: Closing the window keeps h4rn running
+
+**Status:** Accepted
+
+Closing the desktop window used to quit h4rn unless "Keep running in tray"
+was on, and quitting stops the daemon and every running turn with it. People
+close windows without meaning to quit, and a habit from other apps
+should not cost them a running thread.
+
+Closing the window is now never a quit. Where it goes depends on what can
+bring it back (`close_target`): hidden to the tray when "Keep running in
+tray" is on and this run has a tray icon; hidden on macOS otherwise, like any
+Mac app's closed window, since the Dock brings it back; minimized on Windows
+and Linux otherwise, because a hidden window with no tray icon would have no
+way back. Quitting is its own action: the tray menu, the macOS app menu
+(⌘Q), Ctrl+Q on Windows and Linux, and Settings → General → Quit h4rn. Each
+marks the shell as quitting first, and only then does a close really close
+the window. During an update's handoff a close hides the window, and a quit
+asked for then is carried out after it, as before.
