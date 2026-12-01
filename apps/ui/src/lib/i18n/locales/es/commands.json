@@ -19,7 +19,7 @@
       "reply": "Ir al compositor",
       "permissions": "Permisos del hilo",
       "settle": "Resolver o reabrir el hilo",
-      "snooze": "Posponer una hora o reactivar",
+      "snooze": "Posponer (primera opción) o reactivar",
       "pin": "Fijar o desfijar el hilo",
       "steerQueuedMessage": "Dirigir el mensaje en cola más antiguo",
       "editQueuedMessage": "Editar el mensaje en cola más reciente",
@@ -104,7 +104,8 @@
       "wake": "Reactivar el hilo",
       "autoSettleNever": "No resolver nunca este hilo automáticamente",
       "autoSettleFollow": "Resolver este hilo según los ajustes",
-      "snooze": "Posponer: {{choice}}"
+      "snooze": "Posponer: {{choice}}",
+      "snoozeCustom": "Posponer: personalizado…"
     },
     "footer": {
       "move": "Mover",

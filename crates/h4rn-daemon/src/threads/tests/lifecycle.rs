@@ -1642,3 +1642,227 @@ async fn working_without_grace_counts_background_work_but_not_the_grace() {
     );
     manager.shutdown().await;
 }
+
+fn order(thread_id: &ThreadId, key: &str) -> ThreadOrderKey {
+    ThreadOrderKey {
+        thread_id: thread_id.clone(),
+        order_key: key.into(),
+    }
+}
+
+#[tokio::test]
+async fn a_drag_into_active_is_one_request_and_a_refusal_changes_nothing() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, _clock) = clocked_manager(&host).await;
+    let mut events = manager.subscribe();
+    let dragged = finished_thread(&manager, &mut events, workspace.path(), &host, "drag").await;
+    let neighbour = finished_thread(&manager, &mut events, workspace.path(), &host, "next").await;
+    let other_pin = finished_thread(&manager, &mut events, workspace.path(), &host, "pin").await;
+    manager
+        .pin_thread(&dragged, Some("m".into()))
+        .await
+        .expect("pin");
+    manager
+        .pin_thread(&other_pin, Some("t".into()))
+        .await
+        .expect("pin");
+    let until = manager.now() + chrono::TimeDelta::hours(1);
+    manager.snooze(&dragged, Some(until)).await.expect("snooze");
+    let into_active = |key: &str| ThreadArrangement::IntoActive {
+        order_key: Some(key.into()),
+        restore: false,
+        restore_unsettled_at: None,
+    };
+
+    // A neighbour that is not in Active refuses the whole drop: nothing moved.
+    let refused = manager
+        .arrange_thread(
+            &dragged,
+            into_active("c"),
+            vec![order(&neighbour, "f"), order(&other_pin, "k")],
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(ManagerError::Conflict(_))),
+        "{refused:?}"
+    );
+    let still = state_of(&manager, &dragged).await;
+    assert_eq!(still.pin_order_key.as_deref(), Some("m"));
+    assert_eq!(still.snoozed_until, Some(until));
+    assert_eq!(state_of(&manager, &neighbour).await.active_order_key, None);
+
+    // So does a bad key, the moved thread among its neighbours, or a repeat.
+    for keys in [
+        vec![order(&neighbour, "Bad")],
+        vec![order(&dragged, "f")],
+        vec![order(&neighbour, "f"), order(&neighbour, "g")],
+    ] {
+        let refused = manager
+            .arrange_thread(&dragged, into_active("c"), keys)
+            .await;
+        assert!(
+            matches!(refused, Err(ManagerError::InvalidRequest(_))),
+            "{refused:?}"
+        );
+    }
+    assert!(state_of(&manager, &dragged).await.pinned());
+    assert_eq!(state_of(&manager, &neighbour).await.active_order_key, None);
+
+    // Accepted: unpinned, woken and keyed in the same write, then the neighbour.
+    let moved = manager
+        .arrange_thread(&dragged, into_active("c"), vec![order(&neighbour, "f")])
+        .await
+        .expect("arrange");
+    assert!(!moved.pinned);
+    assert_eq!(moved.snoozed_until, None);
+    let state = state_of(&manager, &dragged).await;
+    assert_eq!(state.active_order_key.as_deref(), Some("c"));
+    assert_eq!(state.pin_order_key, None);
+    assert_eq!(
+        state_of(&manager, &neighbour)
+            .await
+            .active_order_key
+            .as_deref(),
+        Some("f")
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_drag_out_of_settled_and_into_pinned_writes_its_keys() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, _clock) = clocked_manager(&host).await;
+    let mut events = manager.subscribe();
+    let settled = finished_thread(&manager, &mut events, workspace.path(), &host, "done").await;
+    let pinned = finished_thread(&manager, &mut events, workspace.path(), &host, "pin").await;
+    let neighbour = finished_thread(&manager, &mut events, workspace.path(), &host, "pin2").await;
+    manager.settle_thread(&settled).await.expect("settle");
+    manager
+        .pin_thread(&pinned, Some("m".into()))
+        .await
+        .expect("pin");
+    manager
+        .pin_thread(&neighbour, Some("t".into()))
+        .await
+        .expect("pin");
+
+    let back = manager
+        .arrange_thread(
+            &settled,
+            ThreadArrangement::IntoActive {
+                order_key: Some("h".into()),
+                restore: false,
+                restore_unsettled_at: None,
+            },
+            Vec::new(),
+        )
+        .await
+        .expect("un-settle");
+    assert_eq!(
+        back.lifecycle.section,
+        Some(h4rn_protocol::ThreadSection::Active)
+    );
+    assert_eq!(
+        state_of(&manager, &settled)
+            .await
+            .active_order_key
+            .as_deref(),
+        Some("h")
+    );
+
+    // A pinned thread dragged to another place in Pinned moves, with the
+    // neighbours the drop re-spread.
+    manager
+        .arrange_thread(
+            &pinned,
+            ThreadArrangement::Pin {
+                order_key: Some("w".into()),
+            },
+            vec![order(&neighbour, "j")],
+        )
+        .await
+        .expect("pin drop");
+    assert_eq!(
+        state_of(&manager, &pinned).await.pin_order_key.as_deref(),
+        Some("w")
+    );
+    assert_eq!(
+        state_of(&manager, &neighbour)
+            .await
+            .pin_order_key
+            .as_deref(),
+        Some("j")
+    );
+    // A reorder of a thread that is not pinned is refused before any key.
+    let refused = manager
+        .arrange_thread(
+            &settled,
+            ThreadArrangement::ReorderPinned {
+                order_key: "b".into(),
+            },
+            vec![order(&neighbour, "p")],
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(ManagerError::Conflict(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        state_of(&manager, &neighbour)
+            .await
+            .pin_order_key
+            .as_deref(),
+        Some("j")
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_neighbour_key_that_fails_to_save_does_not_undo_the_answer_for_a_moved_thread() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, _clock) = clocked_manager(&host).await;
+    let mut events = manager.subscribe();
+    let dragged = finished_thread(&manager, &mut events, workspace.path(), &host, "drag").await;
+    let first = finished_thread(&manager, &mut events, workspace.path(), &host, "first").await;
+    let second = finished_thread(&manager, &mut events, workspace.path(), &host, "second").await;
+
+    // The moved thread's write goes through; the first neighbour's fails.
+    manager.fail_append_after(1, "the journal is unavailable");
+    let moved = manager
+        .arrange_thread(
+            &dragged,
+            ThreadArrangement::ReorderActive {
+                order_key: "c".into(),
+            },
+            vec![order(&first, "f"), order(&second, "k")],
+        )
+        .await
+        .expect("the move happened, so the drop is not refused");
+    assert_eq!(moved.thread_id, dragged);
+
+    let saved_key = |events: Vec<ThreadEvent>| {
+        events.into_iter().rev().find_map(|event| match event {
+            ThreadEvent::ActiveReordered { order_key, .. } => Some(order_key),
+            _ => None,
+        })
+    };
+    let journal = &manager.inner.journal;
+    assert_eq!(
+        saved_key(journal.read_domain(&dragged).await.expect("domain")).as_deref(),
+        Some("c")
+    );
+    assert_eq!(
+        saved_key(journal.read_domain(&first).await.expect("domain")),
+        None,
+        "the failed neighbour's key never reached the journal"
+    );
+    assert_eq!(
+        saved_key(journal.read_domain(&second).await.expect("domain")).as_deref(),
+        Some("k"),
+        "the neighbours after a failed one are still written"
+    );
+    manager.shutdown().await;
+}

@@ -199,7 +199,12 @@
     "autoSettle": "Resolución automática",
     "autoSettleFollow": "Seguir los ajustes",
     "autoSettleNever": "Nunca",
-    "updateDaemon": "Actualiza h4rn en esta máquina para elegir la resolución automática de cada hilo."
+    "updateDaemon": "Actualiza h4rn en esta máquina para elegir la resolución automática de cada hilo y para mover hilos.",
+    "updateDaemonArrange": "Actualiza h4rn en esta máquina para arrastrar y reordenar hilos.",
+    "snoozeCustom": "Personalizado…",
+    "moveUp": "Subir",
+    "moveDown": "Bajar",
+    "arrange": "Ordenar hilos…"
   },
   "snooze": {
     "inMinutes_one": "En {{count, number}} minuto",
@@ -222,5 +227,46 @@
     "title": "¿Desfijar «{{title}}»?",
     "titleUntitled": "¿Desfijar este hilo?",
     "body": "Saldrá de «Fijados». Puedes deshacerlo durante unos segundos."
+  },
+  "customSnooze": {
+    "title": "Posponer hasta…",
+    "description": "Elige cuándo vuelve este hilo a tu lista.",
+    "mode": "Posponer por",
+    "dateMode": "Fecha y hora",
+    "durationMode": "Duración",
+    "date": "Fecha",
+    "time": "Hora",
+    "amount": "Posponer durante",
+    "unit": "Unidad",
+    "units": {
+      "minutes": "Minutos",
+      "hours": "Horas",
+      "days": "Días"
+    },
+    "invalidDate": "Elige una fecha y hora futuras que existan en tu zona horaria.",
+    "invalidDuration": "Introduce una duración mayor que cero.",
+    "wakes": "Vuelve: {{when}}",
+    "editOptions": "Editar opciones de posponer"
+  },
+  "drag": {
+    "verbs": {
+      "pin": "Fijar",
+      "unpin": "Desfijar",
+      "settle": "Resolver",
+      "unsettle": "Reabrir",
+      "wake": "Reactivar",
+      "reorder": "Reordenar"
+    }
+  },
+  "arrange": {
+    "title": "Ordenar hilos",
+    "hint": "Arrastra un asa para reordenar, fijar o resolver. Cada cambio se guarda al soltar.",
+    "handle": "Mover «{{title}}»",
+    "handleHint": "Arrástralo o usa las acciones para moverlo.",
+    "emptyPinned": "Suelta un hilo aquí para fijarlo",
+    "emptyActive": "No hay hilos activos",
+    "settledDrop": "Suelta aquí para resolver",
+    "timeOrdered": "Con la sección En curso activada, Activos se ordena por cuándo volvieron los hilos, así que solo cuentan los cambios entre secciones.",
+    "done": "Listo"
   }
 }

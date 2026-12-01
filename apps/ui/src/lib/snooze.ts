@@ -1,22 +1,17 @@
 /**
  * Snooze menu choices, ported from T3 Code's `threadSettled.ts`
- * (`resolveSnoozePreset`, `resolveSnoozePresets`, `pickSnoozePreset`).
+ * (`resolveSnoozePreset`, `resolveSnoozePresets`, `pickSnoozePreset`,
+ * `resolveCustomSnooze`).
  *
- * The presets are T3's defaults: in 1 hour, in 3 hours, this evening at 18:00,
- * tomorrow at 9:00 and next Monday at 9:00. Configurable presets and a custom
- * time come later. Words are not built here: each choice names a catalogue
- * key (`sidebar:snooze.*`) and the menu words it.
+ * The options are configurable in Settings → Threads → Snooze options and
+ * stored by the daemon with its thread settings, so every device lists the
+ * same ones; T3's five defaults apply until someone changes them. Words are
+ * not built here: each choice names a catalogue key (`sidebar:snooze.*`) and
+ * the menu words it.
  */
-import type { ThreadSummary } from "@/gen";
+import type { SnoozePresetSetting, ThreadSummary } from "@/gen";
 
-export type SnoozePresetSetting =
-  | { kind: "after"; minutes: number }
-  | {
-      kind: "at";
-      day: "today" | "tomorrow" | keyof typeof WEEKDAY_INDEX;
-      /** Local `HH:MM`. */
-      time: string;
-    };
+export type { SnoozePresetSetting };
 
 const WEEKDAY_INDEX = {
   sunday: 0,
@@ -27,6 +22,11 @@ const WEEKDAY_INDEX = {
   friday: 5,
   saturday: 6,
 } as const;
+
+/** T3's `MAX_SNOOZE_PRESETS`; the daemon refuses more. */
+export const MAX_SNOOZE_PRESETS = 8;
+/** T3's `MAX_SNOOZE_PRESET_MINUTES`: 30 days. */
+export const MAX_SNOOZE_PRESET_MINUTES = 30 * 24 * 60;
 
 export const DEFAULT_SNOOZE_PRESETS: readonly SnoozePresetSetting[] = [
   { kind: "after", minutes: 60 },
@@ -149,6 +149,111 @@ export function pickSnoozePreset(
     (candidate) => candidate.kind === "after" && snoozePresetId(candidate) === id,
   );
   return (duration && resolveSnoozePreset(duration, now)) ?? ahead;
+}
+
+/** What a row in Settings → Snooze options will put in the menu. */
+export type SnoozeOptionPreview =
+  | { kind: "menu"; preset: SnoozePreset }
+  | { kind: "passed" | "duplicate" | "sameTime" };
+
+/**
+ * Each option as the settings page previews it (T3's `SnoozePresetList`):
+ * the menu row it makes, or why it makes none right now (a today time that
+ * has passed, the same option twice, or the same wake minute as one above).
+ */
+export function previewSnoozeOptions(
+  presets: readonly SnoozePresetSetting[],
+  now: Date,
+): SnoozeOptionPreview[] {
+  const ids = new Set<string>();
+  const minutes = new Set<number>();
+  return presets.map((setting) => {
+    const preset = resolveSnoozePreset(setting, now);
+    if (!preset) return { kind: "passed" };
+    if (ids.has(preset.id)) return { kind: "duplicate" };
+    const minute = Math.floor(preset.wake.getTime() / 60_000);
+    if (minutes.has(minute)) return { kind: "sameTime" };
+    ids.add(preset.id);
+    minutes.add(minute);
+    return { kind: "menu", preset };
+  });
+}
+
+/**
+ * The options in wake order, as the menu lists them; one whose today time
+ * has passed sorts as tomorrow's. The order is only for display.
+ */
+export function sortSnoozeOptions(
+  presets: readonly SnoozePresetSetting[],
+  now: Date,
+): SnoozePresetSetting[] {
+  const tomorrow = addDays(now, 1);
+  tomorrow.setHours(0, 0, 0, 0);
+  const wake = (setting: SnoozePresetSetting) =>
+    (resolveSnoozePreset(setting, now) ?? resolveSnoozePreset(setting, tomorrow))?.wake.getTime() ??
+    Number.POSITIVE_INFINITY;
+  return presets
+    .map((setting, index) => ({ setting, index, at: wake(setting) }))
+    .sort((a, b) => a.at - b.at || a.index - b.index)
+    .map(({ setting }) => setting);
+}
+
+/** Whether two lists hold the same options, in any order. */
+export function sameSnoozeOptions(
+  left: readonly SnoozePresetSetting[],
+  right: readonly SnoozePresetSetting[],
+): boolean {
+  const ids = (presets: readonly SnoozePresetSetting[]) => presets.map(snoozePresetId).sort();
+  const a = ids(left);
+  const b = ids(right);
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
+/** How a custom snooze is entered (T3's `CustomSnoozeInput`). */
+export type CustomSnoozeInput =
+  | { mode: "date"; date: string; time: string }
+  | { mode: "duration"; amount: string; unit: "minutes" | "hours" | "days" };
+
+const UNIT_MS = { minutes: 60_000, hours: 3_600_000, days: 24 * 3_600_000 } as const;
+
+/** A local `YYYY-MM-DD`. */
+export function localSnoozeDate(date: Date): string {
+  return `${String(date.getFullYear()).padStart(4, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+/** A local `HH:MM`. */
+export function localSnoozeTime(date: Date): string {
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/**
+ * When a custom snooze wakes, or `null` when it is not a time in the future
+ * (T3's `resolveCustomSnooze`). A duration starts now, when it is confirmed,
+ * and one day is 24 hours. A date and time are local; a date that rolls over
+ * (February 30) or a time the clocks skip for daylight saving is refused
+ * rather than moved.
+ */
+export function resolveCustomSnooze(input: CustomSnoozeInput, now: Date): Date | null {
+  let wake: Date;
+  if (input.mode === "duration") {
+    if (input.amount.trim() === "") return null;
+    const amount = Number(input.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return null;
+    wake = new Date(now.getTime() + amount * UNIT_MS[input.unit]);
+  } else {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date) || !/^\d{2}:\d{2}$/.test(input.time)) return null;
+    wake = new Date(`${input.date}T${input.time}:00`);
+    if (localSnoozeDate(wake) !== input.date || localSnoozeTime(wake) !== input.time) return null;
+  }
+  return Number.isFinite(wake.getTime()) && wake.getTime() > now.getTime() ? wake : null;
+}
+
+/** The choice the snooze shortcut takes: the soonest menu option, as T3's menus list them. */
+export function firstSnoozePreset(
+  now: Date,
+  presets: readonly SnoozePresetSetting[] = DEFAULT_SNOOZE_PRESETS,
+): SnoozePreset | undefined {
+  return resolveSnoozePresets(now, presets)[0];
 }
 
 /** T3's `QUEUED_TURN_START_GRACE_MS`: the daemon's `QUEUED_TURN_START_GRACE`. */

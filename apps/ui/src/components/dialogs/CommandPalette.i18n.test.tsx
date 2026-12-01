@@ -143,8 +143,10 @@ describe("command palette in another language", () => {
     expect(rows()[0]).toContain("Resolver el hilo");
     search("archive");
     expect(rows().some((row) => row.includes("Resolver el hilo"))).toBe(true);
+    // Snooze rows are listed soonest first, so late in the day "this
+    // evening" can come before "in 1 hour"; only the match matters here.
     search("snooze");
-    expect(rows()[0]).toContain("Posponer: En 1 hora");
+    expect(rows().some((row) => row.includes("Posponer: En 1 hora"))).toBe(true);
   });
 
   it("matches Spanish without accents and Chinese and Japanese by their words", async () => {

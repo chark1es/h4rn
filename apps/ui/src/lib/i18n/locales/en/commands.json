@@ -19,7 +19,7 @@
       "reply": "Focus the composer",
       "permissions": "Thread permissions",
       "settle": "Settle or un-settle thread",
-      "snooze": "Snooze for an hour, or wake",
+      "snooze": "Snooze (first option), or wake",
       "pin": "Pin or unpin thread",
       "steerQueuedMessage": "Steer the oldest queued message",
       "editQueuedMessage": "Edit the newest queued message",
@@ -104,7 +104,8 @@
       "wake": "Wake thread",
       "autoSettleNever": "Never auto-settle this thread",
       "autoSettleFollow": "Auto-settle this thread by the settings",
-      "snooze": "Snooze: {{choice}}"
+      "snooze": "Snooze: {{choice}}",
+      "snoozeCustom": "Snooze: Custom…"
     },
     "footer": {
       "move": "Move",

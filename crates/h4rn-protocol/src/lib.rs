@@ -69,12 +69,14 @@ pub use binary::{
 pub use blob::{Attachment, BlobDownload, BlobInfo, BlobRange, UploadState, UploadTicket};
 pub use client::{ClientFrame, ClientRequest, QueueAction, QueueDirection};
 pub use common::{
-    AgentState, ApprovalDecision, ApprovalKind, ApprovalOption, DEFAULT_AUTO_SETTLE_DAYS,
-    DeviceInfo, DroppedSetting, DroppedSettingKind, ForkRef, HarnessKind, HostSummary, Item,
-    MatchUnit, MessageRole, PlanStep, QUEUE_PAGE_BYTES, QUEUE_PAGE_MESSAGES, QueuedMessage,
-    RuntimeMode, SettledOverride, ThreadFilter, ThreadLifecycleSettings, ThreadLifecycleView,
-    ThreadSection, ThreadSummary, ThreadTab, ToolCall, ToolCallStatus, ToolStats, Topic,
-    TurnStatus, Usage, WorktreeRequest, queue_page,
+    ActivePlacement, AgentState, ApprovalDecision, ApprovalKind, ApprovalOption,
+    DEFAULT_AUTO_SETTLE_DAYS, DeviceInfo, DroppedSetting, DroppedSettingKind, ForkRef, HarnessKind,
+    HostSummary, Item, MAX_SNOOZE_PRESET_MINUTES, MAX_SNOOZE_PRESETS, MatchUnit, MessageRole,
+    PlanStep, QUEUE_PAGE_BYTES, QUEUE_PAGE_MESSAGES, QueuedMessage, RuntimeMode, SettledOverride,
+    SnoozePresetDay, SnoozePresetSetting, ThreadFilter, ThreadLifecycleSettings,
+    ThreadLifecycleView, ThreadOrderKey, ThreadSection, ThreadSummary, ThreadTab, ToolCall,
+    ToolCallStatus, ToolStats, Topic, TurnStatus, Usage, WorktreeRequest, default_snooze_presets,
+    queue_page,
 };
 pub use connect::*;
 pub use forge::*;

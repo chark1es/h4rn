@@ -138,7 +138,9 @@ describe("command palette: snooze", () => {
       const snoozes = screen
         .getAllByRole("option")
         .map((option) => option.textContent ?? "")
-        .filter((text) => text.startsWith("Snooze: "));
+        .filter((text) => text.startsWith("Snooze: ") && !text.startsWith("Snooze: Custom"));
+      // Custom… follows the options, as in the thread menu.
+      expect(screen.getByText("Snooze: Custom…")).toBeTruthy();
       const expected = [
         "Snooze: In 1 hour",
         "Snooze: In 3 hours",

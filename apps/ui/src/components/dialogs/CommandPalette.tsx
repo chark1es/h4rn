@@ -50,6 +50,8 @@ import {
 } from "@/components/ui/command";
 import { ESC, Kbd, KbdGroup } from "@/components/ui/kbd";
 import { openGuestShare } from "@/features/guest/guestStore";
+import { openCustomSnooze } from "@/features/threads/customSnooze";
+import { useSnoozePresets } from "@/features/threads/lifecycleSettings";
 import { glyphForThread, isTurnRunning } from "@/lib/agent";
 import { harnessLabel } from "@/lib/entities";
 import { latestForkableTurn } from "@/lib/fork";
@@ -216,7 +218,8 @@ export function CommandPalette() {
   const lifecycle = useApp((state) => threadLifecycleSupported(state));
   const now = Date.now();
   const currentMenu = current ? threadMenuModel(current, { now, lifecycle }) : null;
-  const snoozePresets = resolveSnoozePresets(new Date(now));
+  const configuredSnooze = useSnoozePresets();
+  const snoozePresets = resolveSnoozePresets(new Date(now), configuredSnooze);
 
   // Reset the filter each time the palette opens so it always starts at the
   // prototype's short list rather than a stale search.
@@ -390,14 +393,32 @@ export function CommandPalette() {
                 icon: <AlarmClockIcon aria-hidden />,
                 trailing: snoozeWhen(preset),
                 disabled: currentMenu?.snoozeDisabled ?? false,
-                command: index === 0 && preset.id === "after:60" ? "thread.snooze" : undefined,
+                command: index === 0 ? "thread.snooze" : undefined,
                 onSelect: () =>
                   close(() => {
-                    const picked = pickSnoozePreset(snoozePresets, preset.id, new Date());
+                    const picked = pickSnoozePreset(
+                      snoozePresets,
+                      preset.id,
+                      new Date(),
+                      configuredSnooze,
+                    );
                     if (picked) void snoozeThread(current.thread_id, picked.wake.toISOString());
                   }),
               }),
             )),
+        ...(currentMenu?.snooze === "snooze"
+          ? [
+              paletteRow({
+                key: "snooze:custom",
+                row: item("snoozeCustom"),
+                synonyms: "snooze later remind custom date time duration",
+                icon: <AlarmClockIcon aria-hidden />,
+                disabled: currentMenu.snoozeDisabled,
+                command: snoozePresets.length === 0 ? "thread.snooze" : undefined,
+                onSelect: () => close(() => openCustomSnooze([current.thread_id])),
+              }),
+            ]
+          : []),
         ...(currentMenu?.autoSettle
           ? [
               paletteRow({

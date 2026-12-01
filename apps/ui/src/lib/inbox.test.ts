@@ -319,6 +319,15 @@ describe("sortPinnedByOrderKey", () => {
     expect(ids(sorted)).toEqual(["first", "second", "new", "old"]);
   });
 
+  it("breaks equal keys by thread id", () => {
+    const sorted = sortPinnedByOrderKey(
+      ["thread-b", "thread-a"].map((thread_id) =>
+        stored({ thread_id, pinned: true, pin_order_key: "m" }),
+      ),
+    );
+    expect(ids(sorted)).toEqual(["thread-a", "thread-b"]);
+  });
+
   it("gives a new pin a key that sorts above every existing pin", () => {
     const key = topOfRunOrderKey(["c", "n", null]);
     expect(key).not.toBeNull();

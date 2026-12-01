@@ -214,6 +214,42 @@
       "confirmUnpin": "Confirm before unpinning",
       "confirmUnpinHint": "Ask before a thread leaves Pinned from its menu or the shortcut.",
       "deviceNote": "These apply to this device only."
+    },
+    "snooze": {
+      "title": "Snooze options",
+      "options": "Menu choices",
+      "optionsHint": "Every snooze menu lists these, soonest first. A weekday means the next one after today. Every device connected to this machine uses them.",
+      "option": "Snooze option {{number}}",
+      "remove": "Remove snooze option {{number}}",
+      "whenLabel": "When",
+      "when": {
+        "after": "In",
+        "today": "Today",
+        "tomorrow": "Tomorrow"
+      },
+      "at": "at",
+      "time": "Time",
+      "amount": "Amount",
+      "unit": "Unit",
+      "units": {
+        "minutes_one": "minute",
+        "minutes_other": "minutes",
+        "hours_one": "hour",
+        "hours_other": "hours",
+        "days_one": "day",
+        "days_other": "days"
+      },
+      "passed": "Passed for today",
+      "duplicate": "Same as an option above",
+      "sameTime": "Same time as an option above",
+      "menuNow": "Menu now: {{options}}",
+      "menuEmpty": "Menus offer only Custom…",
+      "add": "Add option",
+      "max_one": "Up to {{count, number}} option",
+      "max_other": "Up to {{count, number}} options",
+      "reset": "Reset to defaults",
+      "updateDaemon": "Update h4rn on this machine to choose the snooze options. Until then menus offer in 1 hour, in 3 hours, this evening, tomorrow and next week.",
+      "failed": "The snooze options did not change"
     }
   },
   "schedules": {

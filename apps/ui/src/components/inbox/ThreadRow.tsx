@@ -2,10 +2,13 @@ import {
   AlarmClockOffIcon,
   CircleCheckIcon,
   GitBranchIcon,
+  type LucideIcon,
   MoreHorizontalIcon,
   PinIcon,
+  PinOffIcon,
   RotateCcwIcon,
 } from "lucide-react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AgentGlyph } from "@/components/agent/AgentGlyph";
@@ -13,7 +16,7 @@ import { ThreadMenuItems } from "@/components/inbox/ThreadMenu";
 import { snoozeWakeLabel } from "@/components/shell/snoozeWake";
 import { Menu, MenuContent, MenuContextTrigger, MenuTrigger } from "@/components/ui/menu";
 import { Tip } from "@/components/ui/tooltip";
-import type { HostSummary, ThreadSummary } from "@/gen";
+import type { HostSummary, ThreadSection, ThreadSummary } from "@/gen";
 import { glyphForThread } from "@/lib/agent";
 import { harnessLabel } from "@/lib/entities";
 import { absoluteTime, tokensPerSecond } from "@/lib/format";
@@ -28,8 +31,35 @@ import {
   useApp,
   wakeThread,
 } from "@/lib/store/appStore";
+import type { DropVerb } from "@/lib/threadDrop";
 import { threadMenuModel } from "@/lib/threadMenu";
 import { cn } from "@/lib/utils";
+
+/** A row's part in a drag or a range action (`useThreadDrag`). */
+export type RowDrag = {
+  section: ThreadSection;
+  /** Starts a drag; absent where this row cannot be dragged. */
+  onPointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  /** Starts a range action from the row's Settle, Un-settle or Wake button. */
+  onSweepPointerDown?: (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    action: "settle" | "unsettle" | "wake",
+  ) => void;
+  /** This row is the one being dragged. */
+  lifted: boolean;
+  /** What dropping it here would do; shown on the lifted row. */
+  verb: DropVerb | null;
+  /** A range action is sweeping over this row. */
+  swept: boolean;
+};
+
+const VERB_ICONS: Record<DropVerb, LucideIcon> = {
+  pin: PinIcon,
+  unpin: PinOffIcon,
+  settle: CircleCheckIcon,
+  unsettle: RotateCcwIcon,
+  wake: AlarmClockOffIcon,
+};
 
 type ThreadRowProps = {
   thread: ThreadSummary;
@@ -48,6 +78,8 @@ type ThreadRowProps = {
   showHost?: boolean;
   onOpen: () => void;
   onFocus?: () => void;
+  /** Dragging and the range action, in the desktop sidebar. */
+  drag?: RowDrag;
 };
 
 type StatusKey = keyof typeof enSidebar.row.status;
@@ -109,6 +141,7 @@ export function ThreadRow({
   showHost = false,
   onOpen,
   onFocus,
+  drag,
 }: ThreadRowProps) {
   const { t } = useTranslation("sidebar");
   const lifecycle = useApp((state) => threadLifecycleSupported(state));
@@ -160,10 +193,28 @@ export function ThreadRow({
               run: () => void settleThread(thread.thread_id),
             };
   const RowActionIcon = rowAction?.icon;
+  const lifted = drag?.lifted ?? false;
+  const VerbIcon = drag?.verb ? VERB_ICONS[drag.verb] : null;
 
   return (
     <Menu>
-      <div className={cn("q-row", selected && "sel", isSettled(thread) && "dim")}>
+      <div
+        className={cn(
+          "q-row",
+          selected && "sel",
+          isSettled(thread) && "dim",
+          lifted && "lifted",
+          drag?.swept && "swept",
+        )}
+        {...(drag
+          ? {
+              "data-drag-item": thread.thread_id,
+              "data-drag-section": drag.section,
+              "data-drag-slide": "",
+              ...(drag.onPointerDown ? { onPointerDown: drag.onPointerDown } : {}),
+            }
+          : {})}
+      >
         <MenuContextTrigger
           role="option"
           aria-selected={selected}
@@ -205,7 +256,18 @@ export function ThreadRow({
                   <span className="q-mono">{thread.branch}</span>
                 </span>
               ) : null}
-              <span className={cn("q-row-status", !snoozed && status.tone)}>{statusText}</span>
+              {/* While dragged, the row shows what the drop does instead of its
+                  status (T3); within its own section it shows nothing. */}
+              {lifted ? (
+                drag?.verb && VerbIcon ? (
+                  <span className="q-row-verb">
+                    <VerbIcon className="q-icon s12" strokeWidth={1.5} aria-hidden />
+                    {t(`drag.verbs.${drag.verb}`)}
+                  </span>
+                ) : null
+              ) : (
+                <span className={cn("q-row-status", !snoozed && status.tone)}>{statusText}</span>
+              )}
             </span>
           </span>
         </MenuContextTrigger>
@@ -218,6 +280,9 @@ export function ThreadRow({
                 aria-label={rowAction.title}
                 tabIndex={tabStop ? 0 : -1}
                 onClick={rowAction.run}
+                onPointerDown={(event) => {
+                  if (model.rowAction) drag?.onSweepPointerDown?.(event, model.rowAction);
+                }}
               >
                 <RowActionIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
               </button>

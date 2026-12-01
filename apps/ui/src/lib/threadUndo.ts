@@ -211,8 +211,18 @@ export function currentUndoNotice(): UndoNotice | null {
 
 /** Shows one Undo notice for the latest action (and any of the same kind before it). */
 export function showUndoNotice(entry: UndoEntry): void {
-  if (!entry.claim.isCurrent()) return;
-  live.push(entry);
+  showUndoNotices([entry]);
+}
+
+/**
+ * Shows one Undo notice for several actions taken together (T3's range
+ * action): the notice appears once, already counting all of them, and one
+ * Undo restores them all.
+ */
+export function showUndoNotices(entries: readonly UndoEntry[]): void {
+  const current = entries.filter((entry) => entry.claim.isCurrent());
+  if (current.length === 0) return;
+  live.push(...current);
   shortcutClaimed = true;
   refresh();
   clearTimeout(expiry);

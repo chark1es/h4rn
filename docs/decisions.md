@@ -2859,6 +2859,38 @@ skips any thread whose log already holds an ADR-056 placement, because by then
 the person may have un-settled, pinned or set Never on it under the new rules,
 which the old rule cannot see; a visit is not a placement and does not count.
 
+**Snooze options live with the daemon's thread settings.** T3 keeps its
+snooze presets in server-shared settings, so h4rn stores them in
+`ThreadLifecycleSettings.snooze_presets` (up to eight, each a duration of 1
+minute to 30 days or a local `HH:MM` on today, tomorrow or a weekday), next to
+the auto-settle rules, and every device's menus list the same ones. The
+client resolves them in its own time zone when a menu opens. The field is
+optional on the wire: a save that leaves it out (a client from before it)
+keeps the stored list, and a settings file from before it reads as T3's five
+defaults.
+
+**A drag is one request (`thread_lifecycle: 3`).** T3 applies a drop as up
+to three commands in a row (for example unpin, then a key in Active), so a
+refusal after the first leaves the move half done. h4rn sends each drop,
+and Move up/down, as a single request instead: `UnpinThread`,
+`UnsettleThread` and a wake (`Snooze` with `until: null`) take an optional
+`placement` in Active (its key and the neighbours' new keys), and
+`PinThread`, `ReorderPinnedThread` and `ReorderActiveThread` take optional
+`section_keys` for the neighbours a re-spread drop rewrites. The daemon checks
+every key and neighbour before writing, applies the moved thread's change
+(unpin, un-settle, wake and key) in one journal write, then the neighbours'
+keys; a neighbour that left the section in between keeps its place. The
+journal writes one thread at a time, so once the moved thread is written the
+request succeeds: a neighbour's key that then fails to save is logged, not
+reported as a refusal that would tell the client nothing moved. Two rows left
+on one key sort by thread id on every client, and the next drop between them
+re-spreads the section. With
+`section_keys`, a pin's `order_key` also moves a thread that is already
+pinned. The fields default to absent, so older clients are unchanged; a
+client offers dragging, Move up/down and Arrange threads only to a daemon
+that reports 3, and the menu asks a `2` daemon to be updated. Version 3 also
+marks the stored snooze options.
+
 **Compatibility.** The summary keeps `tab` as a legacy projection (Working if
 working, Settled if settled, otherwise Done), `pinned` and `unread`;
 `ThreadFilter.tabs` filters on that projection, and `SetThreadTab` maps onto
@@ -2866,7 +2898,7 @@ the new commands (Settled settles without the preconditions and marks the
 thread visited, even one that was already settled, Done sets the explicit Active override unless it is already
 there, Working pins or unpins). Pinning an already-pinned thread keeps its
 order key, as in T3; moving it is a pin reorder. `Hello` reports
-`thread_lifecycle: 2`, so a new client sends the new requests only to a daemon
+`thread_lifecycle: 2` (3 since the one-request drag above), so a new client sends the new requests only to a daemon
 that understands them. **Downgrading is unsupported**: an older daemon cannot
 decode the new event types in the log.
 

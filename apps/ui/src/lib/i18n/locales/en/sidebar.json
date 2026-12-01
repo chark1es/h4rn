@@ -193,7 +193,12 @@
     "autoSettle": "Auto-settle behavior",
     "autoSettleFollow": "Follow settings",
     "autoSettleNever": "Never",
-    "updateDaemon": "Update h4rn on this machine to set auto-settle per thread."
+    "updateDaemon": "Update h4rn on this machine to set auto-settle per thread and to move threads.",
+    "updateDaemonArrange": "Update h4rn on this machine to drag and reorder threads.",
+    "snoozeCustom": "Custom…",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "arrange": "Arrange threads…"
   },
   "snooze": {
     "inMinutes_one": "In {{count, number}} minute",
@@ -213,5 +218,46 @@
     "title": "Unpin “{{title}}”?",
     "titleUntitled": "Unpin this thread?",
     "body": "It moves out of Pinned. You can undo it for a few seconds."
+  },
+  "customSnooze": {
+    "title": "Custom snooze",
+    "description": "Choose when this thread comes back to your list.",
+    "mode": "Snooze by",
+    "dateMode": "Date and time",
+    "durationMode": "Duration",
+    "date": "Date",
+    "time": "Time",
+    "amount": "Snooze for",
+    "unit": "Unit",
+    "units": {
+      "minutes": "Minutes",
+      "hours": "Hours",
+      "days": "Days"
+    },
+    "invalidDate": "Choose a date and time in the future that exists in your time zone.",
+    "invalidDuration": "Enter a duration greater than zero.",
+    "wakes": "Comes back {{when}}",
+    "editOptions": "Edit snooze options"
+  },
+  "drag": {
+    "verbs": {
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "settle": "Settle",
+      "unsettle": "Un-settle",
+      "wake": "Wake",
+      "reorder": "Reorder"
+    }
+  },
+  "arrange": {
+    "title": "Arrange threads",
+    "hint": "Drag a handle to reorder, pin or settle. Each drop saves.",
+    "handle": "Move “{{title}}”",
+    "handleHint": "Drag, or use the actions to move it.",
+    "emptyPinned": "Drop a thread here to pin it",
+    "emptyActive": "No active threads",
+    "settledDrop": "Drop here to settle",
+    "timeOrdered": "Active is ordered by when threads came back while the Working section is on, so only moves between sections apply.",
+    "done": "Done"
   }
 }

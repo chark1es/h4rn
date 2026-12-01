@@ -19,7 +19,7 @@
       "reply": "聚焦输入框",
       "permissions": "对话权限",
       "settle": "了结或取消了结对话",
-      "snooze": "一小时后提醒，或取消稍后提醒",
+      "snooze": "稍后提醒（第一个选项），或取消稍后提醒",
       "pin": "置顶或取消置顶对话",
       "steerQueuedMessage": "引导最早排队的消息",
       "editQueuedMessage": "编辑最新排队的消息",
@@ -104,7 +104,8 @@
       "wake": "取消稍后提醒",
       "autoSettleNever": "此对话从不自动了结",
       "autoSettleFollow": "此对话按设置自动了结",
-      "snooze": "稍后提醒：{{choice}}"
+      "snooze": "稍后提醒：{{choice}}",
+      "snoozeCustom": "稍后提醒：自定义…"
     },
     "footer": {
       "move": "移动",

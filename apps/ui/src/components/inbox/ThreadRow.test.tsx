@@ -17,7 +17,20 @@ vi.mock("@/lib/store/appStore", async (importOriginal) => ({
   ...actions,
 }));
 
+import { closeArrange, useArrangeOpen } from "@/features/threads/arrange";
+import { closeCustomSnooze, useCustomSnooze } from "@/features/threads/customSnooze";
 import { ThreadRow } from "./ThreadRow";
+
+const seenCustomSnooze: Array<readonly string[] | null> = [];
+const seenArrange: boolean[] = [];
+function ArrangeProbe() {
+  seenArrange.push(useArrangeOpen());
+  return null;
+}
+function CustomSnoozeProbe() {
+  seenCustomSnooze.push(useCustomSnooze());
+  return null;
+}
 
 function summary(branch: string | null): ThreadSummary {
   return {
@@ -304,8 +317,8 @@ describe("ThreadRow on a daemon with thread lifecycle", () => {
       Object.defineProperty(window, "matchMedia", { writable: true, value: original });
   }
 
-  function renderRow(patch: Partial<ThreadSummary>) {
-    store.setState({ ...getState(), threadLifecycle: 2 });
+  function renderRow(patch: Partial<ThreadSummary>, lifecycle = 3) {
+    store.setState({ ...getState(), threadLifecycle: lifecycle });
     render(
       <ThreadRow
         thread={{
@@ -358,5 +371,50 @@ describe("ThreadRow on a daemon with thread lifecycle", () => {
     const heading = screen.getByText("Snooze");
     expect(heading.closest('[role="menuitem"]')).toBeNull();
     expect(screen.getByRole("menuitem", { name: /In 1 hour/ })).toBeTruthy();
+  });
+
+  it("ends the snooze choices with Custom…, which opens the Custom snooze dialog", async () => {
+    phone(true);
+    seenCustomSnooze.length = 0;
+    renderRow({});
+    render(<CustomSnoozeProbe />);
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    const custom = screen.getByRole("menuitem", { name: "Custom…" });
+    await act(async () => {
+      fireEvent.click(custom);
+    });
+    expect(seenCustomSnooze.at(-1)).toEqual([thread.thread_id]);
+    act(() => closeCustomSnooze());
+  });
+
+  it("offers Arrange threads… on a phone, which opens the sheet", async () => {
+    phone(true);
+    seenArrange.length = 0;
+    renderRow({});
+    render(<ArrangeProbe />);
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Arrange threads…" }));
+    });
+    expect(seenArrange.at(-1)).toBe(true);
+    act(() => closeArrange());
+  });
+
+  it("asks for an update instead of offering Arrange on a daemon without the one-request drop", async () => {
+    phone(true);
+    renderRow({}, 2);
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    expect(screen.queryByRole("menuitem", { name: "Arrange threads…" })).toBeNull();
+    expect(
+      screen.getByText("Update h4rn on this machine to drag and reorder threads."),
+    ).toBeTruthy();
+    // The rest of the lifecycle menu still works there.
+    expect(screen.getByRole("menuitem", { name: /^Settle/ })).toBeTruthy();
   });
 });

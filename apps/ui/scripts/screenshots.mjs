@@ -118,6 +118,80 @@ const SHOTS = [
     },
   },
   {
+    // Mid-drag (T3's sortable sidebar): an Active thread carried up into
+    // Pinned shows the Pin verb, the rows slide aside and the boundary is named.
+    name: "thread-drag",
+    device: "desktop",
+    path: "/t/thr_a",
+    wait: '[aria-label="Thread stream"]',
+    action: async (page) => {
+      const sidebar = page.getByRole("navigation", { name: "Threads" });
+      const rows = sidebar.locator(".q-inbox-active [data-drag-item]");
+      await rows.nth(2).waitFor();
+      const box = await rows.nth(2).boundingBox();
+      const top = await sidebar.locator(".q-inbox").boundingBox();
+      if (!box || !top) throw new Error("no rows to drag");
+      await page.mouse.move(box.x + 60, box.y + box.height / 2);
+      await page.mouse.down();
+      // Up to the top edge: with no pins, that pins.
+      const steps = 12;
+      const from = box.y + box.height / 2;
+      const to = top.y + 2;
+      for (let step = 1; step <= steps; step += 1) {
+        await page.mouse.move(box.x + 60, from + ((to - from) * step) / steps);
+      }
+      await page.waitForTimeout(400);
+    },
+  },
+  {
+    // Settings → Threads, scrolled to its end (Snooze options and Sidebar).
+    name: "set-threads",
+    device: "desktop",
+    path: "/settings/threads",
+    wait: "text=Auto-settle",
+    action: async (page) => {
+      await page.getByRole("heading", { name: "Sidebar" }).last().scrollIntoViewIfNeeded();
+      await page.waitForTimeout(300);
+    },
+  },
+  {
+    name: "snooze-options",
+    device: "desktop",
+    path: "/settings/threads",
+    wait: "#snooze-options",
+    action: async (page) => {
+      await page.locator("#snooze-options").scrollIntoViewIfNeeded();
+      await page.waitForTimeout(300);
+    },
+  },
+  {
+    // A thread's menu with Snooze open: the configured options, then Custom….
+    name: "snooze-menu",
+    device: "desktop",
+    path: "/t/thr_a",
+    wait: '[aria-label="Thread stream"]',
+    action: async (page) => {
+      const sidebar = page.getByRole("navigation", { name: "Threads" });
+      await sidebar.locator(".q-inbox-active [role='option']").nth(1).click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Snooze" }).hover();
+      await page.waitForTimeout(500);
+    },
+  },
+  {
+    name: "custom-snooze",
+    device: "desktop",
+    path: "/t/thr_a",
+    wait: '[aria-label="Thread stream"]',
+    action: async (page) => {
+      const sidebar = page.getByRole("navigation", { name: "Threads" });
+      await sidebar.locator(".q-inbox-active [role='option']").first().click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Snooze" }).hover();
+      await page.getByRole("menuitem", { name: "Custom…" }).click();
+      await page.getByRole("dialog").waitFor();
+      await page.waitForTimeout(400);
+    },
+  },
+  {
     name: "panel-changes",
     device: "desktop",
     path: "/t/thr_a",
@@ -408,6 +482,57 @@ const SHOTS = [
       for (const name of [/^Working/, /^Snoozed/, /^Settled/]) {
         const heading = page.getByRole("button", { name });
         if ((await heading.count()) > 0) await heading.first().click();
+      }
+      await page.waitForTimeout(400);
+    },
+  },
+  {
+    // Phone: a thread's menu (Move up, Move down and Arrange threads…).
+    name: "p-thread-menu",
+    device: "phone",
+    path: "/",
+    wait: "text=Fix flaky auth test",
+    action: async (page) => {
+      await page.locator(".q-inbox-active [role='option']").first().click({ button: "right" });
+      await page.getByRole("menu").first().waitFor();
+      await page.waitForTimeout(500);
+    },
+  },
+  {
+    // Phone: Arrange threads, opened from a thread's menu.
+    name: "p-arrange",
+    device: "phone",
+    path: "/",
+    wait: "text=Fix flaky auth test",
+    action: async (page) => {
+      await page.locator(".q-inbox-active [role='option']").first().click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Arrange threads…" }).click();
+      await page.locator(".q-arrange").waitFor();
+      await page.waitForTimeout(600);
+    },
+  },
+  {
+    // Mid-drag in the sheet: the card under the finger names the drop.
+    name: "p-arrange-drag",
+    device: "phone",
+    path: "/",
+    wait: "text=Fix flaky auth test",
+    action: async (page) => {
+      await page.locator(".q-inbox-active [role='option']").first().click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Arrange threads…" }).click();
+      await page.locator(".q-arrange").waitFor();
+      await page.waitForTimeout(600);
+      const handles = page.locator(".q-arrange-handle");
+      const box = await handles.nth(3).boundingBox();
+      const list = await page.locator(".q-arrange").boundingBox();
+      if (!box || !list) throw new Error("no handle to drag");
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      // Onto the Pinned header: the card says Pin and the header takes the accent.
+      const from = box.y + box.height / 2;
+      const to = list.y + 16;
+      for (let step = 1; step <= 10; step += 1) {
+        await page.mouse.move(box.x + box.width / 2, from + ((to - from) * step) / 10);
       }
       await page.waitForTimeout(400);
     },

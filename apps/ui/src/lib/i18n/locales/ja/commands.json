@@ -19,7 +19,7 @@
       "reply": "コンポーザーにフォーカス",
       "permissions": "スレッドの権限",
       "settle": "スレッドを整理／整理を解除",
-      "snooze": "1 時間スヌーズ／スヌーズを解除",
+      "snooze": "スヌーズ（最初の選択肢）／スヌーズを解除",
       "pin": "スレッドをピン留め／ピン留めを外す",
       "steerQueuedMessage": "キュー内で最も古いメッセージをステア",
       "editQueuedMessage": "キュー内で最新のメッセージを編集",
@@ -104,7 +104,8 @@
       "wake": "スヌーズを解除",
       "autoSettleNever": "このスレッドを自動整理しない",
       "autoSettleFollow": "このスレッドを設定どおり自動整理する",
-      "snooze": "スヌーズ：{{choice}}"
+      "snooze": "スヌーズ：{{choice}}",
+      "snoozeCustom": "スヌーズ：カスタム…"
     },
     "footer": {
       "move": "選択",

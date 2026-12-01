@@ -94,7 +94,7 @@ function AutoSettleDays({
   return (
     <>
       <input
-        className="q-input q-num"
+        className="q-input q-num q-input-num"
         type="number"
         inputMode="numeric"
         min={AUTO_SETTLE_MIN_DAYS}
@@ -103,7 +103,6 @@ function AutoSettleDays({
         value={text}
         disabled={disabled}
         aria-label={t("threads.autoSettle.days")}
-        style={{ width: 72 }}
         onChange={(event) => setText(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {

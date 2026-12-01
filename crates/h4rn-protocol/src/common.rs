@@ -102,8 +102,131 @@ fn default_true() -> bool {
     true
 }
 
-/// Machine-wide auto-settle settings (ADR-056).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// Most snooze options a menu lists (T3 Code's `MAX_SNOOZE_PRESETS`).
+pub const MAX_SNOOZE_PRESETS: usize = 8;
+/// Longest snooze duration an option may hold: 30 days, in minutes (T3 Code's
+/// `MAX_SNOOZE_PRESET_MINUTES`).
+pub const MAX_SNOOZE_PRESET_MINUTES: u32 = 30 * 24 * 60;
+
+/// The day a set-time snooze option wakes on. A weekday is its next
+/// occurrence after today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SnoozePresetDay {
+    /// Later today; the menu hides it once the time has passed.
+    Today,
+    /// Tomorrow.
+    Tomorrow,
+    /// The next Monday after today.
+    Monday,
+    /// The next Tuesday after today.
+    Tuesday,
+    /// The next Wednesday after today.
+    Wednesday,
+    /// The next Thursday after today.
+    Thursday,
+    /// The next Friday after today.
+    Friday,
+    /// The next Saturday after today.
+    Saturday,
+    /// The next Sunday after today.
+    Sunday,
+}
+
+/// One choice in every snooze menu (T3 Code's `SnoozePresetSetting`): a
+/// duration from now, or a local time on a day. The client resolves it in
+/// its own time zone when the menu opens.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SnoozePresetSetting {
+    /// Wake this many minutes after the snooze is picked.
+    After {
+        /// 1 to [`MAX_SNOOZE_PRESET_MINUTES`].
+        minutes: u32,
+    },
+    /// Wake at a local time on a day.
+    At {
+        /// The day.
+        day: SnoozePresetDay,
+        /// Local `HH:MM`, 24-hour.
+        time: String,
+    },
+}
+
+impl SnoozePresetSetting {
+    /// Whether the option is in range: a duration of 1 minute to 30 days, or
+    /// a `HH:MM` time from 00:00 to 23:59.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::After { minutes } => (1..=MAX_SNOOZE_PRESET_MINUTES).contains(minutes),
+            Self::At { time, .. } => {
+                let bytes = time.as_bytes();
+                bytes.len() == 5
+                    && bytes[2] == b':'
+                    && bytes
+                        .iter()
+                        .enumerate()
+                        .all(|(index, byte)| index == 2 || byte.is_ascii_digit())
+                    && time[..2].parse::<u8>().is_ok_and(|hour| hour < 24)
+                    && time[3..].parse::<u8>().is_ok_and(|minute| minute < 60)
+            }
+        }
+    }
+}
+
+/// T3 Code's default snooze options: in 1 hour, in 3 hours, this evening at
+/// 18:00, tomorrow at 9:00 and next Monday at 9:00.
+pub fn default_snooze_presets() -> Vec<SnoozePresetSetting> {
+    vec![
+        SnoozePresetSetting::After { minutes: 60 },
+        SnoozePresetSetting::After { minutes: 180 },
+        SnoozePresetSetting::At {
+            day: SnoozePresetDay::Today,
+            time: "18:00".into(),
+        },
+        SnoozePresetSetting::At {
+            day: SnoozePresetDay::Tomorrow,
+            time: "09:00".into(),
+        },
+        SnoozePresetSetting::At {
+            day: SnoozePresetDay::Monday,
+            time: "09:00".into(),
+        },
+    ]
+}
+
+/// Another thread's new order key, written by the same request as a drag's
+/// move (ADR-056). A drop that runs out of room between two keys re-spreads
+/// the whole section, so the neighbours get new keys with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ThreadOrderKey {
+    /// The neighbour. It must already be in the section the keys belong to.
+    pub thread_id: ThreadId,
+    /// Its new key.
+    pub order_key: String,
+}
+
+/// Where a request that brings a thread back to Active puts it: a drag
+/// into Active, sent as one request so a refusal changes nothing.
+///
+/// The daemon also clears whatever else keeps the thread out of Active (its
+/// pin, its settlement, its snooze) and writes the key, all in one journal
+/// write, then writes the neighbours' keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ActivePlacement {
+    /// The thread's key in Active; `None` while Active is ordered by time.
+    #[serde(default)]
+    #[ts(optional)]
+    pub order_key: Option<String>,
+    /// Other Active threads' new keys.
+    #[serde(default)]
+    #[ts(optional)]
+    pub section_keys: Option<Vec<ThreadOrderKey>>,
+}
+
+/// Machine-wide thread settings (ADR-056): the auto-settle rules and the
+/// snooze options every device's menus list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ThreadLifecycleSettings {
     /// Days of inactivity after which a thread settles, 1 to 90; `None` is
     /// Never. Defaults to 7.
@@ -119,6 +242,14 @@ pub struct ThreadLifecycleSettings {
     /// Keep any thread with a linked pull request out of inactivity settling.
     #[serde(default)]
     pub keep_pull_requests: bool,
+    /// The snooze menu's options, at most [`MAX_SNOOZE_PRESETS`].
+    ///
+    /// The daemon always answers with the list. A save that leaves it out
+    /// (a client from before snooze options) keeps the stored list rather
+    /// than resetting it; an empty list means menus offer only Custom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snooze_presets: Option<Vec<SnoozePresetSetting>>,
 }
 
 impl Default for ThreadLifecycleSettings {
@@ -127,6 +258,7 @@ impl Default for ThreadLifecycleSettings {
             auto_settle_after_days: default_auto_settle_days(),
             settle_on_merge: true,
             keep_pull_requests: false,
+            snooze_presets: Some(default_snooze_presets()),
         }
     }
 }
@@ -136,6 +268,17 @@ impl ThreadLifecycleSettings {
     pub fn is_valid(&self) -> bool {
         self.auto_settle_after_days
             .is_none_or(|days| (1..=90).contains(&days))
+            && self.snooze_presets.as_ref().is_none_or(|presets| {
+                presets.len() <= MAX_SNOOZE_PRESETS
+                    && presets.iter().all(SnoozePresetSetting::is_valid)
+            })
+    }
+
+    /// The snooze options, or T3's defaults when none were ever stored.
+    pub fn snooze_presets_or_default(&self) -> Vec<SnoozePresetSetting> {
+        self.snooze_presets
+            .clone()
+            .unwrap_or_else(default_snooze_presets)
     }
 }
 

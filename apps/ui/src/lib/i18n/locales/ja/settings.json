@@ -211,6 +211,38 @@
       "confirmUnpin": "ピン留めを外す前に確認",
       "confirmUnpinHint": "メニューやショートカットでピン留めを外す前に確認します。",
       "deviceNote": "このデバイスにのみ適用されます。"
+    },
+    "snooze": {
+      "title": "スヌーズの選択肢",
+      "options": "メニューの選択肢",
+      "optionsHint": "すべてのスヌーズメニューに、早い順で表示されます。曜日は今日より後の次のその曜日です。このマシンに接続しているすべてのデバイスで使われます。",
+      "option": "スヌーズの選択肢 {{number}}",
+      "remove": "スヌーズの選択肢 {{number}} を削除",
+      "whenLabel": "いつ",
+      "when": {
+        "after": "一定時間後",
+        "today": "今日",
+        "tomorrow": "明日"
+      },
+      "at": "時刻",
+      "time": "時刻",
+      "amount": "数",
+      "unit": "単位",
+      "units": {
+        "minutes_other": "分",
+        "hours_other": "時間",
+        "days_other": "日"
+      },
+      "passed": "今日は過ぎています",
+      "duplicate": "上の選択肢と同じです",
+      "sameTime": "上の選択肢と同じ時刻です",
+      "menuNow": "現在のメニュー：{{options}}",
+      "menuEmpty": "メニューには「カスタム…」だけが表示されます",
+      "add": "選択肢を追加",
+      "max_other": "最大 {{count, number}} 件",
+      "reset": "デフォルトに戻す",
+      "updateDaemon": "スヌーズの選択肢を選ぶには、このマシンの h4rn をアップデートしてください。それまでは、1 時間後、3 時間後、今晩、明日、来週がメニューに表示されます。",
+      "failed": "スヌーズの選択肢は変更されませんでした"
     }
   },
   "schedules": {

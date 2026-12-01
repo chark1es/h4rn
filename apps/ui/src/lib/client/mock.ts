@@ -69,6 +69,7 @@ import type {
   TerminalInfo,
   TextGenerationSettings,
   ThreadLifecycleSettings,
+  ThreadOrderKey,
   ThreadSection,
   ThreadSummary,
   ToolCall,
@@ -222,6 +223,27 @@ const TOTAL_USAGE: Usage = usage(3_000, 15_400, 252_000, 420_000);
  * fields the way the daemon's `section` does (Snoozed, Settled, Pinned,
  * Working, Active).
  */
+/** A drag into Active: unpinned, un-settled and awake, at its key (`thread_lifecycle` 3). */
+function intoActive(summary: ThreadSummary, orderKey: string | undefined): ThreadSummary {
+  const {
+    pinned_at: _pinnedAt,
+    pin_order_key: _pinKey,
+    settled_at: _settledAt,
+    snooze_until: _snoozeUntil,
+    snoozed_at: _snoozedAt,
+    ...rest
+  } = summary;
+  const next: ThreadSummary = {
+    ...rest,
+    tab: summary.tab === "settled" ? "done" : summary.tab,
+    pinned: false,
+    snoozed_until: null,
+    ...(summary.settled_override === "settled" ? { settled_override: "active" as const } : {}),
+    ...(orderKey ? { active_order_key: orderKey } : {}),
+  };
+  return { ...next, section: mockSection(next) };
+}
+
 function mockSection(summary: ThreadSummary): ThreadSection {
   const until = summary.snoozed_until ? Date.parse(summary.snoozed_until) : 0;
   if (until > Date.now()) return "snoozed";
@@ -2003,6 +2025,13 @@ class MockDaemon {
     auto_settle_after_days: 7,
     settle_on_merge: true,
     keep_pull_requests: false,
+    snooze_presets: [
+      { kind: "after", minutes: 60 },
+      { kind: "after", minutes: 180 },
+      { kind: "at", day: "today", time: "18:00" },
+      { kind: "at", day: "tomorrow", time: "09:00" },
+      { kind: "at", day: "monday", time: "09:00" },
+    ],
   };
   private guestLinksEnabled = false;
   private textGenerationSettings: TextGenerationSettings = {
@@ -2351,7 +2380,7 @@ class MockDaemon {
           local_host: "atlas",
           hosts: this.hosts,
           daemon_timezone: "Europe/Berlin",
-          thread_lifecycle: 2,
+          thread_lifecycle: 3,
         });
         return;
       case "list_hosts":
@@ -2566,16 +2595,26 @@ class MockDaemon {
         this.ok(frame.id, { type: "thread_lifecycle_settings", settings: this.lifecycleSettings });
         return;
       case "set_thread_lifecycle_settings":
-        this.lifecycleSettings = { ...body.settings };
+        // As the daemon does, a save without snooze options keeps the stored ones.
+        this.lifecycleSettings = {
+          ...body.settings,
+          snooze_presets:
+            body.settings.snooze_presets ?? this.lifecycleSettings.snooze_presets ?? [],
+        };
         this.ok(frame.id, { type: "thread_lifecycle_settings", settings: this.lifecycleSettings });
         return;
       case "set_thread_auto_settle":
+      case "reorder_pinned_thread":
       case "reorder_active_thread": {
         const entry = this.threads.get(body.thread_id);
         this.ok(frame.id, { type: "ack" });
         if (!entry) return;
         if (body.type === "reorder_active_thread") {
           entry.summary = { ...entry.summary, active_order_key: body.order_key };
+          this.arrangeNeighbours("active_order_key", body.section_keys);
+        } else if (body.type === "reorder_pinned_thread") {
+          entry.summary = { ...entry.summary, pin_order_key: body.order_key };
+          this.arrangeNeighbours("pin_order_key", body.section_keys);
         } else if (body.enabled) {
           const { auto_settle_disabled_at: _never, ...rest } = entry.summary;
           entry.summary = rest;
@@ -2936,8 +2975,12 @@ class MockDaemon {
               snoozed_until: null,
               section: "pinned",
             };
-            const key = body.order_key ?? current.pin_order_key;
-            if (key !== undefined) pinned.pin_order_key = key;
+            // Neighbour keys mean a drag, which also moves an existing pin.
+            const key =
+              body.section_keys || !current.pinned_at
+                ? (body.order_key ?? current.pin_order_key)
+                : current.pin_order_key;
+            if (key != null) pinned.pin_order_key = key;
             if (current.settled_override === "settled") pinned.settled_override = "active";
             entry.summary = pinned;
             break;
@@ -2953,7 +2996,14 @@ class MockDaemon {
             entry.summary = { ...current, unread: false, last_visited_at: now };
             break;
         }
+        if ("placement" in body && body.placement) {
+          entry.summary = intoActive(entry.summary, body.placement.order_key);
+        }
         this.emit(body.thread_id, { type: "thread_upserted", ...entry.summary });
+        if (body.type === "pin_thread") this.arrangeNeighbours("pin_order_key", body.section_keys);
+        if ("placement" in body && body.placement) {
+          this.arrangeNeighbours("active_order_key", body.placement.section_keys);
+        }
         return;
       }
       case "snooze": {
@@ -2964,8 +3014,11 @@ class MockDaemon {
         const snoozed: ThreadSummary = body.until
           ? { ...awake, snoozed_until: body.until, snooze_until: body.until, snoozed_at: iso() }
           : { ...awake, snoozed_until: null };
-        entry.summary = { ...snoozed, section: mockSection(snoozed) };
+        entry.summary = body.placement
+          ? intoActive(snoozed, body.placement.order_key)
+          : { ...snoozed, section: mockSection(snoozed) };
         this.emit(body.thread_id, { type: "thread_upserted", ...entry.summary });
+        this.arrangeNeighbours("active_order_key", body.placement?.section_keys);
         return;
       }
       case "terminal_open": {
@@ -4960,6 +5013,19 @@ class MockDaemon {
       text: event.item.text,
       attachments: event.item.attachments,
     };
+  }
+
+  /** A drag's neighbour keys (`thread_lifecycle` 3), written after the moved thread. */
+  private arrangeNeighbours(
+    field: "pin_order_key" | "active_order_key",
+    keys: ThreadOrderKey[] | undefined,
+  ): void {
+    for (const { thread_id, order_key } of keys ?? []) {
+      const entry = this.threads.get(thread_id);
+      if (!entry) continue;
+      entry.summary = { ...entry.summary, [field]: order_key };
+      this.emit(thread_id, { type: "thread_upserted", ...entry.summary });
+    }
   }
 
   private emit(threadId: string, event: Event): void {

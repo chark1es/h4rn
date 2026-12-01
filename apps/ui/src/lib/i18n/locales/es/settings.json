@@ -217,6 +217,46 @@
       "confirmUnpin": "Confirmar antes de desfijar",
       "confirmUnpinHint": "Pregunta antes de que un hilo salga de «Fijados» desde su menú o el atajo.",
       "deviceNote": "Solo se aplican a este dispositivo."
+    },
+    "snooze": {
+      "title": "Opciones de posponer",
+      "options": "Opciones del menú",
+      "optionsHint": "Todos los menús de posponer las muestran, la más próxima primero. Un día de la semana es el próximo después de hoy. Las usan todos los dispositivos conectados a esta máquina.",
+      "option": "Opción de posponer {{number}}",
+      "remove": "Quitar la opción de posponer {{number}}",
+      "whenLabel": "Cuándo",
+      "when": {
+        "after": "Dentro de",
+        "today": "Hoy",
+        "tomorrow": "Mañana"
+      },
+      "at": "a las",
+      "time": "Hora",
+      "amount": "Cantidad",
+      "unit": "Unidad",
+      "units": {
+        "minutes_one": "minuto",
+        "minutes_many": "minutos",
+        "minutes_other": "minutos",
+        "hours_one": "hora",
+        "hours_many": "horas",
+        "hours_other": "horas",
+        "days_one": "día",
+        "days_many": "días",
+        "days_other": "días"
+      },
+      "passed": "Ya pasó por hoy",
+      "duplicate": "Igual que una opción de arriba",
+      "sameTime": "A la misma hora que una opción de arriba",
+      "menuNow": "Menú ahora: {{options}}",
+      "menuEmpty": "Los menús solo ofrecen Personalizado…",
+      "add": "Añadir opción",
+      "max_one": "Hasta {{count, number}} opción",
+      "max_many": "Hasta {{count, number}} opciones",
+      "max_other": "Hasta {{count, number}} opciones",
+      "reset": "Restablecer",
+      "updateDaemon": "Actualiza h4rn en esta máquina para elegir las opciones de posponer. Hasta entonces, los menús ofrecen dentro de 1 hora, dentro de 3 horas, esta noche, mañana y la próxima semana.",
+      "failed": "Las opciones de posponer no cambiaron"
     }
   },
   "schedules": {

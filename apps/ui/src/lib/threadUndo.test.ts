@@ -10,6 +10,7 @@ import {
   resetThreadUndo,
   setUndoNoticeView,
   showUndoNotice,
+  showUndoNotices,
   type ThreadUndoStep,
   UNDO_WINDOW_MS,
   type UndoNotice,
@@ -160,6 +161,22 @@ describe("the notice", () => {
     expect(undone).toEqual([["settled", 2]]);
     // A second press has nothing left to undo.
     expect(undoLatestThreadAction()).toBe(false);
+  });
+
+  it("shows actions taken together once, already counting all of them", async () => {
+    const undos = ["a", "b", "c"].map(() => vi.fn(async () => true));
+    showUndoNotices(
+      ["a", "b", "c"].map((id, index) => ({
+        action: "settled" as const,
+        claim: beginUndoClaim("settle", id),
+        undo: undos[index] as () => Promise<boolean>,
+      })),
+    );
+    expect(shown).toEqual([{ action: "settled", count: 3 }]);
+    expect(undoLatestThreadAction()).toBe(true);
+    await vi.runAllTimersAsync();
+    for (const undo of undos) expect(undo).toHaveBeenCalledTimes(1);
+    expect(undone).toEqual([["settled", 3]]);
   });
 
   it("only offers the latest kind of action", () => {

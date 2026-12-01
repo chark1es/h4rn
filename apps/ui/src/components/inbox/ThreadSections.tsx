@@ -1,11 +1,12 @@
-import { ChevronDownIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { ArrowDownIcon, ArrowUpIcon, ChevronDownIcon } from "lucide-react";
+import { type ReactNode, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
-import { ThreadRow } from "@/components/inbox/ThreadRow";
+import { type RowDrag, ThreadRow } from "@/components/inbox/ThreadRow";
+import { type DragView, type SweepView, useThreadDrag } from "@/components/inbox/useThreadDrag";
 import { toggleSection, useThreadSettings } from "@/features/threads/settings";
 import { showMoreSettled, useSettledTailCount } from "@/features/threads/settledTail";
-import type { HostSummary, ThreadSummary } from "@/gen";
+import type { HostSummary, ThreadSection, ThreadSummary } from "@/gen";
 import { projectName } from "@/lib/grouping";
 import { formatNumber } from "@/lib/i18n";
 import {
@@ -15,7 +16,18 @@ import {
   settledShown as settledRows,
   shelfRows,
 } from "@/lib/inbox";
-import { openThread } from "@/lib/store/appStore";
+import {
+  openThread,
+  settleThreads,
+  threadArrangeSupported,
+  threadLifecycleSupported,
+  unsettleThread,
+  useApp,
+  wakeThread,
+} from "@/lib/store/appStore";
+import { buildListItems } from "@/lib/threadDrop";
+import { threadMenuModel } from "@/lib/threadMenu";
+import { cn } from "@/lib/utils";
 
 /** A thread's project, for line two of a row outside a project folder. */
 export function threadProject(thread: ThreadSummary, names?: Map<string, string>): string {
@@ -35,6 +47,8 @@ type RowsProps = {
   showHost: boolean;
   projectNames?: Map<string, string>;
   className?: string;
+  /** Each row's part in a drag, in the desktop sidebar's one list. */
+  drag?: (thread: ThreadSummary) => RowDrag;
 };
 
 /** One run of thread rows. */
@@ -47,6 +61,7 @@ export function ThreadRows({
   showHost,
   projectNames,
   className,
+  drag,
 }: RowsProps) {
   if (threads.length === 0) return null;
   return (
@@ -63,6 +78,7 @@ export function ThreadRows({
           context={withProject ? threadProject(thread, projectNames) : null}
           showHost={showHost}
           onOpen={() => openThread(thread.thread_id)}
+          {...(drag ? { drag: drag(thread) } : {})}
         />
       ))}
     </div>
@@ -75,11 +91,14 @@ function ShelfHeading({
   section,
   count,
   open,
+  dropTarget = false,
 }: {
   variant: Variant;
   section: ShelfSection;
   count: number;
   open: boolean;
+  /** A dragged thread would drop here (Settled); the heading takes the accent. */
+  dropTarget?: boolean;
 }) {
   const { t } = useTranslation("sidebar");
   const base = variant === "phone" ? "q-ph-shelf" : "q-shelf";
@@ -89,6 +108,9 @@ function ShelfHeading({
       className={base}
       aria-expanded={open}
       onClick={() => toggleSection(section)}
+      data-drag-marker={`${section}-header`}
+      data-drag-slide=""
+      {...(dropTarget ? { "data-drop-target": "" } : {})}
     >
       <span>{t(`sections.${section}`)}</span>
       <span className={`${base}-ct q-num`}>{formatNumber(count)}</span>
@@ -103,11 +125,45 @@ function ShelfHeading({
 }
 
 /**
+ * The Pinned and Active boundary, shown only while a thread is dragged (T3).
+ * With no pins, Pinned is the list's top edge: a line there takes the
+ * accent when a drop would pin.
+ */
+function DragBoundary({ view }: { view: DragView }) {
+  const { t } = useTranslation("sidebar");
+  if (!view.labels.pins) {
+    return (
+      <div
+        className="q-drag-edge"
+        aria-hidden
+        {...(view.target === "pinned" ? { "data-target": "" } : {})}
+      />
+    );
+  }
+  return (
+    <div className="q-drag-bound" style={{ top: view.labels.active }} aria-hidden>
+      <span className="q-drag-label" {...(view.target === "pinned" ? { "data-target": "" } : {})}>
+        <ArrowUpIcon className="q-icon s12" strokeWidth={1.5} />
+        {t("sections.pinned")}
+      </span>
+      <span className="q-drag-label" {...(view.target === "active" ? { "data-target": "" } : {})}>
+        <ArrowDownIcon className="q-icon s12" strokeWidth={1.5} />
+        {t("sections.active")}
+      </span>
+    </div>
+  );
+}
+
+/**
  * The list in T3's order: Pinned, then Active (or the project folders),
  * then the Working, Snoozed and Settled sections, which fold away and
  * remember per device whether they are open. Working and Snoozed show only
  * while they hold a thread; Settled is always named, so a closed shelf still
  * says how much is in it. A closed section still shows the open thread.
+ *
+ * In the desktop sidebar's one list, rows drag between and within sections
+ * (`useThreadDrag`). Grouping by project turns that off, as in T3, and so
+ * does a search or filter, or a daemon older than ADR-056.
  */
 export function ThreadSections({
   variant,
@@ -137,7 +193,74 @@ export function ThreadSections({
   const settings = useThreadSettings();
   const open = settings.openSections;
   const settledCount = useSettledTailCount();
-  const rows = (threads: ThreadSummary[], className?: string) => (
+  const lifecycle = useApp((state) => threadLifecycleSupported(state));
+  const arrange = useApp((state) => threadArrangeSupported(state));
+  const searching = useApp(
+    (state) =>
+      state.ui.query.trim() !== "" ||
+      Object.values(state.ui.filter).some((value) => value !== null && value !== false),
+  );
+  const threads = useApp((state) => state.threads);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const settledShown = settledRows(parts.settled, open.settled, settledCount, revealId);
+  const hiddenSettled = open.settled ? Math.max(0, parts.settled.length - settledShown.length) : 0;
+  const workingShown = shelfRows(parts.working, open.working, revealId);
+  const snoozedShown = shelfRows(parts.snoozed, open.snoozed, revealId);
+  const dragEnabled = variant === "side" && !folders && arrange && !searching;
+  const ids = (rows: readonly ThreadSummary[]) => rows.map((row) => row.thread_id);
+  // Cheap to build each render: a few markers and the rows already shown.
+  const items = buildListItems({
+    pinned: ids(parts.pinned),
+    active: ids(parts.active),
+    working: { count: parts.working.length, shown: ids(workingShown) },
+    snoozed: { count: parts.snoozed.length, shown: ids(snoozedShown) },
+    settled: ids(settledShown),
+  });
+  const drag = useThreadDrag({
+    enabled: dragEnabled,
+    rootRef,
+    parts,
+    items,
+    activeTimeOrdered: settings.workingSection,
+    threads,
+    onSweep: (action, keys) => {
+      // One Undo for the whole sweep, as T3 offers; un-settle and wake have none.
+      if (action === "settle") {
+        void settleThreads(keys);
+        return;
+      }
+      void (async () => {
+        for (const key of keys) {
+          if (action === "unsettle") await unsettleThread(key);
+          else await wakeThread(key);
+        }
+      })();
+    },
+  });
+  const view = drag.view;
+  const sweep: SweepView | null = drag.sweep;
+  const rowDrag =
+    (section: ThreadSection) =>
+    (thread: ThreadSummary): RowDrag => ({
+      section,
+      ...(dragEnabled
+        ? {
+            onPointerDown: (event) => drag.onRowPointerDown(event, thread, section),
+            onSweepPointerDown: (event, action) =>
+              drag.onSweepPointerDown(event, thread, section, action, (key) => {
+                const other = threads[key];
+                return (
+                  other !== undefined &&
+                  threadMenuModel(other, { now: Date.now(), lifecycle }).rowAction === action
+                );
+              }),
+          }
+        : {}),
+      lifted: view?.key === thread.thread_id,
+      verb: view?.key === thread.thread_id ? view.verb : null,
+      swept: sweep?.keys.has(thread.thread_id) ?? false,
+    });
+  const rows = (threads: ThreadSummary[], section: ThreadSection, className?: string) => (
     <ThreadRows
       threads={threads}
       hosts={hosts}
@@ -147,15 +270,18 @@ export function ThreadSections({
       showHost={showHost}
       {...(projectNames ? { projectNames } : {})}
       {...(className ? { className } : {})}
+      {...(variant === "side" && !folders ? { drag: rowDrag(section) } : {})}
     />
   );
-  const settledShown = settledRows(parts.settled, open.settled, settledCount, revealId);
-  const hiddenSettled = open.settled ? Math.max(0, parts.settled.length - settledShown.length) : 0;
 
   return (
-    <div className={variant === "phone" ? "q-inbox q-ph-pg" : "q-inbox"}>
-      {rows(parts.pinned, "q-inbox-pinned")}
-      {folders ?? rows(parts.active, "q-inbox-active")}
+    <div
+      ref={rootRef}
+      className={cn(variant === "phone" ? "q-inbox q-ph-pg" : "q-inbox", view && "dragging")}
+    >
+      {view ? <DragBoundary view={view} /> : null}
+      {rows(parts.pinned, "pinned", "q-inbox-pinned")}
+      {folders ?? rows(parts.active, "active", "q-inbox-active")}
       <div className="q-shelves">
         {parts.working.length > 0 ? (
           <section aria-label={t("sections.working")}>
@@ -165,7 +291,7 @@ export function ThreadSections({
               count={parts.working.length}
               open={open.working}
             />
-            {rows(shelfRows(parts.working, open.working, revealId))}
+            {rows(workingShown, "working")}
           </section>
         ) : null}
         {parts.snoozed.length > 0 ? (
@@ -176,7 +302,7 @@ export function ThreadSections({
               count={parts.snoozed.length}
               open={open.snoozed}
             />
-            {rows(shelfRows(parts.snoozed, open.snoozed, revealId))}
+            {rows(snoozedShown, "snoozed")}
           </section>
         ) : null}
         <section aria-label={t("sections.settled")}>
@@ -185,13 +311,15 @@ export function ThreadSections({
             section="settled"
             count={parts.settled.length}
             open={open.settled}
+            dropTarget={view?.target === "settled"}
           />
-          {rows(settledShown)}
+          {rows(settledShown, "settled")}
           {hiddenSettled > 0 ? (
             <button
               type="button"
               className={variant === "phone" ? "q-ph-shelf-more" : "q-shelf-more"}
               onClick={showMoreSettled}
+              data-drag-slide=""
             >
               {t("sections.showMore", { count: Math.min(hiddenSettled, SETTLED_TAIL_PAGE) })}
             </button>

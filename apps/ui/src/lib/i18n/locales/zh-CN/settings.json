@@ -211,6 +211,38 @@
       "confirmUnpin": "取消置顶前确认",
       "confirmUnpinHint": "通过菜单或快捷键取消置顶前先询问。",
       "deviceNote": "仅对这台设备生效。"
+    },
+    "snooze": {
+      "title": "稍后提醒选项",
+      "options": "菜单选项",
+      "optionsHint": "每个稍后提醒菜单都会按时间先后列出这些选项。星期几指今天之后的下一个。连接到这台机器的所有设备都使用它们。",
+      "option": "稍后提醒选项 {{number}}",
+      "remove": "移除稍后提醒选项 {{number}}",
+      "whenLabel": "时间",
+      "when": {
+        "after": "一段时间后",
+        "today": "今天",
+        "tomorrow": "明天"
+      },
+      "at": "于",
+      "time": "时间",
+      "amount": "数量",
+      "unit": "单位",
+      "units": {
+        "minutes_other": "分钟",
+        "hours_other": "小时",
+        "days_other": "天"
+      },
+      "passed": "今天已过",
+      "duplicate": "与上方的选项相同",
+      "sameTime": "与上方的选项时间相同",
+      "menuNow": "当前菜单：{{options}}",
+      "menuEmpty": "菜单只提供“自定义…”",
+      "add": "添加选项",
+      "max_other": "最多 {{count, number}} 个选项",
+      "reset": "恢复默认",
+      "updateDaemon": "在这台机器上更新 h4rn 后才能选择稍后提醒选项。在此之前，菜单提供 1 小时后、3 小时后、今天晚上、明天和下周。",
+      "failed": "稍后提醒选项未更改"
     }
   },
   "schedules": {

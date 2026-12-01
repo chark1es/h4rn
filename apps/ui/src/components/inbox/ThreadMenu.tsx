@@ -1,6 +1,9 @@
 import {
   AlarmClockIcon,
   AlarmClockOffIcon,
+  ArrowDownIcon,
+  ArrowDownUpIcon,
+  ArrowUpIcon,
   CircleCheckIcon,
   PinIcon,
   PinOffIcon,
@@ -24,22 +27,30 @@ import {
   MenuSubTrigger,
 } from "@/components/ui/menu";
 import { openGuestShare } from "@/features/guest/guestStore";
+import { openArrange } from "@/features/threads/arrange";
+import { openCustomSnooze } from "@/features/threads/customSnooze";
+import { useSnoozePresets } from "@/features/threads/lifecycleSettings";
+import { useThreadSettings } from "@/features/threads/settings";
 import type { ThreadSummary } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
 import { useNow } from "@/hooks/use-now";
 import type { CommandId } from "@/lib/keybindings";
 import { pickSnoozePreset, resolveSnoozePresets } from "@/lib/snooze";
 import {
+  moveContext,
+  moveThread,
   pinThread,
   requestUnpin,
   setThreadAutoSettle,
   settleThread,
   snoozeThread,
+  threadArrangeSupported,
   threadLifecycleSupported,
   unsettleThread,
   useApp,
   wakeThread,
 } from "@/lib/store/appStore";
+import { planMove } from "@/lib/threadDrop";
 import { threadMenuModel } from "@/lib/threadMenu";
 import { snoozeWhen, useSnoozeLabel } from "./snoozeText";
 
@@ -62,26 +73,50 @@ export function ThreadMenuItems({
   const { t } = useTranslation("sidebar");
   const now = useNow();
   const lifecycle = useApp((state) => threadLifecycleSupported(state));
+  const arrange = useApp((state) => threadArrangeSupported(state));
   const model = threadMenuModel(thread, { now, lifecycle });
-  const presets = useMemo(() => resolveSnoozePresets(new Date(now)), [now]);
+  const configured = useSnoozePresets();
+  const presets = useMemo(() => resolveSnoozePresets(new Date(now), configured), [now, configured]);
   const snoozeLabel = useSnoozeLabel();
   const shortcut = (command: CommandId) => (shortcuts ? command : undefined);
   const id = thread.thread_id;
   const inline = useIsPhone();
-  const snoozeItems = presets.map((preset, index) => (
+  const { workingSection, groupByProject } = useThreadSettings();
+  const layout = { workingSection, groupByProject };
+  // Move up and Move down, where the thread's section keeps an order (T3).
+  // A string, so the selector's answer compares equal between renders.
+  const moves = useApp((state) => {
+    const context = moveContext(state, id, now, { workingSection, groupByProject });
+    if (!context) return "none";
+    const can = (destination: "up" | "down") =>
+      planMove({ ...context, movedId: id, destination }) !== null;
+    return `${can("up") ? "up" : ""}${can("down") ? "down" : ""}` || "ends";
+  });
+  // The configured options, soonest first; the shortcut takes the first one.
+  const snoozeItems = [
+    ...presets.map((preset, index) => (
+      <MenuItem
+        key={preset.id}
+        trailing={snoozeWhen(preset)}
+        disabled={model.snoozeDisabled}
+        command={index === 0 ? shortcut("thread.snooze") : undefined}
+        onSelect={() => {
+          const picked = pickSnoozePreset(presets, preset.id, new Date(), configured);
+          if (picked) void snoozeThread(id, picked.wake.toISOString());
+        }}
+      >
+        {snoozeLabel(preset)}
+      </MenuItem>
+    )),
     <MenuItem
-      key={preset.id}
-      trailing={snoozeWhen(preset)}
+      key="custom"
       disabled={model.snoozeDisabled}
-      command={index === 0 && preset.id === "after:60" ? shortcut("thread.snooze") : undefined}
-      onSelect={() => {
-        const picked = pickSnoozePreset(presets, preset.id, new Date());
-        if (picked) void snoozeThread(id, picked.wake.toISOString());
-      }}
+      command={presets.length === 0 ? shortcut("thread.snooze") : undefined}
+      onSelect={() => openCustomSnooze([id])}
     >
-      {snoozeLabel(preset)}
-    </MenuItem>
-  ));
+      {t("menu.snoozeCustom")}
+    </MenuItem>,
+  ];
   const autoSettleItems = (
     <MenuRadioGroup
       value={model.autoSettle ?? "follow"}
@@ -119,6 +154,29 @@ export function ThreadMenuItems({
             {t("menu.unpin")}
           </MenuItem>
         )}
+        {moves !== "none" ? (
+          <>
+            <MenuItem
+              icon={<ArrowUpIcon />}
+              disabled={!moves.includes("up")}
+              onSelect={() => void moveThread(id, "up", layout)}
+            >
+              {t("menu.moveUp")}
+            </MenuItem>
+            <MenuItem
+              icon={<ArrowDownIcon />}
+              disabled={!moves.includes("down")}
+              onSelect={() => void moveThread(id, "down", layout)}
+            >
+              {t("menu.moveDown")}
+            </MenuItem>
+          </>
+        ) : null}
+        {inline && arrange && !groupByProject ? (
+          <MenuItem icon={<ArrowDownUpIcon />} onSelect={openArrange}>
+            {t("menu.arrange")}
+          </MenuItem>
+        ) : null}
         {model.settle === "settle" ? (
           <MenuItem
             icon={<CircleCheckIcon />}
@@ -199,10 +257,10 @@ export function ThreadMenuItems({
           </MenuItem>
         </>
       ) : null}
-      {lifecycle ? null : (
+      {arrange ? null : (
         <>
           <MenuSeparator />
-          <MenuNote>{t("menu.updateDaemon")}</MenuNote>
+          <MenuNote>{t(lifecycle ? "menu.updateDaemonArrange" : "menu.updateDaemon")}</MenuNote>
         </>
       )}
     </>

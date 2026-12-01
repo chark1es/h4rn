@@ -6,8 +6,8 @@ use ts_rs::TS;
 
 use crate::blob::BlobRange;
 use crate::common::{
-    ApprovalDecision, DeviceInfo, HarnessKind, RuntimeMode, ThreadFilter, ThreadTab, Topic,
-    WorktreeRequest,
+    ActivePlacement, ApprovalDecision, DeviceInfo, HarnessKind, RuntimeMode, ThreadFilter,
+    ThreadOrderKey, ThreadTab, Topic, WorktreeRequest,
 };
 use crate::ids::{AttachmentId, DeviceId, HostId, TerminalId, ThreadId, TurnId};
 
@@ -340,6 +340,11 @@ pub enum ClientRequest {
         thread_id: ThreadId,
         /// Wake time.
         until: Option<DateTime<Utc>>,
+        /// Wake it into Active at this place (a drag out of Snoozed); only
+        /// with `until: None`. Needs `thread_lifecycle >= 3`.
+        #[serde(default)]
+        #[ts(optional)]
+        placement: Option<ActivePlacement>,
     },
     /// Settle a thread (ADR-056).
     ///
@@ -363,6 +368,11 @@ pub enum ClientRequest {
         #[serde(default)]
         #[ts(optional)]
         restore_unsettled_at: Option<DateTime<Utc>>,
+        /// Bring it back at this place in Active (a drag out of Settled).
+        /// Needs `thread_lifecycle >= 3`.
+        #[serde(default)]
+        #[ts(optional)]
+        placement: Option<ActivePlacement>,
     },
     /// Pin a thread. Pinning a settled thread makes it Active.
     PinThread {
@@ -373,11 +383,22 @@ pub enum ClientRequest {
         #[serde(default)]
         #[ts(optional)]
         order_key: Option<String>,
+        /// Other pinned threads' new keys, written with the pin (a drag into
+        /// Pinned). When set, `order_key` also moves a thread that is
+        /// already pinned. Needs `thread_lifecycle >= 3`.
+        #[serde(default)]
+        #[ts(optional)]
+        section_keys: Option<Vec<ThreadOrderKey>>,
     },
     /// Remove a thread's pin.
     UnpinThread {
         /// Thread to unpin.
         thread_id: ThreadId,
+        /// Put it at this place in Active (a drag out of Pinned). Needs
+        /// `thread_lifecycle >= 3`.
+        #[serde(default)]
+        #[ts(optional)]
+        placement: Option<ActivePlacement>,
     },
     /// Move a pinned thread inside Pinned. Refused for an unpinned thread.
     ReorderPinnedThread {
@@ -385,6 +406,11 @@ pub enum ClientRequest {
         thread_id: ThreadId,
         /// New order key.
         order_key: String,
+        /// Other pinned threads' new keys, written with the move. Needs
+        /// `thread_lifecycle >= 3`.
+        #[serde(default)]
+        #[ts(optional)]
+        section_keys: Option<Vec<ThreadOrderKey>>,
     },
     /// Move a thread inside Active. Refused for a pinned or settled thread.
     ReorderActiveThread {
@@ -392,6 +418,11 @@ pub enum ClientRequest {
         thread_id: ThreadId,
         /// New order key.
         order_key: String,
+        /// Other Active threads' new keys, written with the move. Needs
+        /// `thread_lifecycle >= 3`.
+        #[serde(default)]
+        #[ts(optional)]
+        section_keys: Option<Vec<ThreadOrderKey>>,
     },
     /// Set one thread's auto-settle behaviour: Follow settings (`true`) or
     /// Never (`false`).
@@ -2487,6 +2518,7 @@ mod tests {
                 ClientRequest::Snooze {
                     thread_id: thread(),
                     until: None,
+                    placement: None,
                 },
                 Approve,
             ),
@@ -2501,6 +2533,7 @@ mod tests {
                     thread_id: thread(),
                     restore: false,
                     restore_unsettled_at: None,
+                    placement: None,
                 },
                 Approve,
             ),
@@ -2508,12 +2541,14 @@ mod tests {
                 ClientRequest::PinThread {
                     thread_id: thread(),
                     order_key: None,
+                    section_keys: None,
                 },
                 Approve,
             ),
             (
                 ClientRequest::UnpinThread {
                     thread_id: thread(),
+                    placement: None,
                 },
                 Approve,
             ),
@@ -2521,6 +2556,7 @@ mod tests {
                 ClientRequest::ReorderPinnedThread {
                     thread_id: thread(),
                     order_key: "m".into(),
+                    section_keys: None,
                 },
                 Approve,
             ),
@@ -2528,6 +2564,7 @@ mod tests {
                 ClientRequest::ReorderActiveThread {
                     thread_id: thread(),
                     order_key: "m".into(),
+                    section_keys: None,
                 },
                 Approve,
             ),
