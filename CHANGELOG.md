@@ -11,11 +11,16 @@ All notable changes to h4rn are recorded here. The format follows
   sidebar, the palette) opens a searchable "New thread in…" list of your projects, most recently
   used first with the current thread's project leading, so `⌘⇧N`, `Enter` and typing is all it
   takes. A project's own New thread skips the list. The draft opens in the main view like T3's
-  draft chat: the composer with harness, model, effort and mode, and under it a branch toolbar to
-  run in the project's checkout (**Local**) or a **New worktree**. **Add project…** in the list
-  opens Add project and carries on into the new thread once the project is added.
+  draft chat: the composer with the same compact harness, model, thinking and permission controls
+  as a thread's, and under it a branch toolbar to run in the project's checkout (**Local**) or a
+  **New worktree**. **Add project…** in the list opens Add project and carries on into the new
+  thread once the project is added; a clone you send to the background offers **Start a thread**
+  in its notification when it finishes instead of opening a draft unasked. The empty inbox lists
+  your four most recent projects, No project and Add project as one-click ways into the same draft,
+  replacing its separate Start a thread box.
 - **Chats: threads without a project.** "No project" in the list starts a chat. The daemon gives
-  each chat its own new, empty folder (`~/h4rn/chats/<name from your first message>` by default),
+  each chat its own new, empty folder in the `chats` folder of the h4rn folder
+  (`~/h4rn/chats/<name from your first message>` by default; it moves with **Cloned repositories**),
   chats sit together in a **Chats** group in the sidebar and the phone inbox, and a chat has no
   worktree or branch. A fork of a chat is a chat too.
 - **New worktrees can start from the remote's default branch.** **From origin** in the branch
