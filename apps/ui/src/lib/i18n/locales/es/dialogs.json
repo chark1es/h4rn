@@ -301,7 +301,8 @@
       "failed": "No se pudo clonar {{name}}",
       "failedBody": "git se detuvo antes de terminar la clonación.",
       "cancelFailed": "No se pudo cancelar la clonación",
-      "reusedBody": "{{path}} ya contenía este repositorio, así que se añadió tal cual."
+      "reusedBody": "{{path}} ya contenía este repositorio, así que se añadió tal cual.",
+      "startThread": "Iniciar un hilo"
     },
     "submit": {
       "importing": "Importando…",

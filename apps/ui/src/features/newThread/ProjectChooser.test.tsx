@@ -34,6 +34,7 @@ vi.mock("@/features/projects/store", async (importOriginal) => ({
     selector({ projects: mock.projects, home: "/home/me" }),
 }));
 
+import { clearPendingAdd } from "./continueAfterAdd";
 import { ProjectChooser } from "./ProjectChooser";
 
 function host(hostId: string, name: string): HostSummary {
@@ -84,7 +85,10 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearPendingAdd();
+});
 
 describe("new thread chooser", () => {
   it("lists the projects with No project and Add project", () => {

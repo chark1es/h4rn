@@ -3215,6 +3215,99 @@
   max-width: none;
 }
 
+/* The inbox start screen: a short list into the new-thread flow. */
+.q-start {
+  width: min(520px, 100%);
+  min-width: 0;
+  padding: 24px 0;
+}
+.q-start-title {
+  margin: 0 0 6px;
+  color: var(--fg);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+.q-start-lead {
+  margin: 0 0 16px;
+  color: var(--fg-2);
+  line-height: 19px;
+}
+.q-start-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-radius: 10px;
+  background: var(--bg-raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+.q-start-list > li + li {
+  border-top: 1px solid var(--line);
+}
+.q-start-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  color: var(--fg);
+  text-align: start;
+}
+.q-start-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+.q-start-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.q-start-row:disabled {
+  opacity: 0.45;
+}
+.q-start-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--fg-3);
+}
+.q-start-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.q-start-label {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.q-start-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: end;
+  color: var(--fg-3);
+  font-size: 12px;
+}
+.q-start-foot {
+  display: flex;
+  margin-top: 12px;
+}
+.q-start-hint {
+  margin: 12px 0 0;
+  color: var(--fg-3);
+  font-size: 12px;
+}
+@media (max-width: 639px) {
+  .q-start-row {
+    height: 44px;
+  }
+}
+
 .q-chips {
   display: flex;
   flex-wrap: wrap;

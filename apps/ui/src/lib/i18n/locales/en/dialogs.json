@@ -296,7 +296,8 @@
       "failed": "Could not clone {{name}}",
       "failedBody": "git stopped before the clone finished.",
       "cancelFailed": "Could not cancel the clone",
-      "reusedBody": "{{path}} already held this repository, so it was added as it is."
+      "reusedBody": "{{path}} already held this repository, so it was added as it is.",
+      "startThread": "Start a thread"
     },
     "submit": {
       "importing": "Importing…",

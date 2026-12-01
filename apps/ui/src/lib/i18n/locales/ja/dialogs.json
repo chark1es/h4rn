@@ -291,7 +291,8 @@
       "failed": "{{name}} をクローンできませんでした",
       "failedBody": "クローンが終わる前に git が停止しました。",
       "cancelFailed": "クローンをキャンセルできませんでした",
-      "reusedBody": "{{path}} にはすでにこのリポジトリがあったため、そのまま追加しました。"
+      "reusedBody": "{{path}} にはすでにこのリポジトリがあったため、そのまま追加しました。",
+      "startThread": "スレッドを開始"
     },
     "submit": {
       "importing": "インポートしています…",

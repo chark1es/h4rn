@@ -1,6 +1,6 @@
 import { createCommandController } from "@ui-sdk/react/command";
 import { FolderGit2Icon, FolderIcon, FolderPlusIcon, MessageSquareDashedIcon } from "lucide-react";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -18,7 +18,14 @@ import { hostEnabled } from "@/lib/host-switch";
 import { closeNewThreadChooser, openAddProject, openNewThread, useApp } from "@/lib/store/appStore";
 import { defaultThreadHostId } from "@/lib/thread-hosts";
 import { type ChooserRow, chooserProjects, chooserRows } from "./chooser";
-import { addedProject, CLOSE_GRACE_MS, expired, type PendingAdd } from "./continueAfterAdd";
+import {
+  addedProject,
+  beginAddThenThread,
+  CLOSE_GRACE_MS,
+  clearPendingAdd,
+  expired,
+  pendingAdd,
+} from "./continueAfterAdd";
 
 /**
  * "New thread in…": the first step of a new thread, like T3 Code's command
@@ -74,26 +81,27 @@ export function ProjectChooser() {
     addKeywords: [t("newThread.chooser.addProjectHint"), "clone", "folder"],
   });
 
-  // "Add project…" continues into a new thread once the project is added.
-  const pending = useRef<PendingAdd | null>(null);
+  // "Add project…" (here or on the inbox start screen) continues into a new
+  // thread once the project is added while the dialog is still open, or just
+  // as it closes. A clone sent to the background ends the wait: its
+  // completion toast offers "Start a thread" instead of opening a draft
+  // minutes later.
   useEffect(() => {
-    const waiting = pending.current;
+    const waiting = pendingAdd();
     if (!waiting) return;
     if (expired(waiting, Date.now())) {
-      pending.current = null;
+      clearPendingAdd(waiting);
       return;
     }
     const added = addedProject(waiting, projects);
     if (added) {
-      pending.current = null;
+      clearPendingAdd(waiting);
       openNewThread({ host: added.host, workspace: added.path });
       return;
     }
     if (addProjectOpen) return;
     waiting.closedAt ??= Date.now();
-    const timer = window.setTimeout(() => {
-      if (pending.current === waiting) pending.current = null;
-    }, CLOSE_GRACE_MS);
+    const timer = window.setTimeout(() => clearPendingAdd(waiting), CLOSE_GRACE_MS);
     return () => window.clearTimeout(timer);
   }, [projects, addProjectOpen]);
 
@@ -107,7 +115,7 @@ export function ProjectChooser() {
         openNewThread({ host: startHost, chat: true });
         return;
       case "add":
-        pending.current = { before: projects, closedAt: null };
+        beginAddThenThread(projects);
         closeNewThreadChooser();
         openAddProject();
         return;

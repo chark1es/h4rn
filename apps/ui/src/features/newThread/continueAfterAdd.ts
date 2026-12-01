@@ -38,3 +38,26 @@ export function addedProject(pending: PendingAdd, projects: readonly Project[]):
 export function expired(pending: PendingAdd, now: number): boolean {
   return pending.closedAt !== null && now - pending.closedAt > CLOSE_GRACE_MS;
 }
+
+/**
+ * The one "Add project…" that should continue into a new thread, wherever it
+ * was chosen (the chooser, the inbox start screen). Module state, so the
+ * chooser (always mounted) can finish what the start screen began, and the
+ * clone store can tell a clone started for a new thread from any other.
+ */
+let pending: PendingAdd | null = null;
+
+/** "Add project…" was chosen to start a thread: continue once one is added. */
+export function beginAddThenThread(before: readonly Project[]): void {
+  pending = { before, closedAt: null };
+}
+
+/** The add waiting to continue into a new thread, if any. */
+export function pendingAdd(): PendingAdd | null {
+  return pending;
+}
+
+/** Ends the wait (it continued, ran out, or `which` is no longer current). */
+export function clearPendingAdd(which?: PendingAdd): void {
+  if (which === undefined || pending === which) pending = null;
+}

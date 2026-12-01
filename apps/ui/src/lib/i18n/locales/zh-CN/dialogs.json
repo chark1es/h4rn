@@ -291,7 +291,8 @@
       "failed": "无法克隆 {{name}}",
       "failedBody": "git 在克隆完成前停止了。",
       "cancelFailed": "无法取消克隆",
-      "reusedBody": "{{path}} 中已有这个仓库，因此直接添加了它。"
+      "reusedBody": "{{path}} 中已有这个仓库，因此直接添加了它。",
+      "startThread": "开始对话"
     },
     "submit": {
       "importing": "正在导入…",
