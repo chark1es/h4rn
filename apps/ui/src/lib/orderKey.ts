@@ -18,6 +18,7 @@ function isValidOrderKey(key: string): boolean {
 
 /** Midpoint of two digit strings read as fractions in (0, 1); "" is the open bound. */
 function midpoint(a: string, b: string): string {
+  // i18n-ignore-next-line: a programming error, never shown; callers check the order first
   if (b !== "" && a >= b) throw new Error("orderKey midpoint: bounds out of order");
   if (b !== "") {
     let n = 0;

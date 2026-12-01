@@ -56,17 +56,19 @@ export function needsAttention(thread: ThreadSummary, now: number): boolean {
  * Whether this summary came from a daemon older than ADR-056: those never
  * send `section`, so their placement lives only in the legacy `tab`.
  */
-export function isLegacySummary(thread: ThreadSummary): boolean {
+export function isLegacySummary(thread: Pick<ThreadSummary, "section">): boolean {
   return thread.section === undefined;
 }
 
 /** The stored settlement says Settled (or, on an older daemon, the Settled tab). */
-export function isSettled(thread: ThreadSummary): boolean {
+export function isSettled(
+  thread: Pick<ThreadSummary, "section" | "tab" | "settled_override">,
+): boolean {
   return isLegacySummary(thread) ? thread.tab === "settled" : thread.settled_override === "settled";
 }
 
 /** The daemon's Working predicate, including its 2-second exit grace. */
-export function isWorking(thread: ThreadSummary): boolean {
+export function isWorking(thread: Pick<ThreadSummary, "section" | "tab" | "working">): boolean {
   return isLegacySummary(thread) ? thread.tab === "working" : thread.working === true;
 }
 

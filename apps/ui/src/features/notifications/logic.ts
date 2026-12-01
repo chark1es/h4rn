@@ -20,6 +20,7 @@ import type {
 } from "@/gen";
 import type { ConnectionStatus, EventEnvelope } from "@/lib/client/types";
 import { i18n } from "@/lib/i18n";
+import { isSettled, isWorking } from "@/lib/inbox";
 
 import type { NotificationSettings } from "./settings";
 
@@ -174,26 +175,59 @@ export function finishedBody(lastTurn: LastTurn | null): string {
   }
 }
 
+/** What the notifier remembers of a thread's last summary. */
+export type SummaryBaseline = Pick<
+  ThreadSummary,
+  | "tab"
+  | "needs_attention"
+  | "agent_state"
+  | "section"
+  | "working"
+  | "settled_override"
+  | "active_turn_id"
+>;
+
+/** The baseline fields of a summary (optional fields stay absent). */
+export function baselineOf(summary: SummaryBaseline): SummaryBaseline {
+  return {
+    tab: summary.tab,
+    needs_attention: summary.needs_attention,
+    agent_state: summary.agent_state,
+    ...(summary.section !== undefined ? { section: summary.section } : {}),
+    ...(summary.working !== undefined ? { working: summary.working } : {}),
+    ...(summary.settled_override !== undefined
+      ? { settled_override: summary.settled_override }
+      : {}),
+    ...(summary.active_turn_id !== undefined ? { active_turn_id: summary.active_turn_id } : {}),
+  };
+}
+
 /**
  * Whether this summary update is the authoritative end of a turn.
  *
- * `done` is the ordinary landing. `failure` is a thread that raises its hand
- * while still settling (for example a host that went unreachable at the same
- * time); the turn is over even though the tab has not reached Done yet.
+ * `done` is the ordinary landing (ADR-056): the thread stops working (after
+ * the daemon's 2-second exit grace) and no turn is running any more. A
+ * thread that settles at that moment was placed, not finished. On an older
+ * daemon `working` is its Working tab, so the rule reads the same.
+ * `failure` is a thread that raises its hand while it is still working or
+ * settled (for example a host that went unreachable at the same time); the
+ * turn is over even though it has not landed yet.
  */
 export type FinishedTransition = "done" | "failure";
 
 export function finishedTransition(
-  previous: Pick<ThreadSummary, "tab" | "needs_attention" | "agent_state"> | undefined,
-  next: Pick<ThreadSummary, "tab" | "needs_attention" | "agent_state">,
+  previous: SummaryBaseline | undefined,
+  next: SummaryBaseline,
 ): FinishedTransition | null {
   if (!previous) return null;
-  if (next.tab === "done" && previous.tab !== "done") return "done";
+  if (isWorking(previous) && !isWorking(next) && !next.active_turn_id && !isSettled(next)) {
+    return "done";
+  }
   if (
     !previous.needs_attention &&
     next.needs_attention &&
     next.agent_state === "error" &&
-    next.tab !== "done"
+    (isWorking(next) || isSettled(next))
   ) {
     return "failure";
   }
@@ -205,12 +239,12 @@ export function finishedTransition(
  *
  * This follows the daemon's thread summary, not the raw `turn_completed`
  * event: a turn that completes while the next queued turn starts in the same
- * update stays Working and says nothing, and an interrupted turn that lands
- * in Done still notifies. A failure announced while the thread settles is not
- * repeated when it reaches Done.
+ * update stays working and says nothing, and an interrupted turn that stops
+ * working still notifies. A failure announced while the thread was still
+ * working is not repeated when it stops.
  */
 export function finishedDraft(
-  previous: Pick<ThreadSummary, "tab" | "needs_attention" | "agent_state"> | undefined,
+  previous: SummaryBaseline | undefined,
   next: ThreadSummary,
   options: {
     settings: NotificationSettings;
@@ -221,13 +255,13 @@ export function finishedDraft(
     /** A live (not replayed) `turn_completed` for the current turn was seen. */
     liveCompletion?: boolean;
     /**
-     * The summary says the person just placed the thread in this tab.
+     * The summary says the person just placed the thread (settled,
+     * un-settled or pinned it).
      *
-     * Another client's manual move to Done arrives as a plain summary and is
-     * not the end of a turn, even when this client still remembers a live
-     * completion. The same flag is also set for the hand-set Working pin and
-     * for a manual move to Working; those are per-thread overrides, not a
-     * finished turn, and must never silence a failure alert.
+     * Another client's placement arrives as a plain summary and is not the
+     * end of a turn, even when this client still remembers a live
+     * completion. A pin is a placement too, but it is not a finished turn
+     * and must never silence a failure alert.
      */
     placedByUser?: boolean;
   },
@@ -237,12 +271,12 @@ export function finishedDraft(
   if (next.parent_thread_id) return null;
   const transition = finishedTransition(previous, next);
   if (!transition) return null;
-  // Only a Done transition can be the placement itself. A failure raises its
-  // hand while the thread is still Working (possibly because the person pinned
-  // it there), and staying quiet would hide the one thing worth saying.
+  // Only a done transition can be the placement itself. A failure raises its
+  // hand while the thread is still working (possibly while the person pinned
+  // it), and staying quiet would hide the one thing worth saying.
   if (transition === "done" && options.placedByUser) return null;
   if (!options.settings.finishedTurns) return null;
-  // The summary moving to Done is not news by itself: a different client may
+  // The thread stopping work is not news by itself: a different client may
   // have moved the thread, or the list may have healed a gap after a failed
   // subscribe. Only a live completion for this thread's current turn makes
   // this the end of something the person was waiting for.

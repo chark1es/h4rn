@@ -102,10 +102,9 @@ describe("threadMenuModel", () => {
   });
 
   it("hides auto-settle on an older daemon but keeps pin, settle and snooze", () => {
-    const old = threadMenuModel(
-      thread({ section: undefined, tab: "settled", settled_override: undefined }),
-      { now: NOW, lifecycle: false },
-    );
+    // An older daemon sends no section, working or stored settlement.
+    const { section: _section, working: _working, ...legacy } = thread({ tab: "settled" });
+    const old = threadMenuModel(legacy, { now: NOW, lifecycle: false });
     expect(old.autoSettle).toBeNull();
     expect(old.settle).toBe("unsettle");
     expect(old.pin).toBe("pin");

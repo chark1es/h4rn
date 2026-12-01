@@ -159,7 +159,8 @@ describe("the thread view in another language", () => {
     expect(
       await screen.findByRole("menuitem", { name: "Bifurcar desde el último turno" }),
     ).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Mantener en «En curso»" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /Fijar el hilo/ })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /Resolver el hilo/ })).toBeTruthy();
   });
 
   it("words turn outcomes, usage limits and plans in the active language", async () => {
