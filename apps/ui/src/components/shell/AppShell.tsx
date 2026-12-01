@@ -27,7 +27,7 @@ import { RightPanel } from "@/components/panel/RightPanel";
 import { OfflineBanner } from "@/components/shell/OfflineBanner";
 import { PhoneNav } from "@/components/shell/PhoneNav";
 import { ShellSplit } from "@/components/shell/ShellSplit";
-import { Sidebar } from "@/components/shell/Sidebar";
+import { Sidebar, SidebarRail } from "@/components/shell/Sidebar";
 import { HarnessSwitchCommand } from "@/components/thread/HarnessSwitch";
 import { ThreadPane } from "@/components/thread/ThreadPane";
 import {
@@ -82,6 +82,7 @@ import { projectName } from "@/lib/grouping";
 import { hostEnabled } from "@/lib/host-switch";
 import { titleWithShortcut } from "@/lib/keybindings";
 import { NewThreadDraftSession } from "@/lib/newThreadDraft";
+import { useDesktopQuitShortcut } from "@/lib/platform/desktopShell";
 import {
   closeLinkPullRequest,
   createThread,
@@ -886,6 +887,9 @@ function PhoneIdeNotice() {
  * the window crosses the phone breakpoint; it moves itself between corners.
  */
 export function AppShell() {
+  // Closing the desktop window only hides or minimizes it; Ctrl+Q quits on
+  // Windows and Linux, where there is no app menu to carry it.
+  useDesktopQuitShortcut();
   return (
     <>
       <ShellLayout />
@@ -1020,6 +1024,7 @@ function ShellLayout() {
           onWidth={setPanelWidth}
         >
           <div ref={viewRef} className="flex min-h-0 min-w-0 flex-1">
+            <SidebarRail />
             {main}
           </div>
         </ShellSplit>

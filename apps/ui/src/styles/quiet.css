@@ -5043,6 +5043,18 @@
 .q-hd-l .q-vsep {
   margin: 0 4px 0 6px;
 }
+/* A collapsed sidebar leaves this rail on pages whose header has no Show
+   sidebar button; its first button sits on the header row's centre line. */
+.q-side-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  width: 48px;
+  padding-top: calc((var(--header-height) - 28px) / 2);
+  border-right: 1px solid var(--line);
+}
 .q-ibtn {
   position: relative;
 }

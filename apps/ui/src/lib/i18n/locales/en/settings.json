@@ -54,9 +54,12 @@
     "openAtLogin": "Open at login",
     "openAtLoginHint": "Start h4rn when you sign in to this computer",
     "keepInTray": "Keep running in tray",
-    "trayMissing": "No tray icon was created, so closing the window quits h4rn",
-    "trayKeeps": "Closing the window keeps h4rn in the tray — open h4rn again to show it",
-    "trayQuits": "Closing the window quits h4rn"
+    "closeTray": "Closing the window hides h4rn in the tray and threads keep running — click the tray icon to show it",
+    "closeDock": "Closing the window keeps h4rn in the Dock and threads keep running",
+    "closeTaskbar": "Closing the window minimizes h4rn and threads keep running",
+    "trayMissing": "No tray icon is available, so closing the window minimizes h4rn and threads keep running",
+    "quit": "Quit h4rn",
+    "quitHint": "Stops h4rn and the threads it runs on this computer ({{shortcut}})"
   },
   "about": {
     "title": "About",

@@ -167,6 +167,7 @@ pub fn run() {
             commands::keychain_delete,
             settings::shell_settings,
             settings::shell_set_keep_in_tray,
+            tray::shell_quit,
             updates::app_update_state,
             updates::app_update_check,
             updates::app_update_download,
@@ -179,8 +180,9 @@ pub fn run() {
             // Reads the install record, so it needs the app's paths.
             app.manage(UpdateState::new(&handle));
 
-            // The close button's behaviour has to be known before the UI
-            // loads, so the shell reads it during setup and owns the file.
+            // Where the close button puts the window has to be known before
+            // the UI loads, so the shell reads it during setup and owns the
+            // file.
             let shell_settings = settings::load(&handle);
             diagnostics::info(if shell_settings.keep_in_tray {
                 "keep running in tray is on"
@@ -189,7 +191,7 @@ pub fn run() {
             });
             app.manage(ShellSettingsState(std::sync::Mutex::new(shell_settings)));
             // Only a created tray may hide the window: without one, closing
-            // would leave the app running with no way to bring it back.
+            // minimizes it (or hides it to the Dock on macOS) instead.
             let tray_available = match tray::create(&handle) {
                 Ok(()) => true,
                 Err(error) => {
@@ -258,7 +260,9 @@ pub fn run() {
         .expect("error while building the h4rn desktop shell");
 
     app.run(|handle, event| match event {
-        // Closing the last window or tray Quit. During an update's handoff
+        // A quit: tray Quit, Cmd/Ctrl+Q, Settings' Quit, or the window
+        // closing for real once one of those began (closing it otherwise
+        // only hides or minimizes it, `tray::watch_window`). During an update's handoff
         // to the installer the quit is deferred, or the app would exit with
         // the daemon stopped and no update applied. Otherwise the daemon is
         // stopped first, off the main thread, and the app exits once it is
@@ -298,7 +302,7 @@ pub fn run() {
         }
         // A dock click on macOS with no visible window (or with one behind
         // other apps) is the same request as a second launch: show and focus
-        // the window that "Keep running in tray" hid.
+        // the window that closing it hid.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
             has_visible_windows,

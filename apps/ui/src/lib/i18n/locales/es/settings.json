@@ -56,9 +56,12 @@
     "openAtLogin": "Abrir al iniciar sesión",
     "openAtLoginHint": "h4rn se abre al iniciar sesión en este equipo",
     "keepInTray": "Seguir en la bandeja",
-    "trayMissing": "No se creó ningún icono en la bandeja, así que cerrar la ventana cierra h4rn",
-    "trayKeeps": "Cerrar la ventana deja h4rn en la bandeja; abre h4rn de nuevo para mostrarlo",
-    "trayQuits": "Cerrar la ventana cierra h4rn"
+    "closeTray": "Cerrar la ventana oculta h4rn en la bandeja y los hilos siguen en marcha; haz clic en el icono de la bandeja para mostrarlo",
+    "closeDock": "Cerrar la ventana deja h4rn en el Dock y los hilos siguen en marcha",
+    "closeTaskbar": "Cerrar la ventana minimiza h4rn y los hilos siguen en marcha",
+    "trayMissing": "No hay ningún icono en la bandeja, así que cerrar la ventana minimiza h4rn y los hilos siguen en marcha",
+    "quit": "Salir de h4rn",
+    "quitHint": "Detiene h4rn y los hilos que ejecuta en este equipo ({{shortcut}})"
   },
   "about": {
     "title": "Acerca de",

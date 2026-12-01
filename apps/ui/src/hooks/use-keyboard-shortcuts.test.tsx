@@ -93,6 +93,37 @@ function row(id: string, patch: Partial<ThreadSummary>): ThreadSummary {
   } as ThreadSummary;
 }
 
+describe("mod+b", () => {
+  const modB = { key: "b", code: "KeyB", ctrlKey: true };
+  const setSidebar = (sidebarOpen: boolean) => {
+    const state = getState();
+    store.setState({
+      ...state,
+      ui: { ...state.ui, layout: { ...state.ui.layout, sidebarOpen } },
+    });
+  };
+  afterEach(() => setSidebar(true));
+
+  it("brings a collapsed sidebar back while the composer has focus", () => {
+    setSidebar(false);
+    const { getByLabelText } = render(<Shortcuts />);
+    fireEvent.keyDown(getByLabelText("composer"), modB);
+    expect(getState().ui.layout.sidebarOpen).toBe(true);
+    fireEvent.keyDown(getByLabelText("composer"), modB);
+    expect(getState().ui.layout.sidebarOpen).toBe(false);
+  });
+
+  it("leaves a key the terminal already handled alone", () => {
+    setSidebar(false);
+    const { getByLabelText } = render(<Shortcuts />);
+    const field = getByLabelText("composer");
+    // xterm sends Ctrl+B to the shell and cancels the event.
+    field.addEventListener("keydown", (event) => event.preventDefault());
+    fireEvent.keyDown(field, modB);
+    expect(getState().ui.layout.sidebarOpen).toBe(false);
+  });
+});
+
 describe("Next and Previous thread", () => {
   const settled = Array.from({ length: 12 }, (_, index) =>
     row(`s${String(index).padStart(2, "0")}`, {
