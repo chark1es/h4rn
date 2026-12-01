@@ -11091,6 +11091,17 @@ impl ThreadManager {
         {
             handle.abort();
         }
+        // A pull-request read for auto-settle is only a read; its result
+        // would be read again after a restart.
+        if let Some(handle) = self
+            .inner
+            .pull_request_refresh
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            handle.abort();
+        }
 
         let handles: Vec<ThreadHandle> = {
             let threads = self.inner.threads.lock().await;
