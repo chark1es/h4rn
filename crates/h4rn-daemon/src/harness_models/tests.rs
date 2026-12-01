@@ -636,7 +636,7 @@ fn agent(id: &str, installed: bool, models: &[&str]) -> AgentSnapshot {
             })
             .collect(),
         efforts: Vec::new(),
-        resumes: false,
+        resumes: None,
         fingerprint: format!("{id}-v1"),
     }
 }

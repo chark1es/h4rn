@@ -115,11 +115,12 @@ pub trait ReportedEfforts: Send + Sync {
         Vec::new()
     }
 
-    /// Whether the configured agent's last probe found it can load or resume
-    /// a session. `false` when unknown.
-    fn agent_resumes(&self, agent_id: &str) -> bool {
+    /// Whether the configured agent can load or resume a session, from its
+    /// last probe. `None` when unknown (never probed, or a record written
+    /// before the daemon asked).
+    fn agent_resumes(&self, agent_id: &str) -> Option<bool> {
         let _ = agent_id;
-        false
+        None
     }
 }
 
@@ -769,7 +770,7 @@ struct Inner {
     worktrees: std::sync::OnceLock<Arc<crate::worktrees::create::WorktreeCreator>>,
     /// Effort levels the detected model lists report, installed once by the
     /// daemon assembly.
-    reported_efforts: std::sync::OnceLock<Arc<dyn ReportedEfforts>>,
+    reported_efforts: Arc<std::sync::OnceLock<Arc<dyn ReportedEfforts>>>,
     /// Told when a thread settles (guest links, pull-request watches).
     settle_hooks: std::sync::RwLock<Vec<Arc<dyn SettleHook>>>,
     /// The machine's auto-settle settings (ADR-056).
@@ -1186,14 +1187,15 @@ impl ThreadRecordHold {
     }
 }
 
-/// What one configured ACP agent is known to do, remembered on its thread.
+/// What one configured ACP agent's live session reported about it,
+/// remembered on its thread so a detach does not forget it.
 #[derive(Clone, Debug)]
 struct AgentFacts {
     /// The agent instance these facts describe.
     agent_id: String,
     /// Whether it loads or resumes a session, keeping the model it was on.
     resumes: bool,
-    /// The model ids that mean the agent's own default, when a session said.
+    /// The model ids that mean the agent's own default to that session.
     default_models: Vec<String>,
 }
 
@@ -1365,10 +1367,13 @@ struct ThreadRecord {
     /// catalogue describes the old model, so it is neither published nor used
     /// to accept a level. Reset with the session.
     model_change_pending: bool,
-    /// What this thread's ACP agent is known to do, from its live sessions
-    /// (else its probe). Kept across a detach: it describes the agent, not
-    /// one session.
+    /// What this thread's ACP agent's live sessions reported. Kept across a
+    /// detach (it describes the agent, not one session), but not persisted:
+    /// without it the agent's probe answers, read live.
     agent_facts: Option<AgentFacts>,
+    /// The daemon's detected-model and agent source, shared so the summary
+    /// can read an agent's probed capabilities when it is built.
+    efforts_source: Arc<std::sync::OnceLock<Arc<dyn ReportedEfforts>>>,
     /// The live session's tool token was dropped by a revoke.
     ///
     /// A harness session is handed its token once, at start, so it cannot be
@@ -4351,19 +4356,37 @@ impl ThreadRecord {
     /// resume, so that session keeps the model it was running, and the
     /// default's levels say nothing about it. Holds with or without a live
     /// session; a live one on the default reports its own levels instead.
+    ///
+    /// Whether the agent resumes is what its live sessions reported, else its
+    /// probe, read now (so a restored thread answers too). An agent never
+    /// probed is treated as resuming: guessing it starts afresh would offer
+    /// levels the resumed session may refuse.
     fn default_levels_unknown(&self) -> bool {
-        let Some(facts) = self.agent_facts.as_ref() else {
+        if self.meta.harness != HarnessKind::Acp || self.meta.resume_id.is_none() {
+            return false;
+        }
+        let Some(agent_id) = self.meta.agent_id.as_deref() else {
             return false;
         };
-        self.meta.harness == HarnessKind::Acp
-            && self.meta.agent_id.as_deref() == Some(facts.agent_id.as_str())
-            && facts.resumes
-            && self.meta.resume_id.is_some()
+        let facts = self
+            .agent_facts
+            .as_ref()
+            .filter(|facts| facts.agent_id == agent_id);
+        let resumes = match facts {
+            Some(facts) => Some(facts.resumes),
+            None => self
+                .efforts_source
+                .get()
+                .and_then(|source| source.agent_resumes(agent_id)),
+        };
+        resumes.unwrap_or(true)
             && (h4rn_harness::models::is_default_placeholder(&self.meta.model)
-                || facts
-                    .default_models
-                    .iter()
-                    .any(|alias| alias.eq_ignore_ascii_case(self.meta.model.trim())))
+                || facts.is_some_and(|facts| {
+                    facts
+                        .default_models
+                        .iter()
+                        .any(|alias| alias.eq_ignore_ascii_case(self.meta.model.trim()))
+                }))
     }
 
     /// Whether the saved model and level are still the ones the live session
@@ -4482,7 +4505,7 @@ impl ThreadManager {
             meter: std::sync::OnceLock::new(),
             text_generation: std::sync::OnceLock::new(),
             worktrees: std::sync::OnceLock::new(),
-            reported_efforts: std::sync::OnceLock::new(),
+            reported_efforts: Arc::new(std::sync::OnceLock::new()),
             settle_hooks: std::sync::RwLock::new(Vec::new()),
             lifecycle_settings: std::sync::RwLock::new(Arc::new(
                 crate::thread_lifecycle::ThreadLifecycleSettingsStore::in_memory(
@@ -5530,6 +5553,7 @@ impl ThreadManager {
             controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             model_change_pending: false,
             agent_facts: None,
+            efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -5777,6 +5801,7 @@ impl ThreadManager {
             controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             model_change_pending: false,
             agent_facts: None,
+            efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -6281,6 +6306,7 @@ impl ThreadManager {
             controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             model_change_pending: false,
             agent_facts: None,
+            efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -9726,23 +9752,7 @@ impl ThreadManager {
             model_pending,
             levels_unknown,
         ) = {
-            let mut record = handle.lock().await;
-            // An agent no live session has described yet is known from its
-            // probe.
-            if record.meta.harness == HarnessKind::Acp
-                && let Some(agent_id) = record.meta.agent_id.clone()
-                && record
-                    .agent_facts
-                    .as_ref()
-                    .is_none_or(|facts| facts.agent_id != agent_id)
-                && let Some(source) = self.inner.reported_efforts.get()
-            {
-                record.agent_facts = Some(AgentFacts {
-                    resumes: source.agent_resumes(&agent_id),
-                    agent_id,
-                    default_models: Vec::new(),
-                });
-            }
+            let record = handle.lock().await;
             (
                 record.meta.harness,
                 ThreadSettings::of(&record.meta),
@@ -12066,6 +12076,7 @@ impl Inner {
                 controls_refresh_queued: Arc::new(AtomicBool::new(false)),
                 model_change_pending: false,
                 agent_facts: None,
+                efforts_source: Arc::clone(&self.reported_efforts),
                 mcp_token_revoked: false,
                 session_settings: None,
                 settings_lock: Arc::new(Mutex::new(())),
@@ -35328,6 +35339,114 @@ mod tests {
             "the session runs the agent's default, so its levels are this thread's"
         );
         assert_eq!(summary.reasoning_efforts, vec!["low", "high"]);
+    }
+
+    /// An agent catalogue whose probe offers `levels` on the default and
+    /// answers `resumes` for agent `demo` (`None`: never probed, or an older
+    /// daemon's record).
+    struct AgentProbe {
+        levels: Vec<String>,
+        resumes: Option<bool>,
+    }
+
+    impl ReportedEfforts for AgentProbe {
+        fn reported_efforts(&self, _harness: HarnessKind, _model: &str) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+            if agent_id == "demo" && h4rn_harness::models::is_default_placeholder(model) {
+                self.levels.clone()
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn agent_resumes(&self, agent_id: &str) -> Option<bool> {
+            if agent_id == "demo" {
+                self.resumes
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Runs one turn of an ACP thread on the agent's default, so it has a
+    /// stored resume id, then reopens the manager on the same journal with
+    /// `probe` installed. Returns the reopened manager and the thread.
+    async fn reopened_resumable_default_thread(probe: AgentProbe) -> (ThreadManager, ThreadId) {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let journal: Arc<dyn Journal> =
+            Arc::new(SqliteJournal::in_memory().await.expect("journal"));
+        let host = HostId::new("host_test");
+        let fake = || {
+            FakeHarness::new()
+                .with_kind(HarnessKind::Acp)
+                .with_instance("demo")
+                .with_advertised_models(["m-1".to_string()])
+                .with_default_model("default")
+                .with_resumable_sessions()
+        };
+        let first =
+            open_test_manager_with_journal(fake(), host.clone(), Arc::clone(&journal)).await;
+        let mut request = new_thread(host.clone(), workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = first.create_thread(request).await.expect("create");
+        wait_for_idle(&first, &created.thread_id).await;
+        first.shutdown().await;
+        drop(first);
+
+        let restarted = open_test_manager_with_journal(fake(), host, journal).await;
+        restarted.set_reported_efforts(Arc::new(probe));
+        (restarted, created.thread_id)
+    }
+
+    #[tokio::test]
+    async fn a_restored_resuming_thread_on_the_default_reports_no_levels() {
+        let (manager, thread_id) = reopened_resumable_default_thread(AgentProbe {
+            levels: vec!["low".to_string(), "high".to_string()],
+            resumes: Some(true),
+        })
+        .await;
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(summary.reasoning_efforts_reported, "no levels, not unknown");
+        assert!(summary.reasoning_efforts.is_empty());
+        let refused = manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect_err("the default's levels are unknown on a resuming agent");
+        assert!(refused.to_string().contains("resumes"), "{refused}");
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_never_probed_for_resume_is_treated_as_resuming() {
+        // An acp-agents.json written before the daemon asked has no answer.
+        let (manager, thread_id) = reopened_resumable_default_thread(AgentProbe {
+            levels: vec!["low".to_string(), "high".to_string()],
+            resumes: None,
+        })
+        .await;
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(summary.reasoning_efforts_reported);
+        assert!(summary.reasoning_efforts.is_empty());
+        assert!(
+            manager
+                .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+                .await
+                .is_err()
+        );
+        manager.shutdown().await;
     }
 
     #[tokio::test]

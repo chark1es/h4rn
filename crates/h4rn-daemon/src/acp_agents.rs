@@ -46,9 +46,10 @@ struct StoredAgent {
     #[serde(default)]
     efforts: Vec<String>,
     /// Whether the last successful probe found the agent can load or resume
-    /// a session.
+    /// a session. `None` when no probe of this daemon answered it, including
+    /// a record written before the daemon asked.
     #[serde(default)]
-    resumes: bool,
+    resumes: Option<bool>,
 }
 
 /// Owns `acp-agents.json` for this daemon.
@@ -147,7 +148,7 @@ impl AcpAgentService {
             models: Vec::new(),
             modes: Vec::new(),
             efforts: Vec::new(),
-            resumes: false,
+            resumes: None,
         });
         // Persist first: a failed save must leave the live list unchanged.
         save(&self.path, &next)?;
@@ -242,7 +243,7 @@ impl AcpAgentService {
         agent.models = probe.models.clone();
         agent.modes = probe.modes.clone();
         agent.efforts = probe.efforts.clone();
-        agent.resumes = probe.resumes;
+        agent.resumes = Some(probe.resumes);
         if let Err(error) = save(&self.path, &next) {
             tracing::warn!(error = %error.message, "could not persist an ACP agent's probe result");
         } else {
@@ -661,6 +662,37 @@ mod tests {
         // The command is not on this host.
         assert!(!agents[0].installed);
         assert!(agents[0].path.is_none());
+    }
+
+    #[test]
+    fn an_older_record_does_not_claim_the_agent_starts_afresh() {
+        use crate::harness_models::AgentModelSource;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Written before the daemon asked whether the agent resumes.
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"agents": [{"id": "demo", "name": "Demo", "command": "demo-agent",
+                "models": [], "modes": [], "efforts": ["low"]}]}"#,
+        )
+        .expect("write the old list");
+        let service = AcpAgentService::open(dir.path()).expect("open");
+        let snapshot = service.agent("demo").expect("the agent");
+        assert_eq!(snapshot.efforts, ["low"]);
+        assert_eq!(
+            snapshot.resumes, None,
+            "never asked is not \"does not resume\""
+        );
+
+        // A probe's answer is stored as known.
+        {
+            let mut agents = lock(&service.agents);
+            agents[0].resumes = Some(true);
+        }
+        assert_eq!(
+            service.agent("demo").expect("the agent").resumes,
+            Some(true)
+        );
     }
 
     #[test]
