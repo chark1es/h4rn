@@ -131,7 +131,7 @@ describe("Settings → Threads → Auto-settle", () => {
     })) as HTMLElement;
     expect(merged.getAttribute("aria-checked")).toBe("true");
     expect(merged.hasAttribute("disabled")).toBe(false);
-    expect(screen.getByText(/A closed pull request settles it either way/)).toBeTruthy();
+    expect(screen.getByText(/even with this off, as long as Settle inactive threads is on/)).toBeTruthy();
     expect(screen.queryByText(/Not available yet/)).toBeNull();
 
     await act(async () => {
