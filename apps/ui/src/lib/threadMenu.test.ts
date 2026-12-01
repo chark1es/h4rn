@@ -98,12 +98,29 @@ describe("threadMenuModel", () => {
     ).toBeNull();
   });
 
-  it("offers the hover Settle on a turn paused by a usage limit, which may settle", () => {
+  it("offers the hover Settle on a usage-limit pause whose turn already ended", () => {
     const paused = model({
       agent_state: "rate_limited",
-      active_turn_id: "turn_1" as NonNullable<ThreadSummary["active_turn_id"]>,
+      resume_at: "2026-01-01T13:00:00.000Z",
     });
     expect(paused.rowAction).toBe("settle");
+  });
+
+  it("drops the hover Settle while a limit pause holds a parked prompt", () => {
+    // The parked prompt keeps its turn active through the pause.
+    const parked = model({
+      agent_state: "rate_limited",
+      resume_at: "2026-01-01T13:00:00.000Z",
+      active_turn_id: "turn_1" as NonNullable<ThreadSummary["active_turn_id"]>,
+    });
+    expect(parked.settle).toBe("settle");
+    expect(parked.rowAction).toBeNull();
+  });
+
+  it("drops the hover Settle while a typed message waits to be sent", () => {
+    const queued = model({ queued_count: 1 });
+    expect(queued.settle).toBe("settle");
+    expect(queued.rowAction).toBeNull();
   });
 
   it("offers the hover Settle on an older daemon, which moves tabs and refuses none", () => {

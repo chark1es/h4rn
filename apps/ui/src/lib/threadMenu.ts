@@ -25,8 +25,7 @@ export type ThreadMenuModel = {
   share: boolean;
   /**
    * The one action the row offers on hover, by section (T3's row action), or
-   * `null` while the daemon would refuse it: a settle is refused while a turn
-   * runs, is queued or waits on an approval or a question. The menu still
+   * `null` while the daemon would refuse it (`settleRefused`). The menu still
    * offers Settle, so the person learns why from the daemon.
    */
   rowAction: "settle" | "unsettle" | "wake" | null;
@@ -56,16 +55,23 @@ export function threadMenuModel(
 }
 
 /**
- * Whether the daemon would refuse a manual settle now (its `settle_refusal`):
- * a turn is working or queued, or an approval or a question waits. A turn
- * paused by a usage limit may settle. An older daemon moves tabs instead and
- * refuses none of these.
+ * Whether the daemon would refuse a manual settle now (`settle_thread_with`):
+ * a turn is working or queued, an approval or a question waits, a message the
+ * person typed waits in the queue, or a usage-limit pause still holds a
+ * parked prompt. A pause whose turn already ended may settle; the daemon
+ * cancels its auto-resume. An older daemon moves tabs instead and refuses
+ * none of these.
+ *
+ * The summary counts queued rows without saying which were typed, so any
+ * queued row counts; the menu still offers Settle, and the daemon cancels an
+ * automatic row when it settles. A parked prompt keeps its turn active
+ * through the pause, so a paused thread with an active turn is holding one.
  */
 export function settleRefused(thread: ThreadSummary): boolean {
-  const paused = thread.agent_state === "rate_limited" || thread.agent_state === "scheduled";
   return (
     isWorking(thread) ||
-    (thread.active_turn_id != null && !paused) ||
+    thread.active_turn_id != null ||
+    thread.queued_count > 0 ||
     thread.agent_state === "queued" ||
     thread.agent_state === "awaiting_approval"
   );
