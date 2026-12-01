@@ -3,6 +3,7 @@ import type { TransportFactory } from "@/lib/client/types";
 
 import { pathsFor, readActiveRemote } from "./active";
 import { mintRelayUrlFor } from "./session";
+import { machineAdmitted, noteMachineRefused } from "./switchGate";
 
 /**
  * Builds the secure transport for the machine selected in Settings → Hosts.
@@ -21,6 +22,15 @@ export function createRemoteTransportFactory(): TransportFactory {
             machineId: active.machineId,
             paths: pathsFor(active),
             sessionKey: remoteSessionKey(active.machineId),
+          }
+        : null,
+      // A machine switched off for the account is never dialed, not even on
+      // a direct path, and a cold start waits for Connect's answer first.
+      admit: active
+        ? async () => {
+            const admitted = await machineAdmitted(active.machineId);
+            if (!admitted) noteMachineRefused(active.machineId);
+            return admitted;
           }
         : null,
       mintRelayUrl: async () => {

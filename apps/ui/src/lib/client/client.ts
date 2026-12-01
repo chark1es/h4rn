@@ -408,7 +408,12 @@ export type ResponseOf<T extends ClientRequest["type"]> = T extends "list_worktr
  * be dropped by sequence deduplication.
  */
 export function isTransientEvent(event: Event): boolean {
-  return event.type === "fs_changed" || event.type === "fs_search_batch";
+  return (
+    event.type === "fs_changed" ||
+    event.type === "fs_search_batch" ||
+    // A host switched on or off: the whole list, sent live (ADR-057).
+    event.type === "hosts_changed"
+  );
 }
 
 type Pending = {

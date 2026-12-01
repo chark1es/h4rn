@@ -466,7 +466,7 @@
     "disconnect": "接続を切る",
     "connect": "接続",
     "switch": {
-      "label": "{{name}} を有効にする",
+      "label": "{{name}} の有効化",
       "confirmTitle": "{{name}} を無効にしますか？",
       "confirmBody": "このマシンとの接続が切れます。もう一度有効にするまで、このアカウントでサインインしているすべてのデバイスで無効のままです。",
       "confirm": "無効にする",

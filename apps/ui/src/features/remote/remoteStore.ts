@@ -19,7 +19,15 @@ import type {
 } from "@/gen";
 import { MOCK_ALLOWED, readBootConfig } from "@/lib/client/config";
 import { rotateDeviceIdentity } from "@/lib/client/secure";
-import { hostEnabled, machineEnabled, withHostEnabled } from "@/lib/host-switch";
+import {
+  hostEnabled,
+  machineEnabled,
+  machineSwitches,
+  mainHost,
+  publishHostListStale,
+  publishHostSwitches,
+  withHostEnabled,
+} from "@/lib/host-switch";
 import { i18n } from "@/lib/i18n";
 import { takeConnectPair, takeOidcCallback } from "@/lib/platform/pending";
 import {
@@ -66,6 +74,13 @@ import {
   resetConnectSession,
   setConnectClient,
 } from "./session";
+import {
+  noteMachineSwitch,
+  noteMachines,
+  noteReadSettled,
+  onMachineRefused,
+  resetSwitchGate,
+} from "./switchGate";
 
 // A request that learns this device was revoked from elsewhere ends up here,
 // whichever call made it. Only the current client counts: a request still in
@@ -236,6 +251,19 @@ function createStore(initial: RemoteState): Store {
 
 export const remoteStore = createStore(createInitialState());
 
+// Connect's switches reach the daemon's host list as soon as the machine list
+// changes here: this device's own toggle, or a re-read after one made
+// elsewhere. The pickers follow before the daemon has caught up (ADR-057).
+let publishedMachines: MachineSummary[] | null = null;
+remoteStore.subscribe(() => {
+  const { machines } = remoteStore.getState();
+  if (machines === publishedMachines) return;
+  publishedMachines = machines;
+  publishHostSwitches(
+    Object.fromEntries(machines.map((machine) => [machine.id, machineSwitches(machine)])),
+  );
+});
+
 export function useRemote<T>(selector: (state: RemoteState) => T): T {
   return useSyncExternalStore(
     remoteStore.subscribe,
@@ -393,6 +421,7 @@ export function initializeRemote(): void {
       activeMachineId: readActiveRemote()?.machineId ?? MOCK_MACHINE_ID,
       lastSyncAt: Date.now(),
     });
+    noteMachines(remoteStore.getState().machines);
     // Mock mode mirrors a phone that just opened a pairing link, so the
     // confirmation screen (scopes, expiry, claim) is reachable in a browser.
     pendingPairingRaw = `h4rn://pair?c=${MOCK_CONNECT_URL}&m=mock-machine-orion&k=bW9jay1ub2lzZQ&p=view,approve&e=${Math.floor(
@@ -409,6 +438,8 @@ export function initializeRemote(): void {
     try {
       const credentials = await readCredentials();
       if (!credentials) {
+        // No account, no switches to wait for.
+        noteReadSettled();
         patch({ phase: "signed_out", connectUrl: initialConnectUrl() });
         return;
       }
@@ -423,6 +454,9 @@ export function initializeRemote(): void {
     } catch (error) {
       patch({ phase: "error", error: describe(error) });
     } finally {
+      // Whatever happened, a saved machine waits no longer: it is dialed on
+      // the switches just read, or on the last ones this device saw.
+      noteReadSettled();
       await consumePendingDeepLinks();
     }
   })();
@@ -652,9 +686,11 @@ export async function refresh(): Promise<boolean> {
   if (mockFixtures) return true;
   const client = await loadConnectClient();
   if (!client) {
+    noteReadSettled();
     patch({ phase: "signed_out" });
     return true;
   }
+  const read = startMachineRead();
   try {
     const [me, machines, linked, pairings] = await Promise.all([
       client.me(),
@@ -671,26 +707,20 @@ export async function refresh(): Promise<boolean> {
     if (currentConnectClient() !== client) return false;
     const device =
       me.devices.find((candidate) => candidate.id === client.device.id) ?? client.device;
+    const fresh = machineReadIsFresh(read);
+    if (fresh) noteMachines(machines);
     patch({
       phase: "signed_in",
       user: me.user,
       device,
       devices: me.devices,
-      machines: withPendingSwitches(machines),
-      // A failed presence request keeps the last known answer rather than
-      // claiming the relay dropped its filter.
-      ...(linked === null
-        ? {}
-        : {
-            linkedMachines: withPendingSwitches(linked.machines),
-            linkedSupported: linked.supported,
-          }),
+      ...(fresh ? machinesPatch(machines, linked) : {}),
       pairings,
       activeMachineId: remoteStore.getState().activeMachineId,
       lastSyncAt: Date.now(),
       error: null,
     });
-    leaveSwitchedOffMachine();
+    if (fresh) leaveSwitchedOffMachine();
     return true;
   } catch (error) {
     // Same as above: a session that already ended has no error to show.
@@ -716,6 +746,48 @@ const MACHINE_SYNC_MIN_GAP_MS = 5_000;
  */
 const pendingSwitches = new Map<string, boolean>();
 
+/**
+ * Machine reads can overlap (the timer, a focus, a toggle's own refresh), and
+ * an older one can answer last. Each read is numbered when it starts and
+ * remembers how many switch changes this device had made by then. Its machine
+ * list is used only when no newer read has been applied and no switch changed
+ * here since it started, so a late answer never puts back an older state.
+ */
+let machineReadsStarted = 0;
+let machineReadApplied = 0;
+let switchChanges = 0;
+
+type MachineRead = { seq: number; switchChanges: number };
+
+function startMachineRead(): MachineRead {
+  machineReadsStarted += 1;
+  return { seq: machineReadsStarted, switchChanges };
+}
+
+function machineReadIsFresh(read: MachineRead): boolean {
+  if (read.seq < machineReadApplied || read.switchChanges !== switchChanges) return false;
+  machineReadApplied = read.seq;
+  return true;
+}
+
+/** The machine fields of a fresh read, with this device's pending switches kept. */
+function machinesPatch(
+  machines: MachineSummary[],
+  linked: LinkedMachines | null,
+): Partial<RemoteState> {
+  return {
+    machines: withPendingSwitches(machines),
+    // A failed presence request keeps the last known answer rather than
+    // claiming the relay dropped its filter.
+    ...(linked === null
+      ? {}
+      : {
+          linkedMachines: withPendingSwitches(linked.machines),
+          linkedSupported: linked.supported,
+        }),
+  };
+}
+
 function withPendingSwitches(machines: MachineSummary[]): MachineSummary[] {
   if (pendingSwitches.size === 0) return machines;
   return machines.map((machine) =>
@@ -730,6 +802,7 @@ function withPendingSwitches(machines: MachineSummary[]): MachineSummary[] {
 }
 
 function patchHostSwitch(machineId: string, hostId: string, enabled: boolean): void {
+  switchChanges += 1;
   const state = getRemoteState();
   const apply = (machine: MachineSummary) =>
     machine.id === machineId ? withHostEnabled(machine, hostId, enabled) : machine;
@@ -740,12 +813,24 @@ function patchHostSwitch(machineId: string, hostId: string, enabled: boolean): v
  * Leaves the active machine when its main host is switched off, from here or
  * from another device. This is the same clean disconnect as Disconnect, and it
  * also keeps a saved choice from reconnecting to it on the next start.
+ *
+ * Only a switch Connect confirmed counts. While this device's own change to
+ * the main host is still in flight the session stays, so a refused change
+ * that rolls back never cost the connection.
  */
 function leaveSwitchedOffMachine(): void {
   const { activeMachineId, machines } = getRemoteState();
   if (activeMachineId === null) return;
   const machine = machines.find((candidate) => candidate.id === activeMachineId);
   if (!machine || machineEnabled(machine)) return;
+  const main = mainHost(machine);
+  if (main && pendingSwitches.has(main.id)) return;
+  leaveMachine(machine.id, machine.name);
+}
+
+/** Disconnects from `machineId` because it is switched off, and says so. */
+function leaveMachine(machineId: string, name: string): void {
+  if (getRemoteState().activeMachineId !== machineId) return;
   if (mockFixtures) {
     patch({ activeMachineId: null });
   } else {
@@ -753,9 +838,21 @@ function leaveSwitchedOffMachine(): void {
   }
   pushToast({
     variant: "info",
-    title: i18n.t("sidebar:hosts.toasts.switchedOff", { name: machine.name }),
+    title: i18n.t("sidebar:hosts.toasts.switchedOff", { name }),
   });
 }
+
+// The transport refused to dial the saved machine because it is switched
+// off, read from Connect or from the last answer this device saw.
+onMachineRefused((machineId) => {
+  const { machines, active } = getRemoteState();
+  const name =
+    machines.find((machine) => machine.id === machineId)?.name ??
+    (active?.machineId === machineId ? active.machineName : null) ??
+    readActiveRemote()?.machineName ??
+    machineId;
+  leaveMachine(machineId, name);
+});
 
 /**
  * Re-reads the machine list, so a host switched on or off from another device
@@ -765,22 +862,18 @@ export async function refreshMachines(): Promise<boolean> {
   if (mockFixtures) return true;
   const client = await loadConnectClient();
   if (!client) return false;
+  const read = startMachineRead();
   try {
     const [machines, linked] = await Promise.all([
       client.machines(),
       client.linkedMachines().catch(() => null as LinkedMachines | null),
     ]);
     if (currentConnectClient() !== client) return false;
-    patch({
-      machines: withPendingSwitches(machines),
-      ...(linked === null
-        ? {}
-        : {
-            linkedMachines: withPendingSwitches(linked.machines),
-            linkedSupported: linked.supported,
-          }),
-      lastSyncAt: Date.now(),
-    });
+    // A newer read or a switch flipped here since this one started already
+    // says more; this answer would only take it back.
+    if (!machineReadIsFresh(read)) return true;
+    noteMachines(machines);
+    patch({ ...machinesPatch(machines, linked), lastSyncAt: Date.now() });
     leaveSwitchedOffMachine();
     return true;
   } catch {
@@ -833,6 +926,7 @@ export async function setHostEnabled(
   patchHostSwitch(machineId, hostId, enabled);
   if (mockFixtures) {
     pendingSwitches.delete(hostId);
+    if (mainHost(machine)?.id === hostId) noteMachineSwitch(machineId, enabled);
     leaveSwitchedOffMachine();
     return true;
   }
@@ -854,8 +948,14 @@ export async function setHostEnabled(
   try {
     const saved = await client.setHostEnabled(machineId, hostId, enabled);
     pendingSwitches.delete(hostId);
+    // Connect's answer is the switch now; a read that started earlier is
+    // dropped rather than allowed to undo it.
     patchHostSwitch(machineId, hostId, hostEnabled(saved));
+    if (mainHost(machine)?.id === hostId) noteMachineSwitch(machineId, hostEnabled(saved));
     leaveSwitchedOffMachine();
+    // The daemon re-reads Connect and pushes its new list; ask now as well,
+    // in case this connection missed that push.
+    publishHostListStale();
     return true;
   } catch (error) {
     return failed(error);
@@ -1093,6 +1193,7 @@ export async function signOut(): Promise<void> {
   deregisterDeviceAlertsOnSignOut();
   resetConnectSession();
   clearActiveRemote();
+  resetSwitchGate();
   remoteStore.setState({
     ...createInitialState(),
     phase: "signed_out",

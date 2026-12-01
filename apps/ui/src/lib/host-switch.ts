@@ -10,7 +10,7 @@
  * Connect servers and daemons older than the switch do not send `enabled`, so
  * a missing value reads as on.
  */
-import type { MachineHost, MachineSummary } from "@/gen";
+import type { HostId, HostSummary, MachineHost, MachineSummary } from "@/gen";
 
 /** Whether a host is switched on. A missing field (an older server) is on. */
 export function hostEnabled(host: { enabled?: boolean | null }): boolean {
@@ -43,4 +43,71 @@ export function withHostEnabled(
     ...machine,
     hosts: machine.hosts.map((host) => (host.id === hostId ? { ...host, enabled } : host)),
   };
+}
+
+/**
+ * Connect's switches for one machine, keyed by how the daemon names a host:
+ * its kind and name. Connect hosts have their own ids, so this is the match
+ * the daemon uses too (`HostInventory::apply_switches`).
+ */
+export type HostSwitches = Readonly<Record<string, boolean>>;
+
+function switchKey(wsl: boolean, name: string): string {
+  return `${wsl ? "wsl" : "host"}:${name}`;
+}
+
+/** Connect's answer for every host of one machine. */
+export function machineSwitches(machine: Pick<MachineSummary, "hosts">): HostSwitches {
+  return Object.fromEntries(
+    machine.hosts.map((host) => [switchKey(host.kind === "wsl", host.name), hostEnabled(host)]),
+  );
+}
+
+/**
+ * The daemon's host list with Connect's switches applied.
+ *
+ * The daemon applies the same switches, but only once it has re-read Connect;
+ * until then its list can still offer a host switched off a moment ago, or
+ * mark one off that was just switched back on. Connect's answer wins wherever
+ * it names the host, so no picker offers a switched-off host in between. A
+ * host Connect does not list keeps the daemon's own answer.
+ */
+export function withConnectSwitches(
+  hosts: readonly HostSummary[],
+  switches: HostSwitches | undefined,
+): Record<HostId, HostSummary> {
+  return Object.fromEntries(
+    hosts.map((host) => {
+      const connect = switches?.[switchKey(host.platform.startsWith("wsl:"), host.name)];
+      const enabled = connect ?? hostEnabled(host);
+      return [host.host_id, enabled === host.enabled ? host : { ...host, enabled }];
+    }),
+  );
+}
+
+/**
+ * News from the remote store for whoever keeps the daemon's host list.
+ *
+ * The remote store owns Connect's machine list; the app store owns the
+ * daemon's hosts. They meet here rather than importing each other.
+ */
+type HostSwitchNews =
+  | { kind: "switches"; switches: Record<string, HostSwitches> }
+  | { kind: "stale" };
+
+const hostSwitchListeners = new Set<(news: HostSwitchNews) => void>();
+
+export function onHostSwitchNews(listener: (news: HostSwitchNews) => void): () => void {
+  hostSwitchListeners.add(listener);
+  return () => hostSwitchListeners.delete(listener);
+}
+
+/** Connect's switches for every machine on the account changed. */
+export function publishHostSwitches(switches: Record<string, HostSwitches>): void {
+  for (const listener of hostSwitchListeners) listener({ kind: "switches", switches });
+}
+
+/** A switch this device flipped was saved; the daemon's list is worth re-reading. */
+export function publishHostListStale(): void {
+  for (const listener of hostSwitchListeners) listener({ kind: "stale" });
 }

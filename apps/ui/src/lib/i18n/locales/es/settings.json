@@ -476,7 +476,7 @@
     "disconnect": "Desconectar",
     "connect": "Conectar",
     "switch": {
-      "label": "Activar {{name}}",
+      "label": "{{name}} activado",
       "confirmTitle": "¿Desactivar {{name}}?",
       "confirmBody": "Se cerrará tu conexión con él. Seguirá desactivado en todos los dispositivos con sesión en esta cuenta hasta que vuelvas a activarlo.",
       "confirm": "Desactivar",

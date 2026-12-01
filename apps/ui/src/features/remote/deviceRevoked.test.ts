@@ -261,7 +261,7 @@ describe("revoking this device", () => {
       phase: "signed_in",
       device: { id: "self" } as never,
       devices: [{ id: "self" } as never],
-      machines: [{ id: "mac_1" } as never],
+      machines: [{ id: "mac_1", hosts: [] } as never],
     });
     setConnectClient({
       revokeDevice: vi.fn(async () => undefined),

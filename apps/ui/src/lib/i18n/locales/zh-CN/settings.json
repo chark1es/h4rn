@@ -466,7 +466,7 @@
     "disconnect": "断开连接",
     "connect": "连接",
     "switch": {
-      "label": "启用 {{name}}",
+      "label": "{{name}} 启用状态",
       "confirmTitle": "停用 {{name}}？",
       "confirmBody": "你将与它断开连接。在你重新启用之前，登录此账户的每台设备上它都保持停用。",
       "confirm": "停用",

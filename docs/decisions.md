@@ -2942,7 +2942,30 @@ its daemon, so menus leave them out until it is back on.
    reports it to Connect, so it can be switched on again. It never drops its
    own host, since a client needs it to talk to the daemon at all; it marks it
    `enabled: false` and clients hide it. Connect pushes a presence event when
-   a switch changes, which wakes the daemon's peer refresh at once.
+   a switch changes, which wakes the daemon's peer refresh at once; when that
+   refresh changes the daemon's host list, the daemon sends every connected
+   client the new list as a transient `hosts_changed` event, so pickers on
+   every device follow the switch without a reconnect.
+
+**One answer per device.** The pickers do not wait for the daemon: the client
+applies Connect's switches for the machine it is connected to over the
+daemon's host list (matching a host by its kind and name, as the daemon does),
+so a switch hides a host at once and a daemon that has not caught up cannot
+offer it. Machine-list reads can overlap, so each is numbered and remembers
+how many switches this device had changed when it started; an answer older
+than one already applied, or one that started before this device's own
+change, is dropped instead of putting the old state back. The client leaves
+the connected machine only once Connect has confirmed its main host is off,
+so a switch that fails and rolls back never costs the session.
+
+**Starting up.** The app reconnects to the machine it last used before it has
+read Connect's machine list, and a LAN or tailnet path could reach a machine
+switched off while the app was closed. So the client asks before every dial
+of a saved machine, and the first answer waits for the first machine read (at
+most six seconds). When Connect cannot be reached, the client goes by the last
+switches it saw, kept on the device: a machine it last knew to be off is not
+dialed, and any other machine is, because a direct path is meant to keep
+working while Connect is down. Signing out forgets that list.
 
 The daemon does not refuse a direct (LAN or tailnet) session to itself while
 its main host is off: the desktop app talks to its own daemon that way, and

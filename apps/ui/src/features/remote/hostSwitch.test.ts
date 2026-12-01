@@ -15,7 +15,15 @@ vi.mock("@/lib/store/appStore", () => ({
 }));
 
 import type { MachineHost, MachineSummary } from "@/gen";
-import { hostEnabled, machineEnabled, mainHost, withHostEnabled } from "@/lib/host-switch";
+import {
+  type HostSwitches,
+  hostEnabled,
+  machineEnabled,
+  mainHost,
+  onHostSwitchNews,
+  withConnectSwitches,
+  withHostEnabled,
+} from "@/lib/host-switch";
 import type { ActiveRemote } from "./active";
 import {
   activateMachine,
@@ -26,6 +34,7 @@ import {
   setHostEnabled,
 } from "./remoteStore";
 import { setConnectClient } from "./session";
+import { noteMachineRefused } from "./switchGate";
 
 function hostRow(id: string, name: string, kind: "host" | "wsl", enabled = true): MachineHost {
   return { id, name, kind, distro: kind === "wsl" ? name : null, enabled };
@@ -245,5 +254,161 @@ describe("a host switched off elsewhere", () => {
     answer(hostRow("host-ubuntu", "Ubuntu", "wsl", false));
     expect(await pending).toBe(true);
     expect(stateHost("host-ubuntu")?.enabled).toBe(false);
+  });
+});
+
+/** A promise this test settles by hand. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (error: unknown) => void = () => undefined;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+async function settle(): Promise<void> {
+  for (let index = 0; index < 20; index += 1) await Promise.resolve();
+}
+
+describe("overlapping machine reads", () => {
+  it("a read that started before a switch cannot undo it when it answers last", async () => {
+    signedIn(false);
+    const client = fakeClient();
+    const early = deferred<MachineSummary[]>();
+    client.machines = vi.fn(() => early.promise);
+    setConnectClient(client as never);
+
+    const reading = refreshMachines();
+    await settle();
+    expect(client.machines).toHaveBeenCalledTimes(1);
+
+    expect(await setHostEnabled(ATLAS.id, "host-ubuntu", false)).toBe(true);
+    // Connect answers the read with the list from before the switch.
+    early.resolve([ATLAS]);
+    await reading;
+
+    expect(stateHost("host-ubuntu")?.enabled).toBe(false);
+  });
+
+  it("an older read never overwrites a newer one", async () => {
+    signedIn(false);
+    const client = fakeClient();
+    const older = deferred<MachineSummary[]>();
+    client.machines = vi
+      .fn()
+      .mockImplementationOnce(() => older.promise)
+      // Another device switched the distro off in between.
+      .mockImplementationOnce(async () => [withHostEnabled(ATLAS, "host-ubuntu", false)]);
+    setConnectClient(client as never);
+
+    const first = refreshMachines();
+    await settle();
+    await refreshMachines();
+    expect(stateHost("host-ubuntu")?.enabled).toBe(false);
+
+    older.resolve([ATLAS]);
+    await first;
+    expect(stateHost("host-ubuntu")?.enabled).toBe(false);
+  });
+});
+
+describe("disconnecting on a switch", () => {
+  it("waits for Connect to confirm, and a refused switch never cost the session", async () => {
+    signedIn(true);
+    const client = fakeClient();
+    const saving = deferred<MachineHost>();
+    client.setHostEnabled = vi.fn(() => saving.promise);
+    setConnectClient(client as never);
+
+    const pending = setHostEnabled(ATLAS.id, "host-atlas", false);
+    // A background read lands while the change is in flight.
+    await refreshMachines();
+    expect(stateHost("host-atlas")?.enabled).toBe(false);
+    expect(getRemoteState().activeMachineId).toBe(ATLAS.id);
+    expect(host.restarts).toBe(0);
+
+    saving.reject(Object.assign(new Error("relay down"), { status: 503 }));
+    expect(await pending).toBe(false);
+
+    expect(stateHost("host-atlas")?.enabled).toBe(true);
+    expect(getRemoteState().activeMachineId).toBe(ATLAS.id);
+    expect(host.restarts).toBe(0);
+  });
+
+  it("leaves a saved machine the transport refused to dial", () => {
+    signedIn(true);
+
+    noteMachineRefused(ATLAS.id);
+
+    expect(getRemoteState().activeMachineId).toBeNull();
+    expect(host.restarts).toBe(1);
+    expect(host.toasts.at(-1)?.title).toBe("atlas is disabled, so h4rn disconnected from it.");
+  });
+});
+
+describe("the daemon's host list", () => {
+  it("hears Connect's switches at once and is re-read after a saved switch", async () => {
+    signedIn(false);
+    setConnectClient(fakeClient() as never);
+    const switches: Record<string, HostSwitches>[] = [];
+    let stale = 0;
+    const stop = onHostSwitchNews((news) => {
+      if (news.kind === "switches") switches.push(news.switches);
+      else stale += 1;
+    });
+    try {
+      const saved = setHostEnabled(ATLAS.id, "host-ubuntu", false);
+      // The optimistic switch already reaches the pickers.
+      expect(switches.at(-1)?.[ATLAS.id]).toEqual({ "host:atlas": true, "wsl:Ubuntu": false });
+      expect(stale).toBe(0);
+
+      expect(await saved).toBe(true);
+      expect(stale).toBe(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it("hides a host Connect switched off even while the daemon still offers it", () => {
+    const daemon = [
+      {
+        host_id: "host_atlas",
+        name: "atlas",
+        platform: "linux",
+        online: true,
+        last_seen: "2026-12-01T00:00:00Z",
+        harnesses: [],
+        latency_ms: null,
+        path: null,
+        enabled: true,
+      },
+      {
+        host_id: "host_wsl_ubuntu",
+        name: "Ubuntu",
+        platform: "wsl:Ubuntu",
+        online: true,
+        last_seen: "2026-12-01T00:00:00Z",
+        harnesses: [],
+        latency_ms: null,
+        path: null,
+        enabled: true,
+      },
+    ];
+    const off = withConnectSwitches(daemon, { "host:atlas": true, "wsl:Ubuntu": false });
+    expect(off.host_wsl_ubuntu?.enabled).toBe(false);
+    expect(off.host_atlas?.enabled).toBe(true);
+
+    // Switched back on: Connect's answer wins over a daemon that has not
+    // caught up, and a host Connect does not name keeps the daemon's answer.
+    const back = withConnectSwitches(
+      daemon.map((row) => ({ ...row, enabled: false })),
+      { "wsl:Ubuntu": true },
+    );
+    expect(back.host_wsl_ubuntu?.enabled).toBe(true);
+    expect(back.host_atlas?.enabled).toBe(false);
+    // A distro named like the main host is a different host.
+    expect(withConnectSwitches(daemon, { "wsl:atlas": false }).host_atlas?.enabled).toBe(true);
   });
 });

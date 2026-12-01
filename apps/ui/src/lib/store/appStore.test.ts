@@ -29,6 +29,7 @@ import { setConfirmUnpin } from "@/features/threads/settings";
 import { H4rnRequestError, protoError } from "@/lib/client/errors";
 import type { EventEnvelope } from "@/lib/client/types";
 import { drafts, flushDrafts, readThreadDraft } from "@/lib/drafts";
+import { publishHostSwitches } from "@/lib/host-switch";
 import { setLocalePreference } from "@/lib/i18n";
 import { threadSection } from "@/lib/inbox";
 import { resetThreadUndo, undoLatestThreadAction } from "@/lib/threadUndo";
@@ -1331,5 +1332,58 @@ describe("a turn starting", () => {
     const next = started(idle);
     expect(next?.tab).toBe("working");
     expect(next?.working).toBeUndefined();
+  });
+});
+
+describe("host switches (ADR-057)", () => {
+  const atlas = hostSummary("atlas");
+  const ubuntu = { ...hostSummary("ubuntu"), name: "Ubuntu", platform: "wsl:Ubuntu" };
+
+  function connectedTo(machineId: string | null) {
+    store.setState({
+      ...getState(),
+      daemonMachineId: machineId,
+      hostSwitches: {},
+      daemonHosts: [atlas, ubuntu],
+      hosts: { atlas, ubuntu },
+    });
+  }
+
+  it("takes the daemon's new list when a switch changes it", () => {
+    connectedTo("m_atlas");
+    const next = applyEvent(getState(), {
+      seq: 1,
+      event: { type: "hosts_changed", hosts: [atlas, { ...ubuntu, enabled: true }] },
+    });
+    expect(Object.keys(next.hosts)).toEqual(["atlas", "ubuntu"]);
+
+    // The daemon dropped the distro it was told is off.
+    const dropped = applyEvent(next, {
+      seq: 1,
+      event: { type: "hosts_changed", hosts: [atlas] },
+    });
+    expect(Object.keys(dropped.hosts)).toEqual(["atlas"]);
+  });
+
+  it("hides a host switched off in Connect before the daemon catches up", () => {
+    connectedTo("m_atlas");
+    publishHostSwitches({ m_atlas: { "host:atlas": true, "wsl:Ubuntu": false } });
+    expect(getState().hosts.ubuntu?.enabled).toBe(false);
+    expect(getState().hosts.atlas?.enabled).toBe(true);
+
+    // The daemon's own list, arriving later, keeps Connect's answer.
+    store.setState(
+      applyEvent(getState(), { seq: 1, event: { type: "hosts_changed", hosts: [atlas, ubuntu] } }),
+    );
+    expect(getState().hosts.ubuntu?.enabled).toBe(false);
+
+    publishHostSwitches({ m_atlas: { "host:atlas": true, "wsl:Ubuntu": true } });
+    expect(getState().hosts.ubuntu?.enabled).toBe(true);
+  });
+
+  it("applies only the connected machine's switches", () => {
+    connectedTo("m_atlas");
+    publishHostSwitches({ m_orion: { "wsl:Ubuntu": false } });
+    expect(getState().hosts.ubuntu?.enabled).toBe(true);
   });
 });

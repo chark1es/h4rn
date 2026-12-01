@@ -471,7 +471,7 @@
     "disconnect": "Disconnect",
     "connect": "Connect",
     "switch": {
-      "label": "Enable {{name}}",
+      "label": "{{name}} enabled",
       "confirmTitle": "Disable {{name}}?",
       "confirmBody": "You’ll be disconnected from it. It stays disabled on every device signed in to this account until you enable it again.",
       "confirm": "Disable",
