@@ -6,7 +6,7 @@
 
 **Three invariants**
 
-1. **Nothing is silently stuck.** Every thread is in Working, Done or Settled, and anything that needs a human raises a hand in Working with an approval card above the composer (the "standby" region in older wireframes).
+1. **Nothing is silently stuck.** Every thread is in one section (Pinned, Active, Working, Snoozed or Settled), and anything that needs a human raises a hand in Active with an approval card above the composer (the "standby" region in older wireframes).
 2. **Where it runs is visible.** A harness name is always accompanied by its host; a subagent by its machine and harness; an MCP server by the targets that can actually receive it.
 3. **Every automated action is reversible.** Resume, settle, snooze, revoke, disable, cancel and fail over all have a manual counterpart and a stated consequence.
 
@@ -33,8 +33,10 @@ Wireframe labels from the earlier drafts map to the shipped UI as follows: **RAI
 flowchart TD
   H["h4rn"]
   H --> IN["Inbox"]
+  IN --> PI["Pinned"]
+  IN --> A["Active"]
   IN --> W["Working"]
-  IN --> D["Done"]
+  IN --> SN["Snoozed"]
   IN --> S["Settled"]
   IN --> T["Thread"]
   T --> T1["Stream + cue gutter"]
@@ -70,7 +72,7 @@ flowchart TD
 
 | Surface | Route / deep link | Job | Primary action |
 |---|---|---|---|
-| Inbox | `/` · `h4rn://inbox` | Decide what needs attention now. | Open a thread / acknowledge Done |
+| Inbox | `/` · `h4rn://inbox` | Decide what needs attention now. | Open a thread / settle finished work |
 | Thread | `/t/:threadId` | Supervise one run: stream, tools, approve, reply. | Reply / Go / Hold |
 | Hosts | `/hosts` | See every machine, its harnesses and presence. | Pair a device / open host |
 | Host detail | `/hosts/:hostId` | Inspect and configure one host. | Restart harness / add provider |
@@ -101,14 +103,16 @@ The command palette (`⌘K`) is an overlay, not a route. Every route above is de
 |                      |                                       |                      |
 | h4rn        [▢] [✎] | Thread header: title, provenance,     | Changes Files Sub-   |
 | Search or run    ⌘K  |   state, actions | Thread|IDE >_ ▢    | agents               |
-| [Working][Done][Set] |                                       |                      |
+|                      |                                       |                      |
 |                      | Stream ─or─ IDE editor                | file list + diffs    |
 | api     atlas    ⌄   |                                       |                      |
 |  Fix flaky auth  2m  |                                       |                      |
 |  Claude Code  ⬤ you  |                                       |                      |
 | relay   orion    ⌄   |                                       |                      |
 |  Ship relay retry 18m|                                       |                      |
-| Snoozed (2)       >  | Composer                              | Revert all… Open in  |
+| Working 3         >  | Composer                              | Revert all… Open in  |
+| Snoozed 2         >  |                                       |                      |
+| Settled 14        >  |                                       |                      |
 | ● 3 of 4 hosts ▾ ··· |                                       | IDE                  |
 +----------------------+---------------------------------------+----------------------+
 | IDE status bar: h4rn/fix-flaky-auth · atlas · Ln 49, Col 31 · UTF-8 · TypeScript          |
@@ -120,13 +124,17 @@ The command palette (`⌘K`) is an overlay, not a route. Every route above is de
   the thread list for a settings nav with a back button) or render their list in the main area
   (Pull requests, Usage, MCP & skills).
 - **Sidebar.** Header: wordmark, hide-sidebar and new-thread buttons. Then search/run, the
-  Working / Done / Settled segment, threads grouped by project, Snoozed as the last row under
-  Working, and a footer with `● N of M hosts ▾` (presence, latency, route, WSL distros, pair a
-  device, manage hosts) plus icon buttons for Pull requests, MCP & skills, Usage and Settings.
-  A project is a folder on a host, so the same repo on atlas and orion is two groups; the group
-  header shows the name and a small grey host. Groups collapse, and a collapsed group keeps a
-  blue dot when one of its threads needs you. The sidebar is resizable and ⌘B hides it; the
-  show-sidebar button in the thread header keeps the blue dot.
+  thread list in T3 Code's sections (§3: Pinned and Active, then the folding Working, Snoozed
+  and Settled sections at the bottom), and a footer with `● N of M hosts ▾` (presence, latency,
+  route, WSL distros, pair a device, manage hosts) plus icon buttons for Pull requests, MCP &
+  skills, Usage and Settings. The list is one list by default; a row's second line leads with
+  its project. **Settings → Labs → Group threads by project** (per device, off by default, T3's
+  "boring sidebar") puts Active threads in project folders under a "Projects" heading: Pinned
+  stays above the folders, Snoozed and Settled below, and the Working section is off. A project
+  is a folder on a host, so the same repo on atlas and orion is two folders; a folder header
+  shows the name and a small grey host, collapses, and keeps a blue dot when one of its threads
+  needs you. The sidebar is resizable and ⌘B hides it; the show-sidebar button in the thread
+  header keeps the blue dot.
 - **Main area** shows one thing: the selected thread, the selected thread's project in the IDE,
   or a page. The `Thread | IDE` toggle (⌘E) sits in the same place in both views, next to the
   terminal and right-panel buttons.
@@ -153,7 +161,9 @@ The command palette (`⌘K`) is an overlay, not a route. Every route above is de
 
 ### Phone (<768 px): one column, grouped inbox, sheets
 
-- The inbox is grouped by project exactly as the sidebar is, with the host on each group header.
+- The inbox has the same sections as the sidebar (one list by default, project folders when this
+  device groups by project), with the folding Working, Snoozed and Settled headings in thumb
+  reach at the bottom.
 - A thread is a full-screen push: back chevron, title, state word, overflow. Bottom navigation is
   hidden; the composer sits above the safe area and standby is a sticky card above it.
 - The right panel becomes **one** large-detent sheet over the thread with a `Changes | Subagents`
@@ -282,7 +292,7 @@ without leaving h4rn.
 
 Threads follow T3 Code's model (ADR-056). Settlement, pins and list order are **stored**: a thread is Settled because the person or the auto-settle sweep settled it, and it stays there until it gets new work. Every thread is in exactly one **section**, in this precedence: **Snoozed**, **Settled**, **Pinned**, **Working**, **Active**. A new thread, and one that never ran, is Active.
 
-The sidebar still shows the three legacy tabs until the section sidebar lands; they read the summary's `tab` projection: Working when the thread is working, Settled when it is settled, and Done for everything else (Active and Pinned threads).
+The sidebar and the phone inbox show the sections as one list (ADR-056; T3's `Sidebar.tsx`). An older client still reads the summary's legacy `tab` projection: Working when the thread is working, Settled when it is settled, and Done for everything else.
 
 ```mermaid
 stateDiagram-v2
@@ -328,6 +338,17 @@ The diagram names where a thread is listed, not every fact it carries: a pinned 
 - **Auto-settle** runs on the daemon every minute, so it happens while the apps are closed. After **7 days** without activity (1 to 90 days, or Never; machine-wide) a thread settles, dated to when it went quiet. Activity means the last user message and the last turn's request, start and end; an early snooze wake or a snooze that ran out counts too. Placement changes and visits do not. Changing the setting, starting a watch or setting a thread to Never is ordered with a settle already being written: it either counts for that decision or waits until the settle is stored. A thread is skipped while it has a stored override, a pin, auto-settle set to Never, a raised hand, a running or queued turn, a limit pause with auto-resume armed, background work, a pull-request watch or an effective snooze; with **Keep threads with a pull request** on, any linked thread is skipped. When the last watch or working subagent lets go, the sweep runs at once. A subagent thread settles with its parent, in the same sweep however deep it is.
 - **Clock truth:** the server owns the reset time and settlement; the client renders with a measured clock offset and shows “just now / 2 min ago” plus an absolute time on hover. A sleeping phone never computes a countdown from stale local time.
 
+### The sidebar's sections
+
+- **Order.** Pinned threads come first: those with an order key by key, then the rest newest first; a new pin goes to the top. Active follows. With the Working section on, Active is ordered by when each thread came back to the person (created, un-settled, its last turn's request or end, or the moment it stopped working), newest first. With it off, threads without an order key come first (newest of created or un-settled, so new and un-settled threads land on top), then the arranged ones by key. Working is ordered by the last message sent; Snoozed by wake time, soonest first; Settled by when it settled, newest first.
+- **Folding.** Working, Snoozed and Settled sit at the bottom of the list and fold away under a quiet heading with a count; they are closed by default and each remembers whether it is open on this device. Working and Snoozed are named only while they hold a thread; Settled is always named, so a closed shelf still says how much it holds. A closed section still shows the thread that is open. Settled shows its newest 10 threads and **Show N more** for the rest, 25 at a time.
+- **Rows.** A pinned row carries a small pin. Unread (a turn finished since the last visit) is the blue needs-you dot and the word Unread; opening a thread records the visit, and a thread stays read while it is open. Hovering a row offers its one section action: **Settle**, **Un-settle** on a settled row, **Wake** on a snoozed one.
+- **Thread menu** (row menu, right-click, the thread header and the command palette): **Pin / Unpin thread**, **Settle / Un-settle thread**, **Snooze** with T3's choices (in 1 hour, in 3 hours, this evening at 18:00, tomorrow at 9:00, next week on Monday at 9:00; soonest first, a passed time left out) or **Wake thread**, and **Auto-settle behavior** (**Follow settings** or **Never**, the current one checked). Snooze is disabled while a guest message waits or a turn is about to start; the daemon refuses an approval-blocked snooze with its reason.
+- **Undo.** Unpin, settle and snooze show a notice with **Undo** for five seconds. Undo puts the thread back where it was: undoing a settle un-settles it with its old un-settled time and restores its pin (with its place) or its Active place, then its snooze. Several actions of the same kind undo together, and a newer action on the same thread cancels an older Undo that would fight it. `⌘Z` triggers the latest Undo, even from the composer right after the action, until another key is pressed.
+- **Per device.** **Settings → Threads → Sidebar** has the Working section (on by default) and **Confirm before unpinning** (off by default); with it on, unpinning from a menu or the shortcut asks first.
+- **Auto-settle settings** live in **Settings → Threads → Auto-settle** and belong to the daemon: settle after 1 to 90 inactive days or never, and keep threads with a pull request. Settling on a merged pull request is shown off and disabled until h4rn tracks merges.
+- **Older daemons.** A paired or relayed daemon older than ADR-056 (`hello.thread_lifecycle` below 2) sends only the legacy tab. The list derives its sections from that tab, the pin and the snooze; pin, settle, un-settle and snooze go through its `set_thread_tab` and `snooze` requests; Auto-settle behavior and the daemon settings are hidden with a short "Update h4rn on this machine" note.
+
 ### Attention policy (notifications)
 
 | Event | Desktop | Phone push | In-app |
@@ -335,7 +356,7 @@ The diagram names where a thread is listed, not every fact it carries: a pinned 
 | Approval / question | Yes, optional (default on) | Not yet | Cue badge + standby bar |
 | Turn failed | Yes, optional (default on) | Not yet | Strike badge + standby bar |
 | Usage limit, auto-resume armed | No | No | Countdown card |
-| Turn finished (Done) | Yes, optional (default on) | Not yet | Done count |
+| Turn finished | Yes, optional (default on) | Not yet | Unread dot |
 | Host offline | Yes, optional (default off) | No | Offline banner on affected threads |
 | MCP target unhealthy | No | No | Library badge |
 
@@ -359,10 +380,13 @@ closes and the next subscribe replays the range); an older daemon that accepts a
 subscribe with a plain ack, or with no boundary, delivers those frames untagged, since nothing was
 replayed.
 Finished and failed turns follow the
-daemon's thread summary but need a live `turn_completed` for the current turn: a thread moved to
-Done by another client, or a replayed completion followed by a live summary tick, stays quiet. A
+daemon's thread summary but need a live `turn_completed` for the current turn. A turn counts as
+finished when the summary's `working` goes from true to false (after the daemon's 2-second grace)
+and no turn is left running; it no longer means landing in a Done tab, so a pinned thread that
+finishes notifies too. A thread settled at that moment was placed, not finished, and a thread
+placed by another client, or a replayed completion followed by a live summary tick, stays quiet. A
 summary names a manual placement (`placed_by_user`), so a `Finished` message is only ever the
-daemon's own lifecycle transition: moving a thread into Done or Settled by hand, locally or from
+daemon's own lifecycle transition: settling or un-settling a thread by hand, locally or from
 another client, is a placement and never notifies, and a pin toggle is not a placement at all. The
 flag is also set for the hand-set Working pin and a manual move to Working; those are per-thread
 overrides, not a finished turn, so a failure that raises its hand while a thread is pinned still
@@ -370,7 +394,7 @@ notifies. A live completion is spent on the one daemon transition it caused; a m
 the person discards it once the daemon accepts the move (a failed move leaves no placement note),
 and a reconnection clears every remembered completion. The notifier keeps the last streamed summary
 per thread separately from list snapshots: a routine refresh only adds threads the stream has not
-named yet, so a list that answers Done before the completion and its upsert cannot swallow the
+named yet, so a list that answers "stopped working" before the completion and its upsert cannot swallow the
 finish. Both baselines are re-seeded when the client becomes ready, so a list-healed gap after a
 failed subscribe cannot announce history. A turn that hands off to a queued turn says
 nothing; an interrupted turn reads “Stopped: the turn was interrupted.”, and token and turn limits
@@ -380,14 +404,14 @@ withdrawn once that summary names the child. An answered approval cancels that t
 approval unless a newer one has already replaced it. Choices are stored per device.
 
 A failure is the turn's own outcome, not a tab's reputation: a live completion that reports a
-failure alerts even when the person already moved the running thread to Done, while a manual move
+failure alerts even when the person already placed the running thread by hand, while a manual move
 with no new failure stays quiet. One failure is announced once per turn, from the outcome or from
 the summary's raised hand, whichever arrives first. A live failure can arrive before any summary
 names its thread; the alert waits for that summary, keeping the failed turn's outcome by turn id so
 a queued turn that starts in the meantime does not erase it, and is cancelled when the summary
 names it a subagent child, whose parent mirrors the moment. A first-connect child failure therefore
 stays quiet. The notifier's baseline is the last streamed summary, never a list snapshot for a
-thread the stream has spoken about, so a list that answers Done before the completion cannot
+thread the stream has spoken about, so a list that answers "stopped working" before the completion cannot
 swallow the finish.
 
 Approvals and finished turns never wait for the host-presence check: a due thread message is shown
@@ -458,9 +482,6 @@ message per thread. The mobile build does not send notifications yet and says so
 | Go to pull requests | `⌘⇧P` | `Ctrl+Shift+P` | Navigate |
 | Go to usage | `⌘⇧U` | `Ctrl+Shift+U` | Navigate |
 | Go to MCP servers and skills | `⌘⇧M` | `Ctrl+Shift+M` | Navigate |
-| Show Working | `⌘1` | `Ctrl+1` | Navigate |
-| Show Done | `⌘2` | `Ctrl+2` | Navigate |
-| Show Settled | `⌘3` | `Ctrl+3` | Navigate |
 | Next thread | `⌘⌥↓` | `Ctrl+Alt+↓` | Navigate |
 | Previous thread | `⌘⌥↑` | `Ctrl+Alt+↑` | Navigate |
 | Focus the composer | `⌘L` | `Ctrl+L` | Thread |
@@ -470,11 +491,10 @@ message per thread. The mobile build does not send notifications yet and says so
 | Interrupt turn | `⌘.` | `Ctrl+.` | Thread |
 | Previous message | `⌘[` | `Ctrl+[` | Thread |
 | Next message | `⌘]` | `Ctrl+]` | Thread |
-| Settle thread | `⌘⇧S` | `Ctrl+Shift+S` | Thread |
-| Acknowledge (Done) | `⌘⌥A` | `Ctrl+Alt+A` | Thread |
-| Snooze for an hour | `⌘⌥S` | `Ctrl+Alt+S` | Thread |
-| Keep in Working | `⌘⌥P` | `Ctrl+Alt+P` | Thread |
-| Reopen a settled thread | `⌘⌥U` | `Ctrl+Alt+U` | Thread |
+| Settle or un-settle thread | `⌘⇧S` | `Ctrl+Shift+S` | Thread |
+| Snooze for an hour, or wake | `⌘⌥S` | `Ctrl+Alt+S` | Thread |
+| Pin or unpin thread | `⌘⌥P` | `Ctrl+Alt+P` | Thread |
+| Undo the last thread action | `⌘Z` | `Ctrl+Z` | Thread |
 | Attach files | `⌘U` | `Ctrl+U` | Thread |
 | Steer the oldest queued message | `⌘⇧↵` | `Ctrl+Shift+Enter` | Thread |
 | Edit the newest queued message | `⌥↑` | `Alt+↑` | Thread |
@@ -496,13 +516,11 @@ The palette is grouped, fuzzy, and context-aware: commands that apply to the foc
 |---|---|---|---|
 | Threads | New thread… | `⌘⇧N` | Opens host/harness picker |
 | Threads | Search threads… | `/` | Searches title, host, harness, branch, latest message |
-| Threads | Go to Working / Done / Settled | `⌥1/2/3` | Switches tab |
 | Threads | Open thread: “Fix flaky auth” | — | Dynamic, recent threads |
-| Threads | Snooze thread… | `S` | Presets + custom |
-| Threads | Acknowledge | `A` | Done only |
-| Threads | Settle now | `⇧S` | Confirms if running |
-| Threads | Reopen thread | `U` | Settled → Done |
-| Threads | Keep in Working | `P` | Pin; labeled |
+| Threads | Snooze for an hour / Wake thread | `⌘⌥S` | Wake while snoozed |
+| Threads | Settle thread / Un-settle thread | `⌘⇧S` | The daemon says why it refuses (a running turn, a waiting approval) |
+| Threads | Pin thread / Unpin thread | `⌘⌥P` | Unpin may ask first (per device) |
+| Threads | Never auto-settle this thread / Auto-settle by the settings | — | ADR-056 daemons only |
 | Threads | Approve pending action | `⌘⏎` | Context thread |
 | Threads | Deny pending action | `⌘⌫` | Context thread |
 | Threads | Interrupt turn | `⌘.` | Context thread |
@@ -658,7 +676,7 @@ flowchart TD
     L -- yes --> M["Standby bar: Go / Hold"]
     M --> K
     L -- no --> N{"Turn finished?"}
-    N -- yes --> O["Done (unacknowledged)"]
+    N -- yes --> O["Active (unread)"]
     N -- no --> K
 ```
 
@@ -1152,9 +1170,9 @@ stateDiagram-v2
     Scheduled --> NeedsYou: Cancel
     Limited --> NeedsYou: reset unknown
     NeedsYou --> Running: Resume now
-    Running --> Done: turn completes
-    Done --> Settled: acknowledge or 24 h
-    NeedsYou --> Done: acknowledge (manual)
+    Running --> Active: turn completes
+    Active --> Settled: settle, or idle 7 days
+    NeedsYou --> Settled: settle (manual)
     Scheduled --> Limited: resume attempt failed
 ```
 
@@ -1174,11 +1192,11 @@ sequenceDiagram
         S->>S: timer at resetAt + 0–30s jitter
         S->>H: resume with saved context
         H-->>S: stream
-        S-->>U: Working → Done
+        S-->>U: Working → Active
     else cancel
         P->>U: Cancel
         U->>S: autoResume=false
-        S-->>U: state=needs-you (Done)
+        S-->>U: state=needs-you (Active)
     else resume now
         P->>U: Resume now
         U->>S: attempt
@@ -1241,15 +1259,15 @@ sequenceDiagram
 
 **Rules**
 
-- **A scheduled limit is Working, not Done.** The orb is a slow, stalled breath; the state word is `Limited`; the countdown is text, never implied by the animation. A cancelled or unknown-reset limit is **Done** with `Needs you`, because a decision is required.
+- **A scheduled limit waits in Active, not Working** (T3's predicate: a rate-limited thread is not working). The orb is a slow, stalled breath; the state word is `Limited`; the countdown is text, never implied by the animation. A cancelled or unknown-reset limit is Active with `Needs you`, because a decision is required.
 - **The server owns the clock.** The client renders `resetAt` with a measured offset and updates the countdown at most once every 30 s (once a minute is enough); it never runs a local timer that can drift while the phone sleeps.
 - **Auto-resume is explicit and off-by-default only where the host says so.** The thread header and standby bar both state whether it is on. Toggling it is a real action with immediate feedback.
 - **Resume now may fail.** If the window has not reset, the thread stays Limited and the copy names the next reset; it does not silently retry in a loop.
 - **Failover is opt-in.** The menu lists only pre-approved targets (another credential, harness, model or machine), states the model and cost implication, and records the lineage on the new run. Automatic failover, if enabled, uses the same list and is labeled in the thread header.
-- **Cancel is reversible.** Cancel moves the thread to Done (`Needs you`); `Resume now` re-arms it. There is no state where the user has to delete and recreate the thread.
-- **Unknown reset is honest.** If the provider does not return a reset time, show `Reset time unknown`, do not arm auto-resume, and put the thread in Done with a `Resume now` action and a link to the provider’s usage page.
-- **App-closed resume works.** The daemon resumes even if every client is closed; on return the thread is Working or Done with a timeline entry (“Resumed automatically at 14:32”).
-- **One retry after a reset.** If the automatic resume fails (credential expired, model removed), h4rn retries once, then moves to Done with the actual reason and a `Retry` action. It never leaves a thread “Working” forever with no timer.
+- **Cancel is reversible.** Cancel leaves the thread in Active (`Needs you`); `Resume now` re-arms it. There is no state where the user has to delete and recreate the thread.
+- **Unknown reset is honest.** If the provider does not return a reset time, show `Reset time unknown`, do not arm auto-resume, and leave the thread in Active with a `Resume now` action and a link to the provider’s usage page.
+- **App-closed resume works.** The daemon resumes even if every client is closed; on return the thread is Working or Active with a timeline entry (“Resumed automatically at 14:32”).
+- **One retry after a reset.** If the automatic resume fails (credential expired, model removed), h4rn retries once, then returns to Active with the actual reason and a `Retry` action. It never leaves a thread “Working” forever with no timer.
 
 **Failure paths**
 
@@ -1273,35 +1291,32 @@ Wireframes are structural. Every screen uses the same pane grammar, the same row
 **Job:** answer “what needs me?” in one scan. The list is the product’s front door.
 
 ```
-+------+--------------------------------------------------------------+
-| RAIL | WORKING 3   DONE 2   SETTLED 8        [filter v]      [+ New]|
-|      |--------------------------------------------------------------|
-| Inbox| 01  Fix flaky auth test                          [Go] 00:42  |
-| Hosts|     (o) atlas · Claude Code · needs approval                 |
-| Libr | 02  Ship relay retry                     (o) running  18:03  |
-| Usage|     orion · Codex · 61 TPS · 12.4k tok                       |
-| IDE  | 03  Audit dependency tree                (o) queued    2m    |
-| PRs  |     atlas/WSL · OpenCode · waiting for a slot                |
-|      |--------------------------------------------------------------|
-|      | DONE — 2 unacknowledged                                      |
-|      | 04  Migrate session store                ( ) done     1h     |
-|      |     atlas · Claude Code · [ Acknowledge ]                    |
-|      | 05  Update PR template                   ( ) done     3h     |
-|      |     orion · OpenCode · [ Acknowledge ]                       |
-|      |--------------------------------------------------------------|
-|      | Snoozed (2)                                             >    |
-|      | Direct · atlas 12ms · 1 queued                          v0.10|
-+------+--------------------------------------------------------------+
++--------------------------------------------------------------+
+| h4rn                                         [hide]  [+ New] |
+| Search or run                                            ⌘K  |
+|--------------------------------------------------------------|
+| (●) Fix flaky auth test                         [⌖]   2m     |  pinned
+|     api · atlas · Claude Code              Needs approval    |
+| (●) Update PR template                                1h     |  Active
+|     h4rn · orion · OpenCode                        Unread    |
+| (◔) Migrate session store                             1h     |
+|     h4rn · orion · Codex                    Resumes 20:06    |
+|                                                              |
+| Working 3                                               >    |
+| Snoozed 2                                               >    |
+| Settled 14                                              >    |
+| ● 3 of 4 hosts ▾                               ⑂  ◎  ▥  ⚙    |
++--------------------------------------------------------------+
 ```
 
-- **Counts** in tabs are live and tabular; Done is visually a debt (“2 unacknowledged”), not an archive.
+- **Sections, not tabs** (ADR-056, §3 "The sidebar's sections"). Pinned and Active are the list; Working, Snoozed and Settled fold away at the bottom with a live, tabular count. Unread is the debt now: a turn that finished since the last visit carries the blue dot until the thread is opened.
 - **Rows** are two lines: title + meta. Meta order is fixed: host blobatar, host name, harness blobatar, harness, state orb + word, then timing. On approval rows, the cue badge and `Go` action sit at the right so the decision is reachable without opening the thread.
-- **Selection** is a 2 px cue bar plus panel background; `J/K` moves, `Enter` opens, `A` acknowledges the focused Done row.
-- **Bulk mode** (`X`) replaces the status bar with “2 selected · Acknowledge · Snooze · Settle · Cancel”; bulk settle names the count and the consequence.
-- **Snoozed** is a collapsible section below the tabs, not a fourth tab; it shows wake time and wakes on a new hand-raise.
-- **Filter** is a popover: host, harness, needs-me, unread, branch, label. The active filter is a removable chip row under the tabs; filters never persist invisibly across launches without a visible chip.
+- **Selection** is a 2 px cue bar plus panel background; `⌘⌥↓`/`⌘⌥↑` move through the visible rows, `Enter` opens, `⌘⇧S` settles or un-settles the selected thread.
+- **Bulk mode** (`X`) replaces the status bar with “2 selected · Snooze · Settle · Cancel”; bulk settle names the count and the consequence. (Not built yet.)
+- **Snoozed** is a folding section; each row says when it wakes, and a raised hand shows the thread early without erasing its snooze.
+- **Filter** is a popover: host, harness, needs-me, unread, branch, label. The active filter is a removable chip row above the list; filters never persist invisibly across launches without a visible chip.
 
-**Phone:** tabs become a swipeable segmented row under the header; rows are 64 px; the `Go` action becomes a 44 px button that opens the approval sheet, not an inline approve. Done rows show a full-width `Acknowledge` on swipe or in the row menu. `Snoozed` is a row that opens a sheet.
+**Phone:** the same sections in one column; rows are 66 px and the folding headings are 44 px targets; the `Go` action becomes a 44 px button that opens the approval sheet, not an inline approve. Long-press opens the same thread menu (Pin, Settle, Snooze, Auto-settle behavior).
 
 ### 6.2 Thread
 
@@ -1512,7 +1527,7 @@ Covered structurally in flow (d). Additional rules:
 - **Devices** table: device name + platform icon, scopes (View, Approve, Terminal, Files, Admin), last seen, presence, `Revoke`. Revoke is a confirm that names the device and says what stops immediately.
 - **Account & relay:** OrbitID issuer, signed-in identity, relay status, sign out (hosts stay paired), connection diagnostics. The issuer is configuration, never hardcoded; show it verbatim so self-hosters can verify.
 - **Appearance:** theme (System / Light / Dark), density (Comfortable / Compact desktop only), reduced motion (follow OS / force on), terminal theme (dark / light).
-- **Notifications:** approvals and questions, finished and failed turns, and host offline, each with a per-device switch (approvals and finished turns on, host offline off). Notifications stay quiet for the thread that is open in a focused window, coalesce per thread after a 1 s quiet period (at most 3 s), and open the thread when clicked. A first connect starts at the live edge, so every frame held during its handshake notifies and replayed history never does; after a reconnect the journal-head boundary in the subscribe answer decides. Finished and failed turns need a live completion for the current turn, not just a summary change, and a manual tab move spends that completion once the daemon accepts it. A Working pin is an override, not a placement, so it never silences a failure; a routine list refresh only adds threads the stream has not named, never replacing the streamed baseline, so a list that answers Done before the completion cannot swallow the finish, while a reconnect re-seeds both. A failed turn alerts from its own outcome even after a manual move to Done, and a failure whose thread is not yet named waits for its summary, cancelled if that summary names a subagent child. Turning a switch on is the only permission prompt; while the browser permission is still `default` the switches read off without losing the stored choice. In the browser a denied OS permission is shown as “Blocked in system settings”; on the desktop the permission is not detectable and no state is claimed. A browser notification constructor that throws is logged once and then left alone; Settings shows that notifications stopped working on this page as its own sentence, separate from the OS permission. Host offline covers the machines this device is linked to through the relay and re-fetches their presence once before delivering an alert; the connected machine is named by the peer the transport reached (the relay link's machine, or the connect machine the daemon reports in `hello` from its own signed-in session on a direct connection), and every host of that machine stays online, including WSL siblings; the local host name is only a fallback when there is no id, matched to one host, and a shared name matches neither so adding a same-named machine does not announce the first offline. A failed linked fetch stays unknown rather than reading as an old relay; a relay that answers successfully without the filter marker is detected as ignoring `?linked=true` and gets no presence rows; the Settings row waits for the first account answer. A direct-only session hides the row rather than offering a switch that cannot fire. The mobile build does not send notifications yet and says so.
+- **Notifications:** approvals and questions, finished and failed turns, and host offline, each with a per-device switch (approvals and finished turns on, host offline off). Notifications stay quiet for the thread that is open in a focused window, coalesce per thread after a 1 s quiet period (at most 3 s), and open the thread when clicked. A first connect starts at the live edge, so every frame held during its handshake notifies and replayed history never does; after a reconnect the journal-head boundary in the subscribe answer decides. Finished and failed turns need a live completion for the current turn, not just a summary change, and a manual settle or un-settle spends that completion once the daemon accepts it. A pin is not a placement, so it never silences a failure; a turn counts as finished when the thread stops working with no turn left running; a routine list refresh only adds threads the stream has not named, never replacing the streamed baseline, so a list that answers "stopped working" before the completion cannot swallow the finish, while a reconnect re-seeds both. A failed turn alerts from its own outcome even after a manual settle, and a failure whose thread is not yet named waits for its summary, cancelled if that summary names a subagent child. Turning a switch on is the only permission prompt; while the browser permission is still `default` the switches read off without losing the stored choice. In the browser a denied OS permission is shown as “Blocked in system settings”; on the desktop the permission is not detectable and no state is claimed. A browser notification constructor that throws is logged once and then left alone; Settings shows that notifications stopped working on this page as its own sentence, separate from the OS permission. Host offline covers the machines this device is linked to through the relay and re-fetches their presence once before delivering an alert; the connected machine is named by the peer the transport reached (the relay link's machine, or the connect machine the daemon reports in `hello` from its own signed-in session on a direct connection), and every host of that machine stays online, including WSL siblings; the local host name is only a fallback when there is no id, matched to one host, and a shared name matches neither so adding a same-named machine does not announce the first offline. A failed linked fetch stays unknown rather than reading as an old relay; a relay that answers successfully without the filter marker is detected as ignoring `?linked=true` and gets no presence rows; the Settings row waits for the first account answer. A direct-only session hides the row rather than offering a switch that cannot fire. The mobile build does not send notifications yet and says so.
 - **General:** Open at login reads the OS login item back, so the switch shows the real state; while that read is in flight no switch is drawn, and a desktop build that answers with a missing autostart plugin or command hides the row rather than offering a switch that cannot work. A capability denial from an installed plugin keeps the row and shows the error, because the setting exists and failed. Keep running in tray adds an Open h4rn / Quit tray icon and makes the close button hide the window. Launching h4rn again shows and focuses the hidden window (and a macOS dock click does the same), because a Linux AppIndicator can exist without a tray host ever showing it. Keep running in tray is disabled with an explanation when the tray icon could not be created, because hiding the only window would leave no way back. Both rows are desktop-only; the browser and phone hide them.
 - **Shortcuts:** the full map, searchable, with reset-to-default and conflict warnings on rebind.
 - **Phone:** Hosts is a bottom-nav destination with a list; host detail is a pushed screen with collapsible sections. Devices live under More → Settings → Devices. Pairing is a prominent row at the top of Hosts.
@@ -1532,7 +1547,7 @@ Rules that apply to every row below:
 
 | Screen | Empty | Loading | Error | Offline |
 |---|---|---|---|---|
-| **Inbox** | No threads: “No threads yet. Start one on a paired host.” [`New thread`] `⌘⇧N`. No hosts: “Pair a host to start your first thread.” [`Pair a device`] | 6 skeleton rows; tab counts show `—`; status “Loading threads…” | “Couldn’t load threads from **atlas**.” + cached list + [`Retry`] | Banner: “Offline · showing threads from 12:04.” Actions disabled with “Reconnect to act”; new thread disabled with reason |
+| **Inbox** | No threads: “No threads yet. Start one on a paired host.” [`New thread`] `⌘⇧N`. No hosts: “Pair a host to start your first thread.” [`Pair a device`] | 6 skeleton rows; status “Loading threads…” | “Couldn’t load threads from **atlas**.” + cached list + [`Retry`] | Banner: “Offline · showing threads from 12:04.” Actions disabled with “Reconnect to act”; new thread disabled with reason |
 | **Thread** | New thread: one assistant-turn skeleton, “Waiting for **Claude Code** on **atlas**…” + [`Cancel`] | Header skeleton + one turn; “Connecting to atlas…” | “This thread couldn’t be loaded. The run may still be active on atlas.” [`Retry`] [`Open host`] | “**atlas** is unreachable. The turn may still be running.” Cached stream read-only; composer disabled with reason |
 | **Terminal** | “No terminal open in this worktree.” [`Open terminal`] | Terminal grid skeleton; “Attaching to atlas…” | “The terminal exited (code 1). Output is preserved.” [`Restart`] | “Terminal detached. Scrollback is read-only until atlas returns.” Input disabled |
 | **Subagent tree** | “No subagents. Delegate part of this task to another harness.” [`Delegate`] | 3 skeleton nodes with connectors | “Couldn’t load subagents. The parent is still running.” [`Retry`] | “Subagent status is stale · last update 12:04.” Tree read-only |
@@ -1616,7 +1631,7 @@ keeps running, and the UI does not claim otherwise.
 Name the consequence and the count; never “Are you sure?”.
 
 - Revoke: “Revoke **Pixel 9**? It loses access to 3 hosts immediately. Running turns continue on the hosts.”
-- Settle: “Settle **Fix flaky auth**? It leaves Done and closes 1 idle terminal. The running turn continues on atlas.”
+- Settle needs no confirmation: it is undoable for five seconds (“Settled 1 thread · Undo”), and the daemon refuses it with a reason while a turn runs or an approval waits.
 - Delete MCP: “Delete **playwright**? It stops on 5 targets. Running sessions keep the server until they end.”
 - Interrupt: “Interrupt the running turn on **atlas**? The current tool process group is stopped; the transcript is kept.”
 
@@ -1630,7 +1645,7 @@ Every error can expand to: correlation ID, time, object IDs (host/thread/server)
 
 - **Landmarks and skip links.** Rail = `navigation`, list = `navigation` with `aria-label` (“Threads”), detail = `main`, context = `complementary`. A skip link goes to the composer; another goes to the standby bar when one exists.
 - **Focus management.** Opening a thread moves focus to the thread header; opening a dialog traps focus and returns it to the trigger; closing a sheet returns focus to the row. Approvals focus the standby bar only when the user navigates to it, never by stealing focus mid-typing.
-- **Live regions.** Turn state changes (“Claude Code is waiting for approval on atlas”), Done count changes and connection loss use `role="status"` / `aria-live="polite"`. Only a lost connection mid-write may use `assertive`. Never announce streaming tokens.
+- **Live regions.** Turn state changes (“Claude Code is waiting for approval on atlas”), section count changes and connection loss use `role="status"` / `aria-live="polite"`. Only a lost connection mid-write may use `assertive`. Never announce streaming tokens.
 - **Orbs.** `role="img"`, `aria-label="Claude Code on atlas: working"`; the adjacent state word is the accessible source of truth, so a decorative orb can be `aria-hidden` when the word is already in the row. State changes update the word; the canvas itself is not focusable.
 - **Blobatars.** `title` is always the human label (“atlas”, “Claude Code”, “Reproduce CI failure”). When a text label is adjacent, mark the avatar `aria-hidden` to avoid duplicate announcements. Never encode meaning only in the face.
 - **Diffs.** Use table semantics: file header, hunk header, old/new line numbers, and a sign column with literal `+`/`−` text. Announce “3 files changed, 18 additions, 4 deletions” when a diff opens. Inline comments are reachable in reading order.
@@ -1648,7 +1663,7 @@ Every error can expand to: correlation ID, time, object IDs (host/thread/server)
 
 ## 10. Voice and content
 
-- **Status vocabulary is fixed.** Working, Done, Settled, Limited, Queued, Needs you, Snoozed, Offline, Host unreachable. Do not substitute Active, Archived, Finished, Pending, or Error. The three tabs are always capitalized as proper state names; the orb’s state word is lowercase (`running`, `thinking`, `waiting for approval`) because it describes the turn.
+- **Status vocabulary is fixed.** The sections are Pinned, Active, Working, Snoozed and Settled (T3's words); the row states are Done, Unread, Limited, Queued, Needs you, Offline, Host unreachable. Do not substitute Archived, Finished, Pending, or Error. Section names are always capitalized as proper names; the orb’s state word is lowercase (`running`, `thinking`, `waiting for approval`) because it describes the turn.
 - **Buttons are verb + object, sentence case.** “Start thread”, “Resume now”, “Cancel auto-resume”, “Hand to agent”, “Revoke device”. No “OK”, no “Submit”, no “Yes”.
 - **No anthropomorphism beyond the harness’s real state.** “Claude Code is waiting for approval on atlas,” not “Claude is thinking hard and needs your help.” `thinking` is a state label, not a personality.
 - **Numbers.** `18.4k tokens`, `$0.42`, `61 TPS`, `412 ms`, `2h 10m`, `3 files · +18 −4`. Tabular figures; unit after the number; no fake precision (`$0.42`, not `$0.4217`).
@@ -1663,13 +1678,13 @@ Every error can expand to: correlation ID, time, object IDs (host/thread/server)
 
 These are deliberately not fixed by this document; each needs a product call before implementation.
 
-1. **Done acknowledgement.** This spec requires an explicit acknowledge. Test whether a “mark read on open” preference is needed for high-volume users, and whether it weakens the debt model.
+1. **Done acknowledgement.** Resolved by ADR-056: there is no Done tab or acknowledge; unread clears when the thread is opened, as in T3.
 2. **Pairing expiry.** 10 minutes is the proposed default; measure completion time on a phone. The code path must support regeneration without leaving the dialog.
-3. **Snooze presets.** 1 h / 3 h / tomorrow 09:00 / next week is a starting set; local ritual times (end of day, Monday) may be better defaults.
-4. **Manual “Keep in Working” lifetime.** Should a pin expire after 24 h, or persist until the user unpins? The current spec persists and labels it.
+3. **Snooze presets.** T3's defaults ship (1 h, 3 h, this evening 18:00, tomorrow 09:00, next Monday 09:00); configurable presets and a custom time come next.
+4. **Pin lifetime.** Resolved by ADR-056: a pin is durable until the person unpins it.
 5. **Failover defaults.** Failover is opt-in per thread; decide whether a host owner can define an ordered fallback list and whether “automatic failover” is ever on by default.
 6. **Phone terminal policy.** The spec allows a terminal with a key bar and a smallest-viewer warning. Decide whether a host policy can make phone terminals read-only by default.
 7. **IDE write scope.** File editing on phone is allowed with a key bar; decide whether writes require a per-device Files scope and whether “Open on desktop” should be the default for edits over N lines.
 8. **Pricing source.** Cost is estimated from a configurable price table. Decide whether h4rn ships a default table, reads it from the provider, or requires configuration before showing cost.
 9. **Mobile stack.** Native per OS vs a shared React Native surface is unresolved; the navigation model here is platform-adaptive and works with either.
-10. **Settled visibility.** Settled is a tab today. If it becomes large, decide whether it collapses into a searchable archive while keeping the same state semantics.
+10. **Settled visibility.** Settled is a folding section that pages its tail (Show more). If it becomes very large, decide whether the daemon pages it, as T3's server does.

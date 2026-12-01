@@ -118,7 +118,7 @@ motion:
 
 # h4rn: Quiet native
 
-This is a redesign. The current h4rn look, with its prompt-book metaphor, amber cue gutter, stage-black rail, orange logo block, numbered rows and pill-tag headers, is an anti-reference here and nothing from it is carried over. What carries over is product truth: the Working / Done / Settled lifecycle, "where it runs" provenance, host-local secrets, reversible actions, honest harness differences, and the state vocabulary in `docs/ux.md`.
+This is a redesign. The current h4rn look, with its prompt-book metaphor, amber cue gutter, stage-black rail, orange logo block, numbered rows and pill-tag headers, is an anti-reference here and nothing from it is carried over. What carries over is product truth: the thread lifecycle (now T3 Code's sections, ADR-056), "where it runs" provenance, host-local secrets, reversible actions, honest harness differences, and the state vocabulary in `docs/ux.md`.
 
 **Mode:** Operate. The person using h4rn is supervising work, so ambition shows up as precision and restraint. The world contributes type, palette, density and one signature move. It never changes navigation or controls.
 
@@ -135,7 +135,7 @@ This is a redesign. The current h4rn look, with its prompt-book metaphor, amber 
 7. **Liveness is small and truthful.** A 14 px orb moves only while a turn is actually doing work. Queued breathes, waiting is a still ring, and finished, limited or offline states are static glyphs. Motion never claims work that isn't happening, and under reduced motion every orb freezes into a still frame without losing any information.
 8. **The approval is a request, not an alarm.** It is a single raised card above the composer, with no amber band and no modal. It names who is asking, where the command runs and in which folder, shows the exact command, and offers Deny and Approve with their shortcuts. A subagent's request surfaces on its parent, so the inbox stays one row per job.
 9. **Density where you're competent, calm where you decide.** Lists, tables, tool calls and trees are dense: 28 px tool rows, 40 px table rows, two-line thread rows. Decision points get whitespace: the approval card, the resume countdown and the pairing consent.
-10. **The phone is an iPhone/Android app, not a small desktop.** It uses a large title, a segmented control, 66 px rows, a five-item tab bar with a badge, a pushed thread with a back button, a sheet for approval, grouped inset lists for consent, a key bar for the terminal, and primary actions in the bottom third.
+10. **The phone is an iPhone/Android app, not a small desktop.** It uses a large title, folding sections, 66 px rows, a five-item tab bar with a badge, a pushed thread with a back button, a sheet for approval, grouped inset lists for consent, a key bar for the terminal, and primary actions in the bottom third.
 
 ## Colour
 
@@ -217,7 +217,7 @@ Three columns at most, and only one of them is on the left.
 ├────────────────────┼──────────────────────────────────────┼────────────────────────┤
 │ h4rn            ▢ ✎│ Title      Thread|IDE  >_  ▢         │ Changes Files Preview │
 │ Search or run    ⌘K│ provenance                           │                        │
-│Working Done Settled │                                      │ vs agent|vs HEAD  turns│
+│ ● Fix flaky…     2m│                                      │ vs agent|vs HEAD  turns│
 │ ▣ api  atlas      ⌄│ stream  ─or─  IDE editor             │ file list              │
 │   ● Fix flaky…   2m│                                      │ stacked diffs          │
 │   ◌ Add jitter…  9m│ approval card                        │   ─or─ Files tree      │
@@ -236,11 +236,11 @@ Three columns at most, and only one of them is on the left.
 5. **Only blue can survive a collapse.** Hiding the sidebar leaves a show-sidebar button in the main header; if any thread needs you, that button carries the accent pip. A collapsed project group shows its thread count and the accent dot. The Subagents tab shows the accent dot when a child is waiting on an approval.
 6. **Resizing** uses an 8 px hit area on the shared hairline. On hover, drag or keyboard focus the hairline turns into a 2 px `focus` line. Arrow keys move it 16 px. Widths persist per window. The main area never goes below 560 px; past that the right panel closes before the sidebar does.
 
-**Sidebar anatomy (top to bottom).** Wordmark, hide-sidebar and new-thread buttons · "Search or run ⌘K" · the Working / Done / Settled segmented control · project groups · the Snoozed row (Working only) · the footer.
+**Sidebar anatomy (top to bottom).** Wordmark, hide-sidebar and new-thread buttons · "Search or run ⌘K" · Pinned rows · Active rows (or project folders when this device groups by project) · the Working, Snoozed and Settled headings at the bottom · the footer.
 
 **Project groups.** A project is a workspace: one folder on one host. The same repository on two hosts is two projects. Each group header has a 16 px neutral monogram (no colour, because colour belongs to blobatars and to "you"), the name at 13/600 in `fg-2` (`fg` when the selected thread is in it), and the host in `fg-3` whenever your projects span more than one host, which includes WSL distros. A chevron on the right collapses the group, and a `+` that appears on hover starts a thread in that project. Groups appear in the order of their most urgent thread, then by recent activity. Rows inside a group keep the approved row anatomy, and line 2 drops the host because the header above it already shows it.
 
-**Why a segmented control and not T3's stacked sections.** h4rn's lifecycle is a filter on attention, not a shelf. With Working / Done / Settled as a segment, the project grouping stays one level deep, and each project appears once on screen instead of once per section. Done stays a visible debt with its own count. Snoozed is the last row of Working (a sheet or popover on click), and Settled pages older threads behind "Show older".
+**T3's stacked sections, quietly.** The person asked for thread management that works exactly like T3 Code's, so the segmented control is gone (ADR-056). The list is one list: Pinned, then Active, then Working, Snoozed and Settled folded at the bottom under 12/500 `fg-3` headings with a muted count and a chevron, closed by default and remembered per device. Pinned and Active carry no heading; a pinned row carries a 12 px pin in `fg-3`. Settled is always named, so a closed shelf still says how much it holds, and it pages older threads behind "Show N more". Unread replaces Done as the debt: the blue needs-you dot until the thread is opened. Line 2 leads with the project outside a folder and ellipsizes before the status word. Grouping by project is a per-device Labs choice (T3's "boring sidebar"): folders hold the Active threads, Pinned stays above them, the shelves below, and there is no Working section.
 
 **Projects.** A "Projects" heading sits above the groups with two quiet icons: a sort menu (projects by Recent activity, Date added, Name or Manual; threads by Recent activity or Name, stored per device) and Add project. Add project is a dialog with three choices, as in T3 Code: *Open folder* (browse the host's folders), *New folder* (name, location, optional `git init`) and *Clone repository* (HTTPS/SSH URL or `owner/repo`, location, folder name). A one-line mono summary always says what will happen ("Creates ~/code/demo and runs git init"). The daemon keeps registered projects in `projects.json`, so a project shows before its first thread ("No threads yet. Start one"). Each group header has a ⋯ menu (New thread here, Rename…, Copy path, Remove from sidebar; folders that only have threads offer Keep in the sidebar) and can be dragged to reorder, which switches the sort to Manual. Removing never touches the folder.
 
@@ -263,9 +263,6 @@ Every command is ⌘ (Ctrl on Windows and Linux) plus a key, with optional ⇧ o
 | `⌘⇧P` | Go to pull requests |
 | `⌘⇧U` | Go to usage |
 | `⌘⇧M` | Go to MCP servers and skills |
-| `⌘1` | Show Working |
-| `⌘2` | Show Done |
-| `⌘3` | Show Settled |
 | `⌘⌥↓` | Next thread |
 | `⌘⌥↑` | Previous thread |
 | `⌘L` | Focus the composer |
@@ -274,12 +271,11 @@ Every command is ⌘ (Ctrl on Windows and Linux) plus a key, with optional ⇧ o
 | `⌘.` | Interrupt turn |
 | `⌘[` | Previous message |
 | `⌘]` | Next message |
-| `⌘⇧S` | Settle thread |
-| `⌘⇧A` | Acknowledge (Done) |
-| `⌘⌥S` | Snooze for an hour |
-| `⌘⌥P` | Keep in Working |
+| `⌘⇧S` | Settle or un-settle thread |
+| `⌘⌥S` | Snooze for an hour, or wake |
+| `⌘⌥P` | Pin or unpin thread |
+| `⌘Z` | Undo the last thread action |
 | `⌘⌥G` | Share with guest |
-| `⌘⌥U` | Reopen a settled thread |
 | `⌘U` | Attach files |
 | `⌘B` | Toggle sidebar |
 | `⌘⌥B` | Toggle right panel |
@@ -306,13 +302,13 @@ Every command is ⌘ (Ctrl on Windows and Linux) plus a key, with optional ⇧ o
 
 ## Components
 
-**Sidebar.** The only left column (see **Layout**). The wordmark "h4rn" is set in 14/600 text, with no logo block. Hide-sidebar and new-thread buttons sit beside it, then "Search or run ⌘K", the Working / Done / Settled segment, the thread list grouped by project, and a 44 px footer with the hosts menu and the secondary destinations. On `bg-side`, the selected row uses `fill-2`. Rows have no hairlines in the sidebar, because the group headers carry the rhythm.
+**Sidebar.** The only left column (see **Layout**). The wordmark "h4rn" is set in 14/600 text, with no logo block. Hide-sidebar and new-thread buttons sit beside it, then "Search or run ⌘K", the thread list in its sections (one list, or project folders when this device groups by project), and a 44 px footer with the hosts menu and the secondary destinations. On `bg-side`, the selected row uses `fill-2`. Rows have no hairlines in the sidebar, because the section and folder headings carry the rhythm.
 
-**Thread row.** The row has two lines. Line 1 has a state slot (14 px glyph in a 16 px column, aligned under the project monogram), the title (13/500), and the relative time. Line 2 has the harness and the status word on the right. The host comes from the group header; anywhere a row appears outside a group (palette, PR linked thread) it reads "project · host". States: blue dot for needs you, orb for running, breathing orb for queued, amber clock for scheduled resume, amber pause for limited needing you, red wifi-off for host unreachable, check-circle for done, faint check for settled (with a dimmed title). In the sidebar, Done rows add an inline `Acknowledge (A)` action when selected, and a limited-needs-you row always shows `Resume now`. In standalone lists, separators are inset hairlines that disappear around hovered or selected rows.
+**Thread row.** The row has two lines. Line 1 has a state slot (14 px glyph in a 16 px column, aligned under the project monogram), the title (13/500), and the relative time. Line 2 has the project (outside a folder), the host when threads span more than one, the harness, and the status word on the right. Under a project folder the header already names the project and host. States: blue dot for needs you, orb for running, breathing orb for queued, amber clock for scheduled resume, amber pause for limited needing you, red wifi-off for host unreachable, check-circle for done, faint check for settled (with a dimmed title). Hover shows one section action beside the menu: Settle, Un-settle on a settled row, Wake on a snoozed one. A pinned row adds a small pin before the time, and unread uses the blue needs-you dot. In standalone lists, separators are inset hairlines that disappear around hovered or selected rows.
 
-**Segmented control.** Used for Working / Done / Settled, MCP / Skills, ranges, and diff mode. It has a 2 px inset track and a raised thumb. Counts are shown in `fg-3`.
+**Segmented control.** Used for MCP / Skills, ranges, and diff mode. It has a 2 px inset track and a raised thumb. Counts are shown in `fg-3`.
 
-**Thread header.** Title (15/600), one provenance line, the state (orb or glyph plus a word), then the view-specific actions (Stop and overflow; Snooze and Acknowledge on Done; Un-settle on Settled), a hairline divider, and the fixed view cluster: `Thread | IDE` segment, Terminal, and Right panel. The cluster is always at the right edge, so it doesn't move between views. When the sidebar is hidden, show-sidebar and new-thread buttons lead the header. Below 820 px of main width the model drops from the provenance line, and below 640 px the branch drops too.
+**Thread header.** Title (15/600), one provenance line, the state (orb or glyph plus a word), then the view-specific actions (Stop while a turn runs, then the overflow menu with Pin, Settle or Un-settle, Snooze or Wake and Auto-settle behavior), a hairline divider, and the fixed view cluster: `Thread | IDE` segment, Terminal, and Right panel. The cluster is always at the right edge, so it doesn't move between views. When the sidebar is hidden, show-sidebar and new-thread buttons lead the header. Below 820 px of main width the model drops from the provenance line, and below 640 px the branch drops too.
 
 **Stream.** User messages are a right-aligned `fill` bubble with attachments and time beneath. Agent turns start with a small header (harness blobatar, "Claude Code on atlas · 12:03") and no bubble. Tool calls are 28 px rows (status glyph, verb, mono target, measured result) that expand into a bounded mono output well. A change set is the one bordered block in the stream: a header with totals and Review, file rows, and the first hunk inline. A delegated subagent appears as one bordered row that links into the tree. The live tail ends with a caret and a quiet "Writing · 61 tok/s" line.
 
@@ -346,15 +342,15 @@ Every command is ⌘ (Ctrl on Windows and Linux) plus a key, with optional ⇧ o
 **Command palette.** 620 px, 14 px radius, `dialog` shadow over a scrim. It has a context chip for the focused thread. The "This thread" group comes first (approve, deny, changes, subagents, interrupt). Next is View (open *project* in the IDE, right panel, terminal, sidebar), then Threads and New thread in *project*, then Go to (Pull requests, MCP & skills, Usage, Hosts, Pair a device, Settings). Secondary destinations are always reachable here. Every row shows its shortcut, and the footer explains the keys and which hosts are being searched.
 
 **States.**
-- *Empty (no projects):* the sidebar hides the lifecycle segment and says "No projects yet" with what a project is and "Add a project…". The footer shows the one host. The main area becomes "Start a thread" with host, harness and folder pickers and a composer; the folder becomes the first project.
-- *Loading:* layout-shaped skeletons (project headers with monogram blocks, two-line rows), segment counts shown as "—", the footer shows a queued orb with "Connecting…", and the header says "Connecting to atlas…". No spinners.
+- *Empty (no projects):* the sidebar shows no sections and says "No projects yet" with what a project is and "Add a project…". The footer shows the one host. The main area becomes "Start a thread" with host, harness and folder pickers and a composer; the folder becomes the first project.
+- *Loading:* layout-shaped skeletons (project headers with monogram blocks, two-line rows), the footer shows a queued orb with "Connecting…", and the header says "Connecting to atlas…". No spinners.
 - *Offline:* a neutral banner at the top of the sidebar list ("Offline · as of 12:04 · Reconnect"), the footer reads "Offline", the thread stays readable with "Stream paused at 12:04", the approval is visible but disabled with a reason, and the composer saves a draft.
 - *Error:* partial failure is stated as such in the sidebar ("Couldn't reach buildbox. Showing 3 of 4 hosts. Retry"), and the hosts menu shows the unreachable host in `danger` with its last-seen time. A thread that can't load gets a centred message that names the host, says whether the run may still be active, offers Retry and Open host, and has a Details disclosure (route, last event, status, correlation ID, Copy diagnostics).
 
 ### Phone
 
 - **Shell.** Status-bar safe area, a nav bar with 44 px targets, a large title on top-level screens, and a 5-item tab bar (Inbox with badge, PRs, Usage, Hosts, Settings) with 24 px icons and 11 px labels. Compose lives in the nav bar, not in a floating button.
-- **Inbox.** A segmented control under the large title, then the same project groups as desktop: a 40 px header (20 px monogram, name 15/600, host in `fg-3`, chevron), 66 px rows (title 16/500, harness and status word on line 2), and Snoozed as a row that opens a sheet.
+- **Inbox.** The large title, then the same sections as desktop in one column: 66 px rows (title 16/500, project, harness and status word on line 2), and the Working, Snoozed and Settled headings as 44 px rows at the bottom, in thumb reach. Grouping by project adds the desktop's folders: a 40 px header (20 px monogram, name 15/600, host in `fg-3`, chevron).
 - **Thread.** A pushed screen with a "‹ Inbox" back button, Terminal, Changes and More in the nav bar, a 20/600 title, and a provenance + state line. The "2 files changed" card and the delegated-subagent row open the panel sheet. The stream sticks to the live tail. A compact approval card sits above the composer with Details / Review (44 px). The usage line sits under the composer.
 - **Approval.** A bottom sheet with a grabber: who and where, the full command wrapping at word boundaries, a grouped list (folder, worktree, asked, "Always allow in this thread" switch), and Deny | Approve as two 44 px buttons in the bottom third.
 - **Changes / Subagents (the right panel on phone).** One large-detent sheet over the thread, with a `Changes | Subagents` segment (the accent dot shows when a child waits on you) and Done. Changes shows the scope menu and totals, the file list as a grouped inset list, and the first file's diff with wrapped lines; tapping a file pushes its full diff. Subagents shows the tree as a grouped list with children indented, and the waiting child highlighted in `accent-soft` with Details / Review (44 px). Files and the IDE are desktop-only on phone, and the sheet says so.
