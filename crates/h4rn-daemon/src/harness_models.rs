@@ -83,6 +83,13 @@ pub trait AgentModelSource: Send + Sync {
         self.agents().into_iter().find(|agent| agent.id == id)
     }
 
+    /// Whether the agent's last probe said it can load or resume a session;
+    /// `None` when it was never probed. Must stay cheap: thread summaries ask
+    /// on every update.
+    fn agent_resumes(&self, id: &str) -> Option<bool> {
+        self.agent(id).and_then(|agent| agent.resumes)
+    }
+
     /// Probes one agent and stores what it advertised. `Err` says why it
     /// failed; the store keeps the last good list either way.
     async fn probe(&self, id: &str) -> Result<(), String>;
@@ -880,8 +887,7 @@ impl crate::threads::ReportedEfforts for HarnessModelService {
     fn agent_resumes(&self, agent_id: &str) -> Option<bool> {
         self.agents
             .as_ref()
-            .and_then(|agents| agents.agent(agent_id))
-            .and_then(|agent| agent.resumes)
+            .and_then(|agents| agents.agent_resumes(agent_id))
     }
 }
 

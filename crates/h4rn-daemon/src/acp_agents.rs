@@ -180,6 +180,7 @@ impl AcpAgentService {
         next[index].models.clear();
         next[index].modes.clear();
         next[index].efforts.clear();
+        next[index].resumes = None;
         next[index].spec = spec;
         save(&self.path, &next)?;
         let updated = view(&next[index]);
@@ -269,6 +270,15 @@ impl crate::harness_models::AgentModelSource for AcpAgentService {
             .find(|agent| agent.spec.id == id)
             .cloned()?;
         Some(model_snapshot(&stored))
+    }
+
+    fn agent_resumes(&self, id: &str) -> Option<bool> {
+        // The stored probe fact alone: no command resolution on `PATH`, so a
+        // thread summary can ask on every update.
+        lock(&self.agents)
+            .iter()
+            .find(|agent| agent.spec.id == id)
+            .and_then(|agent| agent.resumes)
     }
 
     async fn probe(&self, id: &str) -> Result<(), String> {
@@ -735,6 +745,7 @@ mod tests {
                 description: None,
             }];
             agents[0].efforts = vec!["low".into(), "high".into()];
+            agents[0].resumes = Some(true);
         }
 
         let listed = service.list();
@@ -751,6 +762,9 @@ mod tests {
         assert!(updated.models.is_empty());
         assert!(updated.modes.is_empty());
         assert!(updated.efforts.is_empty());
+        // The capability is a probe result too: the new command is unknown.
+        use crate::harness_models::AgentModelSource;
+        assert_eq!(service.agent_resumes("demo"), None);
     }
 
     #[test]

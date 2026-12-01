@@ -4372,6 +4372,18 @@ impl ThreadRecord {
             .agent_facts
             .as_ref()
             .filter(|facts| facts.agent_id == agent_id);
+        // The model check is cheap; only a thread on the default alias asks
+        // whether the agent resumes.
+        let on_default = h4rn_harness::models::is_default_placeholder(&self.meta.model)
+            || facts.is_some_and(|facts| {
+                facts
+                    .default_models
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(self.meta.model.trim()))
+            });
+        if !on_default {
+            return false;
+        }
         let resumes = match facts {
             Some(facts) => Some(facts.resumes),
             None => self
@@ -4380,13 +4392,6 @@ impl ThreadRecord {
                 .and_then(|source| source.agent_resumes(agent_id)),
         };
         resumes.unwrap_or(true)
-            && (h4rn_harness::models::is_default_placeholder(&self.meta.model)
-                || facts.is_some_and(|facts| {
-                    facts
-                        .default_models
-                        .iter()
-                        .any(|alias| alias.eq_ignore_ascii_case(self.meta.model.trim()))
-                }))
     }
 
     /// Whether the saved model and level are still the ones the live session
