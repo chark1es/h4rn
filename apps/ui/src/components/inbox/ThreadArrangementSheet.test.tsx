@@ -179,7 +179,7 @@ describe("Arrange threads sheet", () => {
     const state = getState();
     store.setState({
       ...state,
-      threadLifecycle: 2,
+      threadLifecycle: 3,
       dropOverlay: null,
       threads: Object.fromEntries([p1, a1, a2, s1, z1].map((row) => [row.thread_id, row])),
     });

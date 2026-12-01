@@ -44,6 +44,7 @@ import {
   setThreadAutoSettle,
   settleThread,
   snoozeThread,
+  threadArrangeSupported,
   threadLifecycleSupported,
   unsettleThread,
   useApp,
@@ -72,6 +73,7 @@ export function ThreadMenuItems({
   const { t } = useTranslation("sidebar");
   const now = useNow();
   const lifecycle = useApp((state) => threadLifecycleSupported(state));
+  const arrange = useApp((state) => threadArrangeSupported(state));
   const model = threadMenuModel(thread, { now, lifecycle });
   const configured = useSnoozePresets();
   const presets = useMemo(() => resolveSnoozePresets(new Date(now), configured), [now, configured]);
@@ -170,7 +172,7 @@ export function ThreadMenuItems({
             </MenuItem>
           </>
         ) : null}
-        {inline && lifecycle && !groupByProject ? (
+        {inline && arrange && !groupByProject ? (
           <MenuItem icon={<ArrowDownUpIcon />} onSelect={openArrange}>
             {t("menu.arrange")}
           </MenuItem>
@@ -255,10 +257,10 @@ export function ThreadMenuItems({
           </MenuItem>
         </>
       ) : null}
-      {lifecycle ? null : (
+      {arrange ? null : (
         <>
           <MenuSeparator />
-          <MenuNote>{t("menu.updateDaemon")}</MenuNote>
+          <MenuNote>{t(lifecycle ? "menu.updateDaemonArrange" : "menu.updateDaemon")}</MenuNote>
         </>
       )}
     </>

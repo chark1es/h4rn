@@ -3,6 +3,7 @@ import { isPlacementMove, noteManualPlacement } from "@/features/notifications/p
 import { leftAloneList } from "@/features/rewind/left-alone";
 import { getThreadSettings } from "@/features/threads/settings";
 import type {
+  ActivePlacement,
   ApprovalDecision,
   Attachment,
   ClientRequest,
@@ -19,6 +20,7 @@ import type {
   RewoundPrompt,
   RuntimeMode,
   ThreadId,
+  ThreadOrderKey,
   ThreadSummary,
   TurnId,
   WorktreeRequest,
@@ -1411,6 +1413,15 @@ export function threadLifecycleSupported(state: AppState = getState()): boolean 
   return state.threadLifecycle >= 2;
 }
 
+/**
+ * Whether the daemon takes a drag's whole move as one request and keeps the
+ * shared snooze options (`thread_lifecycle` 3). Dragging, Move up and down
+ * and Arrange threads need it, so a refused drop never leaves half a move.
+ */
+export function threadArrangeSupported(state: AppState = getState()): boolean {
+  return state.threadLifecycle >= 3;
+}
+
 /** The thread as an Undo plan reads it, from its summary before the action. */
 function undoState(summary: ThreadSummary | undefined): UndoThreadState | null {
   if (!summary) return null;
@@ -1428,7 +1439,11 @@ function undoState(summary: ThreadSummary | undefined): UndoThreadState | null {
 }
 
 /** Sends a pin, at the top of the pinned run unless an order key is given. */
-async function sendPin(threadId: ThreadId, orderKey?: string): Promise<boolean> {
+async function sendPin(
+  threadId: ThreadId,
+  orderKey?: string,
+  sectionKeys?: ThreadOrderKey[],
+): Promise<boolean> {
   // Pinning clears the snooze, so an older settle or snooze Undo would fight it.
   invalidateUndo("pin", threadId);
   invalidateUndo("settle", threadId);
@@ -1453,12 +1468,14 @@ async function sendPin(threadId: ThreadId, orderKey?: string): Promise<boolean> 
     type: "pin_thread",
     thread_id: threadId,
     ...(key ? { order_key: key } : {}),
+    ...(sectionKeys ? { section_keys: sectionKeys } : {}),
   });
 }
 
 async function sendUnsettle(
   threadId: ThreadId,
   restoreUnsettledAt?: string | null,
+  placement?: ActivePlacement,
 ): Promise<boolean> {
   invalidateUndo("settle", threadId);
   if (!threadLifecycleSupported()) {
@@ -1474,14 +1491,20 @@ async function sendUnsettle(
     thread_id: threadId,
     restore: restoreUnsettledAt !== undefined,
     ...(restoreUnsettledAt ? { restore_unsettled_at: restoreUnsettledAt } : {}),
+    ...(placement ? { placement } : {}),
   });
 }
 
-async function sendSnooze(threadId: ThreadId, until: string | null): Promise<boolean> {
+async function sendSnooze(
+  threadId: ThreadId,
+  until: string | null,
+  placement?: ActivePlacement,
+): Promise<boolean> {
   return runThreadAction(threadId, until ? "snooze" : "wake", {
     type: "snooze",
     thread_id: threadId,
     until,
+    ...(placement ? { placement } : {}),
   });
 }
 
@@ -1530,11 +1553,18 @@ export async function pinThread(threadId: ThreadId): Promise<boolean> {
  * Unpins a thread and offers Undo. With "Confirm before unpinning" on, the
  * menus ask first (`requestUnpin`); this always unpins.
  */
-export async function unpinThread(threadId: ThreadId): Promise<boolean> {
+export async function unpinThread(
+  threadId: ThreadId,
+  placement?: ActivePlacement,
+): Promise<boolean> {
   const plan = planThreadUndo("unpin", undoState(getState().threads[threadId]));
   const claim = beginUndoClaim("pin", threadId);
   const ok = threadLifecycleSupported()
-    ? await runThreadAction(threadId, "unpin", { type: "unpin_thread", thread_id: threadId })
+    ? await runThreadAction(threadId, "unpin", {
+        type: "unpin_thread",
+        thread_id: threadId,
+        ...(placement ? { placement } : {}),
+      })
     : await runThreadAction(threadId, "unpin", {
         type: "set_thread_tab",
         thread_id: threadId,
@@ -1617,9 +1647,12 @@ export async function snoozeThread(threadId: ThreadId, until: string): Promise<b
 }
 
 /** Ends a snooze now. */
-export async function wakeThread(threadId: ThreadId): Promise<boolean> {
+export async function wakeThread(
+  threadId: ThreadId,
+  placement?: ActivePlacement,
+): Promise<boolean> {
   invalidateUndo("snooze", threadId);
-  return sendSnooze(threadId, null);
+  return sendSnooze(threadId, null, placement);
 }
 
 /** Auto-settle behavior: `true` follows the machine settings, `false` is Never. */
@@ -1677,33 +1710,79 @@ export function dropInFlight(state: AppState = getState()): boolean {
   return state.dropOverlay !== null && !state.dropOverlay.done;
 }
 
-function sendReorder(
-  threadId: ThreadId,
-  section: "pinned" | "active",
-  orderKey: string,
-): Promise<boolean> {
-  return runThreadAction(threadId, "reorder", {
-    type: section === "pinned" ? "reorder_pinned_thread" : "reorder_active_thread",
-    thread_id: threadId,
-    order_key: orderKey,
-  });
+/**
+ * The one request that applies a planned drop (T3's `handleThreadDragEnd`,
+ * sent whole): the moved thread's change and its neighbours' new keys
+ * together, so a refusal leaves every thread where it was. `null` when the
+ * plan has no key to write.
+ */
+function dropRequest(
+  thread: ThreadSummary,
+  plan: Exclude<DropPlan, { kind: "none" }>,
+): (() => Promise<boolean>) | null {
+  const threadId = thread.thread_id;
+  const assignments = planAssignments(plan, threadId);
+  const own = assignments.find((assignment) => assignment.id === threadId)?.orderKey;
+  const sectionKeys: ThreadOrderKey[] = assignments
+    .filter((assignment) => assignment.id !== threadId)
+    .map((assignment) => ({ thread_id: assignment.id, order_key: assignment.orderKey }));
+  const neighbours = sectionKeys.length > 0 ? { section_keys: sectionKeys } : {};
+  switch (plan.kind) {
+    case "settle":
+      return () => settleThread(threadId);
+    case "pin":
+      // Neighbour keys (even none) also tell the daemon to move a thread
+      // that is already pinned, which a plain pin leaves in place.
+      return () => sendPin(threadId, own ?? plan.orderKey, sectionKeys);
+    case "reorder-pinned": {
+      const key = own ?? thread.pin_order_key;
+      if (!key) return null;
+      return () =>
+        runThreadAction(threadId, "reorder", {
+          type: "reorder_pinned_thread",
+          thread_id: threadId,
+          order_key: key,
+          ...neighbours,
+        });
+    }
+    case "move-active": {
+      if (plan.unpin || plan.unsettle || plan.unsnooze) {
+        // The placement brings it all the way into Active (unpinned,
+        // un-settled and awake) in one write; dragging never asks first.
+        const placement: ActivePlacement = { ...(own ? { order_key: own } : {}), ...neighbours };
+        if (plan.unsnooze) return () => wakeThread(threadId, placement);
+        if (plan.unsettle) return () => sendUnsettle(threadId, undefined, placement);
+        return () => unpinThread(threadId, placement);
+      }
+      const key = own ?? thread.active_order_key;
+      if (!key) return null;
+      return () =>
+        runThreadAction(threadId, "reorder", {
+          type: "reorder_active_thread",
+          thread_id: threadId,
+          order_key: key,
+          ...neighbours,
+        });
+    }
+  }
 }
 
 /**
- * Applies a planned drop (T3's `handleThreadDragEnd`): the list shows it at
- * once, then the requests go out in T3's order, so the daemon never sees an
- * order key for a thread it would refuse (an active key on a pinned or
- * settled thread). A failed request puts every thread back.
+ * Applies a planned drop: the list shows it at once, then one request goes
+ * out (`thread_lifecycle` 3). A refused request changed nothing on the
+ * daemon, so the list just lets go of the drop and shows every thread back.
  */
 export async function dropThread(
   threadId: ThreadId,
   plan: DropPlan,
   section: DropSection,
 ): Promise<boolean> {
-  if (plan.kind === "none" || !threadLifecycleSupported()) return false;
+  if (plan.kind === "none" || !threadArrangeSupported()) return false;
   const state = getState();
   const thread = state.threads[threadId];
   if (!thread || dropInFlight(state)) return false;
+  const request = dropRequest(thread, plan);
+  if (!request) return false;
   const now = new Date().toISOString();
   const assignments = planAssignments(plan, threadId);
   const keyOf = new Map(assignments.map(({ id, orderKey }) => [id, orderKey]));
@@ -1717,36 +1796,9 @@ export async function dropThread(
   }
   const id = nextDropId++;
   setState({ ...state, dropOverlay: { id, threads: moved, done: false } });
-
-  const steps: Array<() => Promise<boolean>> = [];
-  switch (plan.kind) {
-    case "settle":
-      steps.push(() => settleThread(threadId));
-      break;
-    case "move-active":
-      // Dragging out of Pinned never asks first, as in T3.
-      if (plan.unpin) steps.push(() => unpinThread(threadId));
-      if (plan.unsettle) steps.push(() => sendUnsettle(threadId));
-      if (plan.unsnooze) steps.push(() => wakeThread(threadId));
-      break;
-    case "pin":
-      steps.push(() => sendPin(threadId, plan.orderKey));
-      break;
-    case "reorder-pinned":
-      break;
-  }
-  const writes =
-    plan.kind === "pin" ? plan.extraAssignments : plan.kind === "settle" ? [] : plan.assignments;
-  for (const write of writes) {
-    steps.push(() =>
-      sendReorder(write.id, section === "pinned" ? "pinned" : "active", write.orderKey),
-    );
-  }
-  for (const step of steps) {
-    if (!(await step())) {
-      clearDropOverlay(id);
-      return false;
-    }
+  if (!(await request())) {
+    clearDropOverlay(id);
+    return false;
   }
   const current = getState();
   if (current.dropOverlay?.id === id) {
@@ -1774,7 +1826,7 @@ export function moveContext(
   now: number,
   layout: { workingSection: boolean; groupByProject: boolean },
 ): MoveContext | null {
-  if (!threadLifecycleSupported(state)) return null;
+  if (!threadArrangeSupported(state)) return null;
   const parts = partitionThreads(Object.values(state.threads).map(withDrop(state.dropOverlay)), {
     now,
     workingSection: layout.workingSection && !layout.groupByProject,

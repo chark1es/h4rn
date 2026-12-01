@@ -186,6 +186,7 @@
     "autoSettleFollow": "設定に従う",
     "autoSettleNever": "しない",
     "updateDaemon": "スレッドごとの自動整理やスレッドの移動には、このマシンの h4rn をアップデートしてください。",
+    "updateDaemonArrange": "スレッドをドラッグして並べ替えるには、このマシンの h4rn をアップデートしてください。",
     "snoozeCustom": "カスタム…",
     "moveUp": "上へ移動",
     "moveDown": "下へ移動",

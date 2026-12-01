@@ -19,6 +19,7 @@ import {
 import {
   openThread,
   settleThread,
+  threadArrangeSupported,
   threadLifecycleSupported,
   unsettleThread,
   useApp,
@@ -193,6 +194,7 @@ export function ThreadSections({
   const open = settings.openSections;
   const settledCount = useSettledTailCount();
   const lifecycle = useApp((state) => threadLifecycleSupported(state));
+  const arrange = useApp((state) => threadArrangeSupported(state));
   const searching = useApp(
     (state) =>
       state.ui.query.trim() !== "" ||
@@ -204,7 +206,7 @@ export function ThreadSections({
   const hiddenSettled = open.settled ? Math.max(0, parts.settled.length - settledShown.length) : 0;
   const workingShown = shelfRows(parts.working, open.working, revealId);
   const snoozedShown = shelfRows(parts.snoozed, open.snoozed, revealId);
-  const dragEnabled = variant === "side" && !folders && lifecycle && !searching;
+  const dragEnabled = variant === "side" && !folders && arrange && !searching;
   const ids = (rows: readonly ThreadSummary[]) => rows.map((row) => row.thread_id);
   // Cheap to build each render: a few markers and the rows already shown.
   const items = buildListItems({

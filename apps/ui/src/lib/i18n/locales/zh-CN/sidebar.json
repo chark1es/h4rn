@@ -186,6 +186,7 @@
     "autoSettleFollow": "按设置",
     "autoSettleNever": "从不",
     "updateDaemon": "在这台机器上更新 h4rn，才能为单个对话设置自动了结并移动对话。",
+    "updateDaemonArrange": "在这台机器上更新 h4rn，才能拖动和重新排序对话。",
     "snoozeCustom": "自定义…",
     "moveUp": "上移",
     "moveDown": "下移",

@@ -192,6 +192,7 @@
     "autoSettleFollow": "Follow settings",
     "autoSettleNever": "Never",
     "updateDaemon": "Update h4rn on this machine to set auto-settle per thread and to move threads.",
+    "updateDaemonArrange": "Update h4rn on this machine to drag and reorder threads.",
     "snoozeCustom": "Custom…",
     "moveUp": "Move up",
     "moveDown": "Move down",

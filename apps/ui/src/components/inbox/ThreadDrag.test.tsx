@@ -119,7 +119,7 @@ function renderList(options: { lifecycle?: number; query?: string; grouped?: boo
   const state = getState();
   store.setState({
     ...state,
-    threadLifecycle: options.lifecycle ?? 2,
+    threadLifecycle: options.lifecycle ?? 3,
     dropOverlay: null,
     threads: Object.fromEntries(threads.map((row) => [row.thread_id, row])),
     ui: { ...state.ui, query: options.query ?? "" },
@@ -264,6 +264,7 @@ describe("dragging a thread in the sidebar", () => {
 
   it.each([
     ["an older daemon", { lifecycle: 1 }],
+    ["a daemon without the one-request drop", { lifecycle: 2 }],
     ["a search", { query: "a" }],
   ])("does not drag with %s", (_label, options) => {
     renderList(options);
@@ -296,7 +297,7 @@ describe("dragging with no pins", () => {
     );
     store.setState({
       ...state,
-      threadLifecycle: 2,
+      threadLifecycle: 3,
       dropOverlay: null,
       threads: Object.fromEntries(unpinned.map((entry) => [entry.thread_id, entry])),
     });

@@ -23,7 +23,7 @@ import {
   sortInboxByReturn,
   withDrop,
 } from "@/lib/inbox";
-import { dropInFlight, dropThread, threadLifecycleSupported, useApp } from "@/lib/store/appStore";
+import { dropInFlight, dropThread, threadArrangeSupported, useApp } from "@/lib/store/appStore";
 import {
   type ArrangeVerb,
   arrangeVerb,
@@ -142,7 +142,7 @@ function ArrangementSheet() {
   const { t } = useTranslation(["sidebar", "common"]);
   const allThreads = useApp((state) => state.threads);
   const overlay = useApp((state) => state.dropOverlay);
-  const lifecycle = useApp((state) => threadLifecycleSupported(state));
+  const lifecycle = useApp((state) => threadArrangeSupported(state));
   const busy = useApp((state) => dropInFlight(state));
   const { workingSection } = useThreadSettings();
   const now = useInboxNow(Object.values(allThreads));

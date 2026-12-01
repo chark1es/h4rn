@@ -62,6 +62,7 @@ import {
   steerOldestQueued,
   store,
   syncQueueWithSummary,
+  threadArrangeSupported,
   togglePin,
   unpinThread,
   unsettleThread,
@@ -1344,7 +1345,7 @@ describe("dragging and moving threads (T3's drop and Move up/down)", () => {
   const order = (section: "pinned" | "active") =>
     inboxForState(getState(), Date.now(), flat)[section].map((thread) => thread.thread_id);
 
-  function seed(rows: Array<[string, Partial<ThreadSummary>]>, lifecycle = 2) {
+  function seed(rows: Array<[string, Partial<ThreadSummary>]>, lifecycle = 3) {
     const state = getState();
     store.setState({
       ...state,
@@ -1434,7 +1435,7 @@ describe("dragging and moving threads (T3's drop and Move up/down)", () => {
     expect(order("active")).toEqual(["a", "b"]);
   });
 
-  it("pins at the drop position: the pin carries the key, then other keys", async () => {
+  it("pins at the drop position: the pin carries its key and the neighbours'", async () => {
     seed([
       ["p", { pinned: true, pinned_at: "2026-01-01T00:00:00Z", pin_order_key: "m" }],
       ["a", { active_order_key: "f" }],
@@ -1454,13 +1455,14 @@ describe("dragging and moving threads (T3's drop and Move up/down)", () => {
       activeKeysById: new Map([["a", "f"]]),
     });
     expect(await dropThread("a", plan, "pinned")).toBe(true);
+    expect(sent()).toHaveLength(1);
     const [pin] = sent();
-    expect(pin).toMatchObject({ type: "pin_thread", thread_id: "a" });
+    expect(pin).toMatchObject({ type: "pin_thread", thread_id: "a", section_keys: [] });
     expect((pin?.order_key as string) < "m").toBe(true);
     expect(order("pinned")).toEqual(["a", "p"]);
   });
 
-  it("unpins, un-settles or wakes before writing an Active key", async () => {
+  it("unpins into Active with its key in one request, never asking first", async () => {
     setConfirmUnpin(true);
     seed([
       ["p", { pinned: true, pin_order_key: "m", pinned_at: "2026-01-01T00:00:00Z" }],
@@ -1478,10 +1480,102 @@ describe("dragging and moving threads (T3's drop and Move up/down)", () => {
       },
       "active",
     );
-    expect(sent().map((body) => body.type)).toEqual(["unpin_thread", "reorder_active_thread"]);
+    expect(sent()).toEqual([
+      { type: "unpin_thread", thread_id: "p", placement: { order_key: "q" } },
+    ]);
     // No confirmation, even with confirm-unpin on: a drag never asks (T3).
     expect(getState().ui.unpinConfirm).toBeNull();
     setConfirmUnpin(false);
+  });
+
+  it.each([
+    ["a settled thread un-settles", { settled_override: "settled" as const }, "unsettle_thread"],
+    [
+      "a pinned, snoozed thread wakes and unpins",
+      {
+        pinned: true,
+        pinned_at: "2026-01-01T00:00:00Z",
+        snoozed_until: "2099-01-01T00:00:00Z",
+      },
+      "snooze",
+    ],
+  ])("%s into Active in one request", async (_label, patch, type) => {
+    seed([
+      ["x", patch],
+      ["a", { active_order_key: "f" }],
+    ]);
+    await dropThread(
+      "x",
+      {
+        kind: "move-active",
+        order: ["a", "x"],
+        assignments: [{ id: "x", orderKey: "q" }],
+        unpin: "pinned" in patch,
+        unsettle: "settled_override" in patch,
+        unsnooze: "snoozed_until" in patch,
+      },
+      "active",
+    );
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).toMatchObject({ type, thread_id: "x", placement: { order_key: "q" } });
+  });
+
+  it("re-spreads the neighbours' keys in the same request, so a refusal leaves nothing half-done", async () => {
+    // b and c have no keys, so a drop between them re-spreads all of Active.
+    seed([
+      ["p", { pinned: true, pin_order_key: "m", pinned_at: "2026-01-01T00:00:00Z" }],
+      ["b", {}],
+      ["c", {}],
+    ]);
+    const before = order("active");
+    const plan = planDrop({
+      activeKey: "p",
+      activeSection: "pinned",
+      target: {
+        section: "active",
+        pinnedOrder: [],
+        activeOrder: [before[0] as string, "p", before[1] as string],
+      },
+      pinnedOrder: ["p"],
+      pinnedKeysById: new Map([["p", "m"]]),
+      activeOrder: before,
+      activeKeysById: new Map(before.map((id) => [id, null])),
+    });
+    expect(plan.kind).toBe("move-active");
+    // A daemon that would refuse any second request: there must not be one,
+    // or the first would already have unpinned p for good.
+    let calls = 0;
+    fake.request.mockImplementation(async () => {
+      calls += 1;
+      if (calls > 1) throw new H4rnRequestError(protoError("conflict", "a second step"));
+      throw new H4rnRequestError(protoError("conflict", "thread c is not in Active"));
+    });
+    expect(await dropThread("p", plan, "active")).toBe(false);
+    // One request carried the unpin, p's key and both neighbours' keys;
+    // nothing else was sent after the refusal.
+    expect(sent()).toHaveLength(1);
+    const [request] = sent();
+    expect(request).toMatchObject({ type: "unpin_thread", thread_id: "p" });
+    const placement = request?.placement as { order_key: string; section_keys: unknown[] };
+    expect(placement.order_key).toBeTruthy();
+    expect(placement.section_keys).toHaveLength(2);
+    // The list shows every thread where it was.
+    expect(getState().dropOverlay).toBeNull();
+    expect(order("pinned")).toEqual(["p"]);
+    expect(order("active")).toEqual(before);
+    expect(getState().threads.p?.pinned).toBe(true);
+
+    // Accepted, the same drop is still that one request.
+    fake.request.mockClear();
+    fake.request.mockImplementation(async () => {
+      if (fake.request.mock.calls.length > 1) {
+        throw new H4rnRequestError(protoError("conflict", "a second step"));
+      }
+      return { type: "ack" };
+    });
+    expect(await dropThread("p", plan, "active")).toBe(true);
+    expect(sent().map((body) => body.type)).toEqual(["unpin_thread"]);
+    expect(order("active")[1]).toBe("p");
   });
 
   it("settles a thread dropped on Settled", async () => {
@@ -1509,14 +1603,18 @@ describe("dragging and moving threads (T3's drop and Move up/down)", () => {
     expect(moveContext(getState(), "s", now, flat)).toBeNull();
   });
 
-  it("does nothing on a daemon older than ADR-056", async () => {
+  it.each([
+    ["older than ADR-056", 1],
+    ["without the one-request drop", 2],
+  ])("does nothing on a daemon %s", async (_label, lifecycle) => {
     seed(
       [
         ["a", { active_order_key: "f" }],
         ["b", { active_order_key: "m" }],
       ],
-      1,
+      lifecycle,
     );
+    expect(threadArrangeSupported()).toBe(false);
     expect(moveContext(getState(), "b", Date.now(), flat)).toBeNull();
     expect(await moveThread("b", "up", flat)).toBe(false);
     expect(await dropThread("b", { kind: "settle" }, "settled")).toBe(false);

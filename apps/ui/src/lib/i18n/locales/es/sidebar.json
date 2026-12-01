@@ -198,6 +198,7 @@
     "autoSettleFollow": "Seguir los ajustes",
     "autoSettleNever": "Nunca",
     "updateDaemon": "Actualiza h4rn en esta máquina para elegir la resolución automática de cada hilo y para mover hilos.",
+    "updateDaemonArrange": "Actualiza h4rn en esta máquina para arrastrar y reordenar hilos.",
     "snoozeCustom": "Personalizado…",
     "moveUp": "Subir",
     "moveDown": "Bajar",

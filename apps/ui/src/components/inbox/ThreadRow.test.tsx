@@ -316,8 +316,8 @@ describe("ThreadRow on a daemon with thread lifecycle", () => {
       Object.defineProperty(window, "matchMedia", { writable: true, value: original });
   }
 
-  function renderRow(patch: Partial<ThreadSummary>) {
-    store.setState({ ...getState(), threadLifecycle: 2 });
+  function renderRow(patch: Partial<ThreadSummary>, lifecycle = 3) {
+    store.setState({ ...getState(), threadLifecycle: lifecycle });
     render(
       <ThreadRow
         thread={{
@@ -401,5 +401,19 @@ describe("ThreadRow on a daemon with thread lifecycle", () => {
     });
     expect(seenArrange.at(-1)).toBe(true);
     act(() => closeArrange());
+  });
+
+  it("asks for an update instead of offering Arrange on a daemon without the one-request drop", async () => {
+    phone(true);
+    renderRow({}, 2);
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    expect(screen.queryByRole("menuitem", { name: "Arrange threads…" })).toBeNull();
+    expect(
+      screen.getByText("Update h4rn on this machine to drag and reorder threads."),
+    ).toBeTruthy();
+    // The rest of the lifecycle menu still works there.
+    expect(screen.getByRole("menuitem", { name: /^Settle/ })).toBeTruthy();
   });
 });
