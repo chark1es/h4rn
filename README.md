@@ -128,7 +128,8 @@ cargo test -p h4rn-protocol      # regenerate
 ./scripts/check-bindings.sh      # fail if the working tree differs
 ```
 
-CI runs the check on every push and pull request.
+CI runs the same check on every push, and on every pull request that touches Rust or the generated
+bindings.
 
 ## Verification
 
