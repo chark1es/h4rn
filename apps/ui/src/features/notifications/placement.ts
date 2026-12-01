@@ -1,10 +1,10 @@
 /**
- * Manual tab placements, as the store announces them.
+ * Manual placements (settle and un-settle), as the store announces them.
  *
  * A "Finished" notification is only ever the daemon's own lifecycle
- * transition. When a person moves a thread between tabs, that is a placement,
- * not a completion; the notifier must stop attributing a remembered live
- * completion to whatever Done update follows. The store calls this after the
+ * transition. When a person settles or un-settles a thread, that is a
+ * placement, not a completion; the notifier must stop attributing a
+ * remembered live completion to whatever update follows. The store calls this after the
  * daemon accepts the move, so a rejected move leaves no placement note. The
  * notifier drops what it was holding for that thread.
  *
@@ -17,11 +17,9 @@ import type { ThreadId, ThreadTab } from "@/gen";
 const listeners = new Set<(threadId: ThreadId) => void>();
 
 /**
- * Whether a tab move is a manual placement the notifier should hear about.
- *
- * Done and Settled are where a person puts a thread. Working is reached by a
- * pin toggle on the way to nothing, and by the daemon starting a turn, so it
- * is not treated as a placement.
+ * Whether an older daemon's tab move (`set_thread_tab`) is a manual
+ * placement the notifier should hear about: Done is its un-settle and
+ * Settled its settle. Working is its pin toggle, which is not a placement.
  */
 export function isPlacementMove(tab: ThreadTab): boolean {
   return tab === "done" || tab === "settled";

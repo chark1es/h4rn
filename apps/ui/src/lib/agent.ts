@@ -2,6 +2,7 @@ import type { OrbState, ThinkingOrbProps } from "thinking-orbs";
 import type { AgentState, ThreadSummary } from "@/gen";
 import { i18n } from "@/lib/i18n";
 import type glyphCatalogue from "@/lib/i18n/locales/en/thread.json";
+import { isSettled, isUnread, isWorking } from "@/lib/inbox";
 
 /** A glyph label in the active language; it is also the glyph's hover title. */
 function label(key: keyof (typeof glyphCatalogue)["glyph"], values?: { tool: string }): string {
@@ -100,7 +101,7 @@ export function isTurnRunning(summary: ThreadSummary): boolean {
 }
 
 /**
- * Thread-level mapping. Host reachability and tab placement outrank the raw
+ * Thread-level mapping. Host reachability and settlement outrank the raw
  * agent state, because an animation must never imply liveness the host lost.
  */
 export function glyphForThread(
@@ -111,7 +112,7 @@ export function glyphForThread(
   if (summary.agent_state === "unreachable") {
     return { kind: "offline", label: label("unreachable") };
   }
-  if (!hostOnline && summary.tab === "working" && summary.agent_state !== "done") {
+  if (!hostOnline && isWorking(summary) && summary.agent_state !== "done") {
     return { kind: "offline", label: label("unreachable") };
   }
   if (summary.agent_state === "scheduled") {
@@ -120,16 +121,20 @@ export function glyphForThread(
   if (summary.agent_state === "queued") {
     return { kind: "orb", state: "breathing", speed: 0.35, paused: true, label: label("queued") };
   }
-  if (summary.tab === "settled") {
+  if (isSettled(summary)) {
     return { kind: "check", label: label("settled"), dim: true };
   }
   if (summary.agent_state === "rate_limited") {
     return summary.needs_attention
-      ? { kind: summary.tab === "done" ? "pause" : "limit", label: label("limitedNeedsYou") }
+      ? { kind: isWorking(summary) ? "limit" : "pause", label: label("limitedNeedsYou") }
       : { kind: "limit", label: label("limited") };
   }
   if (summary.agent_state === "done") {
-    return { kind: "check", label: summary.unread ? label("doneUnread") : label("done") };
+    // A turn finished since the last visit is unread, and unread needs the
+    // person: it carries the blue dot, as T3 marks an unread row.
+    return isUnread(summary)
+      ? { kind: "you", label: label("doneUnread") }
+      : { kind: "check", label: label("done") };
   }
   if (summary.agent_state === "idle" && summary.pinned) {
     return {

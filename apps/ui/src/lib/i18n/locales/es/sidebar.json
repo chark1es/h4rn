@@ -10,7 +10,6 @@
   "untitledThread": "Nuevo hilo",
   "search": "Buscar o ejecutar",
   "resize": "Cambiar el ancho de la barra lateral",
-  "stateTabs": "Estado del hilo",
   "loadingProjects": "Cargando proyectos",
   "loadingThreads": "Cargando hilos",
   "empty": {
@@ -20,12 +19,7 @@
     "addProject": "Añadir un proyecto…",
     "noMatch": "Ningún hilo coincide",
     "noMatchBody": "Borra la búsqueda para volver a ver todos los hilos.",
-    "clearSearch": "Borrar búsqueda",
-    "working": "«En curso» está vacío",
-    "done": "«Terminado» está vacío",
-    "settled": "«Resuelto» está vacío",
-    "workingBody": "Aquí aparecen los hilos con un turno en marcha, una aprobación pendiente o un paso fallido.",
-    "stateBody": "Ahora mismo no hay nada esperando en este estado."
+    "clearSearch": "Borrar búsqueda"
   },
   "offline": {
     "title": "Sin conexión",
@@ -103,7 +97,6 @@
     }
   },
   "snoozed": {
-    "title": "Pospuestos",
     "wakesIn": "vuelve en {{age}}",
     "wakesSoon": "vuelve pronto"
   },
@@ -136,6 +129,7 @@
     "newThreadInLabel": "Nuevo hilo en {{name}} en {{host}}",
     "newThreadInTitle": "Nuevo hilo en {{name}}",
     "empty": "Aún no hay hilos. Empieza uno",
+    "noActive": "No hay hilos activos. Empieza uno",
     "nameLabel": "Nombre del proyecto",
     "toasts": {
       "keepFailed": "No se pudo mantener el proyecto.",
@@ -151,19 +145,8 @@
   },
   "row": {
     "actionsFor": "Acciones de {{title}}",
-    "acknowledgeTitle": "Confirmar {{title}}",
     "harnessOn": "{{harness}} en {{host}}",
-    "resumeNow": "Reanudar ya",
-    "acknowledge": "Confirmar",
-    "reopen": "Reabrir",
-    "settleNow": "Resolver ya",
     "share": "Compartir con un invitado…",
-    "unpin": "Quitar de «En curso»",
-    "keep": "Mantener en «En curso»",
-    "snoozeHours_one": "Posponer {{count, number}} h",
-    "snoozeHours_many": "Posponer {{count, number}} h",
-    "snoozeHours_other": "Posponer {{count, number}} h",
-    "snoozeTomorrow": "Posponer hasta mañana",
     "resumes": "Se reanuda: {{time}}",
     "status": {
       "request": "Solicitud",
@@ -184,10 +167,58 @@
       "searching": "Buscando",
       "reading": "Leyendo",
       "editing": "Editando"
-    }
+    },
+    "pinned": "Fijado",
+    "settleTitle": "Resolver {{title}}",
+    "unsettleTitle": "Reabrir {{title}}",
+    "wakeTitle": "Reactivar {{title}}"
   },
   "phoneNav": {
     "label": "Principal",
     "pulls": "PRs"
+  },
+  "sections": {
+    "pinned": "Fijados",
+    "active": "Activos",
+    "working": "En curso",
+    "snoozed": "Pospuestos",
+    "settled": "Resueltos",
+    "showMore_one": "Mostrar {{count, number}} más",
+    "showMore_many": "Mostrar {{count, number}} más",
+    "showMore_other": "Mostrar {{count, number}} más"
+  },
+  "menu": {
+    "pin": "Fijar el hilo",
+    "unpin": "Desfijar el hilo",
+    "settle": "Resolver el hilo",
+    "unsettle": "Reabrir el hilo",
+    "snooze": "Posponer",
+    "wake": "Reactivar el hilo",
+    "autoSettle": "Resolución automática",
+    "autoSettleFollow": "Seguir los ajustes",
+    "autoSettleNever": "Nunca",
+    "updateDaemon": "Actualiza h4rn en esta máquina para elegir la resolución automática de cada hilo."
+  },
+  "snooze": {
+    "inMinutes_one": "En {{count, number}} minuto",
+    "inMinutes_many": "En {{count, number}} minutos",
+    "inMinutes_other": "En {{count, number}} minutos",
+    "inHours_one": "En {{count, number}} hora",
+    "inHours_many": "En {{count, number}} horas",
+    "inHours_other": "En {{count, number}} horas",
+    "inDays_one": "En {{count, number}} día",
+    "inDays_many": "En {{count, number}} días",
+    "inDays_other": "En {{count, number}} días",
+    "thisMorning": "Esta mañana",
+    "thisAfternoon": "Esta tarde",
+    "thisEvening": "Esta noche",
+    "tomorrow": "Mañana",
+    "nextWeek": "La próxima semana",
+    "nextWeekday": "El próximo {{day}}"
+  },
+  "unpinConfirm": {
+    "title": "¿Desfijar «{{title}}»?",
+    "titleUntitled": "¿Desfijar este hilo?",
+    "body": "Saldrá de «Fijados». Puedes deshacerlo durante unos segundos."
   }
 }

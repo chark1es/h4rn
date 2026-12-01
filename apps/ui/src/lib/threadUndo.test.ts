@@ -1,0 +1,211 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  beginUndoClaim,
+  currentUndoNotice,
+  executeThreadUndo,
+  invalidateUndo,
+  planThreadUndo,
+  releaseUndoShortcut,
+  resetThreadUndo,
+  setUndoNoticeView,
+  showUndoNotice,
+  type ThreadUndoStep,
+  UNDO_WINDOW_MS,
+  type UndoNotice,
+  undoClaimsShortcut,
+  undoLatestThreadAction,
+} from "./threadUndo";
+
+describe("planThreadUndo", () => {
+  it("wakes a snoozed thread", () => {
+    expect(planThreadUndo("snooze")).toEqual([{ action: "unsnooze" }]);
+  });
+
+  it("re-pins an unpinned thread with its key, then restores its snooze", () => {
+    expect(
+      planThreadUndo("unpin", {
+        pinnedAt: "2026-01-01T09:00:00.000Z",
+        pinOrderKey: "n",
+        snoozedUntil: "2026-01-02T09:00:00.000Z",
+      }),
+    ).toEqual([
+      { action: "pin", orderKey: "n" },
+      { action: "snooze", snoozedUntil: "2026-01-02T09:00:00.000Z" },
+    ]);
+  });
+
+  it("un-settles with the old unsettled_at, then restores the pin and the snooze", () => {
+    expect(
+      planThreadUndo("settle", {
+        pinnedAt: "2026-01-01T09:00:00.000Z",
+        pinOrderKey: "c",
+        activeOrderKey: "m",
+        unsettledAt: "2026-01-01T08:00:00.000Z",
+        snoozedUntil: "2026-01-02T09:00:00.000Z",
+      }),
+    ).toEqual([
+      { action: "unsettle", restoreUnsettledAt: "2026-01-01T08:00:00.000Z" },
+      { action: "pin", orderKey: "c" },
+      { action: "snooze", snoozedUntil: "2026-01-02T09:00:00.000Z" },
+    ]);
+  });
+
+  it("restores the Active order key of an unpinned thread", () => {
+    expect(planThreadUndo("settle", { activeOrderKey: "m", unsettledAt: null })).toEqual([
+      { action: "unsettle", restoreUnsettledAt: null },
+      { action: "reorderActive", orderKey: "m" },
+    ]);
+  });
+
+  it("un-settles plainly when the thread is unknown", () => {
+    expect(planThreadUndo("settle", null)).toEqual([{ action: "unsettle" }]);
+  });
+
+  it("moves a thread on an older daemon back to its old tab and pin", () => {
+    expect(planThreadUndo("settle", { legacyTab: "working", pinnedAt: null })).toEqual([
+      { action: "legacyMove", tab: "working", pinned: false },
+    ]);
+    expect(planThreadUndo("settle", { legacyTab: "done", pinnedAt: null })).toEqual([
+      { action: "legacyMove", tab: "done", pinned: false },
+    ]);
+    expect(planThreadUndo("settle", { legacyTab: "working", pinnedAt: "" })).toEqual([
+      { action: "legacyMove", tab: "working", pinned: true },
+    ]);
+  });
+});
+
+describe("executeThreadUndo", () => {
+  it("runs the steps in order and stops at the first failure", async () => {
+    const ran: string[] = [];
+    const ok = await executeThreadUndo(
+      [{ action: "unsettle" }, { action: "pin" }, { action: "snooze", snoozedUntil: "2999-01-01" }],
+      async (step) => {
+        ran.push(step.action);
+        return step.action !== "pin";
+      },
+    );
+    expect(ok).toBe(false);
+    expect(ran).toEqual(["unsettle", "pin"]);
+  });
+
+  it("skips a snooze that has already run out", async () => {
+    const ran: ThreadUndoStep[] = [];
+    await executeThreadUndo(
+      [{ action: "pin" }, { action: "snooze", snoozedUntil: "2026-01-01T09:00:00.000Z" }],
+      async (step) => {
+        ran.push(step);
+        return true;
+      },
+      () => Date.parse("2026-01-01T10:00:00.000Z"),
+    );
+    expect(ran).toEqual([{ action: "pin" }]);
+  });
+});
+
+describe("claims", () => {
+  afterEach(() => resetThreadUndo());
+
+  it("does not revive the first Undo after a later pin and unpin", () => {
+    const first = beginUndoClaim("pin", "thread");
+    invalidateUndo("pin", "thread");
+    const second = beginUndoClaim("pin", "thread");
+    expect(first.isCurrent()).toBe(false);
+    expect(second.isCurrent()).toBe(true);
+    first.finish();
+    expect(second.isCurrent()).toBe(true);
+  });
+
+  it("expires one Undo without touching another thread's", () => {
+    const first = beginUndoClaim("pin", "one");
+    const other = beginUndoClaim("pin", "two");
+    first.finish();
+    expect(first.isCurrent()).toBe(false);
+    expect(other.isCurrent()).toBe(true);
+  });
+});
+
+describe("the notice", () => {
+  let shown: Array<UndoNotice | null>;
+  let undone: Array<[string, number]>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetThreadUndo();
+    shown = [];
+    undone = [];
+    setUndoNoticeView({
+      show: (notice) => shown.push(notice),
+      undone: (action, count) => undone.push([action, count]),
+    });
+  });
+
+  afterEach(() => {
+    resetThreadUndo();
+    vi.useRealTimers();
+  });
+
+  it("groups consecutive actions of one kind and undoes them together", async () => {
+    const undoA = vi.fn(async () => true);
+    const undoB = vi.fn(async () => true);
+    showUndoNotice({ action: "settled", claim: beginUndoClaim("settle", "a"), undo: undoA });
+    showUndoNotice({ action: "settled", claim: beginUndoClaim("settle", "b"), undo: undoB });
+    expect(currentUndoNotice()).toEqual({ action: "settled", count: 2 });
+
+    expect(undoLatestThreadAction()).toBe(true);
+    expect(currentUndoNotice()).toBeNull();
+    await vi.runAllTimersAsync();
+    expect(undoA).toHaveBeenCalledTimes(1);
+    expect(undoB).toHaveBeenCalledTimes(1);
+    expect(undone).toEqual([["settled", 2]]);
+    // A second press has nothing left to undo.
+    expect(undoLatestThreadAction()).toBe(false);
+  });
+
+  it("only offers the latest kind of action", () => {
+    showUndoNotice({ action: "settled", claim: beginUndoClaim("settle", "a"), undo: vi.fn() });
+    showUndoNotice({ action: "snoozed", claim: beginUndoClaim("snooze", "b"), undo: vi.fn() });
+    expect(currentUndoNotice()).toEqual({ action: "snoozed", count: 1 });
+  });
+
+  it("drops an Undo that a newer action on the same thread cancelled", () => {
+    showUndoNotice({ action: "unpinned", claim: beginUndoClaim("pin", "a"), undo: vi.fn() });
+    expect(currentUndoNotice()).toEqual({ action: "unpinned", count: 1 });
+    // Settling the thread supersedes its unpin Undo (it would re-pin and un-settle).
+    invalidateUndo("pin", "a");
+    expect(currentUndoNotice()).toBeNull();
+    expect(shown.at(-1)).toBeNull();
+    expect(undoLatestThreadAction()).toBe(false);
+  });
+
+  it("expires after five seconds", () => {
+    showUndoNotice({ action: "snoozed", claim: beginUndoClaim("snooze", "a"), undo: vi.fn() });
+    vi.advanceTimersByTime(UNDO_WINDOW_MS - 1);
+    expect(currentUndoNotice()).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(currentUndoNotice()).toBeNull();
+  });
+
+  it("claims mod+z until another key is pressed", () => {
+    showUndoNotice({ action: "snoozed", claim: beginUndoClaim("snooze", "a"), undo: vi.fn() });
+    expect(undoClaimsShortcut()).toBe(true);
+    releaseUndoShortcut();
+    expect(undoClaimsShortcut()).toBe(false);
+  });
+
+  it("reports only what was actually restored", async () => {
+    showUndoNotice({
+      action: "settled",
+      claim: beginUndoClaim("settle", "a"),
+      undo: async () => true,
+    });
+    showUndoNotice({
+      action: "settled",
+      claim: beginUndoClaim("settle", "b"),
+      undo: async () => false,
+    });
+    undoLatestThreadAction();
+    await vi.runAllTimersAsync();
+    expect(undone).toEqual([["settled", 1]]);
+  });
+});

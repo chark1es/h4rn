@@ -190,9 +190,34 @@
     "defaultPermissions": "Permisos predeterminados",
     "planNote": "Plan solo lo ofrecen los harnesses con un modo de plan real; un harness que no puede respetar el modo lo rechaza al empezar el hilo.",
     "title": "Hilos",
-    "lead": "Valores predeterminados para los hilos que se inician desde este dispositivo: su modo de permisos y cómo los nombra h4rn. Un hilo conserva sus propios ajustes una vez creado.",
+    "lead": "Cómo empiezan los hilos y adónde van: el modo de permisos de un hilo nuevo, cuándo se resuelven los hilos inactivos, las secciones de la barra lateral y cómo nombra h4rn los hilos.",
     "titles": "Títulos",
-    "connectForTitles": "Conéctate al daemon para leer el modelo de títulos."
+    "connectForTitles": "Conéctate al daemon para leer el modelo de títulos.",
+    "autoSettle": {
+      "title": "Resolución automática",
+      "inactive": "Resolver hilos inactivos",
+      "inactiveHint": "Un hilo sin actividad durante este tiempo pasa solo a «Resueltos».",
+      "days": "Días antes de resolver",
+      "daysHint": "De 1 a 90 días. Cualquier mensaje nuevo devuelve el hilo.",
+      "daysUnit_one": "día",
+      "daysUnit_many": "días",
+      "daysUnit_other": "días",
+      "keepPullRequests": "Conservar los hilos con un pull request",
+      "keepPullRequestsHint": "La inactividad no resuelve un hilo con un pull request vinculado.",
+      "merged": "Resolver los hilos cuyo pull request se fusionó",
+      "mergedHint": "Todavía no está disponible: h4rn aún no sabe cuándo se fusiona un pull request vinculado.",
+      "note": "Estas reglas se aplican en esta máquina cada minuto, aunque tus apps estén cerradas. Cambiarlas no devuelve los hilos que ya se resolvieron.",
+      "updateDaemon": "Actualiza h4rn en esta máquina para cambiar la resolución automática. Mientras tanto, resuelve los hilos tras 24 horas de inactividad, como antes.",
+      "failed": "No se pudieron cambiar las reglas de resolución automática"
+    },
+    "sidebar": {
+      "title": "Barra lateral",
+      "working": "Sección «En curso»",
+      "workingHint": "Agrupa los hilos que están en curso en su propia sección. Vuelven arriba de la lista cuando terminan o te necesitan. Agrupar por proyecto en Labs no tiene esta sección.",
+      "confirmUnpin": "Confirmar antes de desfijar",
+      "confirmUnpinHint": "Pregunta antes de que un hilo salga de «Fijados» desde su menú o el atajo.",
+      "deviceNote": "Solo se aplican a este dispositivo."
+    }
   },
   "schedules": {
     "title": "Tareas programadas",
@@ -1147,7 +1172,11 @@
     "outsideAgentsOAuth": "Agentes externos (OAuth)",
     "outsideAgentsHint": "Permite que Claude Code, Codex u otro cliente MCP local inicie sesión por OAuth y trabaje con tus proyectos e hilos. Desactivado de forma predeterminada. Desactivarlo revoca todas las autorizaciones y descarta los inicios de sesión que te esperan.",
     "outsideOffNote": "Mientras esté desactivado, las rutas OAuth de h4rn no existen, se rechazan los tokens de agentes externos y no se puede crear ningún inicio de sesión. Los agentes que ejecuta h4rn conservan sus propias herramientas.",
-    "rewindFilesFailed": "No se pudo cambiar el interruptor de rebobinar archivos"
+    "rewindFilesFailed": "No se pudo cambiar el interruptor de rebobinar archivos",
+    "sidebar": "Barra lateral",
+    "groupByProject": "Agrupar hilos por proyecto",
+    "groupByProjectHint": "Coloca los hilos activos en una carpeta por proyecto. «Fijados» queda encima de las carpetas y «Pospuestos» y «Resueltos» debajo. En este modo no hay sección «En curso».",
+    "groupByProjectNote": "Solo en este dispositivo. Desactivado por defecto, así la barra lateral es una sola lista."
   },
   "access": {
     "title": "Compartir y acceso",

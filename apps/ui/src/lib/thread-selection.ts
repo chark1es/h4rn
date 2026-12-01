@@ -1,4 +1,5 @@
 import type { ThreadId, ThreadSummary } from "@/gen";
+import { isWorking } from "@/lib/inbox";
 
 /**
  * The thread whose project the IDE and the right panel follow.
@@ -16,7 +17,7 @@ export function activeThread(
     if (selected) return selected;
   }
   const working = Object.values(threads)
-    .filter((thread) => thread.tab === "working")
+    .filter(isWorking)
     .sort((a, b) => b.last_activity.localeCompare(a.last_activity));
   return working[0] ?? null;
 }

@@ -70,7 +70,6 @@ const mock = vi.hoisted(() => {
 
 vi.mock("@/lib/store/appStore", () => ({
   useApp: (selector: (state: unknown) => unknown) => selector(mock.state),
-  acknowledgeThread: vi.fn(),
   closePalette: mock.closePalette,
   openLinkPullRequest: mock.openLinkPullRequest,
   getClient: mock.getClient,
@@ -84,10 +83,13 @@ vi.mock("@/lib/store/appStore", () => ({
   requestSearchFocus: vi.fn(),
   respondApproval: vi.fn(),
   setPanelTab: vi.fn(),
-  setTab: vi.fn(),
-  setThreadTab: vi.fn(),
+  setThreadAutoSettle: vi.fn(),
+  snoozeThread: vi.fn(),
+  threadLifecycleSupported: () => true,
   togglePanel: vi.fn(),
   togglePin: vi.fn(),
+  toggleSettle: vi.fn(),
+  wakeThread: vi.fn(),
   toggleSidebar: vi.fn(),
   toggleTerminal: vi.fn(),
   toggleTheme: vi.fn(),
@@ -96,6 +98,7 @@ vi.mock("@/lib/store/appStore", () => ({
 
 vi.mock("@/hooks/use-media-query", () => ({ useIsPhone: () => false }));
 
+import { snoozeThread } from "@/lib/store/appStore";
 import { CommandPalette, rankGroups } from "./CommandPalette";
 
 beforeEach(() => {
@@ -122,6 +125,41 @@ describe("command palette: link pull request", () => {
     fireEvent.click(action);
 
     expect(mock.openLinkPullRequest).toHaveBeenCalled();
+  });
+});
+
+describe("command palette: snooze", () => {
+  it("offers T3's snooze presets, each with its wake time, as the thread menu does", () => {
+    vi.useFakeTimers();
+    // Wednesday 2026-12-02 14:00 local: every default preset is ahead.
+    vi.setSystemTime(new Date(2026, 11, 2, 14, 0, 0, 0));
+    try {
+      render(<CommandPalette />);
+      const snoozes = screen
+        .getAllByRole("option")
+        .map((option) => option.textContent ?? "")
+        .filter((text) => text.startsWith("Snooze: "));
+      const expected = [
+        "Snooze: In 1 hour",
+        "Snooze: In 3 hours",
+        "Snooze: This evening",
+        "Snooze: Tomorrow",
+        "Snooze: Next week",
+      ];
+      expect(snoozes).toHaveLength(expected.length);
+      // Each row shows its wake time, as the menu's do.
+      snoozes.forEach((text, index) => {
+        expect(text.startsWith(expected[index] ?? "")).toBe(true);
+        expect(text).toMatch(/\d{2}:\d{2}/);
+      });
+      fireEvent.click(screen.getByText("Snooze: Tomorrow"));
+      expect(snoozeThread).toHaveBeenCalledWith(
+        "th_1",
+        new Date(2026, 11, 3, 9, 0, 0, 0).toISOString(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -8,7 +8,6 @@
   "untitledThread": "新对话",
   "search": "搜索或运行",
   "resize": "调整侧边栏宽度",
-  "stateTabs": "对话状态",
   "loadingProjects": "正在加载项目",
   "loadingThreads": "正在加载对话",
   "empty": {
@@ -18,12 +17,7 @@
     "addProject": "添加项目…",
     "noMatch": "没有匹配的对话",
     "noMatchBody": "清除搜索即可再次看到所有对话。",
-    "clearSearch": "清除搜索",
-    "working": "“进行中”已清空",
-    "done": "“已完成”为空",
-    "settled": "“已了结”为空",
-    "workingBody": "有正在运行的回合、待审批的操作或失败步骤的对话会显示在这里。",
-    "stateBody": "此状态下目前没有等待处理的内容。"
+    "clearSearch": "清除搜索"
   },
   "offline": {
     "title": "离线",
@@ -93,7 +87,6 @@
     }
   },
   "snoozed": {
-    "title": "稍后提醒",
     "wakesIn": "{{age}}后提醒",
     "wakesSoon": "即将提醒"
   },
@@ -126,6 +119,7 @@
     "newThreadInLabel": "在 {{host}} 上的 {{name}} 中新建对话",
     "newThreadInTitle": "在 {{name}} 中新建对话",
     "empty": "还没有对话。开始一个",
+    "noActive": "没有活跃的对话。开始一个",
     "nameLabel": "项目名称",
     "toasts": {
       "keepFailed": "无法保留该项目。",
@@ -141,17 +135,8 @@
   },
   "row": {
     "actionsFor": "{{title}} 的操作",
-    "acknowledgeTitle": "确认 {{title}}",
     "harnessOn": "{{host}} 上的 {{harness}}",
-    "resumeNow": "立即继续",
-    "acknowledge": "确认",
-    "reopen": "重新打开",
-    "settleNow": "立即了结",
     "share": "与访客共享…",
-    "unpin": "不再保留在“进行中”",
-    "keep": "保留在“进行中”",
-    "snoozeHours_other": "{{count, number}} 小时后提醒",
-    "snoozeTomorrow": "明天再提醒",
     "resumes": "{{time}} 继续",
     "status": {
       "request": "请求",
@@ -172,10 +157,50 @@
       "searching": "搜索中",
       "reading": "读取中",
       "editing": "编辑中"
-    }
+    },
+    "pinned": "已置顶",
+    "settleTitle": "了结 {{title}}",
+    "unsettleTitle": "取消了结 {{title}}",
+    "wakeTitle": "取消 {{title}} 的稍后提醒"
   },
   "phoneNav": {
     "label": "主导航",
     "pulls": "PR"
+  },
+  "sections": {
+    "pinned": "已置顶",
+    "active": "活跃",
+    "working": "进行中",
+    "snoozed": "稍后提醒",
+    "settled": "已了结",
+    "showMore_other": "再显示 {{count, number}} 个"
+  },
+  "menu": {
+    "pin": "置顶对话",
+    "unpin": "取消置顶",
+    "settle": "了结对话",
+    "unsettle": "取消了结",
+    "snooze": "稍后提醒",
+    "wake": "取消稍后提醒",
+    "autoSettle": "自动了结",
+    "autoSettleFollow": "按设置",
+    "autoSettleNever": "从不",
+    "updateDaemon": "在这台机器上更新 h4rn，才能为单个对话设置自动了结。"
+  },
+  "snooze": {
+    "inMinutes_other": "{{count, number}} 分钟后",
+    "inHours_other": "{{count, number}} 小时后",
+    "inDays_other": "{{count, number}} 天后",
+    "thisMorning": "今天上午",
+    "thisAfternoon": "今天下午",
+    "thisEvening": "今天晚上",
+    "tomorrow": "明天",
+    "nextWeek": "下周",
+    "nextWeekday": "下{{day}}"
+  },
+  "unpinConfirm": {
+    "title": "取消置顶“{{title}}”？",
+    "titleUntitled": "取消置顶这个对话？",
+    "body": "它会移出“已置顶”。几秒内可以撤消。"
   }
 }

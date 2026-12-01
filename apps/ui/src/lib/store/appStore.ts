@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { isPlacementMove, noteManualPlacement } from "@/features/notifications/placement";
 import { leftAloneList } from "@/features/rewind/left-alone";
+import { getThreadSettings } from "@/features/threads/settings";
 import type {
   ApprovalDecision,
   Attachment,
@@ -19,7 +20,6 @@ import type {
   RuntimeMode,
   ThreadId,
   ThreadSummary,
-  ThreadTab,
   TurnId,
   WorktreeRequest,
 } from "@/gen";
@@ -31,9 +31,25 @@ import type { ConnectionSnapshot, EventEnvelope } from "@/lib/client/types";
 import { drafts, moveLocalThreadDraft } from "@/lib/drafts";
 import { i18n } from "@/lib/i18n";
 import { joinSentences } from "@/lib/i18n/sentences";
+import { isLegacySummary, isSettled } from "@/lib/inbox";
+import { topOfRunOrderKey } from "@/lib/orderKey";
 import { pushRoute, type Route, readRoute, replaceRoute, routePath } from "@/lib/router";
 import { applyTerminalTheme } from "@/lib/terminalTheme";
-import { pushToast } from "@/lib/toast";
+import {
+  beginUndoClaim,
+  executeThreadUndo,
+  invalidateUndo,
+  planThreadUndo,
+  resetThreadUndo,
+  setUndoNoticeView,
+  showUndoNotice,
+  type ThreadUndoPlan,
+  type ThreadUndoStep,
+  UNDO_WINDOW_MS,
+  type UndoThreadState,
+  undoLatestThreadAction,
+} from "@/lib/threadUndo";
+import { dismissToast, pushToast, type ToastId } from "@/lib/toast";
 import { createThreadLog, foldEvent, isRealTurn, type ThreadLog } from "./projection";
 
 export type Theme = "light" | "dark" | "system";
@@ -62,7 +78,6 @@ export type LayoutState = {
 
 export type UiState = {
   route: Route;
-  tab: ThreadTab;
   query: string;
   selectedThreadId: ThreadId | null;
   paletteOpen: boolean;
@@ -71,7 +86,8 @@ export type UiState = {
   /** The Link pull request dialog is open for the focused thread. */
   linkPrOpen: boolean;
   theme: Theme;
-  snoozedOpen: boolean;
+  /** The thread whose unpin waits for a confirmation, when this device asks first. */
+  unpinConfirm: ThreadId | null;
   filter: ThreadFilterState;
   filterOpen: boolean;
   moreOpen: boolean;
@@ -273,7 +289,6 @@ function createInitialState(): AppState {
     pendingActions: {},
     ui: {
       route,
-      tab: "working",
       query: "",
       selectedThreadId: route.kind === "thread" ? route.threadId : null,
       paletteOpen: false,
@@ -281,7 +296,7 @@ function createInitialState(): AppState {
       newThreadOpen: false,
       linkPrOpen: false,
       theme: initialTheme(),
-      snoozedOpen: false,
+      unpinConfirm: null,
       filter: { host: null, harness: null, needsAttention: false, unread: false },
       filterOpen: false,
       moreOpen: false,
@@ -426,26 +441,16 @@ export function openThread(threadId: ThreadId): void {
   visitThread(threadId);
 }
 
-/** Whether the daemon accepts the ADR-056 lifecycle requests. */
-function storedLifecycle(): boolean {
-  return getState().threadLifecycle >= 2;
-}
-
 /**
  * Tells the daemon the person opened a thread, which clears `unread` there
  * for every device. An older daemon has no visits; a refusal (a view-only
  * device) changes nothing the person needs to hear about.
  */
 export function visitThread(threadId: ThreadId): void {
-  if (!storedLifecycle()) return;
+  if (!threadLifecycleSupported()) return;
   void getClient()
     .request({ type: "visit_thread", thread_id: threadId })
     .catch(() => undefined);
-}
-
-export function setTab(tab: ThreadTab): void {
-  const state = getState();
-  setState({ ...state, ui: { ...state.ui, tab, filterOpen: false } });
 }
 
 export function setQuery(query: string): void {
@@ -895,6 +900,10 @@ export function startConnection(): void {
     // Queue rows are keyed by the daemon's revision counter, which starts over
     // with a new daemon: a reconnect refetches them from scratch.
     setState({ ...getState(), queues: {} });
+    // An Undo offered before the connection dropped was planned from the old
+    // list; the list is re-seeded now, so it is withdrawn rather than replayed
+    // over whatever the daemon says the threads look like.
+    resetThreadUndo();
     void loadThreads().then(() => {
       const current = getState();
       if (info.reconnected) {
@@ -1215,7 +1224,12 @@ export function applyEvent(state: AppState, envelope: EventEnvelope): AppState {
       if (event.state === "awaiting_approval") nextSummary.needs_attention = true;
     }
     if (event.type === "turn_started") {
+      // An ADR-056 daemon sorts by `working`, not the legacy `tab`, so set
+      // both and the row moves to Working now rather than when the next
+      // summary lands. Turn end is left to the daemon: it holds the row in
+      // Working for a 2-second grace that clearing `working` here would skip.
       nextSummary.tab = "working";
+      if (!isLegacySummary(summary)) nextSummary.working = true;
       nextSummary.unread = false;
       nextSummary.last_activity = event.started_at;
     }
@@ -1258,15 +1272,14 @@ export function applyEvent(state: AppState, envelope: EventEnvelope): AppState {
 
 /** A thread action; its failure toast is `shell:threadActions.<kind>`. */
 export type ThreadActionKind =
-  | "moveToSettled"
-  | "moveToDone"
-  | "moveToWorking"
-  | "acknowledge"
   | "settle"
+  | "unsettle"
   | "pin"
   | "unpin"
   | "snooze"
   | "wake"
+  | "autoSettle"
+  | "reorder"
   | "interrupt"
   | "mode"
   | "model"
@@ -1300,7 +1313,9 @@ async function runThreadAction(
         | "settle_thread"
         | "unsettle_thread"
         | "pin_thread"
-        | "unpin_thread";
+        | "unpin_thread"
+        | "reorder_active_thread"
+        | "set_thread_auto_settle";
     }
   >,
 ): Promise<boolean> {
@@ -1339,90 +1354,254 @@ async function runThreadAction(
   }
 }
 
-export async function setThreadTab(
+// The Undo notice is one toast with an Undo button, replaced as actions add up.
+let undoToast: ToastId | null = null;
+setUndoNoticeView({
+  show: (notice) => {
+    if (undoToast !== null) dismissToast(undoToast);
+    undoToast = null;
+    if (!notice) return;
+    undoToast = pushToast({
+      title: i18n.t(`shell:undo.${notice.action}`, { count: notice.count }),
+      variant: "info",
+      ttlMs: UNDO_WINDOW_MS,
+      action: {
+        label: i18n.t("shell:undo.action"),
+        onClick: () => void undoLatestThreadAction(),
+      },
+    });
+  },
+  undone: (action, count) => {
+    pushToast({
+      title: i18n.t(`shell:undo.undone_${action}`, { count }),
+      variant: "success",
+    });
+  },
+});
+
+/** Whether the daemon accepts the ADR-056 lifecycle requests. */
+export function threadLifecycleSupported(state: AppState = getState()): boolean {
+  return state.threadLifecycle >= 2;
+}
+
+/** The thread as an Undo plan reads it, from its summary before the action. */
+function undoState(summary: ThreadSummary | undefined): UndoThreadState | null {
+  if (!summary) return null;
+  if (!threadLifecycleSupported()) {
+    return { pinnedAt: summary.pinned ? "" : null, legacyTab: summary.tab };
+  }
+  return {
+    pinnedAt: summary.pinned_at ?? (summary.pinned ? "" : null),
+    pinOrderKey: summary.pin_order_key ?? null,
+    activeOrderKey: summary.active_order_key ?? null,
+    unsettledAt: summary.unsettled_at ?? null,
+    // The stored snooze, kept even while a raised hand shows the thread early.
+    snoozedUntil: summary.snooze_until ?? summary.snoozed_until ?? null,
+  };
+}
+
+/** Sends a pin, at the top of the pinned run unless an order key is given. */
+async function sendPin(threadId: ThreadId, orderKey?: string): Promise<boolean> {
+  // Pinning clears the snooze, so an older settle or snooze Undo would fight it.
+  invalidateUndo("pin", threadId);
+  invalidateUndo("settle", threadId);
+  invalidateUndo("snooze", threadId);
+  if (!threadLifecycleSupported()) {
+    return runThreadAction(threadId, "pin", {
+      type: "set_thread_tab",
+      thread_id: threadId,
+      tab: "working",
+      pinned: true,
+    });
+  }
+  const key =
+    orderKey ??
+    topOfRunOrderKey(
+      Object.values(getState().threads)
+        .filter((thread) => thread.pinned)
+        .map((thread) => thread.pin_order_key),
+    ) ??
+    undefined;
+  return runThreadAction(threadId, "pin", {
+    type: "pin_thread",
+    thread_id: threadId,
+    ...(key ? { order_key: key } : {}),
+  });
+}
+
+async function sendUnsettle(
   threadId: ThreadId,
-  tab: ThreadTab,
-  pinned = false,
-): Promise<void> {
-  const label =
-    tab === "settled" ? "moveToSettled" : tab === "done" ? "moveToDone" : "moveToWorking";
-  if (storedLifecycle()) {
-    // ADR-056: the old tabs map onto the stored commands.
-    if (tab === "settled") {
-      await runThreadAction(threadId, label, { type: "settle_thread", thread_id: threadId });
-    } else if (tab === "done") {
-      await runThreadAction(threadId, label, {
-        type: "unsettle_thread",
-        thread_id: threadId,
-        restore: false,
-      });
-    } else {
-      await runThreadAction(
-        threadId,
-        label,
-        pinned
-          ? { type: "pin_thread", thread_id: threadId }
-          : { type: "unpin_thread", thread_id: threadId },
-      );
-    }
-    return;
+  restoreUnsettledAt?: string | null,
+): Promise<boolean> {
+  invalidateUndo("settle", threadId);
+  if (!threadLifecycleSupported()) {
+    return runThreadAction(threadId, "unsettle", {
+      type: "set_thread_tab",
+      thread_id: threadId,
+      tab: "done",
+      pinned: false,
+    });
   }
-  await runThreadAction(threadId, label, {
-    type: "set_thread_tab",
+  return runThreadAction(threadId, "unsettle", {
+    type: "unsettle_thread",
     thread_id: threadId,
-    tab,
-    pinned,
+    restore: restoreUnsettledAt !== undefined,
+    ...(restoreUnsettledAt ? { restore_unsettled_at: restoreUnsettledAt } : {}),
   });
 }
 
-/** Settles through the daemon's stored settlement when it has one. */
-async function settleWith(threadId: ThreadId, label: ThreadActionKind): Promise<void> {
-  if (storedLifecycle()) {
-    await runThreadAction(threadId, label, { type: "settle_thread", thread_id: threadId });
-    return;
-  }
-  await runThreadAction(threadId, label, {
-    type: "set_thread_tab",
-    thread_id: threadId,
-    tab: "settled",
-    pinned: false,
-  });
-}
-
-export async function acknowledgeThread(threadId: ThreadId): Promise<void> {
-  await settleWith(threadId, "acknowledge");
-}
-
-export async function settleThread(threadId: ThreadId): Promise<void> {
-  await settleWith(threadId, "settle");
-}
-
-export async function togglePin(threadId: ThreadId): Promise<void> {
-  const summary = getState().threads[threadId];
-  if (!summary) return;
-  if (storedLifecycle()) {
-    await runThreadAction(
-      threadId,
-      summary.pinned ? "unpin" : "pin",
-      summary.pinned
-        ? { type: "unpin_thread", thread_id: threadId }
-        : { type: "pin_thread", thread_id: threadId },
-    );
-    return;
-  }
-  await runThreadAction(threadId, summary.pinned ? "unpin" : "pin", {
-    type: "set_thread_tab",
-    thread_id: threadId,
-    tab: "working",
-    pinned: !summary.pinned,
-  });
-}
-
-export async function snoozeThread(threadId: ThreadId, until: string | null): Promise<void> {
-  await runThreadAction(threadId, until ? "snooze" : "wake", {
+async function sendSnooze(threadId: ThreadId, until: string | null): Promise<boolean> {
+  return runThreadAction(threadId, until ? "snooze" : "wake", {
     type: "snooze",
     thread_id: threadId,
     until,
+  });
+}
+
+/** Runs one step of an Undo plan; it never raises a notice of its own. */
+function runUndoStep(threadId: ThreadId, step: ThreadUndoStep): Promise<boolean> {
+  switch (step.action) {
+    case "unsettle":
+      return sendUnsettle(threadId, step.restoreUnsettledAt);
+    case "unsnooze":
+      invalidateUndo("snooze", threadId);
+      return sendSnooze(threadId, null);
+    case "pin":
+      return sendPin(threadId, step.orderKey);
+    case "reorderActive":
+      // An older daemon has no order keys to restore.
+      if (!threadLifecycleSupported()) return Promise.resolve(true);
+      return runThreadAction(threadId, "reorder", {
+        type: "reorder_active_thread",
+        thread_id: threadId,
+        order_key: step.orderKey,
+      });
+    case "snooze":
+      return sendSnooze(threadId, step.snoozedUntil);
+    case "legacyMove":
+      if (step.pinned) return sendPin(threadId);
+      invalidateUndo("settle", threadId);
+      return runThreadAction(threadId, "unsettle", {
+        type: "set_thread_tab",
+        thread_id: threadId,
+        tab: step.tab,
+        pinned: false,
+      });
+  }
+}
+
+function undoWith(threadId: ThreadId, plan: ThreadUndoPlan): () => Promise<boolean> {
+  return () => executeThreadUndo(plan, (step) => runUndoStep(threadId, step));
+}
+
+/** Pins a thread at the top of Pinned. */
+export async function pinThread(threadId: ThreadId): Promise<boolean> {
+  return sendPin(threadId);
+}
+
+/**
+ * Unpins a thread and offers Undo. With "Confirm before unpinning" on, the
+ * menus ask first (`requestUnpin`); this always unpins.
+ */
+export async function unpinThread(threadId: ThreadId): Promise<boolean> {
+  const plan = planThreadUndo("unpin", undoState(getState().threads[threadId]));
+  const claim = beginUndoClaim("pin", threadId);
+  const ok = threadLifecycleSupported()
+    ? await runThreadAction(threadId, "unpin", { type: "unpin_thread", thread_id: threadId })
+    : await runThreadAction(threadId, "unpin", {
+        type: "set_thread_tab",
+        thread_id: threadId,
+        tab: "working",
+        pinned: false,
+      });
+  if (ok && claim.isCurrent()) {
+    showUndoNotice({ action: "unpinned", claim, undo: undoWith(threadId, plan) });
+  } else {
+    claim.finish();
+  }
+  return ok;
+}
+
+/** Unpins from a menu: asks first when this device wants a confirmation. */
+export function requestUnpin(threadId: ThreadId): void {
+  if (getThreadSettings().confirmUnpin) {
+    const state = getState();
+    setState({ ...state, ui: { ...state.ui, unpinConfirm: threadId } });
+    return;
+  }
+  void unpinThread(threadId);
+}
+
+/** Pins an unpinned thread; unpins a pinned one (asking first when set to). */
+export function togglePin(threadId: ThreadId): void {
+  const summary = getState().threads[threadId];
+  if (!summary) return;
+  if (summary.pinned) requestUnpin(threadId);
+  else void pinThread(threadId);
+}
+
+/** Settles a thread and offers Undo, which puts it back where it was. */
+export async function settleThread(threadId: ThreadId): Promise<boolean> {
+  const plan = planThreadUndo("settle", undoState(getState().threads[threadId]));
+  // An older unpin or snooze Undo would re-pin or re-snooze, which un-settles.
+  invalidateUndo("pin", threadId);
+  invalidateUndo("snooze", threadId);
+  const claim = beginUndoClaim("settle", threadId);
+  const ok = threadLifecycleSupported()
+    ? await runThreadAction(threadId, "settle", { type: "settle_thread", thread_id: threadId })
+    : await runThreadAction(threadId, "settle", {
+        type: "set_thread_tab",
+        thread_id: threadId,
+        tab: "settled",
+        pinned: false,
+      });
+  if (ok) showUndoNotice({ action: "settled", claim, undo: undoWith(threadId, plan) });
+  else claim.finish();
+  return ok;
+}
+
+/** Brings a settled thread back to Active. */
+export async function unsettleThread(threadId: ThreadId): Promise<boolean> {
+  return sendUnsettle(threadId);
+}
+
+/** Settles an unsettled thread; un-settles a settled one (T3's Settle shortcut). */
+export function toggleSettle(threadId: ThreadId): void {
+  const summary = getState().threads[threadId];
+  if (!summary) return;
+  if (isSettled(summary)) void unsettleThread(threadId);
+  else void settleThread(threadId);
+}
+
+/** Snoozes a thread until `until` and offers Undo. */
+export async function snoozeThread(threadId: ThreadId, until: string): Promise<boolean> {
+  const claim = beginUndoClaim("snooze", threadId);
+  const ok = await sendSnooze(threadId, until);
+  if (ok) {
+    showUndoNotice({
+      action: "snoozed",
+      claim,
+      undo: undoWith(threadId, planThreadUndo("snooze")),
+    });
+  } else {
+    claim.finish();
+  }
+  return ok;
+}
+
+/** Ends a snooze now. */
+export async function wakeThread(threadId: ThreadId): Promise<boolean> {
+  invalidateUndo("snooze", threadId);
+  return sendSnooze(threadId, null);
+}
+
+/** Auto-settle behavior: `true` follows the machine settings, `false` is Never. */
+export async function setThreadAutoSettle(threadId: ThreadId, enabled: boolean): Promise<boolean> {
+  if (!threadLifecycleSupported()) return false;
+  return runThreadAction(threadId, "autoSettle", {
+    type: "set_thread_auto_settle",
+    thread_id: threadId,
+    enabled,
   });
 }
 
@@ -2276,6 +2455,9 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
     ...(input.reasoningEffort ? { reasoning_effort: input.reasoningEffort } : {}),
     fast: input.fast ?? false,
     tab: "working",
+    section: "working",
+    working: true,
+    created_at: now,
     placed_by_user: false,
     pinned: false,
     snoozed_until: null,

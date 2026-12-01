@@ -714,18 +714,19 @@ await check(
 // ---------------------------------------------------------------- controls
 
 await check(
-  "Segmented control (inbox state)",
-  "Tab to Working, ArrowRight, check Done",
+  "Section heading (inbox)",
+  "Tab to Settled, Enter, check it opens",
   THREAD,
   async (page, notes) => {
-    const a = await tabTo(page, (x) => x.role === "radio");
-    if (!a.ring) notes.push("no ring on the focused segment");
-    await page.keyboard.press("ArrowRight");
+    const a = await tabTo(page, byName(/^Settled/));
+    if (!a.ring) notes.push("no ring on the focused heading");
+    await page.keyboard.press("Enter");
     await page.waitForTimeout(200);
-    const b = await active(page);
-    const checked = await page.evaluate(() => document.activeElement?.getAttribute("aria-checked"));
-    notes.push(`${a.name} → ${b.name} (checked=${checked})`);
-    return b.name !== a.name && checked === "true" && a.ring;
+    const expanded = await page.evaluate(() =>
+      document.activeElement?.getAttribute("aria-expanded"),
+    );
+    notes.push(`${a.name} (expanded=${expanded})`);
+    return expanded === "true" && a.ring;
   },
 );
 

@@ -25,7 +25,7 @@ describe("Settings → Shortcuts in another language", () => {
     expect(groups).toEqual(["一般", "ナビゲーション", "スレッド", "パネル"]);
 
     expect(screen.getByText("新しいスレッド")).toBeTruthy();
-    expect(screen.getByText("「整理済み」を表示")).toBeTruthy();
+    expect(screen.getByText("スレッドを整理／整理を解除")).toBeTruthy();
     expect(screen.queryByText("New thread")).toBeNull();
     expect(screen.queryByText("General")).toBeNull();
 

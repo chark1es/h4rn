@@ -6,14 +6,12 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
-  ChevronRightIcon,
   CircleAlertIcon,
   CircleArrowUpIcon,
   CircleCheckIcon,
   CircleDotIcon,
   CircleIcon,
   CircleXIcon,
-  ClockIcon,
   FolderPlusIcon,
   GitPullRequestIcon,
   KeyRoundIcon,
@@ -32,7 +30,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { AgentGlyph } from "@/components/agent/AgentGlyph";
 import { EntityAvatar } from "@/components/agent/EntityAvatar";
-import { StateTabs } from "@/components/inbox/StateTabs";
+import { ThreadSections } from "@/components/inbox/ThreadSections";
 import { Button } from "@/components/ui/button";
 import { ShortcutCaps } from "@/components/ui/kbd";
 import {
@@ -68,14 +66,15 @@ import {
   useRemote,
 } from "@/features/remote/remoteStore";
 import { loadSkills, useSkills } from "@/features/skills/store";
+import { useThreadSettings } from "@/features/threads/settings";
 import { SidebarUpdatePill } from "@/features/updates/SidebarUpdatePill";
-import type { ThreadSummary, ThreadTab } from "@/gen";
-import { useNow } from "@/hooks/use-now";
+
+import { useInboxNow, useNow } from "@/hooks/use-now";
 import { errorWords } from "@/lib/client/errors";
 import { harnessLabel, machineSeed } from "@/lib/entities";
 import { absoluteTime } from "@/lib/format";
-import { formatAge, formatDateTime, formatList, formatNumber } from "@/lib/i18n";
-import { isSnoozed, needsAttention, snoozedThreads, tabCounts, threadsForTab } from "@/lib/inbox";
+import { formatAge, formatList, formatNumber } from "@/lib/i18n";
+import { inboxForState, inboxOrder, isSnoozed, needsAttention, routeThreadId } from "@/lib/inbox";
 import type { CommandId } from "@/lib/keybindings";
 import { SETTINGS_SECTIONS, type SettingsGroup, settingsPath } from "@/lib/settings";
 import {
@@ -83,16 +82,13 @@ import {
   navigate,
   openAddProject,
   openNewThread,
-  openThread,
   setLibrarySelected,
-  setTab,
   setUi,
   toggleSidebar,
   useApp,
 } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
 import { hostStatus } from "./hostStatus";
-import { snoozeWakeLabel } from "./snoozeWake";
 
 const SKELETON_WIDTHS: Array<[string, string]> = [
   ["78%", "42%"],
@@ -593,7 +589,7 @@ function OfflineNotice({
 function useNeedsYouCount(): number {
   const threads = useApp((state) => state.threads);
   const approvals = useMcp((state) => state.approvals);
-  const now = useNow();
+  const now = useInboxNow(Object.values(threads));
   return useMemo(
     () =>
       Object.values(threads).filter(
@@ -608,22 +604,28 @@ function ThreadsSidebar() {
   const route = useApp((state) => state.ui.route);
   const threads = useApp((state) => state.threads);
   const hosts = useApp((state) => state.hosts);
-  const tab = useApp((state) => state.ui.tab);
   const query = useApp((state) => state.ui.query);
   const loading = useApp((state) => state.loadingThreads);
   const error = useApp((state) => state.threadsError);
   const selectedId = useApp((state) => state.ui.selectedThreadId);
   const layout = useApp((state) => state.ui.layout);
   const connection = useApp((state) => state.connection);
-  const snoozedOpen = useApp((state) => state.ui.snoozedOpen);
   const state = useApp((s) => s);
-  const now = useNow();
+  const settings = useThreadSettings();
+  // Advances the moment a snooze wakes, so the thread leaves Snoozed on time.
+  const now = useInboxNow(Object.values(threads));
   const rows = useHostRows();
   const stored = useRemote((state) => state.active);
 
-  const counts = useMemo(() => tabCounts(state, now), [state, now]);
-  const visible = useMemo(() => threadsForTab(state, tab, now), [state, tab, now]);
-  const snoozed = useMemo(() => snoozedThreads(state, now), [state, now]);
+  const grouped = settings.groupByProject;
+  const parts = useMemo(
+    () =>
+      inboxForState(state, now, {
+        workingSection: settings.workingSection,
+        groupByProject: grouped,
+      }),
+    [state, now, settings.workingSection, grouped],
+  );
   const projects = useProjects((value) => value.projects);
   const prefs = useProjects((value) => value.prefs);
   const localHostId = useApp((value) => value.localHostId);
@@ -632,10 +634,26 @@ function ThreadsSidebar() {
     if (localHostId) void loadProjects();
   }, [localHostId]);
   const groups = useMemo(
-    () => sidebarProjects({ visible, all: Object.values(threads), projects, prefs }),
-    [visible, threads, projects, prefs],
+    () =>
+      grouped
+        ? sidebarProjects({ visible: parts.active, all: Object.values(threads), projects, prefs })
+        : [],
+    [grouped, parts.active, threads, projects, prefs],
   );
   const groupKeys = useMemo(() => groups.map((group) => group.key), [groups]);
+  const projectNames = useMemo(
+    () =>
+      new Map(
+        projects.map((project) => [`${project.host}\u0000${project.path}`, project.name] as const),
+      ),
+    [projects],
+  );
+  const showHost = useMemo(
+    () => new Set(Object.values(threads).map((thread) => thread.host)).size > 1,
+    [threads],
+  );
+  const revealId = routeThreadId(route, selectedId);
+  const listed = inboxOrder(parts).length;
   const allEmpty = Object.keys(threads).length === 0 && projects.length === 0 && !loading;
   const destination: Destination | null =
     route.kind === "placeholder"
@@ -647,8 +665,6 @@ function ThreadsSidebar() {
             ? "settings"
             : null
       : null;
-
-  const activate = (value: ThreadTab) => setTab(value);
 
   return (
     <nav className="q-side" aria-label={t("label")}>
@@ -681,9 +697,6 @@ function ThreadsSidebar() {
           <span>{t("search")}</span>
           <ShortcutCaps command="palette.toggle" />
         </button>
-        {allEmpty ? null : (
-          <StateTabs tab={tab} counts={counts} loading={loading} onSelect={activate} />
-        )}
       </div>
 
       {connection.status === "offline" && !error ? (
@@ -730,53 +743,48 @@ function ThreadsSidebar() {
               {t("empty.addProject")}
             </button>
           </div>
-        ) : visible.length === 0 && groups.length === 0 ? (
+        ) : query && listed === 0 ? (
           <div className="q-empty q-side-empty">
-            <h3>{query ? t("empty.noMatch") : t(`empty.${tab}`)}</h3>
-            <p>
-              {query
-                ? t("empty.noMatchBody")
-                : tab === "working"
-                  ? t("empty.workingBody")
-                  : t("empty.stateBody")}
-            </p>
-            {query ? (
-              <button
-                type="button"
-                className="q-btn secondary"
-                onClick={() => setUi({ query: "" })}
-              >
-                {t("empty.clearSearch")}
-              </button>
-            ) : tab === "working" ? (
-              <button type="button" className="q-btn secondary" onClick={() => openNewThread()}>
-                {t("newThread")}
-              </button>
-            ) : null}
+            <h3>{t("empty.noMatch")}</h3>
+            <p>{t("empty.noMatchBody")}</p>
+            <button type="button" className="q-btn secondary" onClick={() => setUi({ query: "" })}>
+              {t("empty.clearSearch")}
+            </button>
           </div>
         ) : (
-          <>
-            <ProjectsHeader />
-            {groups.map((group) => (
-              <ProjectGroupSection
-                key={group.key}
-                group={group}
-                order={groupKeys}
-                dragging={dragging}
-                onDragging={setDragging}
-                hosts={hosts}
-                selectedId={selectedId}
-                closed={layout.closedProjects[group.key] === true}
-                now={now}
-              />
-            ))}
-            <ProjectsTail order={groupKeys} dragging={dragging} onDragging={setDragging} />
-          </>
+          <ThreadSections
+            variant="side"
+            parts={parts}
+            hosts={hosts}
+            selectedId={selectedId}
+            revealId={revealId}
+            now={now}
+            showHost={showHost}
+            projectNames={projectNames}
+            folders={
+              grouped ? (
+                <>
+                  <ProjectsHeader />
+                  {groups.map((group) => (
+                    <ProjectGroupSection
+                      key={group.key}
+                      group={group}
+                      order={groupKeys}
+                      dragging={dragging}
+                      onDragging={setDragging}
+                      hosts={hosts}
+                      selectedId={selectedId}
+                      revealId={revealId}
+                      closed={layout.closedProjects[group.key] === true}
+                      now={now}
+                    />
+                  ))}
+                  <ProjectsTail order={groupKeys} dragging={dragging} onDragging={setDragging} />
+                </>
+              ) : undefined
+            }
+          />
         )}
-
-        {tab === "working" && snoozed.length > 0 ? (
-          <SnoozedSection threads={snoozed} now={now} open={snoozedOpen} />
-        ) : null}
       </div>
 
       <SidebarUpdatePill />
@@ -789,74 +797,6 @@ function ThreadsSidebar() {
         connection={connection}
       />
     </nav>
-  );
-}
-
-function SnoozedSection({
-  threads,
-  now,
-  open,
-}: {
-  threads: ThreadSummary[];
-  now: number;
-  open: boolean;
-}) {
-  const { t } = useTranslation("sidebar");
-  const hosts = useApp((state) => state.hosts);
-  return (
-    <>
-      <button
-        type="button"
-        className="q-snoozed"
-        aria-expanded={open}
-        onClick={() => setUi({ snoozedOpen: !open })}
-      >
-        <ClockIcon className="q-icon s14 q-faint" strokeWidth={1.5} aria-hidden />
-        <span>{t("snoozed.title")}</span>
-        <span className="q-faint q-num">{formatNumber(threads.length)}</span>
-        {open ? (
-          <ChevronDownIcon className="q-icon s14 q-faint" strokeWidth={1.5} aria-hidden />
-        ) : (
-          <ChevronRightIcon className="q-icon s14 q-faint" strokeWidth={1.5} aria-hidden />
-        )}
-      </button>
-      {open ? (
-        <div className="q-snoozed-list">
-          {threads.map((thread) => (
-            <button
-              key={thread.thread_id}
-              type="button"
-              className="q-row"
-              onClick={() => openThread(thread.thread_id)}
-            >
-              <span className="q-row-st">
-                <EntityAvatar
-                  seed={machineSeed(thread.host)}
-                  kind="machine"
-                  label={hosts[thread.host]?.name ?? thread.host}
-                  size={14}
-                />
-              </span>
-              <span className="q-row-main">
-                <span className="q-row-l1">
-                  <span className="q-row-title">{thread.title}</span>
-                  <span className="q-row-time q-num">
-                    {thread.snoozed_until
-                      ? formatDateTime(thread.snoozed_until, { hour: "2-digit", minute: "2-digit" })
-                      : ""}
-                  </span>
-                </span>
-                <span className="q-row-l2">
-                  <span className="q-row-meta">
-                    {snoozeWakeLabel(thread.snoozed_until, now)} · {harnessLabel(thread.harness)}
-                  </span>
-                </span>
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </>
   );
 }
 

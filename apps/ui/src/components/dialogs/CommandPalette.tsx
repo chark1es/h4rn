@@ -1,23 +1,25 @@
 import { createCommandController } from "@ui-sdk/react/command";
 import {
-  ArchiveIcon,
+  AlarmClockIcon,
+  AlarmClockOffIcon,
   ArrowLeftRightIcon,
   ChartNoAxesColumnIcon,
-  CheckIcon,
+  CircleCheckIcon,
   CircleDotIcon,
   Code2Icon,
   FileDiffIcon,
   GitForkIcon,
   GitPullRequestIcon,
-  InboxIcon,
   KeyboardIcon,
   LibraryIcon,
   LinkIcon,
   PanelLeftIcon,
   PanelRightIcon,
   PinIcon,
+  PinOffIcon,
   PlusIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   SearchIcon,
   ServerIcon,
   SettingsIcon,
@@ -27,6 +29,7 @@ import {
   SquareIcon,
   SunMoonIcon,
   TerminalIcon,
+  TimerIcon,
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
@@ -34,6 +37,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useState } from
 import { useTranslation } from "react-i18next";
 
 import { AgentGlyph } from "@/components/agent/AgentGlyph";
+import { snoozeLabelText, snoozeWhen } from "@/components/inbox/snoozeText";
 import {
   Command,
   CommandDialog,
@@ -46,14 +50,15 @@ import {
 } from "@/components/ui/command";
 import { ESC, Kbd, KbdGroup } from "@/components/ui/kbd";
 import { openGuestShare } from "@/features/guest/guestStore";
-import { glyphForThread } from "@/lib/agent";
+import { glyphForThread, isTurnRunning } from "@/lib/agent";
 import { harnessLabel } from "@/lib/entities";
 import { latestForkableTurn } from "@/lib/fork";
 import { type englishResources, formatList, i18n } from "@/lib/i18n";
+import { isWorking } from "@/lib/inbox";
 import { type CommandId, commandName } from "@/lib/keybindings";
 import { paletteScore } from "@/lib/palette";
+import { pickSnoozePreset, resolveSnoozePresets } from "@/lib/snooze";
 import {
-  acknowledgeThread,
   closePalette,
   forkThread,
   getClient,
@@ -67,17 +72,21 @@ import {
   requestSearchFocus,
   respondApproval,
   setPanelTab,
-  setTab,
-  setThreadTab,
+  setThreadAutoSettle,
+  snoozeThread,
+  threadLifecycleSupported,
   togglePanel,
   togglePin,
+  toggleSettle,
   toggleSidebar,
   toggleTerminal,
   toggleTheme,
   toggleView,
   useApp,
+  wakeThread,
 } from "@/lib/store/appStore";
 import type { StreamTurn } from "@/lib/store/projection";
+import { threadMenuModel } from "@/lib/threadMenu";
 
 const NO_TURNS: StreamTurn[] = [];
 
@@ -85,6 +94,7 @@ type PaletteItemKey = keyof (typeof englishResources)["commands"]["palette"]["it
 
 /** English text for a palette row, searched alongside the shown name. */
 const english = i18n.getFixedT("en", "commands");
+const englishSidebar = i18n.getFixedT("en", "sidebar");
 
 function projectName(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
@@ -127,6 +137,7 @@ function paletteRow({
   synonyms,
   command,
   icon,
+  trailing,
   disabled,
   opensDialog,
   onSelect,
@@ -134,8 +145,9 @@ function paletteRow({
   key: string;
   row: RowName;
   synonyms: string;
-  command?: CommandId;
+  command?: CommandId | undefined;
   icon?: ReactNode;
+  trailing?: ReactNode;
   disabled?: boolean;
   opensDialog?: boolean;
   onSelect: () => void;
@@ -146,6 +158,7 @@ function paletteRow({
     keywords: [row.english, synonyms],
     label: opensDialog ? `${row.name}…` : row.name,
     icon,
+    trailing,
     command,
     disabled,
     onSelect,
@@ -189,6 +202,7 @@ export function CommandPalette() {
       : null,
   );
   const { t } = useTranslation("commands");
+  const { t: sidebarT } = useTranslation("sidebar");
   const [query, setQuery] = useState("");
   const [controller] = useState(createCommandController);
 
@@ -198,6 +212,10 @@ export function CommandPalette() {
     currentId ? (state.logs[currentId]?.turns ?? NO_TURNS) : NO_TURNS,
   );
   const forkTurn = latestForkableTurn(currentTurns);
+  const lifecycle = useApp((state) => threadLifecycleSupported(state));
+  const now = Date.now();
+  const currentMenu = current ? threadMenuModel(current, { now, lifecycle }) : null;
+  const snoozePresets = resolveSnoozePresets(new Date(now));
 
   // Reset the filter each time the palette opens so it always starts at the
   // prototype's short list rather than a stale search.
@@ -306,7 +324,7 @@ export function CommandPalette() {
             if (forkTurn) close(() => void forkThread(current.thread_id, forkTurn));
           },
         }),
-        ...(current.tab !== "settled"
+        ...(currentMenu?.share
           ? [
               paletteRow({
                 key: "share",
@@ -320,37 +338,81 @@ export function CommandPalette() {
           : []),
         paletteRow({
           key: "pin",
-          row: current.pinned ? item("unpin") : named("thread.pin"),
-          synonyms: "pin keep working unpin",
-          icon: <PinIcon aria-hidden />,
+          row: currentMenu?.pin === "unpin" ? item("unpin") : item("pin"),
+          synonyms: "pin unpin keep top",
+          icon: currentMenu?.pin === "unpin" ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />,
           command: "thread.pin",
-          onSelect: () => close(() => void togglePin(current.thread_id)),
+          onSelect: () => close(() => togglePin(current.thread_id)),
         }),
-        ...(current.tab === "done"
+        paletteRow({
+          key: "settle",
+          row: currentMenu?.settle === "unsettle" ? item("unsettle") : item("settle"),
+          synonyms: "settle un-settle unsettle reopen done archive",
+          icon:
+            currentMenu?.settle === "unsettle" ? (
+              <RotateCcwIcon aria-hidden />
+            ) : (
+              <CircleCheckIcon aria-hidden />
+            ),
+          command: "thread.settle",
+          onSelect: () => close(() => toggleSettle(current.thread_id)),
+        }),
+        // Snooze offers T3's presets, as the thread menu does; Wake replaces
+        // them while the thread is snoozed.
+        ...(currentMenu?.snooze === "wake"
           ? [
               paletteRow({
-                key: "acknowledge",
-                row: named("thread.acknowledge"),
-                synonyms: "acknowledge done",
-                icon: <CheckIcon aria-hidden />,
-                command: "thread.acknowledge",
-                onSelect: () => close(() => void acknowledgeThread(current.thread_id)),
+                key: "wake",
+                row: item("wake"),
+                synonyms: "wake unsnooze snooze",
+                icon: <AlarmClockOffIcon aria-hidden />,
+                command: "thread.snooze",
+                onSelect: () => close(() => void wakeThread(current.thread_id)),
+              }),
+            ]
+          : snoozePresets.map((preset, index) =>
+              paletteRow({
+                key: `snooze:${preset.id}`,
+                row: {
+                  name: t("palette.items.snooze", { choice: snoozeLabelText(sidebarT, preset) }),
+                  english: english("palette.items.snooze", {
+                    choice: snoozeLabelText(englishSidebar, preset),
+                  }),
+                },
+                synonyms: "snooze later remind",
+                icon: <AlarmClockIcon aria-hidden />,
+                trailing: snoozeWhen(preset),
+                disabled: currentMenu?.snoozeDisabled ?? false,
+                command: index === 0 && preset.id === "after:60" ? "thread.snooze" : undefined,
+                onSelect: () =>
+                  close(() => {
+                    const picked = pickSnoozePreset(snoozePresets, preset.id, new Date());
+                    if (picked) void snoozeThread(current.thread_id, picked.wake.toISOString());
+                  }),
+              }),
+            )),
+        ...(currentMenu?.autoSettle
+          ? [
+              paletteRow({
+                key: "autoSettle",
+                row:
+                  currentMenu.autoSettle === "never"
+                    ? item("autoSettleFollow")
+                    : item("autoSettleNever"),
+                synonyms: "auto-settle auto settle never follow settings",
+                icon: <TimerIcon aria-hidden />,
+                onSelect: () =>
+                  close(
+                    () =>
+                      void setThreadAutoSettle(
+                        current.thread_id,
+                        currentMenu.autoSettle === "never",
+                      ),
+                  ),
               }),
             ]
           : []),
-        ...(current.tab !== "settled"
-          ? [
-              paletteRow({
-                key: "settle",
-                row: named("thread.settle"),
-                synonyms: "settle now archive",
-                icon: <ArchiveIcon aria-hidden />,
-                command: "thread.settle",
-                onSelect: () => close(() => setThreadTab(current.thread_id, "settled")),
-              }),
-            ]
-          : []),
-        ...(current.tab === "working"
+        ...(isWorking(current) || isTurnRunning(current)
           ? [
               paletteRow({
                 key: "interrupt",
@@ -414,30 +476,6 @@ export function CommandPalette() {
     key: "goTo",
     heading: t("palette.groups.goTo"),
     rows: [
-      paletteRow({
-        key: "working",
-        row: named("tab.working"),
-        synonyms: "go to working tab",
-        icon: <InboxIcon aria-hidden />,
-        command: "tab.working",
-        onSelect: () => close(() => setTab("working")),
-      }),
-      paletteRow({
-        key: "done",
-        row: named("tab.done"),
-        synonyms: "go to done tab",
-        icon: <CheckIcon aria-hidden />,
-        command: "tab.done",
-        onSelect: () => close(() => setTab("done")),
-      }),
-      paletteRow({
-        key: "settled",
-        row: named("tab.settled"),
-        synonyms: "go to settled tab",
-        icon: <ArchiveIcon aria-hidden />,
-        command: "tab.settled",
-        onSelect: () => close(() => setTab("settled")),
-      }),
       paletteRow({
         key: "pair",
         row: item("pairDevice"),

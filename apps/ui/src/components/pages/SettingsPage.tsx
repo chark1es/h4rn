@@ -50,7 +50,11 @@ import {
   TextGeneratorsSettings,
   ThreadSettings,
 } from "@/features/text-generation/TextGenerationSettings";
-import { NewThreadDefaults } from "@/features/threads/ThreadSettings";
+import {
+  AutoSettleSettings,
+  NewThreadDefaults,
+  SidebarThreadSettings,
+} from "@/features/threads/ThreadSettings";
 import { AboutSettings } from "@/features/updates/AboutSettings";
 import { AutoResumeSettings } from "@/features/usage/AutoResumeSettings";
 import { WorktreeSettings } from "@/features/worktrees/WorktreeSettings";
@@ -879,6 +883,8 @@ const FORMS: Record<string, () => React.ReactNode> = {
   threads: () => (
     <ThreadSettings>
       <NewThreadDefaults />
+      <AutoSettleSettings />
+      <SidebarThreadSettings />
     </ThreadSettings>
   ),
   // One page title (the proxy form owns it) and one column: text generators

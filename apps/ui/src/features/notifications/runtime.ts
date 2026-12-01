@@ -10,7 +10,7 @@
 
 import { getRemoteState, type RemoteState, remoteStore } from "@/features/remote/remoteStore";
 import { currentConnectClient } from "@/features/remote/session";
-import type { ConnectDevice, MachineSummary, ThreadId, ThreadSummary, TurnId } from "@/gen";
+import type { ConnectDevice, MachineSummary, ThreadId, TurnId } from "@/gen";
 import type { ConnectionStatus, EventEnvelope } from "@/lib/client/types";
 import {
   type AppState,
@@ -29,6 +29,7 @@ import {
 } from "./channel";
 import {
   alreadyVisible,
+  baselineOf,
   draftForEnvelope,
   dropResolvedApproval,
   dropThreadApproval,
@@ -47,6 +48,7 @@ import {
   nextDeadline,
   offlineTransitions,
   type PendingNotification,
+  type SummaryBaseline,
   stillOffline,
 } from "./logic";
 import { NotificationMemory } from "./memory";
@@ -69,9 +71,6 @@ export type RuntimeState = Pick<
   AppState,
   "connection" | "threads" | "hosts" | "lastSyncAt" | "localHostId" | "daemonMachineId"
 >;
-
-/** The parts of a thread summary a transition is measured against. */
-type SummaryBaseline = Pick<ThreadSummary, "tab" | "needs_attention" | "agent_state">;
 
 /** The bits of remote state the notifier reads. */
 export type RuntimeRemote = {
@@ -479,11 +478,7 @@ export class NotificationRuntime {
       }
       const previous = this.streamed.get(event.thread_id) ?? this.listed.get(event.thread_id);
       const transition = finishedTransition(previous, event);
-      this.streamed.set(event.thread_id, {
-        tab: event.tab,
-        needs_attention: event.needs_attention,
-        agent_state: event.agent_state,
-      });
+      this.streamed.set(event.thread_id, baselineOf(event));
       if (deferredFailure !== null && !event.parent_thread_id) {
         // The summary is the first thing to name this thread. It is not a
         // child, so its live failure still needs the person, even when a
@@ -621,11 +616,7 @@ export class NotificationRuntime {
   private seedListed(): void {
     for (const [threadId, summary] of Object.entries(this.deps.state().threads)) {
       if (this.listed.has(threadId)) continue;
-      this.listed.set(threadId, {
-        tab: summary.tab,
-        needs_attention: summary.needs_attention,
-        agent_state: summary.agent_state,
-      });
+      this.listed.set(threadId, baselineOf(summary));
     }
   }
 
