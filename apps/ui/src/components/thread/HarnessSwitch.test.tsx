@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandPalette } from "@/components/dialogs/CommandPalette";
 import { resetModelStoreForTests } from "@/features/models/modelStore";
 import type { HarnessModelCatalog, ThreadSummary } from "@/gen";
 import type { SwitchHarnessResult } from "@/lib/store/appStore";
-import { suggestionsOf } from "@/test/popups";
+import { installPopupStubs } from "@/test/popups";
 import { HarnessSwitch, HarnessSwitchCommand } from "./HarnessSwitch";
 
 const mock = vi.hoisted(() => ({
@@ -143,6 +143,8 @@ const CODEX: HarnessModelCatalog = {
   revision: 1,
 };
 
+beforeAll(installPopupStubs);
+
 beforeEach(() => {
   resetModelStoreForTests({ catalogs: { codex: CODEX }, loaded: true });
 });
@@ -156,21 +158,30 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
+function openSwitch() {
+  fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
+  return screen.getByRole("dialog", { name: "Switch harness" });
+}
+
+/** The models one target's group lists, by their visible text. */
+function modelsUnder(name: string): string[] {
+  return within(screen.getByRole("group", { name }))
+    .getAllByRole("option")
+    .map((row) => row.textContent ?? "");
+}
+
 describe("HarnessSwitch", () => {
-  it("moves the thread to another installed harness and says what it dropped", async () => {
+  it("moves the thread to the model picked under another installed harness", async () => {
     mock.switchThreadHarness.mockResolvedValueOnce({
       ok: true,
       dropped: [{ setting: "runtime_mode", value: "plan" }],
     });
     render(<HarnessSwitch summary={summary()} />);
-
-    fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
-    expect(screen.getByRole("dialog", { name: "Switch harness" })).toBeTruthy();
+    openSwitch();
     // Only the other installed harness is offered.
-    expect(screen.queryByRole("option", { name: "Claude Code" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Switch" }));
-
-    // The target starts on its own default: no model is named for it.
+    expect(screen.queryByRole("group", { name: "Claude Code" })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: /Default \(Model C\)/ }));
+    // The `default` alias names no model: the target runs on its own default.
     expect(mock.switchThreadHarness).toHaveBeenCalledWith("th_1", "codex", "default", null);
     await waitFor(() =>
       expect(mock.pushToast).toHaveBeenCalledWith(
@@ -182,47 +193,50 @@ describe("HarnessSwitch", () => {
         }),
       ),
     );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Switch harness" })).toBeNull(),
+    );
   });
 
   it("says the thread continues from a handoff, not a summary", () => {
     render(<HarnessSwitch summary={summary()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
-    const dialog = screen.getByRole("dialog", { name: "Switch harness" });
+    const dialog = openSwitch();
     expect(dialog.textContent).toContain("handoff");
     expect(dialog.textContent).not.toContain("summary");
   });
 
-  it("starts the target on its own default and offers what it detected", async () => {
+  it("lists what the target detected, its default first", () => {
     render(<HarnessSwitch summary={summary()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
-    const input = screen.getByLabelText("Model for the new harness") as HTMLInputElement;
-    expect(input.value).toBe("default");
-    const options = await suggestionsOf(input);
-    expect(options[0]).toContain("Default (Model C)");
-    expect(options[1]).toContain("Model C");
+    openSwitch();
+    const models = modelsUnder("Codex");
+    expect(models[0]).toContain("Default (Model C)");
+    expect(models[1]).toContain("Model C");
   });
 
   it("follows the target's list when it arrives after the panel opened", () => {
     resetModelStoreForTests({ catalogs: {}, loaded: true });
     render(<HarnessSwitch summary={summary()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
-    const input = () => screen.getByLabelText("Model for the new harness") as HTMLInputElement;
-    expect(input().value).toBe("");
+    const dialog = openSwitch();
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(dialog.textContent).toContain("Codex listed no models yet");
     act(() => {
       resetModelStoreForTests({ catalogs: { codex: CODEX }, loaded: true });
     });
-    expect(input().value).toBe("default");
+    expect(modelsUnder("Codex")[0]).toContain("Default (Model C)");
   });
 
-  it("leaves the model empty when nothing is detected for the target", () => {
+  it("switches with a typed model id when nothing is detected for the target", () => {
     resetModelStoreForTests({ catalogs: {}, loaded: true });
     render(<HarnessSwitch summary={summary()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
-    const input = screen.getByLabelText("Model for the new harness") as HTMLInputElement;
-    expect(input.value).toBe("");
+    openSwitch();
+    fireEvent.change(screen.getByRole("combobox", { name: "Model for the new harness" }), {
+      target: { value: "my-model" },
+    });
+    fireEvent.click(screen.getByRole("option", { name: /Use “my-model”/ }));
+    expect(mock.switchThreadHarness).toHaveBeenCalledWith("th_1", "codex", "my-model", null);
   });
 
-  it("lists an ACP target's own models, never a sibling agent's", async () => {
+  it("lists an ACP target's own models, never a sibling agent's", () => {
     mock.agents = [
       { id: "agent-a", name: "Agent A", installed: true, models: [{ id: "model-a" }] },
       { id: "agent-b", name: "Agent B", installed: true, models: [{ id: "model-b" }] },
@@ -257,15 +271,13 @@ describe("HarnessSwitch", () => {
       loaded: true,
     });
     render(<HarnessSwitch summary={summary()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
-    fireEvent.click(screen.getByRole("option", { name: "ACP · Agent B" }));
-
-    const input = screen.getByLabelText("Model for the new harness") as HTMLInputElement;
-    expect(input.value).toBe("model-b");
-    const options = await suggestionsOf(input);
-    expect(options).toContain("model-b");
-    expect(options).not.toContain("model-a");
-    expect(options).not.toContain("model-a-old");
+    openSwitch();
+    const models = modelsUnder("ACP · Agent B");
+    expect(models).toEqual([expect.stringContaining("model-b")]);
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "ACP · Agent B" })).getByRole("option"),
+    );
+    expect(mock.switchThreadHarness).toHaveBeenCalledWith("th_1", "acp", "model-b", "agent-b");
   });
 
   it("shows a refusal in the panel instead of pretending the switch happened", async () => {
@@ -275,10 +287,8 @@ describe("HarnessSwitch", () => {
       hint: "Wait for the turn to finish, then switch harness.",
     });
     render(<HarnessSwitch summary={summary()} />);
-
-    fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Switch" }));
-
+    openSwitch();
+    fireEvent.click(screen.getByRole("option", { name: /^Model C/ }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("this thread is still working");
     expect(alert.textContent).toContain("Wait for the turn to finish");
@@ -288,12 +298,11 @@ describe("HarnessSwitch", () => {
   it("opens a viewport-bounded sheet with full-size rows on a phone", () => {
     mock.phone = true;
     render(<HarnessSwitch summary={summary()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Switch harness/i }));
-    const dialog = screen.getByRole("dialog", { name: "Switch harness" });
+    const dialog = openSwitch();
     expect(dialog.className).toContain("q-ph-sheet");
     expect(dialog.className).toContain("q-switch-sheet");
-    // The phone gets buttons, not a desktop popover.
-    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeNull();
+    // The phone gets a Done button, not a desktop popover.
+    expect(screen.queryByRole("button", { name: "Done" })).not.toBeNull();
     expect(dialog.textContent).toContain("Codex");
   });
 
@@ -321,6 +330,6 @@ describe("HarnessSwitch", () => {
     fireEvent(window, new CustomEvent("h4rn:switch-harness"));
     const dialog = screen.getByRole("dialog", { name: "Switch harness" });
     expect(dialog.textContent).toContain("Codex");
-    expect(screen.getByLabelText("Model for the new harness")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Model for the new harness" })).toBeTruthy();
   });
 });

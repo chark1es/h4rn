@@ -48,13 +48,142 @@ export function modelOptions(
 }
 
 /**
- * The composer's model control: a small trigger with the model's name, and a
- * dense list grouped by provider with a search field.
+ * The searchable, grouped list itself, for a popover (see {@link ModelPicker})
+ * or a modal. The search also takes a model id the list does not have (a
+ * custom alias, or a model the CLI does not advertise): "Use “…”" picks
+ * exactly what was typed, so no separate text field is needed.
  *
- * The search also takes a model id the list does not have (a custom alias, or
- * a model the CLI does not advertise): "Use “…”" picks exactly what was typed,
- * so no separate text field is needed. h4rn never adds a model of its own; the
- * groups are whatever the harnesses reported.
+ * A pick that returns a Promise marks its row busy until it settles.
+ */
+export function ModelPickerList({
+  groups,
+  value,
+  selectedGroup,
+  onPick,
+  label,
+  allowCustom = true,
+  className,
+}: {
+  groups: readonly ModelPickerGroup[];
+  /** The chosen model id; "" when none. */
+  value: string;
+  /** Which group the chosen id belongs to, when ids repeat across groups. */
+  selectedGroup?: string | undefined;
+  /** A model was picked, from `group` (the key) or typed into the search. */
+  onPick: (model: string, group: string) => unknown;
+  /** Accessible name of the search field and the list. */
+  label: string;
+  /** Offer what was typed as a model id when nothing matches it exactly. */
+  allowCustom?: boolean;
+  className?: string;
+}) {
+  const { t } = useTranslation("common");
+  const [query, setQuery] = useState("");
+  const typed = query.trim();
+  const exact = groups.some((group) => group.options.some((option) => option.id === typed));
+  const customs =
+    allowCustom && typed && !exact ? (groups.length > 0 ? groups : [{ key: "", label: "" }]) : [];
+  const total = groups.reduce((count, group) => count + group.options.length, 0);
+
+  const pick = (item: string) => {
+    if (item.startsWith(CUSTOM)) return onPick(typed, item.slice(CUSTOM.length + SEP.length));
+    const at = item.indexOf(SEP);
+    return onPick(item.slice(at + SEP.length), item.slice(0, at));
+  };
+
+  return (
+    <CommandPrimitive
+      className={cn("flex min-h-0 flex-col", className)}
+      query={query}
+      onQueryChange={setQuery}
+      defaultValue={value ? itemValue(selectedGroup ?? groupOf(groups, value), value) : null}
+      onAction={pick}
+    >
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2.5 phone:h-11">
+        <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <CommandInputPrimitive
+          aria-label={label}
+          placeholder={allowCustom ? t("models.searchOrType") : t("models.search")}
+          className="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none placeholder:text-fg-3 phone:text-base"
+          spellCheck={false}
+          autoComplete="off"
+        />
+      </div>
+      <CommandList className="max-h-72 p-1 phone:max-h-[50dvh]">
+        {groups.map((group, index) =>
+          group.options.length > 0 ? (
+            <CommandGroupPrimitive
+              key={group.key}
+              className={cn(index > 0 && "-mx-1 mt-1 border-t border-border px-1 pt-1")}
+            >
+              <CommandGroupLabel className="flex h-6 items-center truncate px-2 text-xs font-medium text-muted-foreground phone:h-8">
+                {group.label}
+              </CommandGroupLabel>
+              {group.options.map((option) => {
+                const selected =
+                  option.id === value &&
+                  (selectedGroup === undefined || selectedGroup === group.key);
+                const named = option.label && option.label !== option.id;
+                return (
+                  <CommandItem
+                    key={option.id}
+                    value={itemValue(group.key, option.id)}
+                    label={option.label ?? option.id}
+                    keywords={[option.id, group.label]}
+                    data-current={selected ? "" : undefined}
+                    className="h-7 gap-2 rounded-sm px-2"
+                    trailing={
+                      <span className="inline-flex items-center gap-1.5">
+                        {named ? (
+                          <span className="max-w-28 truncate font-mono text-[11px]">
+                            {option.id}
+                          </span>
+                        ) : null}
+                        <CheckIcon
+                          className={cn("size-3.5", !selected && "invisible")}
+                          aria-hidden
+                        />
+                      </span>
+                    }
+                  >
+                    <span className={cn(!option.label && "font-mono text-[13px]")}>
+                      {option.label ?? option.id}
+                    </span>
+                    {selected ? <span className="sr-only">{t("models.current")}</span> : null}
+                  </CommandItem>
+                );
+              })}
+            </CommandGroupPrimitive>
+          ) : null,
+        )}
+        {customs.length > 0 ? (
+          <>
+            {total > 0 ? <CommandSeparator /> : null}
+            {customs.map((group) => (
+              <CommandItem
+                key={`custom-${group.key}`}
+                value={`${CUSTOM}${SEP}${group.key}`}
+                label={typed}
+                icon={<TextCursorInputIcon />}
+                className="h-7 gap-2 rounded-sm px-2"
+                trailing={customs.length > 1 ? group.label : undefined}
+              >
+                {t("models.useTyped", { model: typed })}
+              </CommandItem>
+            ))}
+          </>
+        ) : null}
+      </CommandList>
+      <CommandEmpty className="py-5 text-xs">{t("models.noMatch")}</CommandEmpty>
+    </CommandPrimitive>
+  );
+}
+
+/**
+ * The composer's model control: a small trigger with the model's name, and a
+ * dense list grouped by provider with a search field (see
+ * {@link ModelPickerList}). h4rn never adds a model of its own; the groups
+ * are whatever the harnesses reported.
  */
 export function ModelPicker({
   groups,
@@ -67,6 +196,7 @@ export function ModelPicker({
   triggerPrefix,
   triggerClassName = "q-model",
   placeholder,
+  header,
   footer,
   allowCustom = true,
   align = "end",
@@ -80,8 +210,11 @@ export function ModelPicker({
   value: string;
   /** Which group the chosen id belongs to, when ids repeat across groups. */
   selectedGroup?: string;
-  /** A model was picked, from `group` (the key) or typed into the search. */
-  onPick: (model: string, group: string) => void;
+  /**
+   * A model was picked, from `group` (the key) or typed into the search. The
+   * list closes unless it returns (or resolves to) `false`.
+   */
+  onPick: (model: string, group: string) => unknown;
   /** Accessible name of the trigger and the list. */
   label: string;
   /** The trigger's text; defaults to the chosen model's name, else `placeholder`. */
@@ -93,6 +226,8 @@ export function ModelPicker({
   triggerClassName?: string;
   /** Shown in the trigger while nothing is chosen. */
   placeholder?: string;
+  /** Above the search: a title or a note. */
+  header?: ReactNode;
   /** Under the list: the detection status and a Refresh control, say. */
   footer?: ReactNode;
   /** Offer what was typed as a model id when nothing matches it exactly. */
@@ -103,12 +238,9 @@ export function ModelPicker({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
-  const { t } = useTranslation("common");
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
-  const [query, setQuery] = useState("");
   const setOpen = (next: boolean) => {
-    if (!next) setQuery("");
     onOpenChange?.(next);
     if (controlledOpen === undefined) setUncontrolledOpen(next);
   };
@@ -118,20 +250,10 @@ export function ModelPicker({
     .flatMap((group) => group.options)
     .find((option) => option.id === value);
   const shown = triggerLabel ?? (value ? (chosen?.label ?? value) : (placeholder ?? ""));
-  const typed = query.trim();
-  const exact = groups.some((group) => group.options.some((option) => option.id === typed));
-  const customs =
-    allowCustom && typed && !exact ? (groups.length > 0 ? groups : [{ key: "", label: "" }]) : [];
-  const total = groups.reduce((count, group) => count + group.options.length, 0);
 
-  const pick = (item: string) => {
-    if (item.startsWith(CUSTOM)) {
-      onPick(typed, item.slice(CUSTOM.length + SEP.length));
-    } else {
-      const at = item.indexOf(SEP);
-      onPick(item.slice(at + SEP.length), item.slice(0, at));
-    }
-    setOpen(false);
+  const pick = async (model: string, group: string) => {
+    // `false` (or a Promise of it) keeps the list open: the change was refused.
+    if ((await onPick(model, group)) !== false) setOpen(false);
   };
 
   return (
@@ -157,93 +279,20 @@ export function ModelPicker({
       <PopoverContent
         side={side}
         align={align}
-        className="flex w-72 flex-col overflow-hidden p-0 phone:w-[calc(100vw-1rem)]"
+        className="flex w-72 flex-col overflow-hidden p-0 whitespace-normal phone:w-[calc(100vw-1rem)]"
       >
         <PopoverTitle className="sr-only">{label}</PopoverTitle>
-        <CommandPrimitive
-          className="flex min-h-0 flex-col"
-          query={query}
-          onQueryChange={setQuery}
-          defaultValue={value ? itemValue(selectedGroup ?? groupOf(groups, value), value) : null}
-          onAction={pick}
-        >
-          <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2.5 phone:h-11">
-            <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-            <CommandInputPrimitive
-              aria-label={label}
-              placeholder={allowCustom ? t("models.searchOrType") : t("models.search")}
-              className="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none placeholder:text-fg-3 phone:text-base"
-              spellCheck={false}
-              autoComplete="off"
-            />
-          </div>
-          <CommandList className="max-h-72 p-1 phone:max-h-[50dvh]">
-            {groups.map((group, index) =>
-              group.options.length > 0 ? (
-                <CommandGroupPrimitive
-                  key={group.key}
-                  className={cn(index > 0 && "-mx-1 mt-1 border-t border-border px-1 pt-1")}
-                >
-                  <CommandGroupLabel className="flex h-6 items-center truncate px-2 text-xs font-medium text-muted-foreground phone:h-8">
-                    {group.label}
-                  </CommandGroupLabel>
-                  {group.options.map((option) => {
-                    const selected =
-                      option.id === value &&
-                      (selectedGroup === undefined || selectedGroup === group.key);
-                    const named = option.label && option.label !== option.id;
-                    return (
-                      <CommandItem
-                        key={option.id}
-                        value={itemValue(group.key, option.id)}
-                        label={option.label ?? option.id}
-                        keywords={[option.id, group.label]}
-                        data-current={selected ? "" : undefined}
-                        className="h-7 gap-2 rounded-sm px-2"
-                        trailing={
-                          <span className="inline-flex items-center gap-1.5">
-                            {named ? (
-                              <span className="max-w-28 truncate font-mono text-[11px]">
-                                {option.id}
-                              </span>
-                            ) : null}
-                            <CheckIcon
-                              className={cn("size-3.5", !selected && "invisible")}
-                              aria-hidden
-                            />
-                          </span>
-                        }
-                      >
-                        <span className={cn(!option.label && "font-mono text-[13px]")}>
-                          {option.label ?? option.id}
-                        </span>
-                        {selected ? <span className="sr-only">{t("models.current")}</span> : null}
-                      </CommandItem>
-                    );
-                  })}
-                </CommandGroupPrimitive>
-              ) : null,
-            )}
-            {customs.length > 0 ? (
-              <>
-                {total > 0 ? <CommandSeparator /> : null}
-                {customs.map((group) => (
-                  <CommandItem
-                    key={`custom-${group.key}`}
-                    value={`${CUSTOM}${SEP}${group.key}`}
-                    label={typed}
-                    icon={<TextCursorInputIcon />}
-                    className="h-7 gap-2 rounded-sm px-2"
-                    trailing={customs.length > 1 ? group.label : undefined}
-                  >
-                    {t("models.useTyped", { model: typed })}
-                  </CommandItem>
-                ))}
-              </>
-            ) : null}
-          </CommandList>
-          <CommandEmpty className="py-5 text-xs">{t("models.noMatch")}</CommandEmpty>
-        </CommandPrimitive>
+        {header ? (
+          <div className="shrink-0 border-b border-border px-2.5 py-2">{header}</div>
+        ) : null}
+        <ModelPickerList
+          groups={groups}
+          value={value}
+          selectedGroup={selectedGroup}
+          onPick={pick}
+          label={label}
+          allowCustom={allowCustom}
+        />
         {footer ? (
           <div className="shrink-0 border-t border-border px-2.5 py-1.5">{footer}</div>
         ) : null}

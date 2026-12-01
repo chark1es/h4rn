@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { ThreadSummary } from "@/gen";
@@ -311,7 +311,7 @@ describe("ThreadControls", () => {
     expect(listed).toEqual([expect.stringContaining("m-1"), expect.stringContaining("m-3")]);
   });
 
-  it("switches to a listed model, or to an id typed into the search", () => {
+  it("switches to a listed model, or to an id typed into the search", async () => {
     render(
       <ThreadControls
         summary={summary({ harness: "codex", model: "gpt-a", models: ["gpt-a", "gpt-b"] })}
@@ -320,6 +320,7 @@ describe("ThreadControls", () => {
     fireEvent.click(modelTrigger());
     fireEvent.click(screen.getByRole("option", { name: /gpt-b/ }));
     expect(mock.actions.setThreadModel).toHaveBeenCalledWith("th_1", "gpt-b");
+    await waitFor(() => expect(screen.queryByRole("combobox", { name: "Model" })).toBeNull());
 
     fireEvent.click(modelTrigger());
     const search = screen.getByRole("combobox", { name: "Model" });

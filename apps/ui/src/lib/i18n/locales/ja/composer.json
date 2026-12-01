@@ -74,16 +74,11 @@
     }
   },
   "controls": {
-    "label": "スレッドの設定",
-    "thread": "スレッド",
-    "nextTurn": "{{harness}} · 次のターンから適用されます。",
     "model": "モデル",
-    "use": "使用",
     "permissions": "権限",
     "permissionMode": "権限モード",
     "agentManagesMode": "{{mode}} · モードはエージェント自身が管理します。",
     "effort": "推論の強度",
-    "harnessDefault": "harness のデフォルト",
     "harnessDefaultHint": "harness 自身の設定を使用",
     "speed": "速度",
     "fastHint": "優先サービスティア、使用量が増えます",

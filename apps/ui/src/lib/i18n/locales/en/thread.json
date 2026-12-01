@@ -205,15 +205,12 @@
     "close": "Close switch harness",
     "noOther": "No other harness is installed on this host. Install one in Settings → Harnesses, then come back.",
     "note": "The thread keeps its history, workspace and every setting the new harness offers. It continues from a handoff of the conversation.",
-    "harness": "Harness",
-    "model": "Model",
     "modelLabel": "Model for the new harness",
-    "switch": "Switch",
-    "switching": "Switching…",
     "switched": "Switched to {{harness}}.",
     "dropped": "Dropped {{settings}}; the new harness has no such setting.",
     "droppedEffort": "reasoning effort {{value}}",
-    "droppedFast": "fast mode"
+    "droppedFast": "fast mode",
+    "unlisted": "{{harnesses}} listed no models yet. Type a model id to use one."
   },
   "panel": {
     "label": "Thread panel",

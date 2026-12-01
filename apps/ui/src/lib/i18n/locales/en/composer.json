@@ -76,16 +76,11 @@
     }
   },
   "controls": {
-    "label": "Thread settings",
-    "thread": "Thread",
-    "nextTurn": "{{harness}} · these apply to the next turn.",
     "model": "Model",
-    "use": "Use",
     "permissions": "Permissions",
     "permissionMode": "Permission mode",
     "agentManagesMode": "{{mode}} · the agent manages its own mode.",
     "effort": "Reasoning effort",
-    "harnessDefault": "Harness default",
     "harnessDefaultHint": "Use the harness’s own setting",
     "speed": "Speed",
     "fastHint": "Priority service tier, higher usage",

@@ -1,13 +1,14 @@
-import { ArrowLeftRightIcon, ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Popover } from "@/components/common/Popover";
-import { SuggestInput } from "@/components/ui/autocomplete";
-import { Listbox, ListboxItem } from "@/components/ui/listbox";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { useAcpAgents, useHarnesses, useHarnessVersions } from "@/features/harnesses/harnessStore";
-import { modelSuggestions } from "@/features/models/ModelField";
-import { useModelChoice } from "@/features/models/modelChoice";
-import { useHarnessModels } from "@/features/models/modelStore";
+import {
+  type ModelPickerGroup,
+  ModelPickerList,
+  modelOptions,
+} from "@/features/models/ModelPicker";
+import { catalogKey, useModels } from "@/features/models/modelStore";
 import { proxyModelsFor, useProxyCatalog } from "@/features/proxy/proxyStore";
 import type { DroppedSetting, HarnessKind, RuntimeMode, ThreadSummary } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
@@ -83,10 +84,13 @@ function targetsFor(
 }
 
 /**
- * The switch surface's body: where the thread moves, and with which model.
+ * The switch surface's body: every other installed harness (and configured
+ * ACP agent) as a group of its models, under one search. Picking a model
+ * moves the thread there with it.
  *
- * Shared by the header's panel and the command palette's sheet, so both offer
- * the same targets, the same live model catalogue and the same refusal text.
+ * Shared by the header's popover and the command palette's sheet, so both
+ * offer the same targets, the same live model catalogues and the same refusal
+ * text. A refusal stays on screen and the list stays open.
  */
 function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: () => void }) {
   const { t } = useTranslation(["thread", "common"]);
@@ -96,70 +100,47 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
   const rows = useHarnesses((state) => state.rows);
   const agents = useHarnesses((state) => state.agents);
   const threads = useApp((state) => state.threads);
+  const catalogs = useModels((state) => state.catalogs);
   const threadValues = useMemo(() => Object.values(threads), [threads]);
-  const [targetKey, setTargetKey] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const initialized = useRef<string | null>(null);
 
   const targets = useMemo(() => targetsFor(summary, rows, agents), [rows, agents, summary]);
 
-  const target = targets.find((candidate) => candidate.key === targetKey) ?? targets[0];
-  // Each target starts on its harness's (or configured agent's) own default
-  // as the daemon detected it, else its first listed model, and follows that
-  // list until the person picks or types one. Empty when nothing is known:
-  // the person types one, and h4rn never guesses. (A configured agent's list
-  // already carries its last probe's models.)
-  const { model: modelDraft, pick: setModelDraft } = useModelChoice(
-    target?.harness ?? summary.harness,
-    target?.agentId ?? null,
-    `${summary.thread_id}|${target?.key ?? ""}`,
-  );
-  const detectedTarget = useHarnessModels(
-    target?.harness ?? summary.harness,
-    target?.agentId ?? null,
-  );
-  const agent = target?.agentId
-    ? agents.find((candidate) => candidate.id === target.agentId)
-    : undefined;
+  // Each target lists what its harness (or configured agent) detected, its
+  // `default` alias first, then what this host's threads on it reported, then
+  // proxy models. h4rn never adds a model of its own.
+  const groups: ModelPickerGroup[] = targets.map((target) => {
+    const detected = catalogs[catalogKey(target.harness, target.agentId)]?.models ?? [];
+    const agent = target.agentId
+      ? agents.find((candidate) => candidate.id === target.agentId)
+      : undefined;
+    const ids = threadModelChoices(
+      target.harness,
+      "",
+      agent?.models.map((model) => model.id) ?? [],
+      target.agentId ? [] : proxyModelsFor(target.harness).map((model) => model.id),
+      // A host's reported models belong to whichever agent ran there. An ACP
+      // target lists its own agent's models, never a sibling agent's.
+      target.agentId ? [] : reportedModels(target.harness, summary.host, threadValues),
+      detected.map((model) => model.id),
+    );
+    return { key: target.key, label: target.label, options: modelOptions(ids, detected) };
+  });
+  const unlisted = groups.filter((group) => group.options.length === 0);
 
-  const models = target
-    ? threadModelChoices(
-        target.harness,
-        modelDraft,
-        agent?.models.map((model) => model.id) ?? [],
-        proxyModelsFor(target.harness).map((model) => model.id),
-        // A host's reported models belong to whichever agent ran there. An ACP
-        // target lists its own agent's models, never a sibling agent's.
-        target.agentId ? [] : reportedModels(target.harness, summary.host, threadValues),
-        detectedTarget.map((model) => model.id),
-      )
-    : [];
-
-  // Opening the panel selects the first available target; changing target
-  // starts on that target's default model, never the old harness's model
-  // name. The model stays editable (including empty) while the panel is open.
-  useEffect(() => {
-    if (!target) return;
-    if (initialized.current === target.key) return;
-    initialized.current = target.key;
-    setTargetKey(target.key);
-  }, [target]);
-
-  const submit = async () => {
-    if (!target || !modelDraft.trim() || busy) return;
-    setBusy(true);
+  const pick = async (model: string, key: string) => {
+    const target = targets.find((candidate) => candidate.key === key);
+    if (!target || !model.trim()) return false;
     setError(null);
     const result = await switchThreadHarness(
       summary.thread_id,
       target.harness,
-      modelDraft.trim(),
+      model.trim(),
       target.agentId,
     );
-    setBusy(false);
     if (!result.ok) {
       setError(result.hint ? `${result.message} ${result.hint}` : result.message);
-      return;
+      return false;
     }
     onClose();
     if (result.dropped.length > 0) {
@@ -171,77 +152,41 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
         }),
       });
     }
+    return true;
   };
 
   if (targets.length === 0) {
     return (
-      <div className="q-tctrl">
-        <p className="q-tctrl-note">{t("harnessSwitch.noOther")}</p>
-      </div>
+      <p className="q-tctrl-note px-2.5 py-2 whitespace-normal">{t("harnessSwitch.noOther")}</p>
     );
   }
 
   return (
-    <div className="q-tctrl">
-      <p className="q-tctrl-note">{t("harnessSwitch.note")}</p>
-
-      <Listbox
-        aria-label={t("harnessSwitch.harness")}
-        activation="manual"
-        value={target?.key ?? null}
-        onValueChange={(key) => {
-          const choice = targets.find((candidate) => candidate.key === key);
-          if (!choice) return;
-          initialized.current = choice.key;
-          setTargetKey(choice.key);
-          setError(null);
-        }}
-      >
-        {targets.map((choice) => (
-          <ListboxItem key={choice.key} value={choice.key}>
-            {choice.label}
-          </ListboxItem>
-        ))}
-      </Listbox>
-
-      <div className="q-tctrl-head">{t("harnessSwitch.model")}</div>
-      <form
-        className="q-tctrl-model"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        <SuggestInput
-          aria-label={t("harnessSwitch.modelLabel")}
-          value={modelDraft}
-          onValueChange={setModelDraft}
-          suggestions={modelSuggestions(models, detectedTarget)}
-          showLabel={t("common:showSuggestions")}
-          mono
-          className="flex-1"
-        />
-      </form>
-
+    // The header row keeps its text on one line; the panel's notes wrap.
+    <div className="flex min-h-0 flex-col whitespace-normal">
+      <ModelPickerList
+        groups={groups}
+        value=""
+        onPick={pick}
+        label={t("harnessSwitch.modelLabel")}
+      />
       {error ? (
-        <p className="q-tctrl-note q-danger" role="alert">
+        <p
+          className="m-0 shrink-0 border-t border-border px-2.5 py-1.5 text-xs text-destructive"
+          role="alert"
+        >
           {error}
         </p>
       ) : null}
-
-      <div className="q-tctrl-actions">
-        <button type="button" className="q-btn ghost" onClick={onClose}>
-          {t("common:cancel")}
-        </button>
-        <button
-          type="button"
-          className="q-btn primary"
-          disabled={busy || !target || !modelDraft.trim()}
-          onClick={() => void submit()}
-        >
-          <ArrowLeftRightIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-          {busy ? t("harnessSwitch.switching") : t("harnessSwitch.switch")}
-        </button>
+      <div className="shrink-0 space-y-1 border-t border-border px-2.5 py-1.5 text-xs leading-4 text-muted-foreground">
+        {unlisted.length > 0 ? (
+          <p className="m-0">
+            {t("harnessSwitch.unlisted", {
+              harnesses: formatList(unlisted.map((group) => group.label)),
+            })}
+          </p>
+        ) : null}
+        <p className="m-0">{t("harnessSwitch.note")}</p>
       </div>
     </div>
   );
@@ -251,11 +196,10 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
  * The header's harness control: where a thread moves to another provider
  * between turns.
  *
- * On a desktop it is a small anchored panel. A phone gets the same panel in a
- * viewport-bounded sheet with full-size rows, because an anchored panel of this
- * height does not fit above a 375 px screen's composer. Only installed
- * harnesses and configured ACP agents are offered, because the daemon refuses
- * an adapter it cannot start.
+ * On a desktop it is a compact anchored list, grouped by harness, like the
+ * composer's model control. A phone gets the same list in a viewport-bounded
+ * sheet with full-size rows. Only installed harnesses and configured ACP
+ * agents are offered, because the daemon refuses an adapter it cannot start.
  */
 export function HarnessSwitch({ summary }: { summary: ThreadSummary }) {
   const { t } = useTranslation("thread");
@@ -296,21 +240,18 @@ export function HarnessSwitch({ summary }: { summary: ThreadSummary }) {
   }
 
   return (
-    <Popover
-      label={t("harnessSwitch.title")}
-      align="start"
-      width={320}
-      open={open}
-      onOpenChange={setOpen}
-      triggerClassName="q-harness-switch"
-      trigger={() => trigger}
-    >
-      {({ close }) => (
-        <div className="q-tctrl">
-          <div className="q-tctrl-head">{t("harnessSwitch.title")}</div>
-          <SwitchPanel summary={summary} onClose={close} />
-        </div>
-      )}
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger className="q-harness-switch">{trigger}</PopoverTrigger>
+      <PopoverContent
+        side="bottom"
+        align="start"
+        className="flex w-80 flex-col overflow-hidden p-0"
+      >
+        <PopoverTitle className="flex h-8 shrink-0 items-center border-b border-border px-2.5 text-xs font-medium text-muted-foreground">
+          {t("harnessSwitch.title")}
+        </PopoverTitle>
+        <SwitchPanel summary={summary} onClose={() => setOpen(false)} />
+      </PopoverContent>
     </Popover>
   );
 }

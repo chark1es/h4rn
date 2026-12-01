@@ -202,15 +202,12 @@
     "close": "harness の切り替えを閉じる",
     "noOther": "このホストには他の harness がインストールされていません。設定 → Harness でインストールしてから戻ってください。",
     "note": "スレッドは履歴、ワークスペース、新しい harness が対応するすべての設定を引き継ぎ、会話の引き継ぎ内容から続行します。",
-    "harness": "Harness",
-    "model": "モデル",
     "modelLabel": "新しい harness のモデル",
-    "switch": "切り替え",
-    "switching": "切り替え中…",
     "switched": "{{harness}} に切り替えました。",
     "dropped": "{{settings}} は破棄されました。新しい harness にはその設定がありません。",
     "droppedEffort": "推論の強度 {{value}}",
-    "droppedFast": "高速モード"
+    "droppedFast": "高速モード",
+    "unlisted": "{{harnesses}} はまだモデルを一覧にしていません。使うにはモデル ID を入力してください。"
   },
   "panel": {
     "label": "スレッドパネル",
