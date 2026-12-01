@@ -124,6 +124,25 @@ describe("mod+b", () => {
   });
 });
 
+describe("mod+shift+n", () => {
+  afterEach(() => {
+    const state = getState();
+    store.setState({ ...state, ui: { ...state.ui, newThreadChooserOpen: false } });
+  });
+
+  it("opens the New thread project chooser, even from the composer", () => {
+    const { getByLabelText } = render(<Shortcuts />);
+    fireEvent.keyDown(getByLabelText("composer"), {
+      key: "N",
+      code: "KeyN",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(getState().ui.newThreadChooserOpen).toBe(true);
+    expect(getState().ui.newThreadOpen).toBe(false);
+  });
+});
+
 describe("Next and Previous thread", () => {
   const settled = Array.from({ length: 12 }, (_, index) =>
     row(`s${String(index).padStart(2, "0")}`, {

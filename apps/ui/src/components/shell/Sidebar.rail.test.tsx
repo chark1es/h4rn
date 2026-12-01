@@ -55,6 +55,18 @@ describe("collapsed sidebar rail", () => {
     expect(document.querySelector(".q-side-rail")).not.toBeNull();
   });
 
+  it("starts a new thread with the project chooser, like the sidebar's own button", () => {
+    setSidebar(false);
+    render(<SidebarRail />);
+    fireEvent.click(screen.getByRole("button", { name: "New thread" }));
+    expect(getState().ui.newThreadChooserOpen).toBe(true);
+    expect(getState().ui.newThreadOpen).toBe(false);
+    act(() => {
+      const state = getState();
+      store.setState({ ...state, ui: { ...state.ui, newThreadChooserOpen: false } });
+    });
+  });
+
   it("follows the sidebar when it is collapsed again", () => {
     render(<SidebarRail />);
     act(() => setSidebar(false));

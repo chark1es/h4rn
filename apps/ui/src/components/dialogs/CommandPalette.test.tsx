@@ -98,7 +98,7 @@ vi.mock("@/lib/store/appStore", () => ({
 
 vi.mock("@/hooks/use-media-query", () => ({ useIsPhone: () => false }));
 
-import { snoozeThread } from "@/lib/store/appStore";
+import { openNewThread, snoozeThread } from "@/lib/store/appStore";
 import { CommandPalette, rankGroups } from "./CommandPalette";
 
 beforeEach(() => {
@@ -125,6 +125,21 @@ describe("command palette: link pull request", () => {
     fireEvent.click(action);
 
     expect(mock.openLinkPullRequest).toHaveBeenCalled();
+  });
+});
+
+describe("command palette: new thread", () => {
+  it("opens the project chooser rather than a draft somewhere", () => {
+    render(<CommandPalette />);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "new thread" } });
+    const row = screen
+      .getAllByRole("option")
+      .find((option) => option.textContent?.startsWith("New thread"));
+    if (!row) throw new Error("no New thread row");
+    fireEvent.click(row);
+    expect(mock.closePalette).toHaveBeenCalled();
+    // No target: the chooser asks which project, like the sidebar's button.
+    expect(openNewThread).toHaveBeenCalledWith();
   });
 });
 
