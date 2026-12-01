@@ -1222,7 +1222,9 @@ pub enum ThreadEvent {
         /// When it counts as settled; the sweep backdates this to the
         /// thread's last activity.
         settled_at: DateTime<Utc>,
-        /// Written by the auto-settle sweep.
+        /// Placed by h4rn rather than the person: the auto-settle sweep, or
+        /// an import landing Settled. Only a settle without it (and without
+        /// `migrated`) counts as a placement by hand.
         #[serde(default)]
         auto: bool,
         /// Written by the one-time `lifecycle_v2` migration.

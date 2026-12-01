@@ -110,13 +110,22 @@ impl ThreadLifecycleSettingsStore {
 /// - everything else (old Done threads) is already Active under the new
 ///   replay, and unread exactly when its last turn was never acknowledged.
 ///
-/// Running it twice appends nothing the second time: both checks read the
-/// new state, which already includes the first run's events.
+/// A thread whose log already holds an ADR-056 event is left alone. Only
+/// this daemon writes those events, so the thread was migrated already or
+/// placed under the new rules (an un-settle, a durable pin, a per-thread
+/// auto-settle choice, a visit), and the old predicate, which cannot read
+/// them, must not overrule it. That matters when the migration runs again
+/// because another thread's append failed and left the marker unset.
+///
+/// Running it twice appends nothing the second time.
 pub fn lifecycle_v2_events(
     meta: &ThreadMeta,
     domain: &[ThreadEvent],
     now: DateTime<Utc>,
 ) -> Vec<ThreadEvent> {
+    if domain.iter().any(ThreadEvent::is_lifecycle_v2) {
+        return Vec::new();
+    }
     let mut legacy = LegacyState::replay(meta.created_at, domain);
     let ran_a_turn = domain
         .iter()
@@ -148,7 +157,7 @@ pub fn lifecycle_v2_events(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use h4rn_protocol::{HarnessKind, HostId, ThreadId, TurnStatus};
+    use h4rn_protocol::{HarnessKind, HostId, SettledOverride, ThreadId, TurnStatus};
 
     #[tokio::test]
     async fn settings_save_twice_over_an_existing_file_and_leave_no_temp() {
@@ -313,6 +322,51 @@ mod tests {
         assert!(!first.is_empty());
         domain.extend(first);
         assert!(lifecycle_v2_events(&meta(), &domain, at(200)).is_empty());
+    }
+
+    /// The migration runs again at the next start when another thread's
+    /// append failed. Whatever this daemon recorded for the thread since the
+    /// first run must survive that re-run, even though the old 24-hour rule
+    /// would still call the thread settled.
+    #[test]
+    fn a_rerun_keeps_what_was_placed_under_the_new_rules() {
+        let later = at(30 * DAY);
+
+        // Settled by the first run, then brought back by the person.
+        let mut unsettled = finished(1, 2);
+        let first = lifecycle_v2_events(&meta(), &unsettled, at(3 * DAY));
+        assert!(matches!(first.as_slice(), [ThreadEvent::Settled { .. }]));
+        unsettled.extend(first);
+        unsettled.push(ThreadEvent::Unsettled {
+            restore: false,
+            restore_unsettled_at: None,
+            at: at(4 * DAY),
+        });
+        assert!(lifecycle_v2_events(&meta(), &unsettled, later).is_empty());
+        let state = migrated(&unsettled, later);
+        assert!(!state.is_settled(), "the un-settle stands");
+        assert_eq!(state.settled_override, Some(SettledOverride::Active));
+
+        // Pinned by the person under the new rules: re-settling would drop
+        // the pin.
+        let mut pinned = finished(1, 2);
+        pinned.push(ThreadEvent::Pinned {
+            order_key: Some("a0".into()),
+            at: at(3),
+        });
+        assert!(lifecycle_v2_events(&meta(), &pinned, later).is_empty());
+        assert!(migrated(&pinned, later).pinned());
+
+        // Auto-settle set to Never for this thread.
+        let mut never = finished(1, 2);
+        never.push(ThreadEvent::AutoSettleSet {
+            enabled: false,
+            at: at(3),
+        });
+        assert!(lifecycle_v2_events(&meta(), &never, later).is_empty());
+        let state = migrated(&never, later);
+        assert!(!state.is_settled());
+        assert_eq!(state.auto_settle_disabled_at, Some(at(3)));
     }
 
     #[tokio::test]

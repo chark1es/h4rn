@@ -44,7 +44,8 @@ All notable changes to h4rn are recorded here. The format follows
   scheduled runs and pull-request wakes do not. New threads start in Active rather than
   Working, imported conversations arrive settled, forks arrive active, and a thread counts as
   unread until you open it. Threads you had already put away stay settled after the upgrade, and
-  an existing pin becomes a lasting one. Downgrading the daemon afterwards is not supported.
+  an existing pin becomes a lasting one; if the upgrade has to finish on a later start, it leaves
+  alone any thread you have already moved since. Downgrading the daemon afterwards is not supported.
 
 - **Updates download in the background and wait for you.** A new release downloads on its own; a
   small capsule at the bottom of the sidebar shows the progress and then offers "Restart to

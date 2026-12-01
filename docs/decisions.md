@@ -2829,8 +2829,9 @@ lifecycle Working without the 2-second exit grace.
 A subagent child settles with its parent, in the same sweep at any depth, and
 never on its own clock. Settling on a merged or closed pull
 request is stored as a setting now but needs cached pull-request outcomes,
-which a later change adds. An import lands Settled at its last activity and a
-fork lands Active.
+which a later change adds. An import lands Settled at its last activity, as
+h4rn's placement rather than the person's (so it never reports a move by
+hand), and a fork lands Active.
 
 **T3's code over its doc.** T3's user doc says pinning does not prevent
 automatic settlement; its code has excluded pinned threads since 2026-10-02.
@@ -2846,13 +2847,17 @@ replays each thread through the old rule once and stores a `settled` event,
 dated to the old last activity, for every thread the 24-hour rule or an
 acknowledgement had settled, so nothing the person had put away comes back.
 An old pin still in effect becomes a durable pin, which is T3's behaviour.
-Old Done threads become Active, unread if they were never acknowledged.
+Old Done threads become Active, unread if they were never acknowledged. The
+migration skips any thread whose log already holds an ADR-056 event: when one
+thread's append fails the marker stays unset and the migration runs again at
+the next start, and by then the person may have un-settled, pinned or set
+Never on a thread under the new rules, which the old rule cannot see.
 
 **Compatibility.** The summary keeps `tab` as a legacy projection (Working if
 working, Settled if settled, otherwise Done), `pinned` and `unread`;
 `ThreadFilter.tabs` filters on that projection, and `SetThreadTab` maps onto
 the new commands (Settled settles without the preconditions and marks the
-thread visited, Done sets the explicit Active override unless it is already
+thread visited, even one that was already settled, Done sets the explicit Active override unless it is already
 there, Working pins or unpins). Pinning an already-pinned thread keeps its
 order key, as in T3; moving it is a pin reorder. `Hello` reports
 `thread_lifecycle: 2`, so a new client sends the new requests only to a daemon

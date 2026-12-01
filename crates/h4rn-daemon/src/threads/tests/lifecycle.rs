@@ -464,6 +464,9 @@ async fn an_import_lands_settled_and_a_fork_lands_active() {
     assert_eq!(imported.tab, ThreadTab::Settled);
     assert_eq!(imported.lifecycle.settled_at, Some(newest));
     assert!(!imported.unread);
+    // h4rn placed it, not the person: a notifier must not read the import
+    // as a manual move.
+    assert!(!imported.placed_by_user, "an import is h4rn's placement");
 
     let mut events = manager.subscribe();
     let source = manager
@@ -496,6 +499,7 @@ async fn an_import_lands_settled_and_a_fork_lands_active() {
         .await
         .expect("imported");
     assert_eq!(imported_again.tab, ThreadTab::Settled);
+    assert!(!imported_again.placed_by_user);
     let fork_again = reopened
         .thread_summary(&forked.thread_id)
         .await
@@ -538,6 +542,48 @@ async fn visiting_clears_unread_and_writes_nothing_twice() {
         .expect("domain")
         .len();
     assert_eq!(before, after, "a repeat visit writes nothing");
+    manager.shutdown().await;
+}
+
+/// An old client's move to Settled marks the thread seen even when the
+/// thread is already settled: a settle by hand or by the sweep records no
+/// visit, so the settled thread can still be unread.
+#[tokio::test]
+async fn an_old_clients_settled_move_visits_an_already_settled_thread() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let manager = open_test_manager(FakeHarness::new(), host.clone()).await;
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "unread").await;
+    let settled = manager.settle_thread(&thread_id).await.expect("settle");
+    assert_eq!(
+        settled.lifecycle.settled_override,
+        Some(h4rn_protocol::SettledOverride::Settled)
+    );
+    assert!(settled.unread, "settling by hand records no visit");
+
+    let moved = manager
+        .set_thread_tab(&thread_id, ThreadTab::Settled, false)
+        .await
+        .expect("legacy settle");
+    assert!(!moved.unread, "the old move marks the thread seen");
+    assert_eq!(moved.tab, ThreadTab::Settled);
+
+    let domain_len = |manager: &ThreadManager| {
+        let thread_id = thread_id.clone();
+        let journal = Arc::clone(&manager.inner.journal);
+        async move { journal.read_domain(&thread_id).await.expect("domain").len() }
+    };
+    let before = domain_len(&manager).await;
+    manager
+        .set_thread_tab(&thread_id, ThreadTab::Settled, false)
+        .await
+        .expect("legacy settle again");
+    assert_eq!(
+        domain_len(&manager).await,
+        before,
+        "a repeat move on a seen settled thread writes nothing"
+    );
     manager.shutdown().await;
 }
 

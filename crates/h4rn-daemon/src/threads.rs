@@ -5584,11 +5584,12 @@ impl ThreadManager {
         // An import is history the person already finished elsewhere: it
         // lands Settled, dated to its last activity, and read (T3 Code's
         // importer does the same). Both facts are stored events, so a restart
-        // keeps them.
+        // keeps them. h4rn places it, not the person, so the settle is
+        // `auto` and the summary never reports a move by hand.
         let import_domain = vec![
             ThreadEvent::Settled {
                 settled_at: last_active,
-                auto: false,
+                auto: true,
                 migrated: false,
                 at: now,
             },
@@ -9041,6 +9042,17 @@ impl ThreadManager {
                 }
             }
             if record.state.is_settled() {
+                // The old move also marks the thread seen. A thread can be
+                // settled and still unread (the sweep or a settle by hand
+                // records no visit), so the visit is still owed here.
+                if legacy && visit_due(&record.state) {
+                    let domain = vec![ThreadEvent::Visited { at: self.now() }];
+                    return self
+                        .inner
+                        .emit(&mut record, domain, Vec::new())
+                        .await
+                        .map(|(summary, _)| summary);
+                }
                 return Ok(record.summary(&self.inner.options.settings, self.now()));
             }
             let now = self.now();
@@ -9224,11 +9236,7 @@ impl ThreadManager {
     pub async fn visit_thread(&self, thread_id: &ThreadId) -> Result<ThreadSummary, ManagerError> {
         let handle = self.inner.handle(thread_id).await?;
         let mut record = handle.lock().await;
-        if record
-            .state
-            .last_visited_at
-            .is_some_and(|visited| visited >= record.state.last_event_at)
-        {
+        if !visit_due(&record.state) {
             return Ok(record.summary(&self.inner.options.settings, self.now()));
         }
         let domain = vec![ThreadEvent::Visited { at: self.now() }];
@@ -17691,6 +17699,14 @@ fn resume_after_fingerprint_change(
 }
 
 /// Refuses an order key that T3's fractional scheme could not have made.
+/// Whether opening the thread would record anything: a visit already at or
+/// after its newest event has nothing to add.
+fn visit_due(state: &ThreadState) -> bool {
+    state
+        .last_visited_at
+        .is_none_or(|visited| visited < state.last_event_at)
+}
+
 fn check_order_key(key: &str) -> Result<(), ManagerError> {
     if h4rn_core::is_valid_order_key(key) {
         Ok(())
