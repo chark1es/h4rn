@@ -19,7 +19,7 @@
       "reply": "Focus the composer",
       "permissions": "Thread permissions",
       "settle": "Settle or un-settle thread",
-      "snooze": "Snooze for an hour, or wake",
+      "snooze": "Snooze (first option), or wake",
       "pin": "Pin or unpin thread",
       "steerQueuedMessage": "Steer the oldest queued message",
       "editQueuedMessage": "Edit the newest queued message",

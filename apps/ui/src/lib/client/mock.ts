@@ -1999,6 +1999,13 @@ class MockDaemon {
     auto_settle_after_days: 7,
     settle_on_merge: true,
     keep_pull_requests: false,
+    snooze_presets: [
+      { kind: "after", minutes: 60 },
+      { kind: "after", minutes: 180 },
+      { kind: "at", day: "today", time: "18:00" },
+      { kind: "at", day: "tomorrow", time: "09:00" },
+      { kind: "at", day: "monday", time: "09:00" },
+    ],
   };
   private guestLinksEnabled = false;
   private textGenerationSettings: TextGenerationSettings = {
@@ -2562,16 +2569,24 @@ class MockDaemon {
         this.ok(frame.id, { type: "thread_lifecycle_settings", settings: this.lifecycleSettings });
         return;
       case "set_thread_lifecycle_settings":
-        this.lifecycleSettings = { ...body.settings };
+        // As the daemon does, a save without snooze options keeps the stored ones.
+        this.lifecycleSettings = {
+          ...body.settings,
+          snooze_presets:
+            body.settings.snooze_presets ?? this.lifecycleSettings.snooze_presets ?? [],
+        };
         this.ok(frame.id, { type: "thread_lifecycle_settings", settings: this.lifecycleSettings });
         return;
       case "set_thread_auto_settle":
+      case "reorder_pinned_thread":
       case "reorder_active_thread": {
         const entry = this.threads.get(body.thread_id);
         this.ok(frame.id, { type: "ack" });
         if (!entry) return;
         if (body.type === "reorder_active_thread") {
           entry.summary = { ...entry.summary, active_order_key: body.order_key };
+        } else if (body.type === "reorder_pinned_thread") {
+          entry.summary = { ...entry.summary, pin_order_key: body.order_key };
         } else if (body.enabled) {
           const { auto_settle_disabled_at: _never, ...rest } = entry.summary;
           entry.summary = rest;

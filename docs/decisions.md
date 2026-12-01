@@ -2859,6 +2859,18 @@ skips any thread whose log already holds an ADR-056 placement, because by then
 the person may have un-settled, pinned or set Never on it under the new rules,
 which the old rule cannot see; a visit is not a placement and does not count.
 
+**Snooze options live with the daemon's thread settings.** T3 keeps its
+snooze presets in server-shared settings, so h4rn stores them in
+`ThreadLifecycleSettings.snooze_presets` (up to eight, each a duration of 1
+minute to 30 days or a local `HH:MM` on today, tomorrow or a weekday), next to
+the auto-settle rules, and every device's menus list the same ones. The
+client resolves them in its own time zone when a menu opens. The field is
+optional on the wire: a save that leaves it out (a client from before it)
+keeps the stored list, and a settings file from before it reads as T3's five
+defaults. Moving and arranging threads needs no protocol change: drags and
+Move up/down send the existing pin, unpin, settle, un-settle, wake and
+`ReorderPinnedThread` / `ReorderActiveThread` requests in T3's order.
+
 **Compatibility.** The summary keeps `tab` as a legacy projection (Working if
 working, Settled if settled, otherwise Done), `pinned` and `unread`;
 `ThreadFilter.tabs` filters on that projection, and `SetThreadTab` maps onto

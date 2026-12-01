@@ -19,7 +19,7 @@
       "reply": "Ir al compositor",
       "permissions": "Permisos del hilo",
       "settle": "Resolver o reabrir el hilo",
-      "snooze": "Posponer una hora o reactivar",
+      "snooze": "Posponer (primera opción) o reactivar",
       "pin": "Fijar o desfijar el hilo",
       "steerQueuedMessage": "Dirigir el mensaje en cola más antiguo",
       "editQueuedMessage": "Editar el mensaje en cola más reciente",

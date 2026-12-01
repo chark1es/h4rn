@@ -13,6 +13,29 @@ All notable changes to h4rn are recorded here. The format follows
   New thread dialog and the composer, for the model those levels describe. A model whose CLI says
   it has no effort control offers none.
 
+- **Drag threads to arrange them, as in T3 Code.** In the sidebar, drag a thread up into Pinned to
+  pin it where you drop it (with no pins, drag it to the top edge), down into Active to unpin it,
+  onto the Settled heading to settle it, or out of Snoozed or Settled to wake or un-settle it;
+  within Pinned, and within Active while the Working section is off, dragging reorders. The
+  dragged row says what the drop will do (Pin, Unpin, Settle, Un-settle or Wake), the other rows
+  slide aside to show where it lands, the section under the pointer turns blue, and Escape
+  cancels. A drop shows at once and goes back if h4rn refuses it. Press a row's Settle,
+  Un-settle or Wake button and drag up or down to do the same to every row in between. **Move
+  up** and **Move down** are in the thread menu. On the phone, a thread's menu opens **Arrange
+  threads**: drag a handle to reorder, pin or unpin, drop on Settled to settle, or expand Snoozed
+  or Settled to bring a thread back; each drop saves. Pinning or unpinning no longer scrolls the
+  sidebar after the thread. Dragging is off while grouping by project or searching, and an older
+  h4rn says to update it.
+
+- **Choose your snooze options.** **Settings → Threads → Snooze options** lists what every snooze
+  menu offers: durations (such as 3 hours) or times on a day (such as 9:00 PM tomorrow, or a
+  weekday, meaning the next one after today), up to eight. The machine stores them, so every
+  device, the phone menu, the command palette and ⌘⌥S (which takes the soonest one) use the same
+  list. Menus show them soonest first, one per wake time, and hide a today option once its time
+  has passed. **Snooze → Custom…** picks a date and time in your time zone, or a duration in
+  minutes, hours or days that starts when you confirm; a time the clocks skip for daylight saving
+  is refused.
+
 ### Fixed
 
 - **An ACP agent's effort levels stay current.** When switching an agent's model, mode or level
