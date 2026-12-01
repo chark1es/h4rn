@@ -573,7 +573,7 @@ async function main() {
       .locator("header")
       .filter({ has: page.getByRole("button", { name: "Thread actions" }) });
     await page.getByRole("button", { name: "Thread actions" }).click();
-    await page.getByRole("menuitem", { name: "Settle now" }).click();
+    await page.getByRole("menuitem", { name: "Settle thread" }).click();
     await header.getByText("Settled", { exact: true }).waitFor({ timeout: 20_000 });
     const threadPath = new URL(page.url()).pathname;
     if (!threadPath.startsWith("/t/")) {

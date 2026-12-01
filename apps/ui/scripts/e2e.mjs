@@ -293,7 +293,7 @@ async function main() {
     }
 
     await page.getByRole("button", { name: "Thread actions" }).click();
-    await page.getByRole("menuitem", { name: "Settle now" }).click();
+    await page.getByRole("menuitem", { name: "Settle thread" }).click();
     await header.getByText("Settled", { exact: true }).waitFor({ timeout: 20_000 });
 
     await page.reload();
@@ -332,9 +332,13 @@ async function main() {
       .waitFor({ timeout: 15_000 });
 
     // Back to the parent through the sidebar, then cancel the live child. The
-    // parent is settled, so switch the sidebar back to that state first.
-    const states = page.getByRole("radiogroup", { name: "Thread state" });
-    await states.getByRole("radio", { name: /^Settled/ }).click();
+    // parent is settled, so open the Settled section first.
+    const settledSection = page
+      .getByRole("navigation", { name: "Threads" })
+      .getByRole("button", { name: /^Settled/ });
+    if ((await settledSection.getAttribute("aria-expanded")) !== "true") {
+      await settledSection.click();
+    }
     await page
       .getByRole("option")
       .filter({ hasText: "hello from the fake harness" })
@@ -350,10 +354,6 @@ async function main() {
       state: "detached",
       timeout: 15_000,
     });
-
-    // The delegation check left the sidebar on Settled; the limit flow below
-    // asserts the new thread's inbox row, which lives under Working.
-    await states.getByRole("radio", { name: /^Working/ }).click();
 
     // ------------------------------------------------------------------
     // Usage wiring: the footer and the Usage screen read real ledger rows.
