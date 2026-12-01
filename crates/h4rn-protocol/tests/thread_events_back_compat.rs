@@ -89,7 +89,14 @@ fn lifecycle_v2_requests_parse_with_their_defaults() {
 fn lifecycle_settings_default_to_seven_days_and_null_means_never() {
     let empty: h4rn_protocol::ThreadLifecycleSettings =
         serde_json::from_value(serde_json::json!({})).unwrap();
-    assert_eq!(empty, h4rn_protocol::ThreadLifecycleSettings::default());
+    assert_eq!(
+        empty,
+        h4rn_protocol::ThreadLifecycleSettings {
+            // Left out means "keep what is stored"; the daemon fills it in.
+            snooze_presets: None,
+            ..Default::default()
+        }
+    );
     assert_eq!(empty.auto_settle_after_days, Some(7));
     assert!(empty.settle_on_merge);
     assert!(!empty.keep_pull_requests);
@@ -105,4 +112,41 @@ fn lifecycle_settings_default_to_seven_days_and_null_means_never() {
         };
         assert_eq!(settings.is_valid(), valid, "{days}");
     }
+}
+
+#[test]
+fn snooze_options_are_tagged_and_optional() {
+    use h4rn_protocol::{SnoozePresetDay, SnoozePresetSetting, ThreadLifecycleSettings};
+    // A settings body from before snooze options leaves the list out.
+    let older: ThreadLifecycleSettings =
+        serde_json::from_value(serde_json::json!({ "keep_pull_requests": true })).unwrap();
+    assert_eq!(older.snooze_presets, None);
+    assert_eq!(
+        older.snooze_presets_or_default(),
+        h4rn_protocol::default_snooze_presets()
+    );
+    // The default the daemon answers with carries T3's five options.
+    let wire = serde_json::to_value(ThreadLifecycleSettings::default()).unwrap();
+    assert_eq!(
+        wire["snooze_presets"],
+        serde_json::json!([
+            { "kind": "after", "minutes": 60 },
+            { "kind": "after", "minutes": 180 },
+            { "kind": "at", "day": "today", "time": "18:00" },
+            { "kind": "at", "day": "tomorrow", "time": "09:00" },
+            { "kind": "at", "day": "monday", "time": "09:00" },
+        ])
+    );
+    let parsed: SnoozePresetSetting = serde_json::from_value(
+        serde_json::json!({ "kind": "at", "day": "saturday", "time": "21:30" }),
+    )
+    .unwrap();
+    assert_eq!(
+        parsed,
+        SnoozePresetSetting::At {
+            day: SnoozePresetDay::Saturday,
+            time: "21:30".into()
+        }
+    );
+    assert!(parsed.is_valid());
 }

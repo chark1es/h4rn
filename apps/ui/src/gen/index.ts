@@ -285,6 +285,8 @@ export type * from "./SkillSyncState";
 export type * from "./SkillSyncStatus";
 export type * from "./SkillVersionVector";
 export type * from "./SkippedWorktree";
+export type * from "./SnoozePresetDay";
+export type * from "./SnoozePresetSetting";
 export type * from "./SourceControlModelMode";
 export type * from "./SourceControlModelSetting";
 export type * from "./SpawnSubagentRequest";

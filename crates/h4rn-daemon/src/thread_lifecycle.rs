@@ -38,7 +38,7 @@ impl ThreadLifecycleSettingsStore {
         };
         Self {
             path: Some(path),
-            value: RwLock::new(value),
+            value: RwLock::new(with_snooze_presets(value, None)),
         }
     }
 
@@ -46,13 +46,13 @@ impl ThreadLifecycleSettingsStore {
     pub fn in_memory(value: ThreadLifecycleSettings) -> Self {
         Self {
             path: None,
-            value: RwLock::new(value),
+            value: RwLock::new(with_snooze_presets(value, None)),
         }
     }
 
     /// The current settings.
     pub async fn get(&self) -> ThreadLifecycleSettings {
-        *self.value.read().await
+        self.value.read().await.clone()
     }
 
     /// The current settings, read-locked until the guard drops.
@@ -66,14 +66,22 @@ impl ThreadLifecycleSettingsStore {
     }
 
     /// Validates, saves and applies new settings.
+    ///
+    /// A save without snooze options (a client from before they existed)
+    /// keeps the stored ones.
     pub async fn set(
         &self,
         settings: ThreadLifecycleSettings,
     ) -> Result<ThreadLifecycleSettings, String> {
         if !settings.is_valid() {
-            return Err("auto-settle days must be between 1 and 90, or Never".into());
+            return Err(
+                "auto-settle days must be between 1 and 90, or Never, and there may be at most \
+                 8 snooze options, each 1 minute to 30 days or a time from 00:00 to 23:59"
+                    .into(),
+            );
         }
         let mut value = self.value.write().await;
+        let settings = with_snooze_presets(settings, Some(&value));
         if let Some(path) = &self.path {
             let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
             if let Some(parent) = path.parent() {
@@ -91,9 +99,26 @@ impl ThreadLifecycleSettingsStore {
             .map_err(|error| error.to_string())?
             .map_err(|error| format!("could not save {}: {error}", path.display()))?;
         }
-        *value = settings;
+        *value = settings.clone();
         Ok(settings)
     }
+}
+
+/// `settings` with its snooze options filled in: the ones it carries, else
+/// `previous`'s, else T3's defaults. A stored file from before snooze options
+/// has none, and so does a save from an older client.
+fn with_snooze_presets(
+    mut settings: ThreadLifecycleSettings,
+    previous: Option<&ThreadLifecycleSettings>,
+) -> ThreadLifecycleSettings {
+    if settings.snooze_presets.is_none() {
+        settings.snooze_presets = Some(
+            previous
+                .map(ThreadLifecycleSettings::snooze_presets_or_default)
+                .unwrap_or_else(h4rn_protocol::default_snooze_presets),
+        );
+    }
+    settings
 }
 
 /// The events the `lifecycle_v2` migration appends to one thread.
@@ -199,7 +224,7 @@ mod tests {
             ..ThreadLifecycleSettings::default()
         };
         store
-            .set(second)
+            .set(second.clone())
             .await
             .expect("save over the existing file");
         assert_eq!(store.get().await, second);
@@ -217,6 +242,108 @@ mod tests {
             .filter(|name| name != "thread-lifecycle.json")
             .collect();
         assert!(leftovers.is_empty(), "no temp files: {leftovers:?}");
+    }
+
+    #[tokio::test]
+    async fn snooze_options_round_trip_and_survive_a_save_without_them() {
+        use h4rn_protocol::{SnoozePresetDay, SnoozePresetSetting};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("thread-lifecycle.json");
+        // A file written before snooze options existed reads as T3's defaults.
+        std::fs::write(&path, br#"{"auto_settle_after_days":5}"#).expect("old file");
+        let store = ThreadLifecycleSettingsStore::load(path.clone()).await;
+        let loaded = store.get().await;
+        assert_eq!(loaded.auto_settle_after_days, Some(5));
+        assert_eq!(
+            loaded.snooze_presets,
+            Some(h4rn_protocol::default_snooze_presets())
+        );
+
+        let custom = vec![
+            SnoozePresetSetting::After { minutes: 30 },
+            SnoozePresetSetting::At {
+                day: SnoozePresetDay::Friday,
+                time: "21:00".into(),
+            },
+        ];
+        let saved = store
+            .set(ThreadLifecycleSettings {
+                snooze_presets: Some(custom.clone()),
+                ..loaded.clone()
+            })
+            .await
+            .expect("save options");
+        assert_eq!(saved.snooze_presets.as_deref(), Some(custom.as_slice()));
+
+        // An older client saves without the field; the stored options stay.
+        let older: ThreadLifecycleSettings =
+            serde_json::from_value(serde_json::json!({ "auto_settle_after_days": 9 }))
+                .expect("older client's settings");
+        assert_eq!(older.snooze_presets, None);
+        let kept = store.set(older).await.expect("older save");
+        assert_eq!(kept.auto_settle_after_days, Some(9));
+        assert_eq!(kept.snooze_presets.as_deref(), Some(custom.as_slice()));
+        let reread = ThreadLifecycleSettingsStore::load(path).await.get().await;
+        assert_eq!(reread, kept, "a restart reads the kept options");
+
+        // An empty list is a real choice (menus offer only Custom).
+        let empty = store
+            .set(ThreadLifecycleSettings {
+                snooze_presets: Some(Vec::new()),
+                ..kept
+            })
+            .await
+            .expect("empty list");
+        assert_eq!(empty.snooze_presets, Some(Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn invalid_snooze_options_are_refused() {
+        use h4rn_protocol::{SnoozePresetDay, SnoozePresetSetting};
+        let store = ThreadLifecycleSettingsStore::in_memory(ThreadLifecycleSettings::default());
+        let at = |time: &str| SnoozePresetSetting::At {
+            day: SnoozePresetDay::Today,
+            time: time.into(),
+        };
+        for presets in [
+            vec![SnoozePresetSetting::After { minutes: 0 }],
+            vec![SnoozePresetSetting::After {
+                minutes: h4rn_protocol::MAX_SNOOZE_PRESET_MINUTES + 1,
+            }],
+            vec![at("24:00")],
+            vec![at("9:00")],
+            vec![at("09:60")],
+            vec![at("ab:cd")],
+            vec![SnoozePresetSetting::After { minutes: 60 }; 9],
+        ] {
+            let refused = store
+                .set(ThreadLifecycleSettings {
+                    snooze_presets: Some(presets.clone()),
+                    ..ThreadLifecycleSettings::default()
+                })
+                .await;
+            assert!(refused.is_err(), "{presets:?}");
+        }
+        assert_eq!(
+            store.get().await,
+            ThreadLifecycleSettings::default(),
+            "a refused save changes nothing"
+        );
+        for presets in [
+            vec![at("00:00"), at("23:59")],
+            vec![SnoozePresetSetting::After {
+                minutes: h4rn_protocol::MAX_SNOOZE_PRESET_MINUTES,
+            }],
+            vec![SnoozePresetSetting::After { minutes: 60 }; 8],
+        ] {
+            store
+                .set(ThreadLifecycleSettings {
+                    snooze_presets: Some(presets.clone()),
+                    ..ThreadLifecycleSettings::default()
+                })
+                .await
+                .unwrap_or_else(|error| panic!("{presets:?}: {error}"));
+        }
     }
 
     fn at(seconds: i64) -> DateTime<Utc> {
@@ -495,13 +622,14 @@ mod tests {
             auto_settle_after_days: None,
             settle_on_merge: false,
             keep_pull_requests: true,
+            snooze_presets: Some(h4rn_protocol::default_snooze_presets()),
         };
-        store.set(never).await.unwrap();
+        store.set(never.clone()).await.unwrap();
         assert!(
             store
                 .set(ThreadLifecycleSettings {
                     auto_settle_after_days: Some(91),
-                    ..never
+                    ..never.clone()
                 })
                 .await
                 .is_err()

@@ -18101,7 +18101,7 @@ impl Inner {
                 // Never and a watch start are ordered by the record lock.
                 let store = self.lifecycle_settings_store();
                 let settings_read = store.read().await;
-                let settings = *settings_read;
+                let settings = settings_read.clone();
                 let links = self.link_facts(&thread_id).await;
                 let now = self.now();
                 let settled_at = if child_of_settled {

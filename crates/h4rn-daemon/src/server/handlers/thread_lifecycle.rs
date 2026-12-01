@@ -76,7 +76,7 @@ pub(super) async fn handle(
                 "threads.lifecycle_settings_changed",
                 Some("setting"),
                 Some("thread_lifecycle"),
-                serde_json::to_value(settings).unwrap_or_default(),
+                serde_json::to_value(&settings).unwrap_or_default(),
             );
             Ok(ResponseBody::ThreadLifecycleSettings { settings })
         }
