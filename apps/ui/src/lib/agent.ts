@@ -2,7 +2,7 @@ import type { OrbState, ThinkingOrbProps } from "thinking-orbs";
 import type { AgentState, ThreadSummary } from "@/gen";
 import { i18n } from "@/lib/i18n";
 import type glyphCatalogue from "@/lib/i18n/locales/en/thread.json";
-import { isSettled, isWorking } from "@/lib/inbox";
+import { isSettled, isUnread, isWorking } from "@/lib/inbox";
 
 /** A glyph label in the active language; it is also the glyph's hover title. */
 function label(key: keyof (typeof glyphCatalogue)["glyph"], values?: { tool: string }): string {
@@ -132,7 +132,7 @@ export function glyphForThread(
   if (summary.agent_state === "done") {
     // A turn finished since the last visit is unread, and unread needs the
     // person: it carries the blue dot, as T3 marks an unread row.
-    return summary.unread
+    return isUnread(summary)
       ? { kind: "you", label: label("doneUnread") }
       : { kind: "check", label: label("done") };
   }

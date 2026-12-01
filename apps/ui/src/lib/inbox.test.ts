@@ -5,6 +5,7 @@ import {
   inboxForState,
   inboxOrder,
   isSnoozed,
+  isUnread,
   matchesFilter,
   matchesQuery,
   needsAttention,
@@ -132,9 +133,22 @@ describe("matchesFilter", () => {
         "B",
       ),
     ).toBe(true);
-    expect(matchesFilter(thread({ unread: true }), { ...FILTER, unread: true }, NOW, "B")).toBe(
-      true,
-    );
+    expect(
+      matchesFilter(
+        thread({ unread: true, section: "active" }),
+        { ...FILTER, unread: true },
+        NOW,
+        "B",
+      ),
+    ).toBe(true);
+  });
+
+  it("claims no unread on an older daemon, whose unread a visit never clears", () => {
+    // A daemon older than ADR-056 sends no section; its `unread` is "Done, not settled".
+    const legacy = thread({ unread: true, tab: "done" });
+    expect(isUnread(legacy)).toBe(false);
+    expect(matchesFilter(legacy, { ...FILTER, unread: true }, NOW, "B")).toBe(false);
+    expect(isUnread(thread({ unread: true, section: "active" }))).toBe(true);
   });
 });
 

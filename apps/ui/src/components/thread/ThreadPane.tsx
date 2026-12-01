@@ -12,7 +12,7 @@ import { useIsPhone } from "@/hooks/use-media-query";
 import { glyphForAgentState } from "@/lib/agent";
 import { harnessLabel } from "@/lib/entities";
 import { absoluteTime } from "@/lib/format";
-import { isWorking } from "@/lib/inbox";
+import { isUnread, isWorking } from "@/lib/inbox";
 import { onPhonePanel } from "@/lib/phonePanels";
 import {
   ensureThread,
@@ -125,7 +125,7 @@ export function ThreadPane({ threadId }: { threadId: string }) {
   // While the thread is open it stays seen, as in T3: a turn that finishes
   // under the person's eyes, or a thread reached by a link or a reload, is
   // recorded as visited instead of reading Unread in the list.
-  const unread = summary?.unread === true;
+  const unread = summary ? isUnread(summary) : false;
   useEffect(() => {
     if (unread) visitThread(threadId);
   }, [threadId, unread]);

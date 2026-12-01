@@ -19,7 +19,7 @@ import { harnessLabel } from "@/lib/entities";
 import { absoluteTime, tokensPerSecond } from "@/lib/format";
 import { formatAge, formatNumber } from "@/lib/i18n";
 import type enSidebar from "@/lib/i18n/locales/en/sidebar.json";
-import { isSettled, isSnoozed } from "@/lib/inbox";
+import { isSettled, isSnoozed, isUnread } from "@/lib/inbox";
 import type { CommandId } from "@/lib/keybindings";
 import {
   settleThread,
@@ -78,7 +78,7 @@ function statusFor(thread: ThreadSummary): { key: StatusKey; tone: string; rate?
         : { key: "limited", tone: "warn" };
     case "done":
       if (isSettled(thread)) return { key: "settled", tone: "" };
-      return thread.unread ? { key: "unread", tone: "you" } : { key: "done", tone: "" };
+      return isUnread(thread) ? { key: "unread", tone: "you" } : { key: "done", tone: "" };
     case "idle":
       return { key: isSettled(thread) ? "settled" : "idle", tone: "" };
     case "running_tool": {

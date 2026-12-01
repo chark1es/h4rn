@@ -60,6 +60,16 @@ export function isLegacySummary(thread: Pick<ThreadSummary, "section">): boolean
   return thread.section === undefined;
 }
 
+/**
+ * Whether a turn finished since the person last opened the thread (T3's
+ * unread). An older daemon records no visits: its `unread` means "in the
+ * Done tab and not yet settled", which opening the thread never clears, so
+ * the list does not claim it and words the row as Done, as before.
+ */
+export function isUnread(thread: Pick<ThreadSummary, "section" | "unread">): boolean {
+  return !isLegacySummary(thread) && thread.unread;
+}
+
 /** The stored settlement says Settled (or, on an older daemon, the Settled tab). */
 export function isSettled(
   thread: Pick<ThreadSummary, "section" | "tab" | "settled_override">,
@@ -360,7 +370,7 @@ export function matchesFilter(
   if (filter.host && thread.host !== filter.host) return false;
   if (filter.harness && thread.harness !== filter.harness) return false;
   if (filter.needsAttention && !needsAttention(thread, now)) return false;
-  if (filter.unread && !thread.unread) return false;
+  if (filter.unread && !isUnread(thread)) return false;
   if (filter.host && !hostName) return false;
   return true;
 }

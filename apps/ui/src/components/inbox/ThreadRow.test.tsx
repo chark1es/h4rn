@@ -155,6 +155,38 @@ describe("ThreadRow", () => {
     expect(screen.getByRole("option", { name: /Fix the flaky auth test/ })).toBeTruthy();
   });
 
+  it("words a finished, unvisited row Unread, but Done on an older daemon that cannot clear it", () => {
+    const finished = {
+      ...thread,
+      agent_state: "done" as const,
+      needs_attention: false,
+      pending_guest_requests: 0,
+      unread: true,
+    };
+    const { unmount } = render(
+      <ThreadRow
+        thread={{ ...finished, section: "active", working: false }}
+        host={host}
+        selected={false}
+        now={Date.now()}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Unread")).toBeTruthy();
+    unmount();
+    render(
+      <ThreadRow
+        thread={{ ...finished, tab: "done" }}
+        host={host}
+        selected={false}
+        now={Date.now()}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("Unread")).toBeNull();
+    expect(screen.getByText("Done")).toBeTruthy();
+  });
+
   it("keeps a more urgent approval visible over the Request word", () => {
     render(
       <ThreadRow
