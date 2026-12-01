@@ -1603,6 +1603,8 @@ impl Connection {
                     reasoning_effort,
                     fast,
                     worktree,
+                    start_from_origin,
+                    chat,
                 } => {
                     let requested_worktree = worktree
                         .as_ref()
@@ -1622,6 +1624,8 @@ impl Connection {
                         reasoning_effort,
                         fast,
                         worktree,
+                        start_from_origin,
+                        chat,
                     };
                     match self.state.manager.create_thread(request).await {
                         Ok(created) => {
@@ -3196,6 +3200,7 @@ mod tests {
             queue_revision: 0,
             active_turn_id: None,
             steer: true,
+            chat: false,
         }
     }
 

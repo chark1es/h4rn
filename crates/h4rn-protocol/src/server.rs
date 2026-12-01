@@ -1078,6 +1078,12 @@ pub enum ProtoErrorCode {
     /// The daemon cannot tell whether a prompt or steer landed, so the client
     /// must not resend it: the text may already be in the turn.
     DeliveryUnclear,
+    /// A new thread asked to start from the remote's default branch, but the
+    /// repository has no usable remote or it could not be reached.
+    ///
+    /// Nothing was created. The client can retry, or start from the local
+    /// branch instead.
+    OriginUnavailable,
     /// An internal failure; retryable at the client's discretion.
     Internal,
 }

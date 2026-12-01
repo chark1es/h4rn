@@ -106,12 +106,18 @@ export function composerCommands(
       id: "thread.new",
       label: i18n.t("composer:commands.newThread.label"),
       hint: i18n.t("composer:commands.newThread.hint", {
-        project: projectName(summary.workspace_path),
+        project: summary.chat ? i18n.t("sidebar:chats.title") : projectName(summary.workspace_path),
       }),
       keywords: "start create compose",
       icon: "new-thread",
       opensDialogOrSheet: true,
-      run: () => openNewThread({ host: summary.host, workspace: summary.workspace_path }),
+      // A chat's next thread is another chat, in a folder of its own.
+      run: () =>
+        openNewThread(
+          summary.chat
+            ? { host: summary.host, chat: true }
+            : { host: summary.host, workspace: summary.workspace_path },
+        ),
     },
   );
 

@@ -138,6 +138,27 @@ pub enum ClientRequest {
         /// Run in an isolated git worktree, optionally naming the branch.
         #[serde(default)]
         worktree: Option<WorktreeRequest>,
+        /// Start the new worktree's branch from the remote's default branch.
+        ///
+        /// The daemon fetches the remote first (the current branch's remote,
+        /// else `origin`, else the only remote) and branches from the fresh
+        /// remote-tracking commit, so the thread starts on what is published
+        /// now rather than on whatever the local checkout last pulled. Only a
+        /// worktree on a new branch uses it: a local thread runs in the
+        /// project's own checkout, and an existing branch keeps its history.
+        /// A remote that is missing or cannot be reached is refused with
+        /// [`crate::ProtoErrorCode::OriginUnavailable`]; nothing is created.
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        start_from_origin: bool,
+        /// Start a chat: a thread with no project.
+        ///
+        /// The daemon gives the chat its own new, empty folder under its
+        /// managed chats folder and ignores `workspace_path`. A chat cannot
+        /// use a worktree.
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        chat: bool,
     },
     /// Fork a thread at a settled turn.
     ///

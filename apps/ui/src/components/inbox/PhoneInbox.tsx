@@ -1,10 +1,20 @@
-import { ChevronDownIcon, FolderPlusIcon, SquarePenIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  FolderPlusIcon,
+  MessageSquareDashedIcon,
+  SquarePenIcon,
+} from "lucide-react";
 import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ThreadRows, ThreadSections } from "@/components/inbox/ThreadSections";
 import { PhoneLargeTitle } from "@/components/shell/PhoneNav";
-import { folderOf, loadProjects, sidebarProjects, useProjects } from "@/features/projects/store";
+import {
+  loadProjects,
+  newThreadTargetOf,
+  sidebarProjects,
+  useProjects,
+} from "@/features/projects/store";
 import { useThreadSettings } from "@/features/threads/settings";
 import { useInboxNow } from "@/hooks/use-now";
 import { monogram } from "@/lib/grouping";
@@ -120,8 +130,7 @@ export function PhoneInbox() {
                     // A closed folder still shows the open thread, as T3 keeps it.
                     const shown = shelfRows(group.threads, !closed, revealId);
                     const you = group.threads.some((thread) => needsAttention(thread, now));
-                    const newThreadHere = () =>
-                      openNewThread({ host: group.host, workspace: folderOf(group) });
+                    const newThreadHere = () => openNewThread(newThreadTargetOf(group));
                     return (
                       <section
                         key={group.key}
@@ -137,7 +146,11 @@ export function PhoneInbox() {
                           onClick={() => toggleProject(group.key)}
                         >
                           <span className="q-pmono" aria-hidden="true">
-                            {monogram(group.name)}
+                            {group.chat ? (
+                              <MessageSquareDashedIcon className="q-icon s12" strokeWidth={1.5} />
+                            ) : (
+                              monogram(group.name)
+                            )}
                           </span>
                           <span className="nm">{group.name}</span>
                           <span className="hn">{state.hosts[group.host]?.name ?? group.host}</span>

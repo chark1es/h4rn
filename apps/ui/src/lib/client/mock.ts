@@ -2452,6 +2452,15 @@ class MockDaemon {
         const id = `thr_new_${++this.created}`;
         const turnId = uid("turn");
         const now = Date.now();
+        // A chat gets its own folder under the chats folder, as the daemon does.
+        const slug =
+          body.prompt
+            .toLowerCase()
+            .split(/[^a-z0-9]+/)
+            .filter(Boolean)
+            .slice(0, 5)
+            .join("-") || "chat";
+        const workspacePath = body.chat ? `/home/you/h4rn/chats/${slug}` : body.workspace_path;
         const thread: ThreadSummary = {
           thread_id: id,
           parent_thread_id: null,
@@ -2459,7 +2468,8 @@ class MockDaemon {
           harness: body.harness,
           ...(body.agent_id ? { agent_id: body.agent_id } : {}),
           title: body.prompt.split("\n")[0]?.slice(0, 56) || "New thread",
-          workspace_path: body.workspace_path,
+          ...(body.chat ? { chat: true } : {}),
+          workspace_path: workspacePath,
           model: body.model,
           runtime_mode: body.runtime_mode,
           reasoning_efforts: [],

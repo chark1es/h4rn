@@ -1215,6 +1215,8 @@ impl ForgeService {
                         reasoning_effort: None,
                         fast: false,
                         worktree: None,
+                        start_from_origin: false,
+                        chat: false,
                     })
                     .await?;
                 (created.thread_id, Some(created.turn_id))

@@ -649,6 +649,13 @@ pub struct ThreadSummary {
     pub agent_id: Option<String>,
     /// Human title.
     pub title: String,
+    /// Whether this thread is a chat: it has no project and runs in its own
+    /// folder under the daemon's chats folder.
+    ///
+    /// Optional in TypeScript: an older daemon does not send it.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub chat: bool,
     /// Workspace path on the host.
     pub workspace_path: String,
     /// Checkout this thread belongs to for grouping, when it differs from the
@@ -1327,6 +1334,7 @@ mod tests {
             active_turn_id: None,
             steer: false,
             lifecycle: Box::default(),
+            chat: false,
         }
     }
 

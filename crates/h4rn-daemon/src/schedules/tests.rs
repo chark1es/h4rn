@@ -2317,6 +2317,7 @@ fn idle_thread_meta(
         forked_from: None,
         handoff_pending: false,
         switch_generation: 0,
+        chat: false,
     }
 }
 

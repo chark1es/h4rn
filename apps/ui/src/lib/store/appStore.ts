@@ -96,7 +96,10 @@ export type UiState = {
   selectedThreadId: ThreadId | null;
   paletteOpen: boolean;
   shortcutsOpen: boolean;
+  /** The new-thread draft is on screen in place of the main view. */
   newThreadOpen: boolean;
+  /** The "New thread in…" project chooser is open. */
+  newThreadChooserOpen: boolean;
   /** The Link pull request dialog is open for the focused thread. */
   linkPrOpen: boolean;
   theme: Theme;
@@ -108,8 +111,8 @@ export type UiState = {
   limitsOpen: boolean;
   /** Settings → Shortcuts is capturing a chord; global shortcuts stand down. */
   recordingShortcut: boolean;
-  /** Host and folder the next New thread dialog starts with. */
-  newThreadPreset: { host: string; workspace: string } | null;
+  /** Where the new-thread draft starts: a project folder, or a chat. */
+  newThreadPreset: NewThreadTarget | null;
   /** The Add project dialog is open. */
   addProjectOpen: boolean;
   /** The queued message currently open in the composer for editing. */
@@ -336,6 +339,7 @@ function createInitialState(): AppState {
       paletteOpen: false,
       shortcutsOpen: false,
       newThreadOpen: false,
+      newThreadChooserOpen: false,
       linkPrOpen: false,
       theme: initialTheme(),
       unpinConfirm: null,
@@ -448,7 +452,7 @@ export { dismissToast, promiseToast, pushToast, type ToastVariant } from "@/lib/
 // UI actions
 // ---------------------------------------------------------------------------
 
-export function navigate(route: Route): void {
+export function navigate(route: Route, options: { keepNewThread?: boolean } = {}): void {
   pushRoute(route);
   const state = getState();
   // Thread links keep whichever view is open; every other destination is a
@@ -472,6 +476,9 @@ export function navigate(route: Route): void {
       previewExpanded: keepPreview ? state.ui.previewExpanded : false,
       pendingRouteFocus: true,
       paletteOpen: false,
+      // Going anywhere else leaves the new-thread draft (its text stays saved);
+      // only the start itself moves the route underneath it.
+      newThreadOpen: options.keepNewThread ? state.ui.newThreadOpen : false,
       layout,
     },
   });
@@ -536,9 +543,35 @@ export function closeShortcuts(): void {
   setUi({ shortcutsOpen: false });
 }
 
-/** Opens New thread, optionally starting in one project's folder. */
-export function openNewThread(preset?: { host: string; workspace: string }): void {
-  setUi({ newThreadOpen: true, paletteOpen: false, newThreadPreset: preset ?? null });
+/**
+ * Where a new thread starts: a folder on a host (a project, or any folder a
+ * thread already ran in), or a chat, which has no project and gets its own
+ * new folder on the host.
+ */
+export type NewThreadTarget =
+  | { host: string; workspace: string; chat?: false }
+  | { host: string; workspace?: undefined; chat: true };
+
+/**
+ * Starts a new thread, like T3 Code's "New thread". With a target (a
+ * project's own "New thread" action) the draft opens straight away; without
+ * one the project chooser asks where first.
+ */
+export function openNewThread(preset?: NewThreadTarget): void {
+  if (!preset) {
+    setUi({ newThreadChooserOpen: true, paletteOpen: false });
+    return;
+  }
+  setUi({
+    newThreadOpen: true,
+    newThreadChooserOpen: false,
+    paletteOpen: false,
+    newThreadPreset: preset,
+  });
+}
+
+export function closeNewThreadChooser(): void {
+  setUi({ newThreadChooserOpen: false });
 }
 
 /** Opens the "Link pull request" dialog for the focused thread. */
@@ -2704,7 +2737,19 @@ export type CreateThreadInput = {
   /** Ask for a harness's fast tier (Codex). */
   fast?: boolean;
   worktree?: WorktreeRequest | null;
+  /** Base a new worktree's branch on the remote's fetched default branch. */
+  startFromOrigin?: boolean;
+  /** A chat: no project; the daemon makes its folder and ignores `workspacePath`. */
+  chat?: boolean;
+  /**
+   * Leave the new-thread draft on screen until the start succeeds, and let
+   * the caller handle a refusal it can recover from in place.
+   */
+  fromDraft?: boolean;
 };
+
+/** What a start did: ok, or the daemon's refusal. */
+export type StartThreadResult = { ok: true } | { ok: false; error: ProtoError };
 
 /**
  * Replaces the optimistic row with the ids the daemon returned.
@@ -2748,7 +2793,22 @@ function reconcileCreatedThread(
 }
 
 export async function createThread(input: CreateThreadInput): Promise<boolean> {
+  return (await startThread(input)).ok;
+}
+
+/**
+ * Starts a thread and opens it, like [`createThread`], returning the daemon's
+ * refusal when there is one.
+ *
+ * From the new-thread draft (`fromDraft`), the draft stays on screen while
+ * the start runs (a worktree that fetches its remote first can take a few
+ * seconds) and closes only once the thread exists. A start-from-origin that
+ * cannot reach its remote is left to the draft, which offers to start from
+ * the local branch instead; every other refusal is a toast.
+ */
+export async function startThread(input: CreateThreadInput): Promise<StartThreadResult> {
   const state = getState();
+  const keep = { keepNewThread: input.fromDraft === true };
   const tempId = `local-thread-${++localCounter}`;
   // Shown until the daemon names the thread; the prompt's own words win.
   const title = input.prompt.split("\n")[0]?.slice(0, 56) || i18n.t("sidebar:untitledThread");
@@ -2760,6 +2820,7 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
     harness: input.harness,
     ...(input.agentId ? { agent_id: input.agentId } : {}),
     title,
+    ...(input.chat ? { chat: true } : {}),
     workspace_path: input.workspacePath,
     model: input.model,
     runtime_mode: input.runtimeMode ?? "approval_required",
@@ -2807,7 +2868,7 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
     logs: { ...state.logs, [tempId]: { ...createThreadLog(), loaded: true } },
     pendingCreates: [...state.pendingCreates, { tempId, prompt: input.prompt, at: Date.now() }],
   });
-  navigate({ kind: "thread", threadId: tempId });
+  navigate({ kind: "thread", threadId: tempId }, keep);
 
   try {
     const response = await getClient().request({
@@ -2823,11 +2884,14 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
       reasoning_effort: input.reasoningEffort ?? null,
       fast: input.fast ?? false,
       worktree: input.worktree ?? null,
+      ...(input.startFromOrigin ? { start_from_origin: true } : {}),
+      ...(input.chat ? { chat: true } : {}),
     });
     if (response.type === "thread_created") {
       reconcileCreatedThread(tempId, response.thread_id, response.summary);
     }
-    return true;
+    if (input.fromDraft) setUi({ newThreadOpen: false });
+    return { ok: true };
   } catch (error) {
     const proto = toProtoError(error);
     const current = getState();
@@ -2841,15 +2905,17 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
     // draft again. Drop the memory-only text typed into it rather than leaving
     // it under a temporary id that another session could reuse.
     drafts.clearThreadDraft(input.host, tempId);
-    navigate({ kind: "inbox" });
-    pushToast({
-      variant: "error",
-      title: i18n.t("shell:start.failed", {
-        host: getState().hosts[input.host]?.name ?? input.host,
-      }),
-      description: joinSentences([proto.message, i18n.t("shell:start.nothingRunning")]),
-    });
-    return false;
+    navigate({ kind: "inbox" }, keep);
+    if (!(input.fromDraft && proto.code === "origin_unavailable")) {
+      pushToast({
+        variant: "error",
+        title: i18n.t("shell:start.failed", {
+          host: getState().hosts[input.host]?.name ?? input.host,
+        }),
+        description: joinSentences([proto.message, i18n.t("shell:start.nothingRunning")]),
+      });
+    }
+    return { ok: false, error: proto };
   }
 }
 

@@ -48,7 +48,9 @@ import {
   moveContext,
   moveQueuedMessage,
   moveThread,
+  navigate,
   noticeRewindFallback,
+  openNewThread,
   openThread,
   pinThread,
   planRewind,
@@ -61,6 +63,7 @@ import {
   settleThreads,
   snoozeThread,
   startConnection,
+  startThread,
   steerOldestQueued,
   store,
   syncQueueWithSummary,
@@ -445,6 +448,92 @@ describe("createThread worktrees", () => {
     const toast = lastToast();
     expect(toast?.variant).toBe("error");
     expect(toast?.description).toContain("already checked out");
+  });
+});
+
+describe("new-thread draft starts", () => {
+  beforeEach(() => {
+    fake.request.mockClear();
+    fake.response.current = null;
+    seedHosts(["draft_host"]);
+  });
+
+  const input = {
+    host: "draft_host",
+    harness: "claude_code" as const,
+    workspacePath: "/tmp/project",
+    model: "default",
+    prompt: "start here",
+    fromDraft: true,
+  };
+
+  it("asks the chooser first, and opens a target's draft straight away", () => {
+    openNewThread();
+    expect(getState().ui.newThreadChooserOpen).toBe(true);
+    expect(getState().ui.newThreadOpen).toBe(false);
+
+    openNewThread({ host: "draft_host", chat: true });
+    expect(getState().ui.newThreadChooserOpen).toBe(false);
+    expect(getState().ui.newThreadOpen).toBe(true);
+    expect(getState().ui.newThreadPreset).toEqual({ host: "draft_host", chat: true });
+
+    // Going anywhere else leaves the draft.
+    navigate({ kind: "inbox" });
+    expect(getState().ui.newThreadOpen).toBe(false);
+  });
+
+  it("keeps the draft on screen until the thread exists, then shows it", async () => {
+    openNewThread({ host: "draft_host", workspace: "/tmp/project" });
+    let answer: (value: unknown) => void = () => undefined;
+    fake.request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const started = startThread({ ...input, chat: false });
+    expect(getState().ui.newThreadOpen).toBe(true);
+    answer({
+      type: "thread_created",
+      thread_id: "th_draft",
+      turn_id: "turn_draft",
+      summary: {
+        ...threadSummary({ threadId: "th_draft", host: "draft_host" }),
+        title: "start here",
+      },
+    });
+    expect(await started).toEqual({ ok: true });
+    expect(getState().ui.newThreadOpen).toBe(false);
+    expect(getState().ui.route).toEqual({ kind: "thread", threadId: "th_draft" });
+  });
+
+  it("sends a chat and start-from-origin only when asked", async () => {
+    fake.request.mockRejectedValueOnce(new H4rnRequestError(protoError("internal", "no")));
+    await startThread({ ...input, chat: true, workspacePath: "" });
+    expect(fake.request.mock.calls[0]?.[0]).toMatchObject({ chat: true, workspace_path: "" });
+    expect(fake.request.mock.calls[0]?.[0]).not.toHaveProperty("start_from_origin");
+
+    fake.request.mockRejectedValueOnce(new H4rnRequestError(protoError("internal", "no")));
+    await startThread({ ...input, worktree: true, startFromOrigin: true });
+    expect(fake.request.mock.calls[1]?.[0]).toMatchObject({
+      worktree: true,
+      start_from_origin: true,
+    });
+    expect(fake.request.mock.calls[1]?.[0]).not.toHaveProperty("chat");
+  });
+
+  it("leaves an unreachable remote to the draft instead of a toast", async () => {
+    openNewThread({ host: "draft_host", workspace: "/tmp/project" });
+    const before = shownToasts().length;
+    fake.request.mockRejectedValueOnce(
+      new H4rnRequestError(
+        protoError("origin_unavailable", "could not reach the remote `origin`: offline"),
+      ),
+    );
+    const result = await startThread({ ...input, worktree: true, startFromOrigin: true });
+    expect(result).toMatchObject({ ok: false, error: { code: "origin_unavailable" } });
+    expect(shownToasts().length).toBe(before);
+    expect(getState().ui.newThreadOpen).toBe(true);
   });
 });
 

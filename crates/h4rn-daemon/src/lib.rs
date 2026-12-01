@@ -26,6 +26,7 @@ pub mod acp_agents;
 pub mod alerts;
 pub mod auth;
 pub mod blobs;
+pub mod chats;
 pub mod cli;
 pub mod config;
 pub mod daemon;

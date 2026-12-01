@@ -259,5 +259,10 @@
     "settledDrop": "Drop here to settle",
     "timeOrdered": "Active is ordered by when threads came back while the Working section is on, so only moves between sections apply.",
     "done": "Done"
+  },
+  "chats": {
+    "title": "Chats",
+    "new": "New chat",
+    "newLabel": "Start a new chat"
   }
 }

@@ -52,7 +52,6 @@
   },
   "newThread": {
     "title": "Nuevo hilo",
-    "description": "Elige dónde se ejecuta y luego describe la tarea. Todo lo que pase después de «Iniciar» se ve en el flujo.",
     "hostLocalOnly": "Todavía no: los hilos nuevos se ejecutan en este host",
     "noHarness": "No se detectó ningún harness",
     "agent": {
@@ -69,52 +68,72 @@
     "proxyModels_many": "{{count, number}} modelos de {{profile}}; el harness pasa por él.",
     "proxyModels_other": "{{count, number}} modelos de {{profile}}; el harness pasa por él.",
     "effort": "Esfuerzo de razonamiento",
-    "effortHint": "Usa el valor por defecto del harness si no se elige.",
-    "speed": "Velocidad",
     "fastMode": "Modo rápido",
     "fastHint": "Nivel de servicio prioritario. Más uso.",
     "mode": "Modo",
     "modeManaged": "El agente gestiona el modo.",
     "readingModes": "Leyendo los modos del agente…",
-    "agentDecides": "El agente decide sus propias aprobaciones.",
-    "modeLater": "Puedes cambiarlo después desde el compositor.",
-    "where": "Dónde",
-    "whereNote": {
-      "fixed": "Este agente siempre se ejecuta en su directorio configurado.",
-      "git": "El agente trabaja aquí, o en su propia copia cuando se la pidas.",
-      "plain": "El agente trabaja en este directorio."
-    },
     "worktree": {
-      "toggle": "Ejecutar en un worktree nuevo",
       "branchPlaceholder": "Nombre de la rama (opcional)",
-      "branchLabel": "Nombre de la rama del worktree nuevo",
-      "named": "Empieza en {{branch}} en una copia aparte, sin tocar {{workspace}}.",
-      "daemonNames": "El daemon pone nombre a la rama y no toca tu copia principal.",
-      "off": "Una rama y una copia aparte mantienen los cambios de este hilo fuera de la carpeta principal."
+      "branchLabel": "Nombre de la rama del worktree nuevo"
     },
-    "chars_one": "{{count, number}} carácter",
-    "chars_many": "{{count, number}} caracteres",
-    "chars_other": "{{count, number}} caracteres",
-    "attach": "Adjuntar",
     "attachFiles": "Adjuntar archivos",
     "attachTitle": "Adjuntar archivos (Ctrl/Cmd U)",
-    "attached_one": "{{count, number}} adjunto",
-    "attached_many": "{{count, number}} adjuntos",
-    "attached_other": "{{count, number}} adjuntos",
     "reconnectToAttach": "Vuelve a conectarte para adjuntar archivos.",
     "pickHostFirst": "Elige primero un host en línea.",
     "placeholder": "Describe la tarea. Usa @ para archivos y hosts, / para comandos. También puedes pegar o soltar imágenes.",
     "connecting": "Conectando…",
-    "starts": "Inicia <cmd>{{command}}</cmd> en <host>{{host}}</host>, dentro de <path>{{path}}</path>.",
-    "startsAgent": "Inicia <cmd>{{command}}</cmd> ({{agent}}) en <host>{{host}}</host>, dentro de <path>{{path}}</path>.",
     "pairHost": "Vincula un host en línea antes de iniciar un hilo.",
     "startShortcut": "iniciar",
-    "offline": "Sin conexión",
     "starting": "Iniciando…",
     "start": "Iniciar",
     "reconnectToStart": "Vuelve a conectarte para iniciar un hilo.",
     "noHostAvailable": "No hay ningún host en línea disponible.",
-    "describeFirst": "Describe primero la tarea."
+    "describeFirst": "Describe primero la tarea.",
+    "chatTitle": "Nuevo chat",
+    "close": "Cerrar el nuevo hilo",
+    "changeProject": "Cambiar de proyecto",
+    "changeProjectNamed": "Cambiar de proyecto ({{name}})",
+    "chooseProject": "Elige un proyecto",
+    "chooseFirst": "Elige primero un proyecto.",
+    "chooseLede": "Elige el proyecto en el que empezar.",
+    "chatHeading": "Empieza un chat",
+    "chatLede": "Sin proyecto. El agente trabaja en una carpeta nueva y vacía para él solo.",
+    "lede": "Trabaja en {{path}} en {{host}}.",
+    "chatPlaceholder": "Pregunta lo que quieras. También puedes pegar o soltar imágenes.",
+    "composer": "Mensaje del nuevo hilo",
+    "fast": "Rápido",
+    "fetching": "Obteniendo el remoto…",
+    "branch": {
+      "where": "Dónde trabaja el agente",
+      "local": "Local",
+      "worktree": "Nuevo worktree",
+      "localHint": "Trabaja en tu copia de {{path}}.",
+      "fromOrigin": "Desde origin",
+      "fromOriginLabel": "Crear el worktree desde la rama por defecto del remoto",
+      "fromOriginHint": "Primero obtiene el remoto y crea la rama desde su rama por defecto (como origin/main), para que el hilo empiece en lo que está publicado ahora. Desactivado: crea la rama desde tu copia local.",
+      "chatFolder": "Se ejecuta en su propia carpeta nueva. Un chat no tiene rama ni worktree.",
+      "fixed": "Este agente siempre se ejecuta en {{path}}.",
+      "plain": "Se ejecuta en {{path}}."
+    },
+    "origin": {
+      "title": "No se pudo empezar desde el remoto.",
+      "retry": "Reintentar",
+      "local": "Empezar desde la rama local"
+    },
+    "chooser": {
+      "title": "Nuevo hilo en…",
+      "description": "Elige el proyecto del nuevo hilo, empieza un chat sin proyecto o añade un proyecto.",
+      "placeholder": "Buscar proyectos…",
+      "empty": "Ningún proyecto coincide.",
+      "noProject": "Sin proyecto",
+      "noProjectHint": "Un chat en su propia carpeta",
+      "addProject": "Añadir proyecto…",
+      "addProjectHint": "Abrir una carpeta o clonar un repositorio",
+      "current": "Actual",
+      "onHost": "{{path}} en {{host}}",
+      "choose": "Elegir"
+    }
   },
   "git": {
     "failed": "La acción de git no terminó.",
@@ -222,10 +241,22 @@
     "descriptionNoHost": "Un proyecto es una carpeta en un host. Los hilos que inicies ahí aparecen debajo.",
     "howTo": "Cómo añadir el proyecto",
     "modes": {
-      "open": { "label": "Abrir carpeta", "hint": "Una carpeta que ya está en el host" },
-      "new": { "label": "Carpeta nueva", "hint": "Crea un proyecto vacío" },
-      "clone": { "label": "Clonar repositorio", "hint": "Desde una URL de git" },
-      "import": { "label": "Importar", "hint": "Desde Claude Code o Codex" }
+      "open": {
+        "label": "Abrir carpeta",
+        "hint": "Una carpeta que ya está en el host"
+      },
+      "new": {
+        "label": "Carpeta nueva",
+        "hint": "Crea un proyecto vacío"
+      },
+      "clone": {
+        "label": "Clonar repositorio",
+        "hint": "Desde una URL de git"
+      },
+      "import": {
+        "label": "Importar",
+        "hint": "Desde Claude Code o Codex"
+      }
     },
     "upFolder": "Subir una carpeta",
     "homeFolder": "Carpeta personal",

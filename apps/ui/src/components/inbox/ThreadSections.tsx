@@ -8,7 +8,7 @@ import { toggleSection, useThreadSettings } from "@/features/threads/settings";
 import { showMoreSettled, useSettledTailCount } from "@/features/threads/settledTail";
 import type { HostSummary, ThreadSection, ThreadSummary } from "@/gen";
 import { projectName } from "@/lib/grouping";
-import { formatNumber } from "@/lib/i18n";
+import { formatNumber, i18n } from "@/lib/i18n";
 import {
   type InboxPartition,
   SETTLED_TAIL_PAGE,
@@ -31,6 +31,8 @@ import { cn } from "@/lib/utils";
 
 /** A thread's project, for line two of a row outside a project folder. */
 export function threadProject(thread: ThreadSummary, names?: Map<string, string>): string {
+  // A chat has no project; its own folder name is not one either.
+  if (thread.chat) return i18n.t("sidebar:chats.title");
   const path = thread.project_path ?? thread.workspace_path;
   return names?.get(`${thread.host}\u0000${path}`) ?? projectName(path);
 }

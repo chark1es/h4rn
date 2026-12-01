@@ -56,6 +56,13 @@ agent_id?: string,
  */
 title: string, 
 /**
+ * Whether this thread is a chat: it has no project and runs in its own
+ * folder under the daemon's chats folder.
+ *
+ * Optional in TypeScript: an older daemon does not send it.
+ */
+chat?: boolean, 
+/**
  * Workspace path on the host.
  */
 workspace_path: string, 

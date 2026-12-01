@@ -60,6 +60,7 @@ import {
 import { modelLabel, useModelStatus } from "@/features/models/ModelField";
 import { useModelChoice } from "@/features/models/modelChoice";
 import { detectedModel, refreshModels, useHarnessModels } from "@/features/models/modelStore";
+import { NewThreadView } from "@/features/newThread/NewThreadView";
 import { PreviewPanel } from "@/features/preview/PreviewPanel";
 import { AddProjectDialog } from "@/features/projects/AddProjectDialog";
 import { shortPath, useProjects } from "@/features/projects/store";
@@ -222,7 +223,8 @@ export function InboxDetailEmpty() {
       choices.push({ name: project.name, path: project.path });
     }
     for (const thread of Object.values(threads)) {
-      if (thread.host !== host || seen.has(thread.workspace_path)) continue;
+      // A chat's folder is its own, not a place to start another thread.
+      if (thread.chat || thread.host !== host || seen.has(thread.workspace_path)) continue;
       seen.add(thread.workspace_path);
       choices.push({ name: projectName(thread.workspace_path), path: thread.workspace_path });
     }
@@ -899,6 +901,8 @@ function ShellLayout() {
   const threads = useApp((state) => state.threads);
   const selectedThreadId = useApp((state) => state.ui.selectedThreadId);
   const linkPrOpen = useApp((state) => state.ui.linkPrOpen);
+  /** The new-thread draft takes the main view, like T3 Code's draft chat. */
+  const drafting = useApp((state) => state.ui.newThreadOpen);
   const isPhone = useIsPhone();
   // The relay can hand this daemon a shared call at any time, so the approval
   // stream must run before the owner visits the MCP screen.
@@ -922,6 +926,7 @@ function ShellLayout() {
   const viewportWidth = useViewportWidth();
   const showPanel =
     !isPhone &&
+    !drafting &&
     layout.panelOpen &&
     Boolean(thread) &&
     (isThread || ide) &&
@@ -934,7 +939,9 @@ function ShellLayout() {
         <AppUpdateRestartDialog />
         <McpApprovalCard />
         <div ref={viewRef} className="q-ph-content flex min-h-0 flex-1 flex-col">
-          {ide ? (
+          {drafting ? (
+            <NewThreadView />
+          ) : ide ? (
             <PhoneIdeNotice />
           ) : isThread ? (
             <ThreadPane threadId={route.threadId} />
@@ -942,7 +949,7 @@ function ShellLayout() {
             (surface ?? <PhoneInbox />)
           )}
         </div>
-        {isThread || ide || pairing ? null : <PhoneNav />}
+        {isThread || ide || pairing || drafting ? null : <PhoneNav />}
 
         <NewThreadDialog />
         <AddProjectDialog />
@@ -970,7 +977,9 @@ function ShellLayout() {
     preview.threadId === thread.thread_id &&
     (isThread || ide);
 
-  const main = expandedPreview ? (
+  const main = drafting ? (
+    <NewThreadView />
+  ) : expandedPreview ? (
     <PreviewPanel
       key={`${thread.thread_id}:${preview.path}`}
       thread={thread}

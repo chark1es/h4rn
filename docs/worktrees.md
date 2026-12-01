@@ -8,12 +8,29 @@ written to. The design is recorded in
 
 ## Starting one
 
-In the New thread dialog, choose **Run in a new worktree**. The option is
-offered for a registered git project on the thread's host. Leave the branch
+In the new-thread draft's branch toolbar, choose **New worktree**. The option
+is offered for a registered git project on the thread's host. Leave the branch
 field empty and the daemon generates a name; type one to use your own.
 
-The daemon creates the worktree from the project's current `HEAD` before the
-first session starts, then makes that checkout the thread's workspace. Files,
+**From origin** (on by default; the choice is remembered on each device)
+starts the new branch from the remote's default branch, fetched first, like
+T3 Code's `startFromOrigin`. The daemon picks the remote the current branch
+tracks, else `origin`, else the only remote; asks it for its default branch
+(`git ls-remote --symref`, falling back to `refs/remotes/<remote>/HEAD`);
+fetches just that branch; and creates the new branch at the fetched commit
+with `--no-track`, so a later push goes to the thread's own branch and never
+to `main`. The project's own checkout and branches are not touched. Any git
+remote works, not only GitHub. With **From origin** off, or for a branch that
+already exists, the worktree starts from the project's current `HEAD` as
+before. A local thread (no worktree) never fetches, as in T3 Code.
+
+When the repository has no remote, has several and none is `origin`, or the
+remote cannot be reached, nothing is created and the daemon answers
+`origin_unavailable`; the draft keeps your text and offers **Try again** and
+**Start from local branch**.
+
+The daemon creates the worktree before the first session starts, then makes
+that checkout the thread's workspace. Files,
 Changes, terminals and every later turn use it. The thread header and sidebar
 row show the branch.
 
