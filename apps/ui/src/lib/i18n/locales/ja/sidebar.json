@@ -185,7 +185,8 @@
     "autoSettle": "自動整理",
     "autoSettleFollow": "設定に従う",
     "autoSettleNever": "しない",
-    "updateDaemon": "スレッドごとに自動整理を設定するには、このマシンの h4rn をアップデートしてください。"
+    "updateDaemon": "スレッドごとに自動整理を設定するには、このマシンの h4rn をアップデートしてください。",
+    "snoozeCustom": "カスタム…"
   },
   "snooze": {
     "inMinutes_other": "{{count, number}} 分後",
@@ -202,5 +203,25 @@
     "title": "「{{title}}」のピン留めを外しますか？",
     "titleUntitled": "このスレッドのピン留めを外しますか？",
     "body": "「ピン留め」から外れます。数秒間は元に戻せます。"
+  },
+  "customSnooze": {
+    "title": "カスタムスヌーズ",
+    "description": "このスレッドがリストに戻る日時を選びます。",
+    "mode": "スヌーズの指定方法",
+    "dateMode": "日時",
+    "durationMode": "期間",
+    "date": "日付",
+    "time": "時刻",
+    "amount": "スヌーズする長さ",
+    "unit": "単位",
+    "units": {
+      "minutes": "分",
+      "hours": "時間",
+      "days": "日"
+    },
+    "invalidDate": "お使いのタイムゾーンに存在する、未来の日時を選んでください。",
+    "invalidDuration": "0 より大きい長さを入力してください。",
+    "wakes": "{{when}} に戻ります",
+    "editOptions": "スヌーズの選択肢を編集"
   }
 }

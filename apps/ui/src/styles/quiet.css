@@ -6916,6 +6916,77 @@ button.q-upd-notes:hover {
   line-height: 18px;
   color: var(--fg-2);
 }
+/* A field with its label above it, as the Custom snooze dialog lays them out. */
+.q-stack-label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-2);
+}
+.q-stack-label > .q-input {
+  width: 100%;
+}
+/* Settings → Threads → Snooze options: one row per option, its fields on
+   the left and what the menu will show on the right. */
+.q-snooze-opts {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  border: 0;
+  padding: 4px 0 8px;
+}
+.q-snooze-opt {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.q-snooze-opt-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.q-snooze-opt-preview {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  gap: 8px;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.q-snooze-opt-label {
+  overflow: hidden;
+  color: var(--fg-1);
+  text-overflow: ellipsis;
+}
+.q-snooze-opts-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+/* A validation message under a form, in the danger tone and nothing louder. */
+.q-field-error {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--danger);
+}
 /* Device-code sign-in: the QR a phone scans beside the code to type, its
    actions and what the app is waiting for, all on one left edge. */
 .q-devcode {

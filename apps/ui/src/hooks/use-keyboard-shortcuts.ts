@@ -1,11 +1,16 @@
 import { useEffect } from "react";
 import { openGuestShare } from "@/features/guest/guestStore";
 import { folderRows, getProjectsState, sidebarProjects } from "@/features/projects/store";
+import { openCustomSnooze } from "@/features/threads/customSnooze";
+import {
+  currentSnoozePresets,
+  useLifecycleSettingsLoader,
+} from "@/features/threads/lifecycleSettings";
 import { getThreadSettings } from "@/features/threads/settings";
 import { getSettledTailCount } from "@/features/threads/settledTail";
 import { inboxForState, isSettled, isSnoozed, routeThreadId, visibleInboxOrder } from "@/lib/inbox";
 import { type CommandId, chordFromEvent, commandSpec, matchCommand } from "@/lib/keybindings";
-import { canSnooze } from "@/lib/snooze";
+import { canSnooze, firstSnoozePreset } from "@/lib/snooze";
 import {
   getState,
   interruptThread,
@@ -183,7 +188,16 @@ export function runCommand(id: CommandId, state: State = getState()): boolean {
         return true;
       }
       if (!canSnooze(thread, Date.now())) return false;
-      void snoozeThread(thread.thread_id, new Date(Date.now() + 3_600_000).toISOString());
+      {
+        // The soonest configured option, as the menus list it first (T3).
+        const preset = firstSnoozePreset(new Date(), currentSnoozePresets());
+        if (!preset) {
+          // No options configured: the menus offer only Custom, so does this.
+          openCustomSnooze([thread.thread_id]);
+          return true;
+        }
+        void snoozeThread(thread.thread_id, preset.wake.toISOString());
+      }
       return true;
     case "thread.pin":
       if (!thread) return false;
@@ -238,6 +252,9 @@ const MODIFIER_KEYS = new Set(["Meta", "Control", "Shift", "Alt"]);
 
 /** Global keyboard map. Every command is a Cmd/Ctrl chord (see `lib/keybindings`). */
 export function useKeyboardShortcuts(): void {
+  // Reads the daemon's snooze options whenever the connection comes online,
+  // so the shortcut takes the same first option the menus list.
+  useLifecycleSettingsLoader();
   useEffect(() => {
     // The key whose press ran an Undo; its auto-repeats are swallowed so a
     // held mod+z cannot fall through to a text field's own undo (T3 Code).

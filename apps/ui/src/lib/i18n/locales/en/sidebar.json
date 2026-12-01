@@ -191,7 +191,8 @@
     "autoSettle": "Auto-settle behavior",
     "autoSettleFollow": "Follow settings",
     "autoSettleNever": "Never",
-    "updateDaemon": "Update h4rn on this machine to set auto-settle per thread."
+    "updateDaemon": "Update h4rn on this machine to set auto-settle per thread.",
+    "snoozeCustom": "Custom…"
   },
   "snooze": {
     "inMinutes_one": "In {{count, number}} minute",
@@ -211,5 +212,25 @@
     "title": "Unpin “{{title}}”?",
     "titleUntitled": "Unpin this thread?",
     "body": "It moves out of Pinned. You can undo it for a few seconds."
+  },
+  "customSnooze": {
+    "title": "Custom snooze",
+    "description": "Choose when this thread comes back to your list.",
+    "mode": "Snooze by",
+    "dateMode": "Date and time",
+    "durationMode": "Duration",
+    "date": "Date",
+    "time": "Time",
+    "amount": "Snooze for",
+    "unit": "Unit",
+    "units": {
+      "minutes": "Minutes",
+      "hours": "Hours",
+      "days": "Days"
+    },
+    "invalidDate": "Choose a date and time in the future that exists in your time zone.",
+    "invalidDuration": "Enter a duration greater than zero.",
+    "wakes": "Comes back {{when}}",
+    "editOptions": "Edit snooze options"
   }
 }

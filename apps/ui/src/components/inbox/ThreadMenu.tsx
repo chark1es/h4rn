@@ -24,6 +24,8 @@ import {
   MenuSubTrigger,
 } from "@/components/ui/menu";
 import { openGuestShare } from "@/features/guest/guestStore";
+import { openCustomSnooze } from "@/features/threads/customSnooze";
+import { useSnoozePresets } from "@/features/threads/lifecycleSettings";
 import type { ThreadSummary } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
 import { useNow } from "@/hooks/use-now";
@@ -63,25 +65,37 @@ export function ThreadMenuItems({
   const now = useNow();
   const lifecycle = useApp((state) => threadLifecycleSupported(state));
   const model = threadMenuModel(thread, { now, lifecycle });
-  const presets = useMemo(() => resolveSnoozePresets(new Date(now)), [now]);
+  const configured = useSnoozePresets();
+  const presets = useMemo(() => resolveSnoozePresets(new Date(now), configured), [now, configured]);
   const snoozeLabel = useSnoozeLabel();
   const shortcut = (command: CommandId) => (shortcuts ? command : undefined);
   const id = thread.thread_id;
   const inline = useIsPhone();
-  const snoozeItems = presets.map((preset, index) => (
+  // The configured options, soonest first; the shortcut takes the first one.
+  const snoozeItems = [
+    ...presets.map((preset, index) => (
+      <MenuItem
+        key={preset.id}
+        trailing={snoozeWhen(preset)}
+        disabled={model.snoozeDisabled}
+        command={index === 0 ? shortcut("thread.snooze") : undefined}
+        onSelect={() => {
+          const picked = pickSnoozePreset(presets, preset.id, new Date(), configured);
+          if (picked) void snoozeThread(id, picked.wake.toISOString());
+        }}
+      >
+        {snoozeLabel(preset)}
+      </MenuItem>
+    )),
     <MenuItem
-      key={preset.id}
-      trailing={snoozeWhen(preset)}
+      key="custom"
       disabled={model.snoozeDisabled}
-      command={index === 0 && preset.id === "after:60" ? shortcut("thread.snooze") : undefined}
-      onSelect={() => {
-        const picked = pickSnoozePreset(presets, preset.id, new Date());
-        if (picked) void snoozeThread(id, picked.wake.toISOString());
-      }}
+      command={presets.length === 0 ? shortcut("thread.snooze") : undefined}
+      onSelect={() => openCustomSnooze([id])}
     >
-      {snoozeLabel(preset)}
-    </MenuItem>
-  ));
+      {t("menu.snoozeCustom")}
+    </MenuItem>,
+  ];
   const autoSettleItems = (
     <MenuRadioGroup
       value={model.autoSettle ?? "follow"}

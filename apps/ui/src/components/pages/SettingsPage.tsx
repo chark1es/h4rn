@@ -50,6 +50,7 @@ import {
   TextGeneratorsSettings,
   ThreadSettings,
 } from "@/features/text-generation/TextGenerationSettings";
+import { SnoozeOptionsSettings } from "@/features/threads/SnoozeOptionsSettings";
 import {
   AutoSettleSettings,
   NewThreadDefaults,
@@ -884,6 +885,7 @@ const FORMS: Record<string, () => React.ReactNode> = {
     <ThreadSettings>
       <NewThreadDefaults />
       <AutoSettleSettings />
+      <SnoozeOptionsSettings />
       <SidebarThreadSettings />
     </ThreadSettings>
   ),

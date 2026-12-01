@@ -14,6 +14,7 @@ import { EntityAvatar } from "@/components/agent/EntityAvatar";
 import { CommandPalette } from "@/components/dialogs/CommandPalette";
 import { NewThreadDialog } from "@/components/dialogs/NewThreadDialog";
 import { ShortcutsDialog } from "@/components/dialogs/ShortcutsDialog";
+import { CustomSnoozeDialog } from "@/components/inbox/CustomSnoozeDialog";
 import { PhoneInbox } from "@/components/inbox/PhoneInbox";
 import { UnpinConfirmDialog } from "@/components/inbox/UnpinConfirmDialog";
 import { IssuesPage } from "@/components/pages/IssuesPage";
@@ -953,6 +954,7 @@ function ShellLayout() {
         />
         <ShortcutsDialog />
         <UnpinConfirmDialog />
+        <CustomSnoozeDialog />
       </div>
     );
   }
@@ -1023,6 +1025,7 @@ function ShellLayout() {
       />
       <ShortcutsDialog />
       <UnpinConfirmDialog />
+      <CustomSnoozeDialog />
     </div>
   );
 }

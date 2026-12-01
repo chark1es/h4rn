@@ -17,7 +17,14 @@ vi.mock("@/lib/store/appStore", async (importOriginal) => ({
   ...actions,
 }));
 
+import { closeCustomSnooze, useCustomSnooze } from "@/features/threads/customSnooze";
 import { ThreadRow } from "./ThreadRow";
+
+const seenCustomSnooze: Array<readonly string[] | null> = [];
+function CustomSnoozeProbe() {
+  seenCustomSnooze.push(useCustomSnooze());
+  return null;
+}
 
 function summary(branch: string | null): ThreadSummary {
   return {
@@ -357,5 +364,21 @@ describe("ThreadRow on a daemon with thread lifecycle", () => {
     const heading = screen.getByText("Snooze");
     expect(heading.closest('[role="menuitem"]')).toBeNull();
     expect(screen.getByRole("menuitem", { name: /In 1 hour/ })).toBeTruthy();
+  });
+
+  it("ends the snooze choices with Custom…, which opens the Custom snooze dialog", async () => {
+    phone(true);
+    seenCustomSnooze.length = 0;
+    renderRow({});
+    render(<CustomSnoozeProbe />);
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    const custom = screen.getByRole("menuitem", { name: "Custom…" });
+    await act(async () => {
+      fireEvent.click(custom);
+    });
+    expect(seenCustomSnooze.at(-1)).toEqual([thread.thread_id]);
+    act(() => closeCustomSnooze());
   });
 });

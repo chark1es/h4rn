@@ -185,7 +185,8 @@
     "autoSettle": "自动了结",
     "autoSettleFollow": "按设置",
     "autoSettleNever": "从不",
-    "updateDaemon": "在这台机器上更新 h4rn，才能为单个对话设置自动了结。"
+    "updateDaemon": "在这台机器上更新 h4rn，才能为单个对话设置自动了结。",
+    "snoozeCustom": "自定义…"
   },
   "snooze": {
     "inMinutes_other": "{{count, number}} 分钟后",
@@ -202,5 +203,25 @@
     "title": "取消置顶“{{title}}”？",
     "titleUntitled": "取消置顶这个对话？",
     "body": "它会移出“已置顶”。几秒内可以撤消。"
+  },
+  "customSnooze": {
+    "title": "自定义稍后提醒",
+    "description": "选择这个对话何时回到列表。",
+    "mode": "稍后提醒方式",
+    "dateMode": "日期和时间",
+    "durationMode": "时长",
+    "date": "日期",
+    "time": "时间",
+    "amount": "稍后提醒时长",
+    "unit": "单位",
+    "units": {
+      "minutes": "分钟",
+      "hours": "小时",
+      "days": "天"
+    },
+    "invalidDate": "请选择一个未来的、在你所在时区中存在的日期和时间。",
+    "invalidDuration": "请输入大于零的时长。",
+    "wakes": "将于 {{when}} 回来",
+    "editOptions": "编辑稍后提醒选项"
   }
 }

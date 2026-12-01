@@ -104,7 +104,8 @@
       "wake": "Wake thread",
       "autoSettleNever": "Never auto-settle this thread",
       "autoSettleFollow": "Auto-settle this thread by the settings",
-      "snooze": "Snooze: {{choice}}"
+      "snooze": "Snooze: {{choice}}",
+      "snoozeCustom": "Snooze: Custom…"
     },
     "footer": {
       "move": "Move",

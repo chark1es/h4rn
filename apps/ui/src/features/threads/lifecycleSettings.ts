@@ -1,19 +1,21 @@
 /**
- * The machine-wide auto-settle rules (ADR-056), as Settings → Threads shows
+ * The machine-wide thread settings (ADR-056), as Settings → Threads shows
  * them: settle after 1 to 90 inactive days or Never, settle on a merged pull
- * request, and keep threads with a pull request.
+ * request, keep threads with a pull request, and the snooze options every
+ * menu lists.
  *
  * The daemon owns and enforces them, and its sweep runs while every app is
  * closed, so this store only mirrors its answer. A daemon older than ADR-056
  * has none of this; the page says to update h4rn on that machine instead.
  */
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 import type { ProtoError, ThreadLifecycleSettings } from "@/gen";
 import { errorWords, toProtoError } from "@/lib/client/errors";
 import { i18n } from "@/lib/i18n";
-import { getClient, pushToast } from "@/lib/store/appStore";
+import { DEFAULT_SNOOZE_PRESETS, type SnoozePresetSetting } from "@/lib/snooze";
+import { getClient, pushToast, threadLifecycleSupported, useApp } from "@/lib/store/appStore";
 
 /** T3's bounds for the inactivity window. */
 export const AUTO_SETTLE_MIN_DAYS = 1;
@@ -65,6 +67,47 @@ export function resetLifecycleSettingsForTests(): void {
   listeners.clear();
 }
 
+/**
+ * The snooze options the menus list: the daemon's, or T3's defaults while
+ * they load, when the daemon is older than snooze options, or when it is
+ * older than ADR-056 and stores no thread settings at all.
+ */
+export function snoozePresetsFrom(
+  settings: ThreadLifecycleSettings | null,
+): readonly SnoozePresetSetting[] {
+  return settings?.snooze_presets ?? DEFAULT_SNOOZE_PRESETS;
+}
+
+/** The snooze options right now, for a shortcut that has no component. */
+export function currentSnoozePresets(): readonly SnoozePresetSetting[] {
+  return snoozePresetsFrom(state.settings);
+}
+
+/** Whether the daemon stores snooze options (newer than the auto-settle settings alone). */
+export function snoozePresetsStored(settings: ThreadLifecycleSettings | null): boolean {
+  return settings?.snooze_presets !== undefined;
+}
+
+/**
+ * Reads the daemon's thread settings each time the connection comes online
+ * (a start, a reconnect, a sign-in or a host switch), so the snooze options
+ * every menu lists are the daemon's. The shell mounts it once.
+ */
+export function useLifecycleSettingsLoader(): void {
+  const lifecycle = useApp((app) => threadLifecycleSupported(app));
+  const online = useApp((app) => app.connection.status === "online");
+  useEffect(() => {
+    if (lifecycle && online) void loadLifecycleSettings();
+  }, [lifecycle, online]);
+}
+
+/** The configured snooze options, as the menus, the palette and the phone menu list them. */
+export function useSnoozePresets(): readonly SnoozePresetSetting[] {
+  const lifecycle = useApp((app) => threadLifecycleSupported(app));
+  const current = useLifecycleSettings();
+  return snoozePresetsFrom(lifecycle ? current.settings : null);
+}
+
 /** Keeps a typed day count inside T3's 1–90 range; anything else is not a day count. */
 export function clampAutoSettleDays(value: number): number | null {
   if (!Number.isFinite(value)) return null;
@@ -92,6 +135,7 @@ export async function loadLifecycleSettings(): Promise<void> {
 /** Saves a change; the daemon answers with what it stored, which the page then shows. */
 export async function saveLifecycleSettings(
   patch: Partial<ThreadLifecycleSettings>,
+  failure: "autoSettle" | "snooze" = "autoSettle",
 ): Promise<boolean> {
   const current = state.settings;
   if (!current) return false;
@@ -113,7 +157,10 @@ export async function saveLifecycleSettings(
     update({ saving: false, error: proto, settings: current });
     pushToast({
       variant: "error",
-      title: i18n.t("settings:threads.autoSettle.failed"),
+      title:
+        failure === "snooze"
+          ? i18n.t("settings:threads.snooze.failed")
+          : i18n.t("settings:threads.autoSettle.failed"),
       description: errorWords(proto).message,
     });
     return false;

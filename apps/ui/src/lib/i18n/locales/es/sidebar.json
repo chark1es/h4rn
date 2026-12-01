@@ -197,7 +197,8 @@
     "autoSettle": "Resolución automática",
     "autoSettleFollow": "Seguir los ajustes",
     "autoSettleNever": "Nunca",
-    "updateDaemon": "Actualiza h4rn en esta máquina para elegir la resolución automática de cada hilo."
+    "updateDaemon": "Actualiza h4rn en esta máquina para elegir la resolución automática de cada hilo.",
+    "snoozeCustom": "Personalizado…"
   },
   "snooze": {
     "inMinutes_one": "En {{count, number}} minuto",
@@ -220,5 +221,25 @@
     "title": "¿Desfijar «{{title}}»?",
     "titleUntitled": "¿Desfijar este hilo?",
     "body": "Saldrá de «Fijados». Puedes deshacerlo durante unos segundos."
+  },
+  "customSnooze": {
+    "title": "Posponer hasta…",
+    "description": "Elige cuándo vuelve este hilo a tu lista.",
+    "mode": "Posponer por",
+    "dateMode": "Fecha y hora",
+    "durationMode": "Duración",
+    "date": "Fecha",
+    "time": "Hora",
+    "amount": "Posponer durante",
+    "unit": "Unidad",
+    "units": {
+      "minutes": "Minutos",
+      "hours": "Horas",
+      "days": "Días"
+    },
+    "invalidDate": "Elige una fecha y hora futuras que existan en tu zona horaria.",
+    "invalidDuration": "Introduce una duración mayor que cero.",
+    "wakes": "Vuelve: {{when}}",
+    "editOptions": "Editar opciones de posponer"
   }
 }
