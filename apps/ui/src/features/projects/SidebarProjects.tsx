@@ -37,6 +37,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   addProject,
+  folderOf,
   moveProject,
   PROJECT_SORTS,
   type ProjectSort,
@@ -49,10 +50,6 @@ import {
   type ThreadSort,
   useProjects,
 } from "./store";
-
-function folderOf(group: SidebarProject): string {
-  return group.project?.path ?? group.threads[0]?.workspace_path ?? "";
-}
 
 /** "Projects" heading with the sort menu and Add project. */
 export function ProjectsHeader() {
@@ -123,6 +120,7 @@ export function ProjectGroupSection({
   onDragging,
   hosts,
   selectedId,
+  revealId,
   closed,
   now,
 }: {
@@ -133,12 +131,14 @@ export function ProjectGroupSection({
   onDragging: (key: string | null) => void;
   hosts: Record<string, HostSummary>;
   selectedId: string | null;
+  /** The thread on screen (`routeThreadId`), which a closed folder still shows. */
+  revealId: string | null;
   closed: boolean;
   now: number;
 }) {
   const { t } = useTranslation("sidebar");
   const [renaming, setRenaming] = useState(false);
-  const shown = shelfRows(group.threads, !closed, selectedId);
+  const shown = shelfRows(group.threads, !closed, revealId);
   const [dropBefore, setDropBefore] = useState(false);
   const you = group.threads.some((thread) => needsAttention(thread, now));
   const active = group.threads.some((thread) => thread.thread_id === selectedId);

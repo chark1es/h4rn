@@ -74,7 +74,7 @@ import { errorWords } from "@/lib/client/errors";
 import { harnessLabel, machineSeed } from "@/lib/entities";
 import { absoluteTime } from "@/lib/format";
 import { formatAge, formatList, formatNumber } from "@/lib/i18n";
-import { inboxForState, inboxOrder, isSnoozed, needsAttention } from "@/lib/inbox";
+import { inboxForState, inboxOrder, isSnoozed, needsAttention, routeThreadId } from "@/lib/inbox";
 import type { CommandId } from "@/lib/keybindings";
 import { SETTINGS_SECTIONS, type SettingsGroup, settingsPath } from "@/lib/settings";
 import {
@@ -652,6 +652,7 @@ function ThreadsSidebar() {
     () => new Set(Object.values(threads).map((thread) => thread.host)).size > 1,
     [threads],
   );
+  const revealId = routeThreadId(route, selectedId);
   const listed = inboxOrder(parts).length;
   const allEmpty = Object.keys(threads).length === 0 && projects.length === 0 && !loading;
   const destination: Destination | null =
@@ -756,6 +757,7 @@ function ThreadsSidebar() {
             parts={parts}
             hosts={hosts}
             selectedId={selectedId}
+            revealId={revealId}
             now={now}
             showHost={showHost}
             projectNames={projectNames}
@@ -772,6 +774,7 @@ function ThreadsSidebar() {
                       onDragging={setDragging}
                       hosts={hosts}
                       selectedId={selectedId}
+                      revealId={revealId}
                       closed={layout.closedProjects[group.key] === true}
                       now={now}
                     />

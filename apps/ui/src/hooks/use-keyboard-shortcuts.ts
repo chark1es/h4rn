@@ -3,7 +3,7 @@ import { openGuestShare } from "@/features/guest/guestStore";
 import { folderRows, getProjectsState, sidebarProjects } from "@/features/projects/store";
 import { getThreadSettings } from "@/features/threads/settings";
 import { getSettledTailCount } from "@/features/threads/settledTail";
-import { inboxForState, isSettled, isSnoozed, visibleInboxOrder } from "@/lib/inbox";
+import { inboxForState, isSettled, isSnoozed, routeThreadId, visibleInboxOrder } from "@/lib/inbox";
 import { type CommandId, chordFromEvent, commandSpec, matchCommand } from "@/lib/keybindings";
 import { canSnooze } from "@/lib/snooze";
 import {
@@ -60,6 +60,9 @@ export function renderedThreadOrder(state: State, now: number = Date.now()) {
     groupByProject: settings.groupByProject,
   });
   const projects = getProjectsState();
+  // Only the thread on screen is revealed in a closed section or folder, as
+  // the list renders it; the remembered selection alone reveals nothing.
+  const revealId = routeThreadId(state.ui.route, state.ui.selectedThreadId);
   const folders = settings.groupByProject
     ? folderRows(
         sidebarProjects({
@@ -69,12 +72,12 @@ export function renderedThreadOrder(state: State, now: number = Date.now()) {
           prefs: projects.prefs,
         }),
         state.ui.layout.closedProjects,
-        state.ui.selectedThreadId,
+        revealId,
       )
     : undefined;
   return visibleInboxOrder(parts, {
     open: settings.openSections,
-    selectedId: state.ui.selectedThreadId,
+    selectedId: revealId,
     settledCount: getSettledTailCount(),
     folders,
   });

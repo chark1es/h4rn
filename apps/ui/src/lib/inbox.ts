@@ -18,6 +18,7 @@
  */
 import type { HarnessKind, HostId, ThreadSection, ThreadSummary } from "@/gen";
 import { harnessLabel, harnessSlug } from "@/lib/entities";
+import type { Route } from "@/lib/router";
 import type { AppState, ThreadFilterState } from "@/lib/store/appStore";
 
 /** The five sections, in the order the list shows them. */
@@ -271,6 +272,19 @@ export function inboxForState(state: AppState, now: number, layout: InboxLayout)
 }
 
 /**
+ * The thread actually on screen, which a closed section or folder still
+ * reveals (T3's route thread, `routeRowThreadKey`): the thread route's own
+ * thread, or the selected thread while the IDE shows it. Back to the Inbox,
+ * a settings page or any other page has none, so a collapsed shelf shows
+ * nothing even though the selection still remembers the last thread.
+ */
+export function routeThreadId(route: Route, selectedId: string | null): string | null {
+  if (route.kind === "thread") return route.threadId;
+  if (route.kind === "ide") return selectedId;
+  return null;
+}
+
+/**
  * The rows of a folded section that still show: none while it is closed,
  * except the open thread, which T3 keeps visible so the person never loses it.
  */
@@ -301,7 +315,7 @@ export function settledTail(
 export type InboxView = {
   /** Which folding sections are open. */
   open: Record<ShelfSection, boolean>;
-  /** The open (or selected) thread, which a closed section still shows. */
+  /** The thread on screen (`routeThreadId`), which a closed section still shows. */
   selectedId: string | null;
   /** How many Settled rows the "Show more" tail shows. */
   settledCount: number;

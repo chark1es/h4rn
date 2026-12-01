@@ -114,6 +114,7 @@ export function ThreadSections({
   parts,
   hosts,
   selectedId,
+  revealId,
   now,
   showHost,
   projectNames,
@@ -122,7 +123,10 @@ export function ThreadSections({
   variant: Variant;
   parts: InboxPartition;
   hosts: Record<string, HostSummary>;
+  /** The selected row, which is highlighted wherever it shows. */
   selectedId: string | null;
+  /** The thread on screen (`routeThreadId`), which a closed section still shows. */
+  revealId: string | null;
   now: number;
   showHost: boolean;
   projectNames?: Map<string, string>;
@@ -145,7 +149,7 @@ export function ThreadSections({
       {...(className ? { className } : {})}
     />
   );
-  const settledShown = settledRows(parts.settled, open.settled, settledCount, selectedId);
+  const settledShown = settledRows(parts.settled, open.settled, settledCount, revealId);
   const hiddenSettled = open.settled ? Math.max(0, parts.settled.length - settledShown.length) : 0;
 
   return (
@@ -161,7 +165,7 @@ export function ThreadSections({
               count={parts.working.length}
               open={open.working}
             />
-            {rows(shelfRows(parts.working, open.working, selectedId))}
+            {rows(shelfRows(parts.working, open.working, revealId))}
           </section>
         ) : null}
         {parts.snoozed.length > 0 ? (
@@ -172,7 +176,7 @@ export function ThreadSections({
               count={parts.snoozed.length}
               open={open.snoozed}
             />
-            {rows(shelfRows(parts.snoozed, open.snoozed, selectedId))}
+            {rows(shelfRows(parts.snoozed, open.snoozed, revealId))}
           </section>
         ) : null}
         <section aria-label={t("sections.settled")}>

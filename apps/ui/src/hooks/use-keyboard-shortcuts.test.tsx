@@ -135,6 +135,7 @@ describe("Next and Previous thread", () => {
       threads: { ...state.threads, a2 },
       ui: {
         ...state.ui,
+        route: { kind: "thread", threadId: "a2" },
         selectedThreadId: "a2",
         layout: {
           ...state.ui.layout,
@@ -144,6 +145,22 @@ describe("Next and Previous thread", () => {
     });
     // The closed folder hides a1 but still shows the open thread, as T3 does.
     expect(renderedThreadOrder(getState()).map((item) => item.thread_id)).toEqual(["a2"]);
+  });
+
+  it("walk only the rows the list shows once Back leaves a thread in a closed shelf", () => {
+    const pinned = row("p1", { pinned: true, section: "pinned" });
+    const state = getState();
+    store.setState({
+      ...state,
+      threads: { ...state.threads, p1: pinned },
+      // Back on the Inbox: the selection remembers s05, but nothing is open.
+      ui: { ...state.ui, route: { kind: "inbox" }, selectedThreadId: "s05" },
+    });
+    const order = () => renderedThreadOrder(getState()).map((item) => item.thread_id);
+    expect(order()).toEqual(["p1", "a1"]);
+    // Next starts from the top rather than from the hidden settled row.
+    runCommand("thread.next");
+    expect(getState().ui.route).toEqual({ kind: "thread", threadId: "p1" });
   });
 
   it("stop at the Settled rows Show more has revealed", () => {
