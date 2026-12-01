@@ -2,16 +2,18 @@
 //! share that.
 //!
 //! An update install stops the daemon, hands the bundle to the installer and
-//! relaunches. While that runs nothing may undo it: the close button must not
-//! hide the window to the tray, background update checks must not start, a
-//! second install must not begin, and a page asking for daemon endpoints must
-//! not start the sidecar again. Every one of those reads this state.
+//! relaunches. While that runs nothing may undo it: background update checks
+//! must not start, a second install must not begin, and a page asking for
+//! daemon endpoints must not start the sidecar again. Every one of those
+//! reads this state.
 //!
-//! A quit the person asks for during that handoff (closing the window, tray
-//! Quit, Cmd-Q) is deferred rather than allowed: the shell would otherwise
+//! A quit the person asks for during that handoff (tray Quit, Cmd/Ctrl-Q,
+//! Settings' Quit) is deferred rather than allowed: the shell would otherwise
 //! exit between the daemon stop and the installer, and the update would never
 //! start. The updater's own relaunch goes ahead; if the install fails, the
-//! deferred quit is carried out instead of bringing the app back.
+//! deferred quit is carried out instead of bringing the app back. Closing the
+//! window then only hides it, as closing never quits; a failed install
+//! brings it back to report the failure.
 //!
 //! Closing the window is not a quit: it hides or minimizes the window
 //! ([`close_target`]) and the daemon keeps running. A quit the shell asks for
@@ -85,8 +87,6 @@ pub enum CloseAction {
     Hide,
     /// Minimize it and keep running; the taskbar brings it back.
     Minimize,
-    /// An install is handing off: hide it and quit once the handoff ends.
-    HideUntilHandoffEnds,
 }
 
 /// Where the close button puts the window while the app keeps running.
@@ -250,19 +250,14 @@ impl Quitting {
         !self.is_set()
     }
 
-    /// What the close button does. While the app runs it never quits: the
-    /// window goes to `target`. While quitting it closes for real (keeping
-    /// the window would keep the process alive); during a handoff it hides
-    /// the window and defers the quit.
+    /// What the close button does. It never asks to quit: while the app
+    /// runs the window goes to `target`, and during an install's handoff it
+    /// is hidden (the install relaunches the app or, failing, shows it again).
+    /// Only once a quit is under way does it close for real, since keeping
+    /// the window would keep the process alive.
     pub fn on_close_requested(&self, target: CloseTarget) -> CloseAction {
         match self.state.load(Ordering::SeqCst) {
-            HANDOFF | HANDOFF_EXIT => {
-                if self.request_exit() == ExitRequest::Defer {
-                    CloseAction::HideUntilHandoffEnds
-                } else {
-                    CloseAction::Close
-                }
-            }
+            HANDOFF | HANDOFF_EXIT => CloseAction::Hide,
             QUITTING => CloseAction::Close,
             _ => match target {
                 CloseTarget::Tray | CloseTarget::Dock => CloseAction::Hide,
@@ -619,14 +614,34 @@ mod tests {
     }
 
     #[test]
-    fn closing_during_the_handoff_hides_and_defers_the_quit() {
+    fn closing_during_the_handoff_hides_without_asking_to_quit() {
         let state = Quitting::default();
         assert!(state.begin_handoff());
         assert_eq!(
             state.on_close_requested(CloseTarget::Taskbar),
-            CloseAction::HideUntilHandoffEnds
+            CloseAction::Hide
         );
-        assert!(state.handoff_failed(), "the close is honoured afterwards");
+        assert!(
+            !state.handoff_failed(),
+            "a failed install brings the app back rather than quitting"
+        );
+    }
+
+    #[test]
+    fn a_quit_during_the_handoff_is_still_carried_out_after_it() {
+        let state = Quitting::default();
+        assert!(state.begin_handoff());
+        assert_eq!(state.request_exit(), ExitRequest::Defer);
+        // Closing the window meanwhile neither cancels nor repeats the quit.
+        assert_eq!(
+            state.on_close_requested(CloseTarget::Tray),
+            CloseAction::Hide
+        );
+        assert!(state.handoff_failed(), "the deferred quit is honoured");
+        assert_eq!(
+            state.on_close_requested(CloseTarget::Tray),
+            CloseAction::Close
+        );
     }
 
     #[test]

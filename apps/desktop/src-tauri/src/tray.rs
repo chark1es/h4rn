@@ -121,12 +121,11 @@ pub fn watch_window(app: &AppHandle) {
                 &handle.state::<TrayAvailability>(),
             );
             // A quit closes the window for real: keeping it would keep this
-            // process alive. During an update handoff the window is hidden
-            // instead and the quit waits for the installer, so the app cannot
-            // exit between stopping the daemon and installing.
+            // process alive. Otherwise, update handoff included, the window
+            // is only put away and nothing stops.
             match handle.state::<Quitting>().on_close_requested(close_target) {
                 CloseAction::Close => {}
-                CloseAction::Hide | CloseAction::HideUntilHandoffEnds => {
+                CloseAction::Hide => {
                     api.prevent_close();
                     let _ = target.hide();
                 }

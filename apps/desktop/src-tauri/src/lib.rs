@@ -302,7 +302,7 @@ pub fn run() {
         }
         // A dock click on macOS with no visible window (or with one behind
         // other apps) is the same request as a second launch: show and focus
-        // the window that "Keep running in tray" hid.
+        // the window that closing it hid.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
             has_visible_windows,
