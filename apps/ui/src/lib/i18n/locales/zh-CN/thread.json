@@ -202,15 +202,12 @@
     "close": "关闭切换 harness",
     "noOther": "此主机上没有安装其他 harness。请在“设置 → Harness”中安装一个，然后再回来。",
     "note": "对话会保留其历史、工作区以及新 harness 支持的所有设置，并从对话的交接内容继续。",
-    "harness": "Harness",
-    "model": "模型",
     "modelLabel": "新 harness 的模型",
-    "switch": "切换",
-    "switching": "正在切换…",
     "switched": "已切换到 {{harness}}。",
     "dropped": "已丢弃 {{settings}}；新 harness 没有这些设置。",
     "droppedEffort": "推理强度 {{value}}",
-    "droppedFast": "快速模式"
+    "droppedFast": "快速模式",
+    "unlisted": "{{harnesses}} 尚未列出模型。输入模型 ID 即可使用。"
   },
   "panel": {
     "label": "对话面板",

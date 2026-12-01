@@ -1,0 +1,172 @@
+import {
+  MenuRadioGroup as MenuRadioGroupPrimitive,
+  MenuRadioItem as MenuRadioItemPrimitive,
+} from "@ui-sdk/react/menu";
+import {
+  FilePenLineIcon,
+  HandIcon,
+  ListChecksIcon,
+  type LucideIcon,
+  ShieldOffIcon,
+} from "lucide-react";
+import { type KeyboardEvent, useId, useState } from "react";
+import { useTranslation } from "react-i18next";
+
+import { Menu, MenuContent, MenuNote, MenuTrigger } from "@/components/ui/menu";
+import type { RuntimeMode } from "@/gen";
+import { type ModeChoice, modeLabel } from "@/lib/threadControls";
+import { cn } from "@/lib/utils";
+
+/** Each permission mode's glyph, in the trigger and in the row. */
+export const MODE_ICONS: Record<RuntimeMode, LucideIcon> = {
+  approval_required: HandIcon,
+  auto_accept_edits: FilePenLineIcon,
+  plan: ListChecksIcon,
+  full_access: ShieldOffIcon,
+};
+
+/**
+ * Left and Right move along the row. A menu moves with Up and Down only, and
+ * this row reads across.
+ */
+function moveAcross(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  const items = Array.from(
+    event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+  );
+  const index = items.indexOf(document.activeElement as HTMLElement);
+  const rtl = getComputedStyle(event.currentTarget).direction === "rtl";
+  const forward = (event.key === "ArrowRight") !== rtl;
+  const next = items[index + (forward ? 1 : -1)];
+  if (index < 0 || !next) return;
+  event.preventDefault();
+  event.stopPropagation();
+  next.focus();
+}
+
+/**
+ * The composer's permission control: the mode's glyph (and its name when it
+ * is not the default), opening one segmented row of the modes the harness
+ * offers. The hovered or focused mode is named under the row, with what it
+ * lets the agent do.
+ *
+ * An agent that names no mode h4rn can map gets a note instead of a row: the
+ * agent manages its own mode, and h4rn never offers one the daemon would
+ * refuse.
+ */
+export function PermissionPicker({
+  modes,
+  value,
+  onChange,
+  showLabel = true,
+  open,
+  onOpenChange,
+  align = "end",
+  side = "top",
+  disabled = false,
+  triggerClassName = "q-model",
+}: {
+  /** The modes the harness offers; empty when the agent manages its own. */
+  modes: readonly ModeChoice[];
+  value: RuntimeMode;
+  onChange: (mode: RuntimeMode) => void;
+  /** Show the mode's name beside its glyph (it is always the accessible name). */
+  showLabel?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  align?: "start" | "end";
+  side?: "top" | "bottom";
+  disabled?: boolean;
+  triggerClassName?: string;
+}) {
+  const { t } = useTranslation(["composer", "common"]);
+  const descriptionId = useId();
+  const [preview, setPreview] = useState<RuntimeMode | null>(null);
+  const shown = preview ?? value;
+  const Icon = MODE_ICONS[value] ?? HandIcon;
+  const name = `${t("controls.permissions")}: ${modeLabel(value)}`;
+
+  return (
+    <Menu
+      {...(open === undefined ? {} : { open })}
+      onOpenChange={(next: boolean) => {
+        if (!next) setPreview(null);
+        onOpenChange?.(next);
+      }}
+    >
+      <MenuTrigger
+        className={cn(triggerClassName, "shrink-0")}
+        disabled={disabled}
+        aria-label={name}
+        title={name}
+        data-permission-trigger=""
+      >
+        <Icon className="q-icon s14 shrink-0" strokeWidth={1.5} aria-hidden />
+        {showLabel ? <span className="truncate">{modeLabel(value)}</span> : null}
+      </MenuTrigger>
+      <MenuContent side={side} align={align} className="w-64">
+        <div className="grid gap-1.5 px-2 pt-1 pb-1.5">
+          <div className="text-xs font-medium text-muted-foreground">
+            {t("controls.permissions")}
+          </div>
+          {modes.length > 0 ? (
+            <>
+              <MenuRadioGroupPrimitive
+                aria-label={t("controls.permissionMode")}
+                value={value}
+                onValueChange={(next: string) => {
+                  if (next !== value) onChange(next as RuntimeMode);
+                }}
+                className="flex rounded-md bg-muted p-0.5 dark:shadow-[inset_0_0_0_1px_var(--line)]"
+                onKeyDown={moveAcross}
+              >
+                {modes.map((mode) => {
+                  const ModeIcon = MODE_ICONS[mode.value];
+                  return (
+                    <MenuRadioItemPrimitive
+                      key={mode.value}
+                      value={mode.value}
+                      label={mode.label}
+                      aria-label={mode.label}
+                      aria-describedby={`${descriptionId}-${mode.value}`}
+                      closeOnSelect
+                      onPointerEnter={() => setPreview(mode.value)}
+                      onPointerLeave={() => setPreview(null)}
+                      onFocus={() => setPreview(mode.value)}
+                      onBlur={() => setPreview(null)}
+                      className={cn(
+                        "flex h-7 flex-1 cursor-default items-center justify-center rounded-sm text-muted-foreground outline-none phone:h-10",
+                        "data-checked:bg-card data-checked:text-foreground data-checked:shadow-[inset_0_0_0_1px_var(--input)]",
+                        "data-highlighted:text-foreground not-data-checked:data-highlighted:bg-accent",
+                        "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring focus-visible:outline-solid",
+                      )}
+                    >
+                      <ModeIcon className="size-3.5" strokeWidth={1.5} aria-hidden />
+                    </MenuRadioItemPrimitive>
+                  );
+                })}
+              </MenuRadioGroupPrimitive>
+              <div className="min-h-9" aria-hidden>
+                <div className="text-sm text-foreground">{modeLabel(shown)}</div>
+                <div className="text-xs text-muted-foreground">
+                  {t(`controls.modeHints.${shown}`)}
+                </div>
+              </div>
+              {/* Every segment's description, for its aria-describedby. */}
+              <div className="sr-only">
+                {modes.map((mode) => (
+                  <span key={mode.value} id={`${descriptionId}-${mode.value}`}>
+                    {t(`controls.modeHints.${mode.value}`)}
+                  </span>
+                ))}
+              </div>
+            </>
+          ) : null}
+        </div>
+        {modes.length === 0 ? (
+          <MenuNote>{t("controls.agentManagesMode", { mode: modeLabel(value) })}</MenuNote>
+        ) : null}
+      </MenuContent>
+    </Menu>
+  );
+}

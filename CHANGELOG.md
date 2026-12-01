@@ -25,6 +25,18 @@ All notable changes to h4rn are recorded here. The format follows
   remote or the remote cannot be reached, nothing is created and the draft offers to start from the
   local branch instead. A local thread never fetches, as in T3.
 
+### Changed
+
+- **The composer's model and thinking controls are compact, like T3 Code's.** The one tall
+  thread-settings panel is now three small controls in the composer's footer: the model, a gauge
+  for the thinking level and Fast, and the permission mode. The model list is grouped by where the
+  models come from, searchable by name or id, and takes a typed model id directly; the thinking
+  menu lists Default and the model's levels; the permission mode is one segmented row that names
+  each mode and what it allows. `⌘⇧A` still opens the permission control.
+- **Switching a thread's harness is one pick.** The header's harness control opens the same
+  compact list, grouped by every other installed harness and configured agent; picking a model
+  switches to it. The phone and the command palette show the same list in a sheet.
+
 ## 1.3.0 — 2026-12-01
 
 A release for thread management and hosts. Threads are kept the way T3 Code keeps them: pinned,
