@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { reloadThreadSettings, toggleSection } from "@/features/threads/settings";
+import {
+  reloadThreadSettings,
+  setGroupByProject,
+  toggleSection,
+} from "@/features/threads/settings";
 import { resetSettledTail, showMoreSettled } from "@/features/threads/settledTail";
 import type { ThreadSummary } from "@/gen";
+import { projectKey } from "@/lib/grouping";
 import { getState, store } from "@/lib/store/appStore";
 import { beginUndoClaim, resetThreadUndo, showUndoNotice } from "@/lib/threadUndo";
 import { renderedThreadOrder, runCommand, useKeyboardShortcuts } from "./use-keyboard-shortcuts";
@@ -119,6 +124,26 @@ describe("Next and Previous thread", () => {
 
   it("skip a closed Settled shelf", () => {
     expect(renderedThreadOrder(getState()).map((item) => item.thread_id)).toEqual(["a1"]);
+  });
+
+  it("keep their place on the open thread inside a closed project folder", () => {
+    setGroupByProject(true);
+    const a2 = row("a2", { last_activity: "2026-01-01T09:00:00.000Z" });
+    const state = getState();
+    store.setState({
+      ...state,
+      threads: { ...state.threads, a2 },
+      ui: {
+        ...state.ui,
+        selectedThreadId: "a2",
+        layout: {
+          ...state.ui.layout,
+          closedProjects: { ...state.ui.layout.closedProjects, [projectKey(a2)]: true },
+        },
+      },
+    });
+    // The closed folder hides a1 but still shows the open thread, as T3 does.
+    expect(renderedThreadOrder(getState()).map((item) => item.thread_id)).toEqual(["a2"]);
   });
 
   it("stop at the Settled rows Show more has revealed", () => {

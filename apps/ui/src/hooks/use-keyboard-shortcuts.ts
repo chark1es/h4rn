@@ -69,6 +69,7 @@ export function renderedThreadOrder(state: State, now: number = Date.now()) {
           prefs: projects.prefs,
         }),
         state.ui.layout.closedProjects,
+        state.ui.selectedThreadId,
       )
     : undefined;
   return visibleInboxOrder(parts, {

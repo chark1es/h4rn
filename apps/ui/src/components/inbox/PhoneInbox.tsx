@@ -8,7 +8,7 @@ import { useThreadSettings } from "@/features/threads/settings";
 import { useInboxNow } from "@/hooks/use-now";
 import { groupThreads, monogram } from "@/lib/grouping";
 import { formatNumber } from "@/lib/i18n";
-import { inboxForState, needsAttention } from "@/lib/inbox";
+import { inboxForState, needsAttention, shelfRows } from "@/lib/inbox";
 import { openNewThread, toggleProject, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
 
@@ -93,6 +93,8 @@ export function PhoneInbox() {
               grouped
                 ? groups.map((group) => {
                     const closed = state.ui.layout.closedProjects[group.key] === true;
+                    // A closed folder still shows the open thread, as T3 keeps it.
+                    const shown = shelfRows(group.threads, !closed, selectedId);
                     const you = group.threads.some((thread) => needsAttention(thread, now));
                     return (
                       <section
@@ -132,9 +134,9 @@ export function PhoneInbox() {
                             aria-hidden
                           />
                         </button>
-                        {closed ? null : (
+                        {closed && shown.length === 0 ? null : (
                           <ThreadRows
-                            threads={group.threads}
+                            threads={shown}
                             hosts={state.hosts}
                             selectedId={selectedId}
                             now={now}

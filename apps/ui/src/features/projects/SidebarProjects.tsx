@@ -26,7 +26,7 @@ import { Tip } from "@/components/ui/tooltip";
 import type { HostSummary } from "@/gen";
 import { monogram } from "@/lib/grouping";
 import { formatNumber } from "@/lib/i18n";
-import { needsAttention } from "@/lib/inbox";
+import { needsAttention, shelfRows } from "@/lib/inbox";
 import {
   openAddProject,
   openNewThread,
@@ -138,6 +138,7 @@ export function ProjectGroupSection({
 }) {
   const { t } = useTranslation("sidebar");
   const [renaming, setRenaming] = useState(false);
+  const shown = shelfRows(group.threads, !closed, selectedId);
   const [dropBefore, setDropBefore] = useState(false);
   const you = group.threads.some((thread) => needsAttention(thread, now));
   const active = group.threads.some((thread) => thread.thread_id === selectedId);
@@ -305,7 +306,19 @@ export function ProjectGroupSection({
           </>
         )}
       </div>
-      {closed ? null : group.threads.length === 0 ? (
+      {closed ? (
+        // A closed folder still shows the open thread, as T3 keeps it.
+        shown.length > 0 ? (
+          <ThreadRows
+            threads={shown}
+            hosts={hosts}
+            selectedId={selectedId}
+            now={now}
+            withProject={false}
+            showHost={false}
+          />
+        ) : null
+      ) : group.threads.length === 0 ? (
         <div className="q-rows">
           <button type="button" className="q-pg-empty" onClick={newThreadHere}>
             {t("projects.empty")}

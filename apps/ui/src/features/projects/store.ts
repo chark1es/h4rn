@@ -20,6 +20,7 @@ import type {
 import { toProtoError } from "@/lib/client/errors";
 import { type ProjectGroup, projectKey, projectName } from "@/lib/grouping";
 import { i18n } from "@/lib/i18n";
+import { shelfRows } from "@/lib/inbox";
 import { getClient, getState, pushToast } from "@/lib/store/appStore";
 
 export type ProjectSort = "activity" | "added" | "name" | "manual";
@@ -262,14 +263,16 @@ export function moveProject(keys: string[], moved: string, before: string | null
 // ---------------------------------------------------------------------------
 
 /**
- * The rows the folders show, folder by folder: a closed folder shows none.
- * Next and Previous thread walk these in place of the Active list.
+ * The rows the folders show, folder by folder: a closed folder shows only the
+ * open thread, which T3 keeps visible (`routeThreadOnly`) so the person never
+ * loses it. Next and Previous thread walk these in place of the Active list.
  */
 export function folderRows(
   groups: readonly SidebarProject[],
   closed: Readonly<Record<string, boolean>>,
+  selectedId: string | null,
 ): ThreadSummary[][] {
-  return groups.map((group) => (closed[group.key] === true ? [] : group.threads));
+  return groups.map((group) => shelfRows(group.threads, closed[group.key] !== true, selectedId));
 }
 
 export type SidebarProject = ProjectGroup & {

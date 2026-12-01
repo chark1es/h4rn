@@ -151,14 +151,31 @@ describe("folderRows", () => {
       projects: [],
       prefs: { projectSort: "name", threadSort: "activity", order: [] },
     });
-    expect(folderRows(groups, {}).map((rows) => rows.map((row) => row.thread_id))).toEqual([
+    expect(folderRows(groups, {}, null).map((rows) => rows.map((row) => row.thread_id))).toEqual([
       ["th_a"],
       ["th_b"],
     ]);
     expect(
-      folderRows(groups, { "host_local\u0000/code/a": true }).map((rows) =>
+      folderRows(groups, { "host_local\u0000/code/a": true }, null).map((rows) =>
         rows.map((row) => row.thread_id),
       ),
     ).toEqual([[], ["th_b"]]);
+  });
+
+  it("keeps the open thread in a closed folder, as T3 does", () => {
+    const a = thread({ thread_id: "th_a", workspace_path: "/code/a" });
+    const a2 = thread({ thread_id: "th_a2", workspace_path: "/code/a" });
+    const b = thread({ thread_id: "th_b", workspace_path: "/code/b" });
+    const groups = sidebarProjects({
+      visible: [a, a2, b],
+      all: [a, a2, b],
+      projects: [],
+      prefs: { projectSort: "name", threadSort: "activity", order: [] },
+    });
+    expect(
+      folderRows(groups, { "host_local\u0000/code/a": true }, "th_a2").map((rows) =>
+        rows.map((row) => row.thread_id),
+      ),
+    ).toEqual([["th_a2"], ["th_b"]]);
   });
 });
