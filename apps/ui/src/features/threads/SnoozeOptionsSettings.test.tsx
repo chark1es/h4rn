@@ -142,6 +142,60 @@ describe("Settings → Threads → Snooze options", () => {
     await waitFor(() => expect(saved().at(-1)).toEqual([{ kind: "after", minutes: 300 }]));
   });
 
+  it("keeps a duration typed just before focus leaves the list, then sorts", async () => {
+    // Stored out of order: the list sorts only once focus leaves it.
+    stored = {
+      ...base,
+      snooze_presets: [
+        { kind: "after", minutes: 600 },
+        { kind: "after", minutes: 120 },
+      ],
+    };
+    render(<SnoozeOptionsSettings />);
+    const row = await screen.findByRole("group", { name: "Snooze option 1" });
+    const amount = within(row).getByRole("spinbutton", { name: "Amount" }) as HTMLInputElement;
+    expect(amount.value).toBe("10");
+    amount.focus();
+    fireEvent.change(amount, { target: { value: "1" } });
+    // One blur both commits the typed hour and leaves the list.
+    await act(async () => {
+      amount.blur();
+    });
+    await waitFor(() =>
+      expect(saved().at(-1)).toEqual([
+        { kind: "after", minutes: 60 },
+        { kind: "after", minutes: 120 },
+      ]),
+    );
+    expect(stored.snooze_presets).toEqual([
+      { kind: "after", minutes: 60 },
+      { kind: "after", minutes: 120 },
+    ]);
+  });
+
+  it("sorts the list by wake time once focus leaves it", async () => {
+    stored = {
+      ...base,
+      snooze_presets: [
+        { kind: "after", minutes: 600 },
+        { kind: "after", minutes: 120 },
+      ],
+    };
+    render(<SnoozeOptionsSettings />);
+    const row = await screen.findByRole("group", { name: "Snooze option 1" });
+    const amount = within(row).getByRole("spinbutton", { name: "Amount" }) as HTMLInputElement;
+    amount.focus();
+    await act(async () => {
+      amount.blur();
+    });
+    await waitFor(() =>
+      expect(saved().at(-1)).toEqual([
+        { kind: "after", minutes: 120 },
+        { kind: "after", minutes: 600 },
+      ]),
+    );
+  });
+
   it("changes a set time", async () => {
     stored = { ...base, snooze_presets: [{ kind: "at", day: "tomorrow", time: "09:00" }] };
     render(<SnoozeOptionsSettings />);

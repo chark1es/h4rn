@@ -6,6 +6,7 @@ import { ChipSelect } from "@/components/common/ChipSelect";
 import { snoozeWhen, useSnoozeLabel } from "@/components/inbox/snoozeText";
 import { Button } from "@/components/ui/button";
 import {
+  currentSnoozePresets,
   loadLifecycleSettings,
   saveLifecycleSettings,
   snoozePresetsStored,
@@ -166,8 +167,12 @@ function SnoozeOptionList({
         if (next instanceof Element && next.closest("[role='listbox']")) return;
         queueMicrotask(() => {
           if (list.contains(document.activeElement)) return;
-          const sorted = sortSnoozeOptions(presets, new Date());
-          if (sorted.some((preset, index) => preset !== presets[index])) onSave(sorted);
+          // The same blur may have just saved a typed value (a duration
+          // commits on blur), so sort the list as it is now, not as this
+          // render saw it (T3 sorts its current rows).
+          const current = currentSnoozePresets();
+          const sorted = sortSnoozeOptions(current, new Date());
+          if (sorted.some((preset, index) => preset !== current[index])) onSave(sorted);
         });
       }}
     >
