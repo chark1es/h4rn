@@ -213,6 +213,12 @@ export type AppState = {
    */
   daemonTimezone: string | null;
   /**
+   * The thread-lifecycle model the daemon speaks (`hello.thread_lifecycle`).
+   * `2` and above accept the ADR-056 requests (settle, pin, visit); below
+   * that only `set_thread_tab` and `snooze` place a thread.
+   */
+  threadLifecycle: number;
+  /**
    * The connect machine the connected daemon owns, from its `hello`.
    *
    * A direct socket reaches exactly this daemon, so this is the machine the
@@ -261,6 +267,7 @@ function createInitialState(): AppState {
     serverVersion: null,
     localHostId: null,
     daemonTimezone: null,
+    threadLifecycle: 1,
     daemonMachineId: null,
     pendingCreates: [],
     pendingActions: {},
@@ -416,6 +423,24 @@ export function navigate(route: Route): void {
 
 export function openThread(threadId: ThreadId): void {
   navigate({ kind: "thread", threadId });
+  visitThread(threadId);
+}
+
+/** Whether the daemon accepts the ADR-056 lifecycle requests. */
+function storedLifecycle(): boolean {
+  return getState().threadLifecycle >= 2;
+}
+
+/**
+ * Tells the daemon the person opened a thread, which clears `unread` there
+ * for every device. An older daemon has no visits; a refusal (a view-only
+ * device) changes nothing the person needs to hear about.
+ */
+export function visitThread(threadId: ThreadId): void {
+  if (!storedLifecycle()) return;
+  void getClient()
+    .request({ type: "visit_thread", thread_id: threadId })
+    .catch(() => undefined);
 }
 
 export function setTab(tab: ThreadTab): void {
@@ -863,6 +888,7 @@ export function startConnection(): void {
       serverVersion: info.serverVersion,
       localHostId: info.localHostId,
       daemonTimezone: info.daemonTimezone || null,
+      threadLifecycle: info.threadLifecycle,
       daemonMachineId: info.daemonMachineId,
       connection: { ...state.connection, error: null },
     });
@@ -1270,11 +1296,18 @@ async function runThreadAction(
         | "set_thread_fast"
         | "snooze"
         | "interrupt"
-        | "rename_thread";
+        | "rename_thread"
+        | "settle_thread"
+        | "unsettle_thread"
+        | "pin_thread"
+        | "unpin_thread";
     }
   >,
 ): Promise<boolean> {
-  const placement = body.type === "set_thread_tab" && isPlacementMove(body.tab);
+  const placement =
+    (body.type === "set_thread_tab" && isPlacementMove(body.tab)) ||
+    body.type === "settle_thread" ||
+    body.type === "unsettle_thread";
   const state = getState();
   setState({
     ...state,
@@ -1313,6 +1346,27 @@ export async function setThreadTab(
 ): Promise<void> {
   const label =
     tab === "settled" ? "moveToSettled" : tab === "done" ? "moveToDone" : "moveToWorking";
+  if (storedLifecycle()) {
+    // ADR-056: the old tabs map onto the stored commands.
+    if (tab === "settled") {
+      await runThreadAction(threadId, label, { type: "settle_thread", thread_id: threadId });
+    } else if (tab === "done") {
+      await runThreadAction(threadId, label, {
+        type: "unsettle_thread",
+        thread_id: threadId,
+        restore: false,
+      });
+    } else {
+      await runThreadAction(
+        threadId,
+        label,
+        pinned
+          ? { type: "pin_thread", thread_id: threadId }
+          : { type: "unpin_thread", thread_id: threadId },
+      );
+    }
+    return;
+  }
   await runThreadAction(threadId, label, {
     type: "set_thread_tab",
     thread_id: threadId,
@@ -1321,8 +1375,13 @@ export async function setThreadTab(
   });
 }
 
-export async function acknowledgeThread(threadId: ThreadId): Promise<void> {
-  await runThreadAction(threadId, "acknowledge", {
+/** Settles through the daemon's stored settlement when it has one. */
+async function settleWith(threadId: ThreadId, label: ThreadActionKind): Promise<void> {
+  if (storedLifecycle()) {
+    await runThreadAction(threadId, label, { type: "settle_thread", thread_id: threadId });
+    return;
+  }
+  await runThreadAction(threadId, label, {
     type: "set_thread_tab",
     thread_id: threadId,
     tab: "settled",
@@ -1330,18 +1389,27 @@ export async function acknowledgeThread(threadId: ThreadId): Promise<void> {
   });
 }
 
+export async function acknowledgeThread(threadId: ThreadId): Promise<void> {
+  await settleWith(threadId, "acknowledge");
+}
+
 export async function settleThread(threadId: ThreadId): Promise<void> {
-  await runThreadAction(threadId, "settle", {
-    type: "set_thread_tab",
-    thread_id: threadId,
-    tab: "settled",
-    pinned: false,
-  });
+  await settleWith(threadId, "settle");
 }
 
 export async function togglePin(threadId: ThreadId): Promise<void> {
   const summary = getState().threads[threadId];
   if (!summary) return;
+  if (storedLifecycle()) {
+    await runThreadAction(
+      threadId,
+      summary.pinned ? "unpin" : "pin",
+      summary.pinned
+        ? { type: "unpin_thread", thread_id: threadId }
+        : { type: "pin_thread", thread_id: threadId },
+    );
+    return;
+  }
   await runThreadAction(threadId, summary.pinned ? "unpin" : "pin", {
     type: "set_thread_tab",
     thread_id: threadId,

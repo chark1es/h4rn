@@ -237,6 +237,34 @@ describe("H4rnClient", () => {
     expect((await readyWith(older as ResponseBody)).daemonMachineId).toBeNull();
   });
 
+  it("reports the thread-lifecycle model from hello, 1 when an older daemon omits it", async () => {
+    const hello: ResponseBody = {
+      type: "hello",
+      protocol_version: 1,
+      server_version: "test",
+      device_id: "dev_test",
+      daemon_machine_id: null,
+      local_host: "host_test",
+      hosts: [],
+      daemon_timezone: "Europe/Berlin",
+    };
+    const readyWith = async (body: ResponseBody): Promise<ReadyInfo> => {
+      const { client } = harness(
+        () =>
+          new FakeTransport((frame, reply) => {
+            if (frame.body.type !== "hello") return false;
+            reply(body);
+            return true;
+          }),
+      );
+      const ready = new Promise<ReadyInfo>((resolve) => client.onReady(resolve));
+      client.start();
+      return ready;
+    };
+    expect((await readyWith(hello)).threadLifecycle).toBe(1);
+    expect((await readyWith({ ...hello, thread_lifecycle: 2 })).threadLifecycle).toBe(2);
+  });
+
   it("correlates responses by frame id regardless of arrival order", async () => {
     const pending: Array<{ reply: Reply }> = [];
     const { client, transports } = harness(

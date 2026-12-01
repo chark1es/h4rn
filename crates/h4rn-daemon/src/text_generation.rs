@@ -1803,8 +1803,9 @@ async fn save_json<T: Serialize + Send + 'static>(
 ///
 /// The temp name is unique per write, so two writers that somehow overlap can
 /// never truncate each other's file, and a reader sees either the old file or
-/// the new one, never half of either.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// the new one, never half of either. A failed write removes its temp file.
+/// Other small daemon settings files save through this too.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path
         .file_name()

@@ -2305,6 +2305,7 @@ class MockDaemon {
           local_host: "atlas",
           hosts: this.hosts,
           daemon_timezone: "Europe/Berlin",
+          thread_lifecycle: 2,
         });
         return;
       case "list_hosts":
@@ -2810,6 +2811,78 @@ class MockDaemon {
           unread: body.tab === "settled" ? false : entry.summary.unread,
           last_activity: iso(),
         };
+        this.emit(body.thread_id, { type: "thread_upserted", ...entry.summary });
+        return;
+      }
+      case "settle_thread":
+      case "unsettle_thread":
+      case "pin_thread":
+      case "unpin_thread":
+      case "visit_thread": {
+        // ADR-056 placements on the mock's summaries: the daemon's lifecycle
+        // owns the real rules; this only keeps the legacy tab, the pin and
+        // the stored fields consistent for the UI.
+        const entry = this.threads.get(body.thread_id);
+        this.ok(frame.id, { type: "ack" });
+        if (!entry) return;
+        const now = iso();
+        const current = entry.summary;
+        // Optional summary fields are absent, never `undefined`.
+        const without = (
+          summary: ThreadSummary,
+          ...keys: (keyof ThreadSummary)[]
+        ): ThreadSummary => {
+          const copy: Partial<ThreadSummary> = { ...summary };
+          for (const key of keys) delete copy[key];
+          return copy as ThreadSummary;
+        };
+        switch (body.type) {
+          case "settle_thread":
+            entry.summary = {
+              ...without(current, "pinned_at", "pin_order_key", "active_order_key", "snooze_until"),
+              tab: "settled",
+              pinned: false,
+              snoozed_until: null,
+              settled_override: "settled",
+              settled_at: now,
+              section: "settled",
+            };
+            break;
+          case "unsettle_thread":
+            entry.summary = {
+              ...without(current, "settled_at"),
+              tab: current.tab === "settled" ? "done" : current.tab,
+              settled_override: "active",
+              unsettled_at: now,
+              section: current.pinned ? "pinned" : "active",
+            };
+            break;
+          case "pin_thread": {
+            const pinned: ThreadSummary = {
+              ...without(current, "settled_at", "snooze_until"),
+              tab: current.tab === "settled" ? "done" : current.tab,
+              pinned: true,
+              pinned_at: current.pinned_at ?? now,
+              snoozed_until: null,
+              section: "pinned",
+            };
+            const key = body.order_key ?? current.pin_order_key;
+            if (key !== undefined) pinned.pin_order_key = key;
+            if (current.settled_override === "settled") pinned.settled_override = "active";
+            entry.summary = pinned;
+            break;
+          }
+          case "unpin_thread":
+            entry.summary = {
+              ...without(current, "pinned_at", "pin_order_key"),
+              pinned: false,
+              section: current.working ? "working" : "active",
+            };
+            break;
+          case "visit_thread":
+            entry.summary = { ...current, unread: false, last_visited_at: now };
+            break;
+        }
         this.emit(body.thread_id, { type: "thread_upserted", ...entry.summary });
         return;
       }

@@ -42,6 +42,7 @@ import type { TextGeneratorId } from "./TextGeneratorId";
 import type { TextGeneratorPatch } from "./TextGeneratorPatch";
 import type { ThreadFilter } from "./ThreadFilter";
 import type { ThreadId } from "./ThreadId";
+import type { ThreadLifecycleSettings } from "./ThreadLifecycleSettings";
 import type { ThreadTab } from "./ThreadTab";
 import type { Topic } from "./Topic";
 import type { TurnId } from "./TurnId";
@@ -295,7 +296,69 @@ thread_id: ThreadId,
 /**
  * Wake time.
  */
-until: string | null, } | { "type": "subscribe", 
+until: string | null, } | { "type": "settle_thread", 
+/**
+ * Thread to settle.
+ */
+thread_id: ThreadId, } | { "type": "unsettle_thread", 
+/**
+ * Thread to bring back.
+ */
+thread_id: ThreadId, 
+/**
+ * Restore `unsettled_at` to `restore_unsettled_at` (an Undo of a
+ * settle) instead of stamping now.
+ */
+restore: boolean, 
+/**
+ * The value to restore when `restore` is set.
+ */
+restore_unsettled_at?: string, } | { "type": "pin_thread", 
+/**
+ * Thread to pin.
+ */
+thread_id: ThreadId, 
+/**
+ * Order inside Pinned (lowercase `a`-`z`, not ending in `a`);
+ * `None` keeps the current key.
+ */
+order_key?: string, } | { "type": "unpin_thread", 
+/**
+ * Thread to unpin.
+ */
+thread_id: ThreadId, } | { "type": "reorder_pinned_thread", 
+/**
+ * Thread to move.
+ */
+thread_id: ThreadId, 
+/**
+ * New order key.
+ */
+order_key: string, } | { "type": "reorder_active_thread", 
+/**
+ * Thread to move.
+ */
+thread_id: ThreadId, 
+/**
+ * New order key.
+ */
+order_key: string, } | { "type": "set_thread_auto_settle", 
+/**
+ * Thread to change.
+ */
+thread_id: ThreadId, 
+/**
+ * Follow the machine settings.
+ */
+enabled: boolean, } | { "type": "visit_thread", 
+/**
+ * Thread that was opened.
+ */
+thread_id: ThreadId, } | { "type": "get_thread_lifecycle_settings" } | { "type": "set_thread_lifecycle_settings", 
+/**
+ * New settings.
+ */
+settings: ThreadLifecycleSettings, } | { "type": "subscribe", 
 /**
  * Topics to subscribe to.
  */

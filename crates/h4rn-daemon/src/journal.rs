@@ -217,6 +217,48 @@ pub struct ThreadMeta {
 }
 
 impl ThreadMeta {
+    /// A minimal row for unit tests.
+    #[cfg(test)]
+    pub(crate) fn for_tests(
+        thread_id: ThreadId,
+        host: HostId,
+        harness: HarnessKind,
+        created_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            thread_id,
+            parent_thread_id: None,
+            subagent_id: None,
+            host,
+            harness,
+            agent_id: None,
+            title: "test".into(),
+            title_source: TitleSource::Prompt,
+            workspace_path: "/tmp/work".into(),
+            model: "test-model".into(),
+            runtime_mode: RuntimeMode::ApprovalRequired,
+            reasoning_effort: None,
+            fast: false,
+            advertised_models: Vec::new(),
+            model_fast: Default::default(),
+            worktree: None,
+            created_at,
+            usage: Usage::default(),
+            resume_id: None,
+            agent_fingerprint: None,
+            parked: None,
+            pending_rewind: None,
+            worktree_identity: None,
+            provider_turns: Default::default(),
+            queued: Vec::new(),
+            claimed: Vec::new(),
+            imported: None,
+            forked_from: None,
+            handoff_pending: false,
+            switch_generation: 0,
+        }
+    }
+
     /// The fast answer for the row's current model, when a session described it.
     ///
     /// `None` means genuinely unknown — no session has described this model —
@@ -306,6 +348,15 @@ pub struct StoredQueuedMessage {
     /// and recovery can still answer the guest from the journal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<String>,
+    /// Sent by h4rn on the owner's behalf (a scheduled fire or a pull-request
+    /// watch wake), not typed by the person (ADR-056).
+    ///
+    /// A promoted or sent-now row records its message with this source, so it
+    /// never ends a snooze; and settling cancels these rows instead of
+    /// refusing, as T3 Code cancels automatic queued runs. Rows written
+    /// before this field are the person's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
 }
 
 /// One message taken from the queue to steer into a running turn.
@@ -398,6 +449,20 @@ pub struct ImportedOrigin {
     /// conversation of its own, and its handoff must not replay the imported
     /// messages over the turns made in h4rn.
     pub native_resume: bool,
+}
+
+impl ImportedOrigin {
+    /// A Codex import for unit tests.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self {
+            source: h4rn_protocol::ImportSource::Codex,
+            source_path: "/tmp/rollout.jsonl".into(),
+            session_id: None,
+            project_path: None,
+            native_resume: false,
+        }
+    }
 }
 
 /// One message of a thread's visible history.
@@ -853,6 +918,32 @@ pub trait Journal: Send + Sync {
 
     /// The domain log for one thread, used to rebuild lifecycle state.
     async fn read_domain(&self, thread_id: &ThreadId) -> Result<Vec<ThreadEvent>, JournalError>;
+
+    /// Whether the one-time migration `name` already ran on this journal.
+    ///
+    /// A journal with no migration table (a test double) has nothing to
+    /// migrate, so the default answers yes.
+    async fn migration_applied(&self, _name: &str) -> Result<bool, JournalError> {
+        Ok(true)
+    }
+
+    /// Records that the one-time migration `name` finished.
+    async fn mark_migration_applied(&self, _name: &str) -> Result<(), JournalError> {
+        Ok(())
+    }
+
+    /// When the one-time migration `name` was first attempted.
+    ///
+    /// The first call stores `now`; every later call returns that stored
+    /// time, so a migration that has to run again judges the journal as of
+    /// its first attempt. A journal with no migration table answers `now`.
+    async fn migration_started(
+        &self,
+        _name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, JournalError> {
+        Ok(now)
+    }
 
     /// The visible turns of one thread, in the order they were journaled.
     ///
@@ -1928,6 +2019,49 @@ fn turn_index(turns: &mut Vec<JournaledTurn>, turn_id: &h4rn_protocol::TurnId) -
 impl Journal for SqliteJournal {
     fn sql_pool(&self) -> Option<&SqlitePool> {
         Some(&self.pool)
+    }
+
+    async fn migration_applied(&self, name: &str) -> Result<bool, JournalError> {
+        let applied: Option<String> =
+            sqlx::query_scalar("SELECT name FROM daemon_migrations WHERE name = ?")
+                .bind(name)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(applied.is_some())
+    }
+
+    async fn mark_migration_applied(&self, name: &str) -> Result<(), JournalError> {
+        sqlx::query("INSERT OR IGNORE INTO daemon_migrations (name, applied_at) VALUES (?, ?)")
+            .bind(name)
+            .bind(Utc::now().to_rfc3339())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn migration_started(
+        &self,
+        name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, JournalError> {
+        // A separate row, so the start never reads as the migration having
+        // finished.
+        let row = format!("{name}_started");
+        sqlx::query("INSERT OR IGNORE INTO daemon_migrations (name, applied_at) VALUES (?, ?)")
+            .bind(&row)
+            .bind(now.to_rfc3339())
+            .execute(&self.pool)
+            .await?;
+        let started: String =
+            sqlx::query_scalar("SELECT applied_at FROM daemon_migrations WHERE name = ?")
+                .bind(&row)
+                .fetch_one(&self.pool)
+                .await?;
+        DateTime::parse_from_rfc3339(&started)
+            .map(|at| at.with_timezone(&Utc))
+            .map_err(|error| {
+                JournalError::Migration(format!("{row} has an unreadable time: {error}"))
+            })
     }
 
     async fn upsert_thread(&self, meta: &ThreadMeta) -> Result<(), JournalError> {
@@ -3688,6 +3822,7 @@ mod tests {
 
     fn summary() -> ThreadSummary {
         ThreadSummary {
+            lifecycle: Default::default(),
             thread_id: ThreadId::new("th_one"),
             parent_thread_id: None,
             host: HostId::new("host_test"),
@@ -3958,6 +4093,31 @@ mod tests {
             .await
             .expect("a duplicate column is already applied");
         assert_eq!(migration_gate::fallbacks(), 1, "the fallback ran once");
+    }
+
+    /// The first attempt's time is kept, so a migration that runs again
+    /// judges the journal as of that attempt, and starting is not finishing.
+    #[tokio::test]
+    async fn a_migration_keeps_its_first_start_time() {
+        let journal = SqliteJournal::in_memory().await.unwrap();
+        let first = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let later = first + chrono::TimeDelta::days(5);
+        assert_eq!(
+            journal.migration_started("example", first).await.unwrap(),
+            first
+        );
+        assert_eq!(
+            journal.migration_started("example", later).await.unwrap(),
+            first,
+            "a re-run reads the first attempt's time"
+        );
+        assert!(!journal.migration_applied("example").await.unwrap());
+        journal.mark_migration_applied("example").await.unwrap();
+        assert!(journal.migration_applied("example").await.unwrap());
+        assert_eq!(
+            journal.migration_started("example", later).await.unwrap(),
+            first
+        );
     }
 
     #[tokio::test]

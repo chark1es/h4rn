@@ -60,6 +60,7 @@ pub mod subagents;
 pub mod supervisor;
 pub mod terminal;
 pub mod text_generation;
+pub mod thread_lifecycle;
 pub mod threads;
 pub mod update;
 pub mod worktrees;

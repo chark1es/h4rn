@@ -50,6 +50,12 @@ export type ReadyInfo = {
    * daemon's wall clock, not this device's.
    */
   daemonTimezone: string;
+  /**
+   * The thread-lifecycle model the daemon speaks, from its `hello`: `1` for
+   * the old three tabs (and an older daemon that omits it), `2` for stored
+   * settlement, pins, order keys and visits (ADR-056).
+   */
+  threadLifecycle: number;
   serverVersion: string;
   deviceId: string;
   /**

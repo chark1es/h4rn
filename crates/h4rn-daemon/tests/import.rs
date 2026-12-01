@@ -1027,7 +1027,7 @@ async fn a_worktree_conversation_belongs_to_the_main_checkout() {
 }
 
 #[tokio::test]
-async fn an_imported_thread_is_still_done_with_its_timestamps_after_a_restart() {
+async fn an_imported_thread_is_still_settled_with_its_timestamps_after_a_restart() {
     let fixture = fixture(
         FakeHarness::new(),
         FakeHarness::new().with_kind(HarnessKind::Codex),
@@ -1064,7 +1064,11 @@ async fn an_imported_thread_is_still_done_with_its_timestamps_after_a_restart() 
         .iter()
         .find(|thread| thread.harness == HarnessKind::ClaudeCode)
         .expect("imported thread");
-    assert_eq!(claude.tab, ThreadTab::Done, "Done survives a restart");
+    assert_eq!(
+        claude.tab,
+        ThreadTab::Settled,
+        "an import lands Settled and stays there after a restart (ADR-056)"
+    );
     assert!(!claude.needs_attention, "an import raises no hand");
     assert!(!claude.unread);
     assert_eq!(

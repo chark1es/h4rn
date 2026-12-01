@@ -41,16 +41,102 @@ impl HarnessKind {
     }
 }
 
-/// The three thread tabs (ADR-004).
+/// The legacy three-tab projection (ADR-004, superseded by ADR-056).
+///
+/// Kept so clients written before ADR-056 still sort threads: `Working` when
+/// the thread is working (with the exit grace), `Settled` when its stored
+/// settlement says so, and `Done` for everything else. New clients read
+/// [`ThreadSection`] and the stored fields instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadTab {
-    /// A turn is running, queued, awaiting a hand or scheduled to resume.
+    /// A turn is running or queued, or one just ended inside the grace.
     Working,
-    /// The last turn finished and the user has not acknowledged it.
+    /// Not working and not settled: the Active list of ADR-056.
     Done,
-    /// Acknowledged, auto-settled or closed by a linked branch.
+    /// Settled by the person, by the auto-settle sweep or with its parent.
     Settled,
+}
+
+/// A stored settlement decision (ADR-056).
+///
+/// `None` on a thread means "follow the automatic rules". The next message or
+/// turn clears it back to `None`, exactly like T3 Code's `settledOverride`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SettledOverride {
+    /// Settled, by hand or by the sweep.
+    Settled,
+    /// Explicitly brought back (un-settled or pinned out of Settled).
+    Active,
+}
+
+/// The sidebar section a thread belongs in (ADR-056).
+///
+/// Precedence follows T3 Code: Snoozed, then Settled, then Pinned, then
+/// Working, then Active. A client with its Working section turned off shows
+/// Working threads in Active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadSection {
+    /// Pinned by the person, in pin order.
+    Pinned,
+    /// Waiting on the person or idle; the default list.
+    Active,
+    /// A turn is running or queued.
+    Working,
+    /// Hidden until its snooze ends or a hand is raised.
+    Snoozed,
+    /// Put away by the person, the sweep or its parent.
+    Settled,
+}
+
+/// The default auto-settle window, in days (ADR-056).
+pub const DEFAULT_AUTO_SETTLE_DAYS: u8 = 7;
+
+fn default_auto_settle_days() -> Option<u8> {
+    Some(DEFAULT_AUTO_SETTLE_DAYS)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Machine-wide auto-settle settings (ADR-056).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ThreadLifecycleSettings {
+    /// Days of inactivity after which a thread settles, 1 to 90; `None` is
+    /// Never. Defaults to 7.
+    #[serde(default = "default_auto_settle_days")]
+    #[ts(type = "number | null")]
+    pub auto_settle_after_days: Option<u8>,
+    /// Settle a thread when its linked pull request merges.
+    ///
+    /// Stored now; acting on it needs cached pull-request outcomes, which a
+    /// later change adds.
+    #[serde(default = "default_true")]
+    pub settle_on_merge: bool,
+    /// Keep any thread with a linked pull request out of inactivity settling.
+    #[serde(default)]
+    pub keep_pull_requests: bool,
+}
+
+impl Default for ThreadLifecycleSettings {
+    fn default() -> Self {
+        Self {
+            auto_settle_after_days: default_auto_settle_days(),
+            settle_on_merge: true,
+            keep_pull_requests: false,
+        }
+    }
+}
+
+impl ThreadLifecycleSettings {
+    /// Whether the values are in range.
+    pub fn is_valid(&self) -> bool {
+        self.auto_settle_after_days
+            .is_none_or(|days| (1..=90).contains(&days))
+    }
 }
 
 /// Agent state rendered by the orb/static-glyph mapping in `DESIGN.md`.
@@ -495,19 +581,29 @@ pub struct ThreadSummary {
     #[serde(default)]
     #[ts(optional)]
     pub fast_available: Option<bool>,
-    /// Derived tab placement.
+    /// Legacy tab projection for clients written before ADR-056.
     pub tab: ThreadTab,
-    /// Whether the current tab is where the person just placed the thread.
+    /// Whether the current placement is where the person just put the thread.
     ///
-    /// A manual move is a placement, not a lifecycle transition: the client
-    /// that moved it is not "finishing" a turn, and every other client sees
-    /// the same summary. Notifiers stay quiet for a transition this names.
+    /// A settle, un-settle or pin is a placement, not a lifecycle transition:
+    /// the client that moved it is not "finishing" a turn, and every other
+    /// client sees the same summary. Notifiers stay quiet for a transition
+    /// this names.
     #[serde(default)]
     pub placed_by_user: bool,
-    /// A hand-set Working pin (cleared when the next turn starts).
+    /// Whether the thread is pinned (`pinned_at` is set).
     pub pinned: bool,
-    /// Snooze expiry, when snoozed.
+    /// Snooze expiry while the snooze is in effect (`effective_snoozed`).
     pub snoozed_until: Option<DateTime<Utc>>,
+    /// Stored settlement, pins, order and the live working flag (ADR-056).
+    ///
+    /// Flattened into the summary; every field defaults so an older daemon's
+    /// summary still parses.
+    ///
+    /// Boxed so the summary (and the `ThreadUpserted` event) stays small.
+    #[serde(flatten)]
+    #[ts(flatten)]
+    pub lifecycle: Box<ThreadLifecycleView>,
     /// Last user-authored message or turn activity.
     pub last_activity: DateTime<Utc>,
     /// Current agent state.
@@ -532,7 +628,7 @@ pub struct ThreadSummary {
     /// Guest messages waiting for the owner to send or dismiss (ADR-044).
     #[serde(default)]
     pub pending_guest_requests: u32,
-    /// Whether a finished turn has not been acknowledged.
+    /// Whether a turn finished after the person last opened the thread.
     pub unread: bool,
     /// When auto-resume will try this thread again, when scheduled (ADR-024).
     #[serde(default)]
@@ -585,6 +681,85 @@ pub struct ThreadSummary {
     /// this is true and a turn is running.
     #[serde(default)]
     pub steer: bool,
+}
+
+/// The ADR-056 lifecycle facts of one thread, flattened into
+/// [`ThreadSummary`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ThreadLifecycleView {
+    /// The section the thread belongs in (ADR-056).
+    ///
+    /// Older daemons do not send it; their clients keep reading `tab`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub section: Option<ThreadSection>,
+    /// When the thread was created.
+    #[serde(default)]
+    #[ts(optional)]
+    pub created_at: Option<DateTime<Utc>>,
+    /// The stored settlement decision, if any.
+    #[serde(default)]
+    #[ts(optional)]
+    pub settled_override: Option<SettledOverride>,
+    /// When the thread settled; backdated to its last activity by the sweep.
+    #[serde(default)]
+    #[ts(optional)]
+    pub settled_at: Option<DateTime<Utc>>,
+    /// When the thread last came back from Settled.
+    #[serde(default)]
+    #[ts(optional)]
+    pub unsettled_at: Option<DateTime<Utc>>,
+    /// When the thread was pinned.
+    #[serde(default)]
+    #[ts(optional)]
+    pub pinned_at: Option<DateTime<Utc>>,
+    /// Fractional order key inside Pinned; smaller sorts higher.
+    #[serde(default)]
+    #[ts(optional)]
+    pub pin_order_key: Option<String>,
+    /// Fractional order key inside Active.
+    #[serde(default)]
+    #[ts(optional)]
+    pub active_order_key: Option<String>,
+    /// The stored snooze expiry, kept even while a raised hand shows the
+    /// thread early.
+    #[serde(default)]
+    #[ts(optional)]
+    pub snooze_until: Option<DateTime<Utc>>,
+    /// When the current snooze was set.
+    #[serde(default)]
+    #[ts(optional)]
+    pub snoozed_at: Option<DateTime<Utc>>,
+    /// Set when the person chose Never for this thread's auto-settle.
+    #[serde(default)]
+    #[ts(optional)]
+    pub auto_settle_disabled_at: Option<DateTime<Utc>>,
+    /// Whether the thread is working now, including the 2-second exit grace.
+    ///
+    /// Optional in TypeScript: an older daemon does not send it.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub working: bool,
+    /// The last message sent into the thread as the user role.
+    #[serde(default)]
+    #[ts(optional)]
+    pub last_user_message_at: Option<DateTime<Utc>>,
+    /// The last turn's request time.
+    #[serde(default)]
+    #[ts(optional)]
+    pub last_turn_requested_at: Option<DateTime<Utc>>,
+    /// When the last turn completed.
+    #[serde(default)]
+    #[ts(optional)]
+    pub last_turn_completed_at: Option<DateTime<Utc>>,
+    /// When the thread last stopped working.
+    #[serde(default)]
+    #[ts(optional)]
+    pub returned_at: Option<DateTime<Utc>>,
+    /// When the person last opened the thread.
+    #[serde(default)]
+    #[ts(optional)]
+    pub last_visited_at: Option<DateTime<Utc>>,
 }
 
 /// One message waiting for a thread's next turn.
@@ -820,7 +995,7 @@ pub enum ToolStats {
 /// Filter applied by [`crate::ClientRequest::ListThreads`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ThreadFilter {
-    /// Restrict to these tabs; empty means every tab.
+    /// Restrict to these legacy tabs; empty means every tab.
     pub tabs: Vec<ThreadTab>,
     /// Restrict to one host.
     pub host: Option<HostId>,
@@ -994,7 +1169,53 @@ mod tests {
             queue_revision: 0,
             active_turn_id: None,
             steer: false,
+            lifecycle: Box::default(),
         }
+    }
+
+    #[test]
+    fn a_thread_summary_round_trips_its_lifecycle_flattened() {
+        let at = Utc::now();
+        let mut summary = summary_with(None, None);
+        summary.tab = ThreadTab::Settled;
+        *summary.lifecycle = ThreadLifecycleView {
+            section: Some(ThreadSection::Settled),
+            created_at: Some(at),
+            settled_override: Some(SettledOverride::Settled),
+            settled_at: Some(at),
+            pin_order_key: Some("m".into()),
+            working: true,
+            last_visited_at: Some(at),
+            ..ThreadLifecycleView::default()
+        };
+        let value = serde_json::to_value(&summary).expect("serialise the summary");
+        // Flattened: the new fields sit beside `tab`, not in a nested object.
+        assert_eq!(value["settled_override"], "settled");
+        assert_eq!(value["section"], "settled");
+        assert!(value.get("lifecycle").is_none());
+        let decoded: ThreadSummary = serde_json::from_value(value).expect("parse the summary");
+        assert_eq!(decoded, summary);
+    }
+
+    #[test]
+    fn an_old_thread_summary_has_no_lifecycle_facts() {
+        let json = serde_json::json!({
+            "thread_id": "th_pre_lifecycle",
+            "host": "host_local",
+            "harness": "codex",
+            "title": "before ADR-056",
+            "workspace_path": "/tmp/work",
+            "model": "gpt-5",
+            "tab": "done",
+            "pinned": false,
+            "last_activity": "2026-01-01T00:00:00Z",
+            "agent_state": "idle",
+            "usage": Usage::default(),
+            "needs_attention": false,
+            "unread": false
+        });
+        let summary: ThreadSummary = serde_json::from_value(json).expect("old JSON");
+        assert_eq!(*summary.lifecycle, ThreadLifecycleView::default());
     }
 
     #[test]

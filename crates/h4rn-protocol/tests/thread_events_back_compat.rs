@@ -55,3 +55,54 @@ fn a_switch_request_without_an_agent_id_still_parses() {
         other => panic!("wrong request: {other:?}"),
     }
 }
+
+#[test]
+fn lifecycle_v2_requests_parse_with_their_defaults() {
+    let unsettle: ClientRequest = serde_json::from_value(serde_json::json!({
+        "type": "unsettle_thread",
+        "thread_id": "th_1",
+    }))
+    .expect("an unsettle without restore parses");
+    assert_eq!(
+        unsettle,
+        ClientRequest::UnsettleThread {
+            thread_id: h4rn_protocol::ThreadId::new("th_1"),
+            restore: false,
+            restore_unsettled_at: None,
+        }
+    );
+    let pin: ClientRequest = serde_json::from_value(serde_json::json!({
+        "type": "pin_thread",
+        "thread_id": "th_1",
+    }))
+    .expect("a pin without a key parses");
+    assert!(matches!(
+        pin,
+        ClientRequest::PinThread {
+            order_key: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn lifecycle_settings_default_to_seven_days_and_null_means_never() {
+    let empty: h4rn_protocol::ThreadLifecycleSettings =
+        serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(empty, h4rn_protocol::ThreadLifecycleSettings::default());
+    assert_eq!(empty.auto_settle_after_days, Some(7));
+    assert!(empty.settle_on_merge);
+    assert!(!empty.keep_pull_requests);
+
+    let never: h4rn_protocol::ThreadLifecycleSettings =
+        serde_json::from_value(serde_json::json!({ "auto_settle_after_days": null })).unwrap();
+    assert_eq!(never.auto_settle_after_days, None);
+    assert!(never.is_valid());
+    for (days, valid) in [(0, false), (1, true), (90, true), (91, false)] {
+        let settings = h4rn_protocol::ThreadLifecycleSettings {
+            auto_settle_after_days: Some(days),
+            ..Default::default()
+        };
+        assert_eq!(settings.is_valid(), valid, "{days}");
+    }
+}

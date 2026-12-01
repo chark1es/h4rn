@@ -1117,7 +1117,7 @@ impl ScheduleService {
                     self.reconcile_thread(thread_id, task).await?;
                     self.inner
                         .manager
-                        .send_message(thread_id, prompt, Vec::new())
+                        .send_automatic_message(thread_id, prompt, Vec::new(), None, None)
                         .await
                         .map(|accepted| Some(accepted.thread_id))
                         .map_err(|error| error.to_string())

@@ -119,6 +119,53 @@ async fn boot_full(
     extra_bind: Option<std::net::SocketAddr>,
     harness: Arc<dyn h4rn_harness::Harness>,
 ) -> TestDaemon {
+    boot_full_with_clock(
+        settings,
+        journal,
+        tick_interval,
+        bind,
+        extra_bind,
+        harness,
+        None,
+    )
+    .await
+}
+
+/// A wall clock that a test can move ahead by whole days.
+#[derive(Clone, Debug, Default)]
+struct AheadClock {
+    ahead_ms: Arc<std::sync::atomic::AtomicI64>,
+}
+
+impl AheadClock {
+    fn advance(&self, by: chrono::TimeDelta) {
+        self.ahead_ms
+            .fetch_add(by.num_milliseconds(), std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl h4rn_daemon::threads::Clock for AheadClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc::now()
+            + chrono::TimeDelta::milliseconds(
+                self.ahead_ms.load(std::sync::atomic::Ordering::SeqCst),
+            )
+    }
+
+    fn monotonic(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+}
+
+async fn boot_full_with_clock(
+    settings: LifecycleSettings,
+    journal: Option<Arc<dyn h4rn_daemon::journal::Journal>>,
+    tick_interval: Duration,
+    bind: std::net::SocketAddr,
+    extra_bind: Option<std::net::SocketAddr>,
+    harness: Arc<dyn h4rn_harness::Harness>,
+    clock: Option<Arc<dyn h4rn_daemon::threads::Clock>>,
+) -> TestDaemon {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = Config {
         data_dir: dir.path().to_path_buf(),
@@ -132,7 +179,7 @@ async fn boot_full(
     let options = ThreadManagerOptions {
         settings,
         tick_interval,
-        clock: None,
+        clock,
     };
     let mut builder = DaemonBuilder::new(config)
         .with_local_host(HostId::new("host_guest_test"), "guest test")
@@ -2963,9 +3010,15 @@ async fn startup_recovers_a_send_that_never_reached_the_thread_as_dismissed() {
 
 #[tokio::test]
 async fn an_auto_settled_thread_ends_its_guest_link() {
-    let daemon = boot_with(
-        LifecycleSettings::default().with_auto_settle(chrono::Duration::seconds(5)),
+    let clock = AheadClock::default();
+    let daemon = boot_full_with_clock(
+        LifecycleSettings::default(),
         None,
+        Duration::from_millis(20),
+        "127.0.0.1:0".parse().expect("bind"),
+        None,
+        Arc::new(FakeHarness::new()),
+        Some(Arc::new(clock.clone())),
     )
     .await;
     let base = format!("http://{}", daemon.addr);
@@ -2975,10 +3028,33 @@ async fn an_auto_settled_thread_ends_its_guest_link() {
     let browser = bound_browser(&base, &link).await;
     assert_eq!(browser.state(0).await.state, GuestLinkState::Active);
 
-    // The idle rule is derived, so only the ticker can apply it. Watch the
-    // thread tab, never the guest link: a poll would end the link itself. The
-    // read can report Settled a moment before the tick's hook runs, so wait
-    // for the link to actually go.
+    // Eight idle days pass: the auto-settle sweep (default 7 days) settles
+    // the thread and its settle hook ends the link. Watch the thread tab,
+    // never the guest link: a poll would end the link itself. The read can
+    // report Settled a moment before the hook runs, so wait for the link to
+    // actually go.
+    let idle_deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let summary = match owner
+            .request(ClientRequest::GetThread {
+                thread_id: thread_id.clone(),
+                since_seq: u64::MAX,
+            })
+            .await
+        {
+            ResponseBody::Thread { summary, .. } => summary,
+            other => panic!("unexpected thread response: {other:?}"),
+        };
+        if summary.active_turn_id.is_none() && summary.lifecycle.last_turn_completed_at.is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < idle_deadline,
+            "the first turn never finished"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    clock.advance(chrono::TimeDelta::days(8));
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         let response = owner
@@ -3033,7 +3109,7 @@ async fn the_sweep_ends_a_link_left_on_a_settled_thread() {
     // normally ends the link, and this test pretends that call never happened.
     daemon
         .manager
-        .set_thread_tab(&thread_id, ThreadTab::Settled, false)
+        .record_settle_without_hooks(&thread_id)
         .await
         .expect("settle the thread");
     assert_eq!(guest_link_count(&daemon).await, 1);
@@ -3121,7 +3197,7 @@ async fn a_guest_read_of_a_settled_thread_revokes_instead_of_reading() {
 
     daemon
         .manager
-        .set_thread_tab(&thread_id, ThreadTab::Settled, false)
+        .record_settle_without_hooks(&thread_id)
         .await
         .expect("settle the thread");
     assert_eq!(guest_link_count(&daemon).await, 1);
@@ -5293,7 +5369,7 @@ async fn a_thread_settled_after_the_placement_check_gets_no_card() {
     // submission lock this submit is holding.
     daemon
         .manager
-        .set_thread_tab(&thread_id, ThreadTab::Settled, false)
+        .record_settle_without_hooks(&thread_id)
         .await
         .expect("settle the thread");
     gate.release();
@@ -5372,7 +5448,7 @@ async fn a_refused_placement_keeps_its_cleanup_record_when_files_cannot_be_remov
     // file removal out of the database.
     daemon
         .manager
-        .set_thread_tab(&thread_id, ThreadTab::Settled, false)
+        .record_settle_without_hooks(&thread_id)
         .await
         .expect("settle the thread");
     gate.release();

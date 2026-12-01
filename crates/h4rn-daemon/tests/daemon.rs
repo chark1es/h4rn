@@ -27,9 +27,9 @@ use h4rn_protocol::{
     AgentState, ApprovalDecision, AutoResumePolicy, ClientFrame, ClientRequest, DeviceId,
     DeviceInfo, Event, ForgeCredentialSource, ForgeKind, HarnessKind, HostId, Item,
     LinearProjectTeam, MessageRole, ProtoError, ProtoErrorCode, ProxyProfileDraft, ResponseBody,
-    ResumeState, ServerFrame, TextGenerationSettings, ThreadFilter, ThreadId, ThreadTab,
-    TitleModelMode, TitleModelSetting, ToolCallStatus, Topic, TurnStatus, UsageGroupBy, UsageRange,
-    UsageScope,
+    ResumeState, ServerFrame, TextGenerationSettings, ThreadFilter, ThreadId, ThreadSection,
+    ThreadTab, TitleModelMode, TitleModelSetting, ToolCallStatus, Topic, TurnStatus, UsageGroupBy,
+    UsageRange, UsageScope,
 };
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
@@ -638,7 +638,7 @@ async fn rejects_missing_and_wrong_tokens() {
 }
 
 #[tokio::test]
-async fn creates_streams_and_moves_working_done_settled() {
+async fn creates_streams_and_moves_between_active_pinned_and_settled() {
     let daemon = boot().await;
     let host = host_id_for(&daemon).await;
 
@@ -691,32 +691,30 @@ async fn creates_streams_and_moves_working_done_settled() {
     // The daemon finished the turn; nobody placed it.
     assert!(!done.placed_by_user);
 
-    // Another client's manual move to Done arrives as the same plain summary,
-    // but names the placement so a notifier does not call it "Finished".
+    assert_eq!(done.lifecycle.section, Some(ThreadSection::Active));
+
+    // Another client's pin arrives as the same plain summary, but names the
+    // placement so a notifier does not call it "Finished".
     let mut other = Client::connect(&daemon).await;
     other.hello().await;
     other
-        .request(ClientRequest::SetThreadTab {
+        .request(ClientRequest::PinThread {
             thread_id: thread_id.clone(),
-            tab: ThreadTab::Working,
-            pinned: false,
+            order_key: Some("m".into()),
         })
         .await
-        .expect("reopen");
-    let (_, reopened) = other.wait_for_tab(ThreadTab::Working).await;
-    assert!(reopened.placed_by_user);
-    other
-        .request(ClientRequest::SetThreadTab {
-            thread_id: thread_id.clone(),
-            tab: ThreadTab::Done,
-            pinned: false,
-        })
-        .await
-        .expect("done by hand");
-    let placed = client.wait_for_tab(ThreadTab::Done).await;
-    assert!(placed.1.placed_by_user);
+        .expect("pin");
+    let (_, event) = other
+        .wait_event(|event| matches!(event, Event::ThreadUpserted(summary) if summary.pinned))
+        .await;
+    let Event::ThreadUpserted(pinned) = event else {
+        unreachable!()
+    };
+    assert!(pinned.placed_by_user);
+    assert_eq!(pinned.lifecycle.section, Some(ThreadSection::Pinned));
+    assert_eq!(pinned.lifecycle.pin_order_key.as_deref(), Some("m"));
 
-    // Manual Settled sticks.
+    // The legacy Settled move settles, clears the pin and marks it read.
     let result = client
         .request(ClientRequest::SetThreadTab {
             thread_id: thread_id.clone(),
@@ -728,7 +726,33 @@ async fn creates_streams_and_moves_working_done_settled() {
     assert_eq!(result, ResponseBody::Ack);
     let (_, settled) = client.wait_for_tab(ThreadTab::Settled).await;
     assert!(!settled.unread);
+    assert!(!settled.pinned);
     assert!(settled.placed_by_user);
+
+    // The legacy Done move un-settles it to Active.
+    other
+        .request(ClientRequest::SetThreadTab {
+            thread_id: thread_id.clone(),
+            tab: ThreadTab::Done,
+            pinned: false,
+        })
+        .await
+        .expect("done by hand");
+    let (_, placed) = client.wait_for_tab(ThreadTab::Done).await;
+    assert!(placed.placed_by_user);
+    assert_eq!(
+        placed.lifecycle.settled_override,
+        Some(h4rn_protocol::SettledOverride::Active)
+    );
+
+    // Settled sticks.
+    client
+        .request(ClientRequest::SettleThread {
+            thread_id: thread_id.clone(),
+        })
+        .await
+        .expect("settle again");
+    client.wait_for_tab(ThreadTab::Settled).await;
 
     let threads = client
         .request(ClientRequest::ListThreads {
@@ -977,7 +1001,7 @@ async fn subscribe_answers_with_the_journal_head_it_served() {
 }
 
 #[tokio::test]
-async fn send_message_starts_a_new_turn_and_clears_a_pin() {
+async fn send_message_starts_a_new_turn_and_keeps_a_pin() {
     let daemon = boot().await;
     let host = host_id_for(&daemon).await;
 
@@ -996,8 +1020,13 @@ async fn send_message_starts_a_new_turn_and_clears_a_pin() {
         })
         .await
         .expect("pin");
-    let (_, pinned) = client.wait_for_tab(ThreadTab::Working).await;
-    assert!(pinned.pinned);
+    let (_, event) = client
+        .wait_event(|event| matches!(event, Event::ThreadUpserted(summary) if summary.pinned))
+        .await;
+    let Event::ThreadUpserted(pinned) = event else {
+        unreachable!()
+    };
+    assert_eq!(pinned.lifecycle.section, Some(ThreadSection::Pinned));
 
     client
         .request(ClientRequest::SendMessage {
@@ -1017,7 +1046,8 @@ async fn send_message_starts_a_new_turn_and_clears_a_pin() {
         .await;
     assert!(matches!(event, Event::MessageDelta { .. }));
     let (_, summary) = client.wait_for_tab(ThreadTab::Working).await;
-    assert!(!summary.pinned, "a new turn clears the manual pin");
+    assert!(summary.pinned, "a pin is durable across turns (ADR-056)");
+    assert_eq!(summary.lifecycle.section, Some(ThreadSection::Pinned));
     let (_, status) = client.wait_for_turn_completed().await;
     assert_eq!(status, TurnStatus::Completed);
 
@@ -1106,13 +1136,12 @@ async fn fork_thread_returns_the_new_thread_with_its_lineage() {
 }
 
 #[tokio::test]
-async fn auto_settle_moves_a_done_thread_to_settled() {
+async fn auto_settle_settles_an_idle_thread_after_seven_days_backdated() {
     let clock = ManualClock::new();
     let options = clocked_options(
         &clock,
         LifecycleSettings::default()
             .with_working_exit_grace(chrono::TimeDelta::seconds(1))
-            .with_auto_settle(chrono::TimeDelta::seconds(2))
             .with_stale_bypass(chrono::TimeDelta::seconds(60)),
     );
     let daemon = boot_with(options, FakeHarness::new()).await;
@@ -1120,18 +1149,30 @@ async fn auto_settle_moves_a_done_thread_to_settled() {
 
     let mut client = Client::connect(&daemon).await;
     client.hello().await;
-    create_with_host(&mut client, host, "settle me", HarnessKind::ClaudeCode).await;
+    let created = create_with_host(&mut client, host, "settle me", HarnessKind::ClaudeCode).await;
     client.wait_for_turn_completed().await;
 
-    // Cross the post-turn grace: Done is the tab, and moves only on a tick.
+    // Cross the post-turn grace: the thread is Active (the legacy Done tab).
     clock.advance(chrono::TimeDelta::seconds(1) + chrono::TimeDelta::milliseconds(1));
-    client.wait_for_tab(ThreadTab::Done).await;
+    let (_, active) = client.wait_for_tab(ThreadTab::Done).await;
+    assert_eq!(active.lifecycle.section, Some(ThreadSection::Active));
+    let completed_at = active
+        .lifecycle
+        .last_turn_completed_at
+        .expect("the turn's completion is in the summary");
 
-    // Cross the auto-settle window. Virtual time cannot jump over the tab, so
-    // the Done row above is always observed first.
-    clock.advance(chrono::TimeDelta::seconds(2) + chrono::TimeDelta::milliseconds(1));
+    // Just under seven days of inactivity: still Active, even after a sweep.
+    clock.advance(chrono::TimeDelta::days(7) - chrono::TimeDelta::seconds(10));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let summary = thread_summary(&mut client, &created.thread_id).await;
+    assert_eq!(summary.lifecycle.settled_override, None, "{summary:?}");
+
+    // Past seven days the sweep settles it, dated to when it went quiet.
+    clock.advance(chrono::TimeDelta::seconds(70));
     let (_, settled) = client.wait_for_tab(ThreadTab::Settled).await;
-    assert!(!settled.unread, "settling clears the unread marker");
+    assert_eq!(settled.lifecycle.section, Some(ThreadSection::Settled));
+    assert_eq!(settled.lifecycle.settled_at, Some(completed_at));
+    assert!(!settled.placed_by_user, "the sweep is not a person's move");
 
     daemon.stop().await;
 }
@@ -3422,7 +3463,7 @@ async fn schedules(client: &mut Client) -> Vec<h4rn_protocol::ResumeSchedule> {
 }
 
 #[tokio::test]
-async fn a_limit_hit_stays_working_and_auto_resumes_at_the_provider_reset() {
+async fn a_limit_hit_waits_in_active_and_auto_resumes_at_the_provider_reset() {
     let clock = ManualClock::new();
     let reset_at = clock.now() + chrono::TimeDelta::seconds(4);
     let daemon = boot_with(
@@ -3464,7 +3505,11 @@ async fn a_limit_hit_stays_working_and_auto_resumes_at_the_provider_reset() {
     let (_, status) = client.wait_for_turn_completed().await;
     assert_eq!(status, TurnStatus::Failed);
     let limited = thread_summary(&mut client, &thread_id).await;
-    assert_eq!(limited.tab, ThreadTab::Working);
+    // A limit pause is not Working, even with auto-resume armed (ADR-056):
+    // the thread waits in Active with its scheduled state.
+    assert_eq!(limited.tab, ThreadTab::Done);
+    assert!(!limited.lifecycle.working);
+    assert_eq!(limited.lifecycle.section, Some(ThreadSection::Active));
     assert_eq!(limited.agent_state, AgentState::Scheduled);
     let resume_at = limited
         .resume_at

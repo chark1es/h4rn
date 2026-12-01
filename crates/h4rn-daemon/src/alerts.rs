@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use h4rn_protocol::{
-    AgentActivity, AgentAlertSettings, AgentAlertState, Event, ThreadId, ThreadSummary, ThreadTab,
-    TurnId, TurnStatus,
+    AgentActivity, AgentAlertSettings, AgentAlertState, Event, ThreadId, ThreadSummary, TurnId,
+    TurnStatus,
 };
 use tokio::sync::{Mutex, RwLock, broadcast};
 use tokio::task::JoinHandle;
@@ -398,7 +398,7 @@ impl AgentAlertService {
         }
         match wire.event {
             Event::ThreadUpserted(summary) => {
-                if summary.tab == ThreadTab::Working {
+                if summary.lifecycle.working {
                     // A new turn is a new set of transitions: its result can
                     // alert even when it repeats the previous one. The turn id
                     // stays: it is what keeps one turn start from publishing
@@ -653,6 +653,10 @@ mod tests {
         use h4rn_protocol::{AgentState, HarnessKind, HostId, RuntimeMode, ThreadTab, Usage};
 
         ThreadSummary {
+            lifecycle: Box::new(h4rn_protocol::ThreadLifecycleView {
+                working: true,
+                ..Default::default()
+            }),
             thread_id: thread_id.clone(),
             parent_thread_id: parent.map(ThreadId::new),
             host: HostId::new("host_test"),

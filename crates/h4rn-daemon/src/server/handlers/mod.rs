@@ -27,6 +27,7 @@ pub(super) mod schedules;
 pub(super) mod skills;
 pub(super) mod subagents;
 pub(super) mod text_generation;
+pub(super) mod thread_lifecycle;
 pub(super) mod usage;
 pub(super) mod worktrees;
 
@@ -98,6 +99,7 @@ declare_services! {
     Alerts => alerts,
     Schedules => schedules,
     Import => import,
+    ThreadLifecycle => thread_lifecycle,
 }
 
 /// Spawns every registered service's forwarder for one connection.

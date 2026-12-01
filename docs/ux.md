@@ -280,49 +280,52 @@ without leaving h4rn.
 
 ## 3. Thread lifecycle and the attention model
 
-Working / Done / Settled are the only tabs. They are a **state machine**, not folders. A thread appears in exactly one tab (or in the Snoozed section), and the tab is derived from facts, not from where the user last dragged it — except for an explicit manual override, which is labeled.
+Threads follow T3 Code's model (ADR-056). Settlement, pins and list order are **stored**: a thread is Settled because the person or the auto-settle sweep settled it, and it stays there until it gets new work. Every thread is in exactly one **section**, in this precedence: **Snoozed**, **Settled**, **Pinned**, **Working**, **Active**. A new thread, and one that never ran, is Active.
+
+The sidebar still shows the three legacy tabs until the section sidebar lands; they read the summary's `tab` projection: Working when the thread is working, Settled when it is settled, and Done for everything else (Active and Pinned threads).
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Working: turn queued or running
-    Working --> Working: tool call / approval / question
-    Working --> Working: usage limit + auto-resume armed
-    Working --> Done: turn finished, not acknowledged
-    Working --> Done: limit hit, auto-resume off or cancelled
-    Working --> Working: host lost mid-turn (needs you)
-    Done --> Settled: acknowledged
-    Done --> Working: reply / resume / reopen
-    Settled --> Working: new turn
-    Working --> Settled: settle now (manual)
-    Working --> Settled: 24 h idle with no pending hand
-    Done --> Settled: 24 h idle
-    Working --> Working: manual "keep in Working" pin
+    [*] --> Active: created, imported as a fork
+    [*] --> Settled: imported conversation
+    Active --> Working: turn queued or running, or background work holds it
+    Working --> Active: turn ended and no background work holds it (after the 2 s grace)
+    Working --> Active: a hand raised (approval, question, guest message) or a failure to see
+    Active --> Pinned: pin
+    Working --> Pinned: pin
+    Pinned --> Active: unpin
+    Active --> Settled: settle (by hand)
+    Active --> Settled: idle 7 days (sweep, backdated)
+    Working --> Settled: settle by hand while only background work holds it (ends its watches)
+    Pinned --> Settled: settle (clears the pin)
+    Settled --> Pinned: pin
+    Settled --> Active: un-settle, or any new message
+    Active --> Snoozed: snooze
+    Pinned --> Snoozed: snooze (the pin stays)
+    Settled --> Snoozed: snooze
+    Snoozed --> Active: snooze ends, a typed message, or a raised hand shows it early
+    Snoozed --> Pinned: pin, or the snooze of a pinned thread ends
+    Snoozed --> Settled: settle (clears the snooze), or the snooze of a settled thread ends
 ```
 
-### Placement rules, in priority order
+The diagram names where a thread is listed, not every fact it carries: a pinned or settled thread can be working too, and shows in Pinned or Settled because those sections come first. Where the diagram says Active, a thread that is working at that moment is listed in Working instead.
 
-| # | Fact | Placement | Orb / glyph | Needs you |
-|---|---|---|---|---|
-| 1 | Manual `settled` override | Settled | static check | no |
-| 2 | Pending approval, question, or failed turn | Working | held shape / strike glyph + word | **yes** |
-| 3 | Turn running, tool call, streaming | Working | working orb | no |
-| 4 | Turn queued behind another run | Working | slow breathing + “Queued” | no |
-| 5 | Usage limit hit, auto-resume armed | Working | slow breathing + clock + countdown | no (cancel is available) |
-| 6 | Usage limit hit, auto-resume off/cancelled | Done | strike/limit glyph + “Needs you” | **yes** |
-| 7 | Host unreachable while a turn was active | Working | offline glyph + “Host unreachable” | **yes** (can’t act until host returns) |
-| 8 | Turn finished, not acknowledged | Done | static check + “Unread” | **yes** (acknowledge) |
-| 9 | Acknowledged | Settled | static check, dimmed | no |
-| 10 | Idle 24 h with no pending hand | Settled | static check, dimmed | no |
+### Rules
 
-- **Done is a debt, not an archive.** A Done row shows the elapsed time since the turn finished and an `Acknowledge` action. Acknowledging moves it to Settled. Opening a Done thread and reading to the end does **not** auto-acknowledge; the user must press `A` (or “Acknowledge”), so a skim does not erase a result they have not judged.
-- **Approvals stay in Working.** A thread raising a hand is still Working, with a cue badge and a standby bar. It never silently drops into Done.
-- **Snooze** removes a thread from all three tabs into the **Snoozed** section below the list, with the wake time. Snoozing an existing question means “ask me later”; a *new* hand raised after the snooze wakes the thread immediately. Run completion alone does not wake a snoozed thread. Presets: 1 h, 3 h, tomorrow 09:00, next week, custom date/time. Snoozed threads are excluded from tab counts.
-- **Manual override** (row menu → Move to):
-  - **Keep in Working** — a pin. It keeps an idle thread visible in Working with a `Pinned` marker; the orb shows the true state (`Idle`), never a fake running animation.
-  - **Move to Done** — acknowledge; allowed only when no turn is active (otherwise disabled with the reason “A turn is running”).
-  - **Settle now** — allowed at any time; if a turn is running, confirm: “Settling hides this thread and closes idle terminals. The running turn continues on atlas.”
-  - **Reopen** — Settled → Done, or → Working if a turn is active.
-- **Auto-settle** at 24 h of inactivity (default, configurable per host). Inactivity means no user-authored message and no turn activity. A pending approval, question, failure, queued turn, scheduled resume, PR watch or snooze holds settlement. Auto-settle closes terminals sitting at an idle prompt and keeps their output.
+| Fact | Section | Needs you |
+|---|---|---|
+| Snooze in effect and no hand raised since it began | Snoozed | no |
+| Stored override is Settled | Settled | no |
+| Pinned | Pinned | if a hand is raised |
+| Turn running or queued, or a watched pull request or working subagent holds it; no hand raised (or the 2 s grace after) | Working | no |
+| Everything else, including a pending approval, question, guest message, failure or limit pause | Active | **yes** when a hand is raised or a turn finished since the last visit |
+
+- **Working** is T3's predicate: a running or queued turn, or background work the thread waits on (a watched pull request, a subagent that is still working), with no raised hand. Background work does not hold a thread while a failure waits to be seen (a failed turn, a token or turn limit, or a raised failure); once the person has seen it, the background work holds it again. A rate-limited thread is not working, even with auto-resume armed. After a turn ends the row stays in Working for 2 s so a continuation does not flap it; the grace is skipped when the thread needs the person, was just moved, is pinned, settled or snoozed, or when the run completed 60 s or more ago.
+- **Unread** means a turn completed after the person last opened the thread. Opening a thread records a visit on the daemon, so every device agrees.
+- **Pins** are durable: a pin survives new turns and restarts, and a pinned thread never auto-settles. Pinning a settled thread brings it back to Active (pinned). Pinned threads have their own order; Active threads can be ordered too.
+- **Settle** is refused while a turn runs, an approval or question waits, or a typed message is queued (the reason is shown). Settling cancels queued automatic runs, clears the pin, the order and the snooze, turns off limit auto-resume, ends the guest link and stops pull-request watches. A settled thread cannot start a pull-request watch; bring it back to Active first. Any new message un-settles the thread.
+- **Snooze** hides a thread until its time. A raised hand (an approval, a new question, a guest message, a new failure) shows it early, but the stored snooze stays: once the hand is dealt with, the thread is snoozed again. Only a message the person types, or answering its question, ends a snooze; a scheduled run or a pull-request wake does not. Run completion never wakes it. Snoozing is refused while an approval or guest message waits or a turn is about to start.
+- **Auto-settle** runs on the daemon every minute, so it happens while the apps are closed. After **7 days** without activity (1 to 90 days, or Never; machine-wide) a thread settles, dated to when it went quiet. Activity means the last user message and the last turn's request, start and end; an early snooze wake or a snooze that ran out counts too. Placement changes and visits do not. Changing the setting, starting a watch or setting a thread to Never is ordered with a settle already being written: it either counts for that decision or waits until the settle is stored. A thread is skipped while it has a stored override, a pin, auto-settle set to Never, a raised hand, a running or queued turn, a limit pause with auto-resume armed, background work, a pull-request watch or an effective snooze; with **Keep threads with a pull request** on, any linked thread is skipped. When the last watch or working subagent lets go, the sweep runs at once. A subagent thread settles with its parent, in the same sweep however deep it is.
 - **Clock truth:** the server owns the reset time and settlement; the client renders with a measured clock offset and shows “just now / 2 min ago” plus an absolute time on hover. A sleeping phone never computes a countdown from stale local time.
 
 ### Attention policy (notifications)

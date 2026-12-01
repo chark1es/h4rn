@@ -395,6 +395,7 @@ impl ToolProvider for AgentToolsProvider {
                         "title": title,
                         "state": summary.agent_state,
                         "tab": summary.tab,
+                        "section": summary.lifecycle.section,
                         "harness": summary.harness,
                         "model": summary.model,
                         "runtime_mode": summary.runtime_mode,

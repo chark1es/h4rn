@@ -926,6 +926,8 @@ export class H4rnClient {
         hosts: hello.hosts,
         localHostId: hello.local_host,
         daemonTimezone: hello.daemon_timezone ?? "",
+        // A daemon older than ADR-056 omits it and speaks the three tabs.
+        threadLifecycle: hello.thread_lifecycle ?? 1,
         serverVersion: hello.server_version,
         deviceId: hello.device_id,
         // A daemon older than this field answers without it, and a signed-out

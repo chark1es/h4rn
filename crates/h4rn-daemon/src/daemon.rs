@@ -449,9 +449,16 @@ impl DaemonBuilder {
             .await
             .map_err(|error| anyhow::anyhow!("open guest links: {error}"))?,
         );
-        // The 24-hour auto-settle and a merged branch are derived placements,
-        // so the manager tells the guest service when a thread becomes Settled.
+        // Every settle (by hand or by the auto-settle sweep) ends the thread's
+        // guest link, so the manager tells the guest service (ADR-044).
         manager.set_settle_hook(Arc::clone(&guest) as Arc<dyn crate::threads::SettleHook>);
+        // The machine's auto-settle settings (ADR-056), read by the sweep.
+        manager.set_lifecycle_settings_store(Arc::new(
+            crate::thread_lifecycle::ThreadLifecycleSettingsStore::load(
+                self.config.data_dir.join("thread-lifecycle.json"),
+            )
+            .await,
+        ));
 
         // Titles can come from an installed coding agent or a configured text
         // generator; the service decides per thread from its saved settings.
@@ -544,6 +551,13 @@ impl DaemonBuilder {
         // grants they were created under.
         pr_links.restore_watches().await;
         pr_links.start();
+        // Settling stops a thread's watches, and the auto-settle sweep reads
+        // its links (a watch holds settlement; "keep threads with a pull
+        // request" holds any linked thread).
+        manager.set_settle_hook(Arc::clone(&pr_links) as Arc<dyn crate::threads::SettleHook>);
+        manager.set_link_facts_source(
+            Arc::clone(&pr_links) as Arc<dyn crate::threads::LinkFactsSource>
+        );
         let linear = match self.linear_endpoint.as_deref() {
             Some(endpoint) => {
                 crate::linear::LinearService::open_with_endpoint(&self.config.data_dir, endpoint)

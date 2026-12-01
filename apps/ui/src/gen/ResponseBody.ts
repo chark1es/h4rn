@@ -102,6 +102,7 @@ import type { TextGenerator } from "./TextGenerator";
 import type { TextGeneratorTestReport } from "./TextGeneratorTestReport";
 import type { ThreadId } from "./ThreadId";
 import type { ThreadIssue } from "./ThreadIssue";
+import type { ThreadLifecycleSettings } from "./ThreadLifecycleSettings";
 import type { ThreadPullRequest } from "./ThreadPullRequest";
 import type { ThreadSummary } from "./ThreadSummary";
 import type { TrackedWorktree } from "./TrackedWorktree";
@@ -157,7 +158,16 @@ hosts: Array<HostSummary>,
  * phone in another zone. An older daemon omits it; the client falls
  * back to its own zone.
  */
-daemon_timezone: string, } | { "type": "hosts", 
+daemon_timezone: string, 
+/**
+ * The thread-lifecycle model the daemon speaks.
+ *
+ * `1` (and an older daemon, which omits it) is ADR-004's three
+ * tabs: only `SetThreadTab` and `Snooze` place a thread. `2` is
+ * ADR-056's stored settlement, pins and order keys, with the
+ * `SettleThread`, `PinThread`, `VisitThread` and related requests.
+ */
+thread_lifecycle?: number, } | { "type": "hosts", 
 /**
  * Reachable hosts.
  */
@@ -820,7 +830,11 @@ worktrees: Array<TrackedWorktree>, } | { "type": "worktree_settings",
 /**
  * Current settings, as saved.
  */
-settings: WorktreeSettings, } | { "type": "agent_alert_settings", 
+settings: WorktreeSettings, } | { "type": "thread_lifecycle_settings", 
+/**
+ * Current settings, as saved.
+ */
+settings: ThreadLifecycleSettings, } | { "type": "agent_alert_settings", 
 /**
  * Current settings, as saved.
  */
