@@ -754,8 +754,9 @@ struct Inner {
     /// file restore does. Each record holds the same handle, so a summary
     /// reflects a saved change without touching every open thread.
     file_rewind: Arc<AtomicBool>,
-    /// A test-only failure the next journal append reports.
-    append_failure: std::sync::Mutex<Option<String>>,
+    /// A test-only failure a coming journal append reports: the number of
+    /// appends to let through first, and the message.
+    append_failure: std::sync::Mutex<Option<(usize, String)>>,
     threads: Mutex<HashMap<String, ThreadHandle>>,
     ticker: std::sync::Mutex<Option<JoinHandle<()>>>,
     closed: AtomicBool,
@@ -4888,11 +4889,17 @@ impl ThreadManager {
     /// production path.
     #[doc(hidden)]
     pub fn fail_next_append(&self, message: impl Into<String>) {
+        self.fail_append_after(0, message);
+    }
+
+    /// Lets `skip` journal appends through, then fails the next with `message`.
+    #[doc(hidden)]
+    pub fn fail_append_after(&self, skip: usize, message: impl Into<String>) {
         *self
             .inner
             .append_failure
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(message.into());
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((skip, message.into()));
     }
 
     /// The outside grant whose turn is running, with that turn's ceiling.
@@ -9449,6 +9456,14 @@ impl ThreadManager {
     /// write (an unpin, un-settle, wake and key together); the neighbours'
     /// new keys follow. A neighbour that left the section in between keeps
     /// its own place: its key no longer applies.
+    ///
+    /// The journal writes one thread at a time, so once the moved thread is
+    /// written the move has happened and the request answers with it. A
+    /// neighbour whose key then fails to save is logged and skipped, not
+    /// reported as a refusal: an error here would tell the client nothing
+    /// moved when the thread already did. A skipped neighbour can briefly
+    /// share a key with another row; both sides break such ties by thread
+    /// id, and the next drop in that section sees the tie and re-spreads it.
     pub async fn arrange_thread(
         &self,
         thread_id: &ThreadId,
@@ -9569,9 +9584,13 @@ impl ThreadManager {
                     at,
                 },
             };
-            self.inner
-                .emit(&mut record, vec![event], Vec::new())
-                .await?;
+            if let Err(error) = self.inner.emit(&mut record, vec![event], Vec::new()).await {
+                tracing::warn!(
+                    %error,
+                    thread_id = %entry.thread_id,
+                    "a dragged thread moved, but a neighbour's new place was not saved"
+                );
+            }
         }
         Ok(summary)
     }
@@ -11746,6 +11765,22 @@ impl Inner {
         }
     }
 
+    /// The test-only failure this append reports, if one is due now.
+    fn take_append_failure(&self) -> Option<String> {
+        let mut failure = self
+            .append_failure
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match failure.as_mut() {
+            Some((skip, _)) if *skip > 0 => {
+                *skip -= 1;
+                None
+            }
+            Some(_) => failure.take().map(|(_, message)| message),
+            None => None,
+        }
+    }
+
     /// Applies `domain`, appends both logs, runs `commit`, then broadcasts.
     ///
     /// The append is the decision; `commit` is another durable half of the same
@@ -11813,12 +11848,7 @@ impl Inner {
         // it is durable, to close a socket in that exact window.
         self.pause_append(&domain).await;
         let _guard = self.emit_lock.lock().await;
-        if let Some(message) = self
-            .append_failure
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
+        if let Some(message) = self.take_append_failure() {
             return Err(ManagerError::Internal(message));
         }
         let appended = match (pending_item, steer_item) {

@@ -1818,3 +1818,51 @@ async fn a_drag_out_of_settled_and_into_pinned_writes_its_keys() {
     );
     manager.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_neighbour_key_that_fails_to_save_does_not_undo_the_answer_for_a_moved_thread() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, _clock) = clocked_manager(&host).await;
+    let mut events = manager.subscribe();
+    let dragged = finished_thread(&manager, &mut events, workspace.path(), &host, "drag").await;
+    let first = finished_thread(&manager, &mut events, workspace.path(), &host, "first").await;
+    let second = finished_thread(&manager, &mut events, workspace.path(), &host, "second").await;
+
+    // The moved thread's write goes through; the first neighbour's fails.
+    manager.fail_append_after(1, "the journal is unavailable");
+    let moved = manager
+        .arrange_thread(
+            &dragged,
+            ThreadArrangement::ReorderActive {
+                order_key: "c".into(),
+            },
+            vec![order(&first, "f"), order(&second, "k")],
+        )
+        .await
+        .expect("the move happened, so the drop is not refused");
+    assert_eq!(moved.thread_id, dragged);
+
+    let saved_key = |events: Vec<ThreadEvent>| {
+        events.into_iter().rev().find_map(|event| match event {
+            ThreadEvent::ActiveReordered { order_key, .. } => Some(order_key),
+            _ => None,
+        })
+    };
+    let journal = &manager.inner.journal;
+    assert_eq!(
+        saved_key(journal.read_domain(&dragged).await.expect("domain")).as_deref(),
+        Some("c")
+    );
+    assert_eq!(
+        saved_key(journal.read_domain(&first).await.expect("domain")),
+        None,
+        "the failed neighbour's key never reached the journal"
+    );
+    assert_eq!(
+        saved_key(journal.read_domain(&second).await.expect("domain")).as_deref(),
+        Some("k"),
+        "the neighbours after a failed one are still written"
+    );
+    manager.shutdown().await;
+}
