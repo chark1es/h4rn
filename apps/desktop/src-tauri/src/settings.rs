@@ -1,7 +1,8 @@
 //! Shell settings that must be known before the UI loads.
 //!
-//! "Keep running in tray" changes what the window's close button does, so the
-//! Rust shell reads it during setup and owns the file. The view reads and
+//! "Keep running in tray" changes where the window's close button puts the
+//! window (closing never quits; see `lifecycle::close_target`), so the Rust
+//! shell reads it during setup and owns the file. The view reads and
 //! writes the same value through `shell_settings` and
 //! `shell_set_keep_in_tray`. The other startup switch, "Open at login", is the
 //! autostart plugin's own registration and needs no file here.
@@ -9,7 +10,8 @@
 //! A tray icon can fail to be created (no appindicator, a locked-down desktop,
 //! an unsupported session). Hiding the window when there is no tray would
 //! leave the app with no window and no way back, so the shell records whether
-//! the tray exists and only honours the choice when it does.
+//! the tray exists and only honours the choice when it does; without it the
+//! window is minimized instead (or, on macOS, hidden to the Dock).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
 use crate::diagnostics;
+use crate::lifecycle::{self, CloseTarget};
 
 /// File name under the app's configuration directory.
 const FILE_NAME: &str = "shell.json";
@@ -28,7 +31,7 @@ const FILE_NAME: &str = "shell.json";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellSettings {
-    /// Closing the main window hides it instead of quitting.
+    /// Closing the main window hides it to the tray instead of minimizing it.
     pub keep_in_tray: bool,
 }
 
@@ -38,6 +41,8 @@ pub struct ShellSettingsView {
     pub keep_in_tray: bool,
     /// Whether this run actually created a tray icon.
     pub tray_available: bool,
+    /// Where closing the window puts it now, so the view can say so.
+    pub close_target: CloseTarget,
 }
 
 /// The copy the window handler reads on every close request.
@@ -52,17 +57,20 @@ fn lock(state: &ShellSettingsState) -> MutexGuard<'_, ShellSettings> {
     state.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether the close button should hide the window instead of quitting.
+/// Where the close button puts the window in this run.
 ///
-/// Both the choice and a working tray are required; otherwise the window
-/// would disappear with no way to bring it back.
-pub fn hides_on_close(keep_in_tray: bool, tray_available: bool) -> bool {
-    keep_in_tray && tray_available
+/// The tray needs both the choice and a working tray icon; otherwise the
+/// window would disappear with no way to bring it back.
+pub fn close_target(state: &ShellSettingsState, tray: &TrayAvailability) -> CloseTarget {
+    target_for(lock(state).keep_in_tray, tray)
 }
 
-/// Whether the close button should hide the window in this run.
-pub fn keep_in_tray(state: &ShellSettingsState, tray: &TrayAvailability) -> bool {
-    hides_on_close(lock(state).keep_in_tray, tray.0.load(Ordering::Relaxed))
+fn target_for(keep_in_tray: bool, tray: &TrayAvailability) -> CloseTarget {
+    lifecycle::close_target(
+        keep_in_tray,
+        tray.0.load(Ordering::Relaxed),
+        cfg!(target_os = "macos"),
+    )
 }
 
 fn file_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -99,7 +107,7 @@ fn write_to(path: &Path, settings: ShellSettings) -> Result<(), String> {
         .map_err(|error| format!("could not write {}: {error}", path.display()))
 }
 
-/// Reads the persisted settings, falling back to "quit on close".
+/// Reads the persisted settings, falling back to "minimize on close".
 pub fn load(app: &AppHandle) -> ShellSettings {
     file_path(app)
         .map(|path| read_from(&path))
@@ -110,6 +118,7 @@ fn view(settings: ShellSettings, tray: &TrayAvailability) -> ShellSettingsView {
     ShellSettingsView {
         keep_in_tray: settings.keep_in_tray,
         tray_available: tray.0.load(Ordering::Relaxed),
+        close_target: target_for(settings.keep_in_tray, tray),
     }
 }
 
@@ -131,8 +140,8 @@ pub fn shell_set_keep_in_tray(
     enabled: bool,
 ) -> Result<ShellSettingsView, String> {
     if enabled && !tray.0.load(Ordering::Relaxed) {
-        // Enabling this without a tray would make the close button hide the
-        // only window. Refuse instead of persisting a trap.
+        // Without a tray the window could only be hidden with no way back.
+        // Refuse instead of persisting a choice that cannot apply.
         return Err(
             "No tray icon is available in this session, so closing the window would leave no way back."
                 .into(),
@@ -146,7 +155,7 @@ pub fn shell_set_keep_in_tray(
     diagnostics::info(if enabled {
         "closing the window now keeps h4rn in the tray"
     } else {
-        "closing the window now quits h4rn"
+        "closing the window no longer hides h4rn in the tray"
     });
     Ok(view(next, &tray))
 }
@@ -175,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_broken_file_means_quit_on_close() {
+    fn a_missing_or_broken_file_means_no_tray() {
         let path = scratch_path();
         assert_eq!(read_from(&path), ShellSettings::default());
 
@@ -195,17 +204,46 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_tray_never_hides_the_only_window() {
-        assert!(!hides_on_close(true, false));
-        assert!(hides_on_close(true, true));
-        assert!(!hides_on_close(false, true));
+    fn a_missing_tray_never_hides_the_window_to_it() {
+        let state = ShellSettingsState(Mutex::new(ShellSettings { keep_in_tray: true }));
+        let tray = TrayAvailability(AtomicBool::new(false));
+        assert_ne!(close_target(&state, &tray), CloseTarget::Tray);
+        tray.0.store(true, Ordering::Relaxed);
+        assert_eq!(close_target(&state, &tray), CloseTarget::Tray);
+        lock(&state).keep_in_tray = false;
+        assert_ne!(close_target(&state, &tray), CloseTarget::Tray);
     }
 
     #[test]
     fn the_view_reports_what_the_shell_can_do() {
         let tray = TrayAvailability(AtomicBool::new(false));
-        assert!(!view(ShellSettings { keep_in_tray: true }, &tray).tray_available);
+        let without = view(ShellSettings { keep_in_tray: true }, &tray);
+        assert!(!without.tray_available);
+        assert_ne!(without.close_target, CloseTarget::Tray);
         tray.0.store(true, Ordering::Relaxed);
-        assert!(view(ShellSettings { keep_in_tray: true }, &tray).tray_available);
+        let with = view(ShellSettings { keep_in_tray: true }, &tray);
+        assert!(with.tray_available);
+        assert_eq!(with.close_target, CloseTarget::Tray);
+    }
+
+    #[test]
+    fn the_view_names_where_the_window_goes_on_close() {
+        let tray = TrayAvailability(AtomicBool::new(true));
+        let target = view(
+            ShellSettings {
+                keep_in_tray: false,
+            },
+            &tray,
+        )
+        .close_target;
+        let expected = if cfg!(target_os = "macos") {
+            "dock"
+        } else {
+            "taskbar"
+        };
+        assert_eq!(
+            serde_json::to_value(target).expect("encode"),
+            serde_json::json!(expected)
+        );
     }
 }

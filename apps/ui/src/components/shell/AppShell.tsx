@@ -81,6 +81,7 @@ import { projectName } from "@/lib/grouping";
 import { hostEnabled } from "@/lib/host-switch";
 import { titleWithShortcut } from "@/lib/keybindings";
 import { NewThreadDraftSession } from "@/lib/newThreadDraft";
+import { useDesktopQuitShortcut } from "@/lib/platform/desktopShell";
 import {
   closeLinkPullRequest,
   createThread,
@@ -884,6 +885,9 @@ function PhoneIdeNotice() {
  * the window crosses the phone breakpoint; it moves itself between corners.
  */
 export function AppShell() {
+  // Closing the desktop window only hides or minimizes it; Ctrl+Q quits on
+  // Windows and Linux, where there is no app menu to carry it.
+  useDesktopQuitShortcut();
   return (
     <>
       <ShellLayout />

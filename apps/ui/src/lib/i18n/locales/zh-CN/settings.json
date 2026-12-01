@@ -52,9 +52,12 @@
     "openAtLogin": "登录时打开",
     "openAtLoginHint": "登录这台电脑时启动 h4rn",
     "keepInTray": "在托盘中保持运行",
-    "trayMissing": "未创建托盘图标，因此关闭窗口会退出 h4rn",
-    "trayKeeps": "关闭窗口后 h4rn 留在托盘中——再次打开 h4rn 即可显示",
-    "trayQuits": "关闭窗口会退出 h4rn"
+    "closeTray": "关闭窗口后 h4rn 隐藏到托盘，对话继续运行——点击托盘图标即可显示",
+    "closeDock": "关闭窗口后 h4rn 留在程序坞中，对话继续运行",
+    "closeTaskbar": "关闭窗口会最小化 h4rn，对话继续运行",
+    "trayMissing": "没有可用的托盘图标，因此关闭窗口会最小化 h4rn，对话继续运行",
+    "quit": "退出 h4rn",
+    "quitHint": "停止 h4rn 及其在这台电脑上运行的对话（{{shortcut}}）"
   },
   "about": {
     "title": "关于",
