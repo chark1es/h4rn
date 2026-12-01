@@ -532,6 +532,9 @@ pub struct PrLinkService {
     /// When the auto-settle sweep may next read each linked PR, and what the
     /// last read found. Daemon memory: a restart reads again.
     state_checks: Mutex<HashMap<PrKey, PrStateCheck>>,
+    /// Forge accounts whose rate limit the auto-settle sweep hit, and when
+    /// it may read with them again. Daemon memory, like `state_checks`.
+    rate_limited_accounts: Mutex<HashMap<String, DateTime<Utc>>>,
     /// An interleaving point between a snapshot and its journal write.
     ///
     /// Test-only: production never installs one, so this costs one option
@@ -556,6 +559,7 @@ impl PrLinkService {
             persist: tokio::sync::Mutex::new(()),
             settle_unsaved: std::sync::atomic::AtomicBool::new(false),
             state_checks: Mutex::new(HashMap::new()),
+            rate_limited_accounts: Mutex::new(HashMap::new()),
             #[cfg(test)]
             persist_pause: Mutex::new(None),
         })
@@ -846,11 +850,21 @@ impl PrLinkService {
             {
                 Ok(pr) => {
                     // A fresh read is the truth: keep the cached outcome in
-                    // step when it changed (a merge, a close, a reopen).
+                    // step when it changed (a merge, a close, a reopen), and
+                    // when it confirms a cached close, so the sweep does not
+                    // spend another read confirming it. The close time stays
+                    // the earlier one ([`PrLinkOutcome::keeping_earlier_end`]).
                     let outcome = PrLinkOutcome::from_summary(&pr.summary, Utc::now());
-                    if outcome.map(|outcome| outcome.state)
-                        != record.outcome.map(|outcome| outcome.state)
-                    {
+                    let changed = outcome.map(|outcome| outcome.state)
+                        != record.outcome.map(|outcome| outcome.state);
+                    let reconfirmed_close = matches!(
+                        (outcome, record.outcome),
+                        (Some(fresh), Some(cached))
+                            if fresh.state == PrLinkEnd::Closed
+                                && cached.state == PrLinkEnd::Closed
+                                && fresh.checked_at > cached.checked_at
+                    );
+                    if changed || reconfirmed_close {
                         self.store_outcome(&record.repo, record.number, outcome.as_ref())
                             .await;
                     }
@@ -951,13 +965,18 @@ impl PrLinkService {
 
     /// Reads the thread's linked PRs the auto-settle rules still need.
     ///
-    /// A merged PR is never read again. A PR with no cached outcome is read
-    /// at most once per [`PR_STATE_CHECK_INTERVAL`], shared by every thread
-    /// linking it, and a failed or rate-limited read waits longer each time.
-    /// With `confirm_closed`, a cached close older than
+    /// A merged PR is never read again. Any other PR, a cached close
+    /// included, is read at most once per [`PR_STATE_CHECK_INTERVAL`],
+    /// shared by every thread linking it, and a failed or rate-limited read
+    /// waits longer each time. A close the rules ignore today (it ended
+    /// before the link or before the person's last message) can still be
+    /// reopened and merged, so it is read at that cadence too. With
+    /// `confirm_closed`, a cached close older than
     /// [`h4rn_core::CLOSED_PULL_REQUEST_CONFIRM_WINDOW`] is read again so a
     /// reopen is noticed before the close settles anything; that read skips
-    /// the interval but not a backoff.
+    /// the interval but not a backoff. A rate limit pauses every read with
+    /// that account, for the wait the forge asked for or
+    /// [`DEFAULT_RATE_LIMIT_PAUSE_SECS`].
     ///
     /// Returns whether a read changed what the rules see (an outcome found,
     /// cleared or confirmed), so the caller can sweep again at once.
@@ -975,6 +994,11 @@ impl PrLinkService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .retain(|_, check| now - check.next_at <= PR_STATE_MAX_BACKOFF);
+        // A pause that ended, or one a clock jump left absurdly far ahead.
+        self.rate_limited_accounts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|_, until| now < *until && *until - now <= PR_STATE_MAX_BACKOFF);
         let Ok(records) = self.records(thread_id).await else {
             return false;
         };
@@ -990,15 +1014,29 @@ impl PrLinkService {
                     checked_at,
                     ..
                 }) => {
-                    if !confirm_closed
-                        || now - checked_at <= h4rn_core::CLOSED_PULL_REQUEST_CONFIRM_WINDOW
+                    if confirm_closed
+                        && now - checked_at > h4rn_core::CLOSED_PULL_REQUEST_CONFIRM_WINDOW
                     {
-                        continue;
+                        true
+                    } else {
+                        // A plain read at the interval: another read (the
+                        // linked-items panel's) may already have checked it.
+                        if checked_at <= now && now - checked_at < PR_STATE_CHECK_INTERVAL {
+                            continue;
+                        }
+                        false
                     }
-                    true
                 }
                 None => false,
             };
+            if self
+                .rate_limited_accounts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains_key(&record.account_id)
+            {
+                continue;
+            }
             let key = PrKey::from_record(&record);
             let due = {
                 let checks = self
@@ -1036,9 +1074,12 @@ impl PrLinkService {
                             open: outcome.is_none(),
                         },
                     );
-                    // An end found or confirmed, or a cached end cleared by
-                    // a reopen. Open after unknown changes no decision.
-                    learned |= outcome.is_some() || record.outcome.is_some();
+                    // An end found or confirmed, or a cached end cleared or
+                    // changed by a reopen. Open after unknown, or a plain
+                    // read that found the same close, changes no decision.
+                    learned |= confirming
+                        || outcome.map(|outcome| outcome.state)
+                            != record.outcome.map(|outcome| outcome.state);
                 }
                 Err(error) => {
                     let mut checks = self
@@ -1056,15 +1097,23 @@ impl PrLinkService {
                         .checked_mul(1 << exponent)
                         .unwrap_or(PR_STATE_MAX_BACKOFF)
                         .min(PR_STATE_MAX_BACKOFF);
-                    if let PrSourceError::RateLimited {
-                        retry_after: Some(seconds),
-                    } = &error
-                    {
+                    if let PrSourceError::RateLimited { retry_after } = &error {
                         let asked = chrono::TimeDelta::seconds(
-                            i64::try_from(*seconds).unwrap_or(i64::MAX / 1000),
+                            i64::try_from(
+                                retry_after
+                                    .filter(|seconds| *seconds > 0)
+                                    .unwrap_or(DEFAULT_RATE_LIMIT_PAUSE_SECS),
+                            )
+                            .unwrap_or(i64::MAX / 1000),
                         )
                         .min(PR_STATE_MAX_BACKOFF);
                         wait = wait.max(asked);
+                        // The quota is the account's, not this PR's: its
+                        // other PRs wait too, in this pass and after it.
+                        self.rate_limited_accounts
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .insert(record.account_id.clone(), now + asked);
                     }
                     check.next_at = now + wait;
                     // A failed read says nothing about the PR: what the rules
@@ -2541,6 +2590,8 @@ mod tests {
         comments: ForgeCommentPage,
         error: Option<PrSourceError>,
         get_pr_calls: usize,
+        /// The account and number of every `get_pr` call, in order.
+        get_pr_reads: Vec<(String, u32)>,
         check_calls: usize,
     }
 
@@ -2575,6 +2626,7 @@ mod tests {
                     comments: comments(Vec::new(), Vec::new()),
                     error: None,
                     get_pr_calls: 0,
+                    get_pr_reads: Vec::new(),
                     check_calls: 0,
                 }),
                 logins: Mutex::new(HashMap::from([("acct_1".into(), "me".into())])),
@@ -2660,12 +2712,13 @@ mod tests {
 
         async fn get_pr(
             &self,
-            _account_id: &str,
+            account_id: &str,
             _repo: &ForgeRepoRef,
-            _number: u32,
+            number: u32,
         ) -> Result<ForgePullRequest, PrSourceError> {
             let mut state = self.state();
             state.get_pr_calls += 1;
+            state.get_pr_reads.push((account_id.to_owned(), number));
             if let Some(error) = &state.error {
                 return Err(error.clone());
             }
@@ -3953,8 +4006,8 @@ mod tests {
             Some(PrLinkEnd::Closed)
         );
 
-        // The PR is reopened on the forge. A plain sweep read leaves a cached
-        // close alone; only a confirmation reads it again.
+        // The PR is reopened on the forge. A plain sweep read keeps to the
+        // ten-minute interval; only a confirmation reads it sooner.
         set_pr(&source, ForgePrState::Open, None);
         let later = at(50) + chrono::TimeDelta::minutes(5);
         assert!(
@@ -4070,6 +4123,229 @@ mod tests {
             .refresh_pull_requests(&thread_id, at(50) + chrono::TimeDelta::seconds(90), true)
             .await;
         assert_eq!(source.get_pr_calls(), 1, "a read 90 s old is current");
+    }
+
+    /// Stores a link with a cached outcome, as an earlier read left it.
+    async fn link_with(
+        service: &Arc<PrLinkService>,
+        thread_id: &ThreadId,
+        account_id: &str,
+        number: u32,
+        linked_at: DateTime<Utc>,
+        outcome: Option<PrLinkOutcome>,
+    ) {
+        service
+            .journal
+            .upsert_pr_link(&PrLinkRecord {
+                thread_id: thread_id.clone(),
+                account_id: account_id.into(),
+                repo: repo(),
+                number,
+                linked_at,
+                outcome: None,
+            })
+            .await
+            .expect("link");
+        service
+            .journal
+            .set_pr_link_outcome(thread_id, &repo(), number, outcome.as_ref())
+            .await
+            .expect("outcome");
+    }
+
+    fn cached_close(closed_at: DateTime<Utc>, checked_at: DateTime<Utc>) -> PrLinkOutcome {
+        PrLinkOutcome {
+            state: PrLinkEnd::Closed,
+            merged_at: None,
+            closed_at: Some(closed_at),
+            checked_at,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_close_that_does_not_settle_is_still_read_so_a_later_merge_counts() {
+        // The close is counted but settles nothing (say it came before the
+        // person's last message), so the sweep asks for no confirmation.
+        let (service, source, _sink) = service().await;
+        let thread_id = thread("th_ignored_close");
+        let closed = at(40);
+        link_with(
+            &service,
+            &thread_id,
+            "acct_1",
+            7,
+            at(0),
+            Some(cached_close(closed, closed)),
+        )
+        .await;
+        set_pr(&source, ForgePrState::Closed, Some(closed));
+
+        let first = closed + chrono::TimeDelta::minutes(30);
+        assert!(
+            !service
+                .refresh_pull_requests(&thread_id, first, false)
+                .await,
+            "the same close again changes no decision"
+        );
+        assert_eq!(source.get_pr_calls(), 1, "a cached close is read again");
+        service
+            .refresh_pull_requests(&thread_id, first + chrono::TimeDelta::minutes(9), false)
+            .await;
+        assert_eq!(source.get_pr_calls(), 1, "at the normal interval");
+
+        // Reopened and merged on the forge: the next read finds the merge.
+        let merged = first + chrono::TimeDelta::minutes(5);
+        set_pr(&source, ForgePrState::Merged, Some(merged));
+        let second = first + chrono::TimeDelta::minutes(10);
+        assert!(
+            service
+                .refresh_pull_requests(&thread_id, second, false)
+                .await
+        );
+        assert_eq!(source.get_pr_calls(), 2);
+        let facts = crate::threads::LinkFactsSource::link_facts(&*service, &thread_id).await;
+        assert_eq!(
+            facts.pull_request,
+            h4rn_core::PullRequestOutcome::Ended(h4rn_core::PullRequestLinkState::Merged {
+                at: Some(merged)
+            })
+        );
+        // Merged is final.
+        service
+            .refresh_pull_requests(&thread_id, second + chrono::TimeDelta::days(1), false)
+            .await;
+        assert_eq!(source.get_pr_calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_close_before_the_link_is_read_again_and_a_later_merge_counts() {
+        let (service, source, _sink) = service().await;
+        let thread_id = thread("th_closed_before_link");
+        let closed = at(10);
+        let linked = at(40);
+        link_with(
+            &service,
+            &thread_id,
+            "acct_1",
+            7,
+            linked,
+            Some(cached_close(closed, linked)),
+        )
+        .await;
+        let facts = crate::threads::LinkFactsSource::link_facts(&*service, &thread_id).await;
+        assert_eq!(
+            facts.pull_request,
+            h4rn_core::PullRequestOutcome::None,
+            "the rules ignore a close from before the link"
+        );
+
+        // Reopened after the link and merged: the plain sweep read sees it.
+        let merged = linked + chrono::TimeDelta::minutes(20);
+        set_pr(&source, ForgePrState::Merged, Some(merged));
+        assert!(
+            service
+                .refresh_pull_requests(&thread_id, merged + chrono::TimeDelta::minutes(1), false)
+                .await
+        );
+        assert_eq!(source.get_pr_calls(), 1);
+        let facts = crate::threads::LinkFactsSource::link_facts(&*service, &thread_id).await;
+        assert_eq!(
+            facts.pull_request,
+            h4rn_core::PullRequestOutcome::Ended(h4rn_core::PullRequestLinkState::Merged {
+                at: Some(merged)
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_pauses_every_read_on_that_account() {
+        let (service, source, _sink) = service().await;
+        let thread_id = thread("th_rate_limited");
+        for number in [7, 8, 9] {
+            link_with(&service, &thread_id, "acct_1", number, at(0), None).await;
+        }
+        link_with(&service, &thread_id, "acct_2", 10, at(0), None).await;
+        source.set(|mock| {
+            mock.error = Some(PrSourceError::RateLimited {
+                retry_after: Some(1800),
+            });
+        });
+
+        let start = at(10);
+        service
+            .refresh_pull_requests(&thread_id, start, false)
+            .await;
+        let reads = source.state().get_pr_reads.clone();
+        let on_first: Vec<_> = reads
+            .iter()
+            .filter(|(account, _)| account == "acct_1")
+            .collect();
+        assert_eq!(
+            on_first.len(),
+            1,
+            "one rate-limited read stops the account: {reads:?}"
+        );
+        assert!(
+            reads.contains(&("acct_2".into(), 10)),
+            "another account is still read: {reads:?}"
+        );
+
+        // Past the interval but inside the forge's half hour: nothing on the
+        // limited account is read, even the PRs that never failed.
+        source.set(|mock| mock.error = None);
+        source.set(|mock| mock.get_pr_reads.clear());
+        service
+            .refresh_pull_requests(&thread_id, start + chrono::TimeDelta::minutes(20), false)
+            .await;
+        let reads = source.state().get_pr_reads.clone();
+        assert!(
+            reads.iter().all(|(account, _)| account != "acct_1"),
+            "{reads:?}"
+        );
+
+        // Once the wait is over, the account's PRs are read again.
+        service
+            .refresh_pull_requests(&thread_id, start + chrono::TimeDelta::minutes(31), false)
+            .await;
+        let reads = source.state().get_pr_reads.clone();
+        let mut numbers: Vec<u32> = reads
+            .iter()
+            .filter(|(account, _)| account == "acct_1")
+            .map(|(_, number)| *number)
+            .collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, vec![7, 8, 9], "{reads:?}");
+    }
+
+    #[tokio::test]
+    async fn listing_a_still_closed_pr_counts_as_its_confirmation() {
+        let (service, source, sink) = service().await;
+        let thread_id = thread("th_listed_close");
+        sink.add(&thread_id);
+        let stale = Utc::now() - chrono::TimeDelta::minutes(30);
+        let closed = stale - chrono::TimeDelta::minutes(5);
+        link_with(
+            &service,
+            &thread_id,
+            "acct_1",
+            7,
+            closed - chrono::TimeDelta::hours(1),
+            Some(cached_close(closed, stale)),
+        )
+        .await;
+        set_pr(&source, ForgePrState::Closed, Some(closed));
+
+        service.list(&thread_id).await.expect("list");
+        assert_eq!(source.get_pr_calls(), 1);
+        let cached = outcome_of(&service, &thread_id).await.expect("closed");
+        assert!(cached.checked_at > stale, "the read is recorded");
+        assert_eq!(cached.closed_at, Some(closed), "the close time is kept");
+
+        // The sweep's confirmation finds the close current: no second read.
+        service
+            .refresh_pull_requests(&thread_id, Utc::now(), true)
+            .await;
+        assert_eq!(source.get_pr_calls(), 1);
     }
 
     #[tokio::test]

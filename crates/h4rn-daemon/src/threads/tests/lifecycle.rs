@@ -2105,6 +2105,74 @@ async fn a_stale_close_is_read_again_before_it_settles_and_a_reopen_keeps_the_th
 }
 
 #[tokio::test]
+async fn a_close_from_before_the_last_message_is_still_read_so_a_later_merge_settles() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let links = Arc::new(PullRequestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "pr").await;
+    let authored = state_of(&manager, &thread_id)
+        .await
+        .last_user_authored_at
+        .expect("typed");
+    clock.advance(chrono::TimeDelta::minutes(5));
+    // Closed before the person last wrote, read just now: it settles nothing
+    // and needs no confirmation, but it can still be reopened and merged.
+    links.set(
+        &thread_id,
+        closed_at(authored - chrono::TimeDelta::seconds(1), clock.now()),
+    );
+    links.after_read(&thread_id, merged_at(clock.now()));
+
+    sweep_and_read(&manager).await;
+    let reads = links.reads();
+    assert!(
+        !reads.is_empty()
+            && reads
+                .iter()
+                .all(|read| *read == (thread_id.as_str().to_owned(), false)),
+        "a plain read, not a confirmation: {reads:?}"
+    );
+    assert!(
+        state_of(&manager, &thread_id).await.is_settled(),
+        "the later merge settled it"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_close_from_before_the_link_is_still_read_so_a_later_merge_settles() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let links = Arc::new(PullRequestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let mut events = manager.subscribe();
+    let thread_id = finished_thread(&manager, &mut events, workspace.path(), &host, "pr").await;
+    clock.advance(chrono::TimeDelta::minutes(5));
+    // The only link was made after its PR closed, so the rules ignore it.
+    links.set(&thread_id, h4rn_core::PullRequestOutcome::None);
+    links.after_read(&thread_id, merged_at(clock.now()));
+
+    sweep_and_read(&manager).await;
+    let reads = links.reads();
+    assert!(
+        !reads.is_empty()
+            && reads
+                .iter()
+                .all(|read| *read == (thread_id.as_str().to_owned(), false)),
+        "the ignored close is read at the normal cadence: {reads:?}"
+    );
+    assert!(
+        state_of(&manager, &thread_id).await.is_settled(),
+        "the merge after a reopen settled it"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_pull_request_decision_is_made_again_under_the_lock() {
     let workspace = tempfile::tempdir().expect("tempdir");
     let host = HostId::new("host_test");

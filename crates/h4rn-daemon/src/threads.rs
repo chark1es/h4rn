@@ -18316,13 +18316,14 @@ impl Inner {
                     continue;
                 }
                 if facts.has_link {
+                    // Every linked candidate is read at the link source's
+                    // cadence, not only an open one: a close the rules ignore
+                    // today (before the link, or before the person's last
+                    // message) can be reopened and merged, as T3 Code sees.
+                    // The source never reads a merged PR again.
                     let confirm =
                         h4rn_core::needs_close_confirmation(&state, facts, now, &settings);
-                    if confirm
-                        || matches!(facts.pull_request, h4rn_core::PullRequestOutcome::NotEnded)
-                    {
-                        refresh.push((thread_id.clone(), confirm));
-                    }
+                    refresh.push((thread_id.clone(), confirm));
                 }
                 if h4rn_core::resolve_auto_settlement_at(&state, facts, now, &settings).is_none() {
                     continue;

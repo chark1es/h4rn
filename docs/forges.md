@@ -640,7 +640,11 @@ long it has been idle,
 from a background task rather than the sweep itself, at most once every ten
 minutes per PR, shared by every thread that links it. A failed read waits ten
 minutes, then twenty, doubling up to six hours; a rate limit waits at least
-as long as the forge asked. A merged PR is never read for this again.
+as long as the forge asked, and pauses the sweep's reads of every PR on that
+account, not just the one that hit it. A merged PR is never read for this
+again. A closed PR is, at the same cadence, even when its close does not
+settle the thread (it closed before the link or before your last message),
+since it can be reopened and merged.
 
 - `LinkPullRequest` validates the PR with the forge, stores the link and returns
   the current state. `UnlinkPullRequest` removes the link and ends any watch.

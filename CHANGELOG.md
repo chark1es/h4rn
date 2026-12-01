@@ -13,8 +13,10 @@ All notable changes to h4rn are recorded here. The format follows
   whose pull request merged** turns this off for merges (it is on by default); a pull request closed
   after your last message still settles the thread while **Settle inactive threads** is on. A pull request you link after it already merged does not settle the
   thread, an open one leaves only inactivity to settle it, and a reopened one is noticed before
-  anything settles. h4rn checks a linked pull request only while its thread could settle at all (no
-  pin, no Never, nothing pending, no watch), at most every ten minutes, and backs off when the forge fails or rate-limits it. Pull
+  anything settles, including one that is reopened and merged after a close that did not count. h4rn
+  checks a linked pull request only while its thread could settle at all (no pin, no Never, nothing
+  pending, no watch), at most every ten minutes, and backs off when the forge fails; a rate limit
+  pauses every check on that account until the forge's wait is over. Pull
   request summaries now say when a pull request merged or closed (Bitbucket Cloud, which does not
   report it, uses the last update, capped at the first time h4rn saw the pull request end).
 

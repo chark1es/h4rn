@@ -2865,13 +2865,18 @@ Bitbucket's fallback time moves with every later comment. The sweep itself
 never reads a forge: for every top-level candidate (not pinned, not Never,
 nothing pending, no watch), however long it has been idle, it asks one
 background task to read the links that have
-not ended, at most once per PR every ten minutes (shared by every thread
+not merged, at most once per PR every ten minutes (shared by every thread
 linking it), with a doubling wait after failures (up to six hours) and the
-forge's own wait on a rate limit; the open-or-not result of those reads is
-daemon memory. When a read finds an end or a reopen, it asks for another
+forge's own wait on a rate limit. A cached close the rules ignore (it ended
+before the link or before the person's last message) is read at that
+cadence too, because a reopen and merge would settle the thread in T3. A
+rate limit pauses every read with that forge account, not just the PR that
+hit it, for the forge's wait (two minutes when it names none). The
+open-or-not result of those reads is daemon memory. When a read finds an end or a reopen, it asks for another
 sweep, which decides again under the record lock from the journal as it is
 then. Linking a PR records the outcome the link read saw, and listing a
-thread's PRs keeps the cache in step with what it read.
+thread's PRs keeps the cache in step with what it read, including the read
+time of a close it found again, so the sweep need not confirm it a second time.
 
 **T3's code over its doc.** T3's user doc says pinning does not prevent
 automatic settlement; its code has excluded pinned threads since 2026-10-02.
