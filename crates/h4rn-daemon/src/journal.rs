@@ -1262,79 +1262,33 @@ impl SqliteJournal {
         .await?;
 
         // `CREATE TABLE IF NOT EXISTS` cannot add columns to a database written
-        // by an older daemon, so migrate the two Phase 1c fields explicitly.
-        self.ensure_column(
+        // by an older daemon, so every column added since the first release is
+        // checked and added here, all in one locked upgrade.
+        self.ensure_columns(
             "daemon_threads",
-            "runtime_mode",
-            "TEXT NOT NULL DEFAULT 'approval_required'",
-        )
-        .await?;
-        self.ensure_column("daemon_threads", "worktree_json", "TEXT")
-            .await?;
-        self.ensure_column("daemon_threads", "parent_thread_id", "TEXT")
-            .await?;
-        self.ensure_column("daemon_threads", "subagent_id", "TEXT")
-            .await?;
-        self.ensure_column("daemon_threads", "agent_id", "TEXT")
-            .await?;
-        self.ensure_column("daemon_threads", "agent_fingerprint", "TEXT")
-            .await?;
-        self.ensure_column("daemon_threads", "parked_json", "TEXT")
-            .await?;
-        self.ensure_column("daemon_threads", "imported_json", "TEXT")
-            .await?;
-        self.ensure_column("daemon_threads", "rewind_json", "TEXT")
-            .await?;
-        self.ensure_column("daemon_threads", "worktree_identity_json", "TEXT")
-            .await?;
-        self.ensure_column("daemon_threads", "provider_turns_json", "TEXT")
-            .await?;
-        self.ensure_column("daemon_threads", "forked_json", "TEXT")
-            .await?;
-        self.ensure_column(
-            "daemon_threads",
-            "handoff_pending",
-            "INTEGER NOT NULL DEFAULT 0",
-        )
-        .await?;
-        self.ensure_column(
-            "daemon_threads",
-            "switch_generation",
-            "INTEGER NOT NULL DEFAULT 0",
-        )
-        .await?;
-        self.ensure_column("daemon_threads", "reasoning_effort", "TEXT")
-            .await?;
-        self.ensure_column("daemon_threads", "fast", "INTEGER NOT NULL DEFAULT 0")
-            .await?;
-        self.ensure_column(
-            "daemon_threads",
-            "model_fast_json",
-            "TEXT NOT NULL DEFAULT '{}'",
-        )
-        .await?;
-        self.ensure_column(
-            "daemon_threads",
-            "advertised_models_json",
-            "TEXT NOT NULL DEFAULT '[]'",
-        )
-        .await?;
-        self.ensure_column(
-            "daemon_threads",
-            "title_source",
-            "TEXT NOT NULL DEFAULT 'prompt'",
-        )
-        .await?;
-        self.ensure_column(
-            "daemon_threads",
-            "queued_json",
-            "TEXT NOT NULL DEFAULT '[]'",
-        )
-        .await?;
-        self.ensure_column(
-            "daemon_threads",
-            "claimed_json",
-            "TEXT NOT NULL DEFAULT '[]'",
+            &[
+                ("runtime_mode", "TEXT NOT NULL DEFAULT 'approval_required'"),
+                ("worktree_json", "TEXT"),
+                ("parent_thread_id", "TEXT"),
+                ("subagent_id", "TEXT"),
+                ("agent_id", "TEXT"),
+                ("agent_fingerprint", "TEXT"),
+                ("parked_json", "TEXT"),
+                ("imported_json", "TEXT"),
+                ("rewind_json", "TEXT"),
+                ("worktree_identity_json", "TEXT"),
+                ("provider_turns_json", "TEXT"),
+                ("forked_json", "TEXT"),
+                ("handoff_pending", "INTEGER NOT NULL DEFAULT 0"),
+                ("switch_generation", "INTEGER NOT NULL DEFAULT 0"),
+                ("reasoning_effort", "TEXT"),
+                ("fast", "INTEGER NOT NULL DEFAULT 0"),
+                ("model_fast_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("advertised_models_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("title_source", "TEXT NOT NULL DEFAULT 'prompt'"),
+                ("queued_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("claimed_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ],
         )
         .await?;
 
@@ -1420,6 +1374,10 @@ impl SqliteJournal {
                 repo       TEXT NOT NULL,
                 number     INTEGER NOT NULL,
                 linked_at  TEXT NOT NULL,
+                state      TEXT,
+                merged_at  TEXT,
+                closed_at  TEXT,
+                checked_at TEXT,
                 PRIMARY KEY (thread_id, forge, base_url, owner, repo, number)
             )",
         )
@@ -1434,11 +1392,19 @@ impl SqliteJournal {
         .await?;
         // The cached outcome a link's PR ended with (forward-only; an older
         // daemon ignores the columns). All four are NULL until a read finds
-        // the PR merged or closed, and go back to NULL if it is reopened.
-        for column in ["state", "merged_at", "closed_at", "checked_at"] {
-            self.ensure_column("daemon_pr_links", column, "TEXT")
-                .await?;
-        }
+        // the PR merged or closed, and go back to NULL if it is reopened. A
+        // new table already has them; a journal from before them gets all four
+        // in one locked upgrade.
+        self.ensure_columns(
+            "daemon_pr_links",
+            &[
+                ("state", "TEXT"),
+                ("merged_at", "TEXT"),
+                ("closed_at", "TEXT"),
+                ("checked_at", "TEXT"),
+            ],
+        )
+        .await?;
 
         // A PR watch is work that outlives the daemon, so it and its outside
         // grant are stored here. A restart restores the watcher instead of
@@ -1483,10 +1449,11 @@ impl SqliteJournal {
         // A database written before the link stored its human identity still
         // opens: the two columns are added empty, and the UI falls back to a
         // generic label for those links.
-        self.ensure_column("daemon_issue_links", "identifier", "TEXT")
-            .await?;
-        self.ensure_column("daemon_issue_links", "title", "TEXT")
-            .await?;
+        self.ensure_columns(
+            "daemon_issue_links",
+            &[("identifier", "TEXT"), ("title", "TEXT")],
+        )
+        .await?;
 
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_daemon_issue_links_thread
@@ -1526,16 +1493,16 @@ impl SqliteJournal {
 
         // A database written before the once-consumed marker exists needs the
         // column added; the default keeps every stored task re-runnable.
-        self.ensure_column(
-            "daemon_schedules",
-            "once_consumed",
-            "INTEGER NOT NULL DEFAULT 0",
-        )
-        .await?;
         // The spent marker now carries the slot's identity; a database from
         // before that column derives it from the stored schedule on read.
-        self.ensure_column("daemon_schedules", "once_slot", "TEXT")
-            .await?;
+        self.ensure_columns(
+            "daemon_schedules",
+            &[
+                ("once_consumed", "INTEGER NOT NULL DEFAULT 0"),
+                ("once_slot", "TEXT"),
+            ],
+        )
+        .await?;
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS daemon_schedule_runs (
@@ -1660,20 +1627,22 @@ impl SqliteJournal {
         Ok(())
     }
 
-    async fn ensure_column(
+    /// Adds each of `columns` (name, definition) that `table` is missing.
+    async fn ensure_columns(
         &self,
         table: &str,
-        column: &str,
-        definition: &str,
+        columns: &[(&str, &str)],
     ) -> Result<(), JournalError> {
         // Two daemons may open the same journal at once. The check and the
-        // `ALTER TABLE` run inside one write transaction (`BEGIN IMMEDIATE`),
+        // `ALTER TABLE`s run inside one write transaction (`BEGIN IMMEDIATE`),
         // so the second process can only look after the first committed and
-        // sees the column it added, instead of both seeing it missing and
-        // racing to add it.
+        // sees the columns it added, instead of both seeing them missing and
+        // racing to add them. One transaction per table, not per column, keeps
+        // the number of times a starting daemon waits for the write lock (each
+        // wait bounded by the connection's busy timeout) small and fixed.
         let mut conn = self.pool.acquire().await?;
         sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
-        match add_column(&mut conn, table, column, definition).await {
+        match add_columns(&mut conn, table, columns).await {
             Ok(()) => {
                 sqlx::query("COMMIT").execute(&mut *conn).await?;
                 Ok(())
@@ -1686,7 +1655,7 @@ impl SqliteJournal {
     }
 }
 
-/// Test-only pause between a column's check and its `ALTER`.
+/// Test-only pause between a table's column check and its `ALTER`s.
 ///
 /// A test that wants two daemons to contend must keep the first one inside
 /// that window, otherwise the two finishes arrive one after the other and the
@@ -1728,26 +1697,32 @@ mod migration_gate {
     }
 }
 
-/// Adds one column when it is missing, on the caller's locked connection.
-async fn add_column(
+/// Adds the missing ones of `columns`, on the caller's locked connection.
+async fn add_columns(
     conn: &mut sqlx::SqliteConnection,
     table: &str,
-    column: &str,
-    definition: &str,
+    columns: &[(&str, &str)],
 ) -> Result<(), JournalError> {
     let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
         .fetch_all(&mut *conn)
         .await?;
-    let exists = rows.iter().any(|row| {
-        row.try_get::<String, _>("name")
-            .is_ok_and(|name| name == column)
-    });
-    if exists {
+    let existing: HashSet<String> = rows
+        .iter()
+        .filter_map(|row| row.try_get::<String, _>("name").ok())
+        .collect();
+    let missing: Vec<_> = columns
+        .iter()
+        .filter(|(column, _)| !existing.contains(*column))
+        .collect();
+    if missing.is_empty() {
         return Ok(());
     }
     #[cfg(test)]
     migration_gate::pause().await;
-    alter_add_column(conn, table, column, definition).await
+    for (column, definition) in missing {
+        alter_add_column(conn, table, column, definition).await?;
+    }
+    Ok(())
 }
 
 /// Runs the `ALTER`, treating a column another writer already added as done.
@@ -4109,6 +4084,42 @@ mod tests {
         }
     }
 
+    /// Opens one journal from two daemons at the same moment, with the
+    /// contention gate holding whichever one upgrades first inside its locked
+    /// column check, and returns both. Panics when either open fails (a
+    /// "database is locked" included) or the duplicate-column fallback ran:
+    /// the lock, not the fallback, must be what makes the second opener see
+    /// the first one's columns. The caller holds `fallback_lock` and the gate.
+    async fn open_concurrently(path: &std::path::Path, attempt: usize) -> Vec<SqliteJournal> {
+        migration_gate::reset_fallbacks();
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let path = path.to_path_buf();
+            let barrier = barrier.clone();
+            handles.push(tokio::spawn(async move {
+                barrier.wait().await;
+                SqliteJournal::connect(&path).await
+            }));
+        }
+        let mut opened = Vec::new();
+        for handle in handles {
+            let journal = handle
+                .await
+                .expect("the daemon task ran")
+                .unwrap_or_else(|error| {
+                    panic!("both daemons must open the same journal (attempt {attempt}): {error}")
+                });
+            opened.push(journal);
+        }
+        assert_eq!(
+            migration_gate::fallbacks(),
+            0,
+            "a locked upgrade never reached the duplicate-column fallback (attempt {attempt})"
+        );
+        opened
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn two_daemons_open_one_old_journal_without_a_race() {
         let _counting = fallback_lock().lock().await;
@@ -4116,7 +4127,6 @@ mod tests {
         // to reach the same point, so the two upgrades really contend.
         let _gate = ArmedGate::arm();
         for attempt in 0..3 {
-            migration_gate::reset_fallbacks();
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("old-links-race.db");
             // The core schema is applied once, so the only upgrade left is
@@ -4124,28 +4134,7 @@ mod tests {
             drop(SqliteEventStore::connect(&path).await.expect("core schema"));
             old_issue_links_schema(&path).await;
 
-            let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
-            let mut handles = Vec::new();
-            for _ in 0..2 {
-                let path = path.clone();
-                let barrier = barrier.clone();
-                handles.push(tokio::spawn(async move {
-                    barrier.wait().await;
-                    SqliteJournal::connect(&path).await
-                }));
-            }
-            let mut opened = Vec::new();
-            for handle in handles {
-                let journal = handle
-                    .await
-                    .expect("the daemon task ran")
-                    .unwrap_or_else(|error| {
-                        panic!(
-                            "both daemons must open the same journal (attempt {attempt}): {error}"
-                        )
-                    });
-                opened.push(journal);
-            }
+            let opened = open_concurrently(&path, attempt).await;
             let links = opened[0]
                 .issue_links_for_thread(&ThreadId::new("th_1"))
                 .await
@@ -4153,13 +4142,49 @@ mod tests {
             assert_eq!(links.len(), 1, "the row survives the upgrade");
             assert_eq!(links[0].issue_id, "issue_uuid_1");
             assert_eq!(links[0].identifier, None);
-            // The lock, not the duplicate-column fallback, is what makes the
-            // second opener see the first one's column.
-            assert_eq!(
-                migration_gate::fallbacks(),
-                0,
-                "a locked upgrade never reached the duplicate-column fallback (attempt {attempt})"
-            );
+        }
+    }
+
+    /// A journal from before the cached PR outcome is missing four
+    /// `daemon_pr_links` columns at once. Two daemons starting together add
+    /// them in one locked upgrade: neither waits past its busy timeout, and
+    /// neither reaches the duplicate-column fallback.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_daemons_add_the_pr_outcome_columns_to_one_old_journal() {
+        let _counting = fallback_lock().lock().await;
+        let _gate = ArmedGate::arm();
+        for attempt in 0..3 {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("old-pr-links-race.db");
+            drop(SqliteEventStore::connect(&path).await.expect("core schema"));
+            old_pr_links_schema(&path).await;
+
+            let opened = open_concurrently(&path, attempt).await;
+            let thread_id = ThreadId::new("th_old");
+            for journal in &opened {
+                let links = journal.pr_links_for_thread(&thread_id).await.expect("list");
+                assert_eq!(links.len(), 1, "the link survives the upgrade");
+                assert_eq!(links[0].outcome, None, "an old link has no cached outcome");
+            }
+            // Both daemons can write the new columns.
+            let checked = DateTime::parse_from_rfc3339("2026-11-21T10:05:00Z")
+                .unwrap()
+                .with_timezone(&Utc);
+            let closed = PrLinkOutcome {
+                state: PrLinkEnd::Closed,
+                merged_at: None,
+                closed_at: Some(checked),
+                checked_at: checked,
+            };
+            opened[1]
+                .set_pr_link_outcome(&thread_id, &outcome_repo(), 7, Some(&closed))
+                .await
+                .expect("record the outcome");
+            let links = opened[0]
+                .pr_links_for_thread(&thread_id)
+                .await
+                .expect("list");
+            assert_eq!(links[0].outcome, Some(closed));
         }
     }
 
@@ -4173,7 +4198,7 @@ mod tests {
             .await
             .expect("probe table");
         migration_gate::reset_fallbacks();
-        add_column(&mut conn, "probe", "note", "TEXT")
+        add_columns(&mut conn, "probe", &[("note", "TEXT")])
             .await
             .expect("add the column");
         // A writer that did not check first (an older build) reaches its own
@@ -5533,18 +5558,16 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn pr_link_outcome_columns_are_added_to_an_existing_database() {
-        let dir = tempfile::tempdir().expect("dir");
-        let database = dir.path().join("old.db");
+    /// Writes `daemon_pr_links` as #41 created it (before the cached outcome
+    /// columns), with one link in it.
+    async fn old_pr_links_schema(database: &std::path::Path) {
         let pool = SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new()
-                .filename(&database)
+                .filename(database)
                 .create_if_missing(true),
         )
         .await
         .expect("old database");
-        // The table as #41 created it, with one link in it.
         sqlx::query(
             "CREATE TABLE daemon_pr_links (
                 thread_id  TEXT NOT NULL,
@@ -5571,6 +5594,13 @@ mod tests {
         .await
         .expect("old link");
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn pr_link_outcome_columns_are_added_to_an_existing_database() {
+        let dir = tempfile::tempdir().expect("dir");
+        let database = dir.path().join("old.db");
+        old_pr_links_schema(&database).await;
 
         let journal = SqliteJournal::connect(&database).await.expect("upgrade");
         let thread_id = ThreadId::new("th_old");

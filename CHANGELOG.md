@@ -64,6 +64,11 @@ All notable changes to h4rn are recorded here. The format follows
 
 ### Fixed
 
+- **Two daemons opening one older journal at the same time wait less for each other.** h4rn now
+  adds a table's missing columns in one locked step instead of one step per column, so a daemon
+  that starts while another is upgrading the same journal waits for the write lock a few times,
+  not once per new column, and does not give up with "database is locked".
+
 - **An ACP agent's effort levels stay current.** When switching an agent's model, mode or level
   changed which levels it offers, h4rn kept the old list, so the picker offered levels the agent
   then refused. h4rn now applies the agent's replies and announcements in the order it sent them,
