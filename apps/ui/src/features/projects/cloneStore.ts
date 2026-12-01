@@ -15,8 +15,9 @@ import { errorWords, toProtoError } from "@/lib/client/errors";
 import { onProjectCloneFrame } from "@/lib/client/frames";
 import { i18n } from "@/lib/i18n";
 import { joinSentences } from "@/lib/i18n/sentences";
-import { getClient, getState } from "@/lib/store/appStore";
+import { getClient, getState, openNewThread } from "@/lib/store/appStore";
 import { dismissToast, progressToast, pushToast } from "@/lib/toast";
+import { pendingAdd } from "../newThread/continueAfterAdd";
 import { getProjectsState, rememberProject, shortPath } from "./store";
 
 export type CloneState = {
@@ -44,6 +45,13 @@ let state: CloneState = INITIAL;
 const listeners = new Set<() => void>();
 /** Clones whose ending this view already announced. */
 const announced = new Set<string>();
+/**
+ * Clones started from "Add project…" in the new-thread flow. One that ends
+ * while the dialog still shows it continues into the draft (the chooser
+ * watches the projects list); one sent to the background offers "Start a
+ * thread" in its completion toast instead of opening a draft unasked.
+ */
+const forNewThread = new Set<string>();
 
 function set(patch: Partial<CloneState>): void {
   state = { ...state, ...patch };
@@ -69,6 +77,7 @@ export function getCloneState(): CloneState {
 export function resetCloneStoreForTests(patch: Partial<CloneState> = {}): void {
   state = { ...INITIAL, ...patch };
   announced.clear();
+  forNewThread.clear();
   for (const listener of listeners) listener();
 }
 
@@ -160,6 +169,7 @@ export async function startClone(input: {
       throw new Error(`Unexpected answer \`${response.type}\`.`);
     }
     set({ watching: response.clone.clone_id });
+    if (pendingAdd()) forNewThread.add(response.clone.clone_id);
     applyClone(response.clone);
     return { clone: response.clone };
   } catch (error) {
@@ -254,16 +264,29 @@ export function applyClone(clone: ProjectClone): void {
   announced.add(clone.clone_id);
   const id = toastId(clone.clone_id);
   const shown = dialogShows(clone.clone_id);
+  const startsThread = forNewThread.delete(clone.clone_id);
   if (clone.state === "done" && clone.project) {
     const home = getProjectsState().home;
-    // The dialog closes itself on success; the toast says where it went.
+    const project = clone.project;
+    // The dialog closes itself on success; the toast says where it went. A
+    // clone meant for a new thread that finished in the background offers
+    // to start it rather than opening the draft under whatever is on screen.
+    const offer = startsThread && !shown;
     pushToast({
-      title: i18n.t("dialogs:addProject.added", { name: clone.project.name }),
+      title: i18n.t("dialogs:addProject.added", { name: project.name }),
       description: i18n.t(
         clone.reused ? "dialogs:addProject.clone.reusedBody" : "dialogs:addProject.addedBody",
-        { path: shortPath(clone.project.path, home) },
+        { path: shortPath(project.path, home) },
       ),
       variant: "success",
+      ...(offer
+        ? {
+            action: {
+              label: i18n.t("dialogs:addProject.clone.startThread"),
+              onClick: () => openNewThread({ host: project.host, workspace: project.path }),
+            },
+          }
+        : {}),
     });
     dismissToast(id);
     return;

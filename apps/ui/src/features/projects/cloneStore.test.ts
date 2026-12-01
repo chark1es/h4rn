@@ -6,10 +6,12 @@ import "@/lib/i18n";
 
 const appState = { localHostId: "host_box", ui: { addProjectOpen: false } };
 const request = vi.fn();
+const openNewThread = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/store/appStore", () => ({
   getState: () => appState,
   getClient: () => ({ request }),
+  openNewThread,
 }));
 
 const toasts = vi.hoisted(() => ({
@@ -27,6 +29,7 @@ vi.mock("./store", () => ({
     home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path,
 }));
 
+import { beginAddThenThread, clearPendingAdd } from "../newThread/continueAfterAdd";
 import {
   applyClone,
   cancelClone,
@@ -75,6 +78,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   appState.ui.addProjectOpen = false;
   resetCloneStoreForTests();
+  clearPendingAdd();
 });
 
 describe("clone progress words", () => {
@@ -193,6 +197,40 @@ describe("background clones", () => {
         variant: "success",
       }),
     );
+  });
+
+  it("offers Start a thread when a clone for a new thread finishes in the background", async () => {
+    // "Add project…" from the new-thread chooser, then the clone is sent to
+    // the background: the draft must not open by itself minutes later.
+    beginAddThenThread([]);
+    appState.ui.addProjectOpen = true;
+    request.mockResolvedValueOnce({ type: "project_clone", clone: clone() });
+    await startClone({ url: "acme/api", parent: null, folder: null });
+    appState.ui.addProjectOpen = false;
+    clearPendingAdd();
+    applyClone(clone({ state: "done", percent: 100, project }));
+    const [input] = toasts.pushToast.mock.calls.at(-1) ?? [];
+    expect(input.action.label).toBe("Start a thread");
+    expect(openNewThread).not.toHaveBeenCalled();
+    input.action.onClick();
+    expect(openNewThread).toHaveBeenCalledWith({ host: "host_box", workspace: project.path });
+  });
+
+  it("offers nothing extra when the dialog still shows the finished clone", async () => {
+    // The chooser continues into the draft itself; the toast only says where it went.
+    beginAddThenThread([]);
+    appState.ui.addProjectOpen = true;
+    request.mockResolvedValueOnce({ type: "project_clone", clone: clone() });
+    await startClone({ url: "acme/api", parent: null, folder: null });
+    applyClone(clone({ state: "done", percent: 100, project }));
+    expect(toasts.pushToast.mock.calls.at(-1)?.[0].action).toBeUndefined();
+  });
+
+  it("offers nothing extra for an ordinary clone", async () => {
+    request.mockResolvedValueOnce({ type: "project_clone", clone: clone() });
+    await startClone({ url: "acme/api", parent: null, folder: null });
+    applyClone(clone({ state: "done", percent: 100, project }));
+    expect(toasts.pushToast.mock.calls.at(-1)?.[0].action).toBeUndefined();
   });
 
   it("says when the folder already held the repository", () => {
