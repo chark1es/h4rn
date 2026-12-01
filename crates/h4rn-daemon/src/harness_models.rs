@@ -62,6 +62,11 @@ pub struct AgentSnapshot {
     pub installed: bool,
     /// Models from its last successful probe.
     pub models: Vec<AcpAgentModel>,
+    /// Thinking levels its last successful probe's session offered.
+    pub efforts: Vec<String>,
+    /// Whether its last successful probe found it can load or resume a
+    /// session; `None` when it was never probed (or by an older daemon).
+    pub resumes: Option<bool>,
     /// Identifies the configuration: a probe of another one says nothing
     /// about this one.
     pub fingerprint: String,
@@ -76,6 +81,21 @@ pub trait AgentModelSource: Send + Sync {
     /// One configured agent, without resolving the others' commands.
     fn agent(&self, id: &str) -> Option<AgentSnapshot> {
         self.agents().into_iter().find(|agent| agent.id == id)
+    }
+
+    /// Which configuration the agent has now: it changes on every edit, so a
+    /// fact remembered about an older configuration is known stale. `None`
+    /// when the source does not track it. Must stay cheap.
+    fn agent_revision(&self, id: &str) -> Option<u64> {
+        let _ = id;
+        None
+    }
+
+    /// Whether the agent's last probe said it can load or resume a session;
+    /// `None` when it was never probed. Must stay cheap: thread summaries ask
+    /// on every update.
+    fn agent_resumes(&self, id: &str) -> Option<bool> {
+        self.agent(id).and_then(|agent| agent.resumes)
     }
 
     /// Probes one agent and stores what it advertised. `Err` says why it
@@ -377,6 +397,20 @@ impl HarnessModelService {
                 }
             })
             .map(|entry| entry.efforts)
+            .unwrap_or_default()
+    }
+
+    /// The levels a configured agent's catalogue names for `model`, as its
+    /// list shows them: the probe's levels on the `default` alias (they
+    /// describe the session's default model), none for a concrete model.
+    pub fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+        if !h4rn_harness::models::is_default_placeholder(model) {
+            return Vec::new();
+        }
+        self.agents
+            .as_ref()
+            .and_then(|agents| agents.agent(agent_id))
+            .map(|agent| agent.efforts)
             .unwrap_or_default()
     }
 
@@ -853,6 +887,22 @@ impl crate::threads::ReportedEfforts for HarnessModelService {
     fn reported_efforts(&self, harness: HarnessKind, model: &str) -> Vec<String> {
         HarnessModelService::reported_efforts(self, harness, model)
     }
+
+    fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+        HarnessModelService::agent_reported_efforts(self, agent_id, model)
+    }
+
+    fn agent_resumes(&self, agent_id: &str) -> Option<bool> {
+        self.agents
+            .as_ref()
+            .and_then(|agents| agents.agent_resumes(agent_id))
+    }
+
+    fn agent_revision(&self, agent_id: &str) -> Option<u64> {
+        self.agents
+            .as_ref()
+            .and_then(|agents| agents.agent_revision(agent_id))
+    }
 }
 
 /// This daemon's last probe of `agent`'s current configuration, if any.
@@ -888,7 +938,7 @@ fn agent_view(state: &State, agent: &AgentSnapshot) -> HarnessModelCatalog {
         agent_id: Some(agent.id.clone()),
         status,
         models: if listed {
-            h4rn_harness::models::agent_models(&agent.models)
+            h4rn_harness::models::agent_models(&agent.models, &agent.efforts)
         } else {
             Vec::new()
         },
@@ -922,6 +972,7 @@ fn proxy_model(model: &h4rn_protocol::ProxyModel) -> HarnessModel {
         // on its first model.
         is_default: false,
         efforts: Vec::new(),
+        effort_unsupported: false,
     }
 }
 

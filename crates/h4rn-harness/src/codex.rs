@@ -788,6 +788,10 @@ impl HarnessSession for CodexSession {
             switch_model: true,
             switch_effort: true,
             switch_fast: true,
+            // Codex's controls change only on request.
+            version: 0,
+            // Not an ACP agent: the daemon's ACP default-alias rule ignores it.
+            resumes: false,
         })
     }
 

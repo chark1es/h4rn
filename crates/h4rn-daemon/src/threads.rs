@@ -105,6 +105,30 @@ pub trait ReportedEfforts: Send + Sync {
     /// the `default` alias when `model` asks for the harness default. Empty
     /// when the list does not describe the model.
     fn reported_efforts(&self, harness: HarnessKind, model: &str) -> Vec<String>;
+
+    /// The levels a configured ACP agent's catalogue names for `model`: its
+    /// last probe describes the session's default model, so the `default`
+    /// alias carries those levels and a concrete model none. Empty when the
+    /// agent is unknown or the catalogue says nothing.
+    fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+        let _ = (agent_id, model);
+        Vec::new()
+    }
+
+    /// Whether the configured agent can load or resume a session, from its
+    /// last probe. `None` when unknown (never probed, or a record written
+    /// before the daemon asked).
+    fn agent_resumes(&self, agent_id: &str) -> Option<bool> {
+        let _ = agent_id;
+        None
+    }
+
+    /// The configured agent's current configuration revision; it changes on
+    /// every edit. `None` when not tracked.
+    fn agent_revision(&self, agent_id: &str) -> Option<u64> {
+        let _ = agent_id;
+        None
+    }
 }
 
 /// A harness switch must check the target's own modes and efforts before it
@@ -753,7 +777,7 @@ struct Inner {
     worktrees: std::sync::OnceLock<Arc<crate::worktrees::create::WorktreeCreator>>,
     /// Effort levels the detected model lists report, installed once by the
     /// daemon assembly.
-    reported_efforts: std::sync::OnceLock<Arc<dyn ReportedEfforts>>,
+    reported_efforts: Arc<std::sync::OnceLock<Arc<dyn ReportedEfforts>>>,
     /// Told when a thread settles (guest links, pull-request watches).
     settle_hooks: std::sync::RwLock<Vec<Arc<dyn SettleHook>>>,
     /// The machine's auto-settle settings (ADR-056).
@@ -838,6 +862,9 @@ struct Inner {
     /// A shortened release grace for tests.
     #[cfg(test)]
     fork_copy_grace_override: std::sync::Mutex<Option<Duration>>,
+    /// How many waiters a busy session's control changes started.
+    #[cfg(test)]
+    controls_waiters: AtomicUsize,
     /// How many source waits a broken copy left to the backstop (tests read
     /// it to prove the copy's own release, not the backstop, freed the source).
     #[cfg(test)]
@@ -1167,6 +1194,34 @@ impl ThreadRecordHold {
     }
 }
 
+/// The saved level a resolved pending model change left to reconcile: the
+/// session, model and level it was recorded for. A change to any of them means
+/// the person (or a new session) has since decided, so it no longer applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LevelReconcile {
+    generation: u64,
+    model: String,
+    effort: Option<String>,
+}
+
+/// What one configured ACP agent's live session reported about it,
+/// remembered on its thread so a detach does not forget it. `revision` is the
+/// daemon's own record of which configuration launched that session, not
+/// something the session reported.
+#[derive(Clone, Debug)]
+struct AgentFacts {
+    /// The agent instance these facts describe.
+    agent_id: String,
+    /// Whether it loads or resumes a session, keeping the model it was on.
+    resumes: bool,
+    /// The model ids that mean the agent's own default to that session.
+    default_models: Vec<String>,
+    /// The agent configuration revision the session was launched under, read
+    /// with the command snapshot (daemon metadata). An edit makes the facts
+    /// stale: the edited command may not resume, or name its default alike.
+    revision: Option<u64>,
+}
+
 /// A harness session shared with the task that is writing to it.
 ///
 /// `send` can take as long as the adapter likes; keeping it behind its own lock
@@ -1193,7 +1248,10 @@ struct SwitchSnapshot {
     meta: ThreadMeta,
     state: ThreadState,
     session_settings: Option<ThreadSettings>,
-    advertised_efforts: Vec<String>,
+    advertised_efforts: Option<Vec<String>>,
+    controls_version: u64,
+    model_change_pending: bool,
+    agent_facts: Option<AgentFacts>,
     context_window: Option<u64>,
     /// The limit the switch clears, so a refused switch keeps its countdown.
     ///
@@ -1210,6 +1268,9 @@ impl SwitchSnapshot {
         record.state = self.state;
         record.session_settings = self.session_settings;
         record.advertised_efforts = self.advertised_efforts;
+        record.controls_version = self.controls_version;
+        record.model_change_pending = self.model_change_pending;
+        record.agent_facts = self.agent_facts;
         record.context_window = self.context_window;
         record.limit = self.limit;
     }
@@ -1313,8 +1374,36 @@ struct ThreadRecord {
     /// person asks for it. Not durable: a restart never promotes queue rows on
     /// its own, and the row itself lives in `meta.queued`.
     held_promotions: Vec<QueuedMessageId>,
-    /// Effort values the live session advertised.
-    advertised_efforts: Vec<String>,
+    /// Effort values the live session advertised; `None` until a live
+    /// session reports its controls, so an empty list can mean "no level".
+    advertised_efforts: Option<Vec<String>>,
+    /// The version of the live session's controls snapshot last stored, so an
+    /// older snapshot read on another task never replaces a newer one. Reset
+    /// with the session.
+    controls_version: u64,
+    /// Set while a task waits for the busy live session to re-read its
+    /// controls, so a burst of changes queues one waiter, not one each. A new
+    /// session gets a fresh flag.
+    controls_refresh_queued: Arc<AtomicBool>,
+    /// An ACP model change the live session could not take (a turn was
+    /// running) is waiting for the next start. Until then the live session's
+    /// catalogue describes the old model, so it is neither published nor used
+    /// to accept a level. Reset with the session.
+    model_change_pending: bool,
+    /// A switch that resolved a pending model change left the saved level to
+    /// be checked against the controls stored for the session after it: the
+    /// switch's own snapshot predates its commit, and the level was saved
+    /// while the session could not take it, so the settings-match guard does
+    /// not cover it. Active while it still describes the record (see
+    /// [`LevelReconcile`]); reset with the session.
+    level_reconcile: Option<LevelReconcile>,
+    /// What this thread's ACP agent's live sessions reported. Kept across a
+    /// detach (it describes the agent, not one session), but not persisted:
+    /// without it the agent's probe answers, read live.
+    agent_facts: Option<AgentFacts>,
+    /// The daemon's detected-model and agent source, shared so the summary
+    /// can read an agent's probed capabilities when it is built.
+    efforts_source: Arc<std::sync::OnceLock<Arc<dyn ReportedEfforts>>>,
     /// The live session's tool token was dropped by a revoke.
     ///
     /// A harness session is handed its token once, at start, so it cannot be
@@ -1726,8 +1815,9 @@ const NO_SWITCH_GENERATION: u64 = u64::MAX;
 /// is far more than an adapter produces in the time one write takes, and a hold
 /// that overflows drops the newest counted event rather than growing without
 /// limit. Only lifecycle reports are exempt: a completion, a usage limit, a
-/// transport close/exit, an approval and a session-started report are naturally
-/// rare and never counted or dropped (`is_held_lifecycle`). A diagnostic
+/// transport close/exit, an approval, a session-started report and a
+/// controls-changed notice are naturally rare and never counted or dropped
+/// (`is_held_lifecycle`). A diagnostic
 /// `HarnessEvent::Error` is *not* exempt: the ACP bridge makes one from every
 /// unparseable stdout line, so an agent that floods garbage while the write is
 /// held counts against this same bound instead of growing the hold without
@@ -1748,14 +1838,15 @@ const ACCEPTED_WRITE_RETRY_MAX: std::time::Duration = std::time::Duration::from_
 /// Whether a harness event is a lifecycle report the hold must never drop.
 ///
 /// A completion, a usage limit, a transport close (the exit and status report),
-/// an approval hand or session started: each is naturally rare, and losing one
-/// would leave the turn active forever or hide the event that decides what a
-/// request means. Everything else, including a plain error diagnostic, is
+/// an approval hand, session started or a controls change: each is naturally
+/// rare, and losing one would leave the turn active forever, hide the event
+/// that decides what a request means, or leave the picker's levels stale. Everything else, including a plain error diagnostic, is
 /// counted against [`HELD_PROMOTED_EVENTS`].
 fn is_held_lifecycle(event: &HarnessEvent) -> bool {
     matches!(
         event,
         HarnessEvent::SessionStarted { .. }
+            | HarnessEvent::ControlsChanged
             | HarnessEvent::ApprovalRequested { .. }
             | HarnessEvent::LimitHit { .. }
             | HarnessEvent::TurnCompleted { .. }
@@ -2995,7 +3086,11 @@ impl ThreadRecord {
             model: self.meta.model.clone(),
             runtime_mode: self.meta.runtime_mode,
             reasoning_effort: self.meta.reasoning_effort.clone(),
-            reasoning_efforts: self.advertised_efforts.clone(),
+            reasoning_efforts: self.advertised_efforts.clone().unwrap_or_default(),
+            // Unknown levels are reported as "none", so a picker does not fall
+            // back to the probe's levels for a model it cannot reach.
+            reasoning_efforts_reported: self.advertised_efforts.is_some()
+                || self.default_levels_unknown(),
             models: self.meta.advertised_models.clone(),
             fast: self.meta.fast,
             fast_models: Some(self.meta.model_fast.clone()),
@@ -3191,6 +3286,9 @@ impl ThreadRecord {
             state: self.state.clone(),
             session_settings: self.session_settings.clone(),
             advertised_efforts: self.advertised_efforts.clone(),
+            controls_version: self.controls_version,
+            model_change_pending: self.model_change_pending,
+            agent_facts: self.agent_facts.clone(),
             context_window: self.context_window,
             limit: self.limit.clone(),
         }
@@ -3646,7 +3744,11 @@ impl ThreadRecord {
                 return None;
             }
         }
-        self.advertised_efforts.clear();
+        self.advertised_efforts = None;
+        self.controls_version = 0;
+        self.controls_refresh_queued = Arc::new(AtomicBool::new(false));
+        self.model_change_pending = false;
+        self.level_reconcile = None;
         self.session_settings = None;
         // A fresh session mints a fresh tool token, so whatever this one had
         // is no longer owed.
@@ -3707,7 +3809,11 @@ impl ThreadRecord {
             },
         );
         self.pump = None;
-        self.advertised_efforts.clear();
+        self.advertised_efforts = None;
+        self.controls_version = 0;
+        self.controls_refresh_queued = Arc::new(AtomicBool::new(false));
+        self.model_change_pending = false;
+        self.level_reconcile = None;
         self.session_settings = None;
         // The session that had the dead token is gone; the next startup mints
         // a new one, so there is nothing left to restart for.
@@ -4276,6 +4382,68 @@ impl ThreadRecord {
         self.meta.parked = None;
     }
 
+    /// Whether the levels of the model this ACP thread selects are unknown:
+    /// it is on the agent's default alias, the agent resumes sessions, and the
+    /// thread has one to resume. ACP has no way to select "the default" on
+    /// resume, so that session keeps the model it was running, and the
+    /// default's levels say nothing about it. Holds with or without a live
+    /// session; a live one on the default reports its own levels instead.
+    ///
+    /// Whether the agent resumes is what its live sessions reported, else its
+    /// probe, read now (so a restored thread answers too). Facts a session
+    /// reported under an older configuration revision of the agent (it was
+    /// edited since) are ignored, so the probe answers. An agent never probed
+    /// is treated as resuming: guessing it starts afresh would offer levels
+    /// the resumed session may refuse.
+    fn default_levels_unknown(&self) -> bool {
+        if self.meta.harness != HarnessKind::Acp || self.meta.resume_id.is_none() {
+            return false;
+        }
+        let Some(agent_id) = self.meta.agent_id.as_deref() else {
+            return false;
+        };
+        // Facts a session reported under an older configuration of the agent
+        // say nothing about the edited one.
+        let revision = self
+            .efforts_source
+            .get()
+            .and_then(|source| source.agent_revision(agent_id));
+        let facts = self
+            .agent_facts
+            .as_ref()
+            .filter(|facts| facts.agent_id == agent_id && facts.revision == revision);
+        // The model check is cheap; only a thread on the default alias asks
+        // whether the agent resumes.
+        let on_default = h4rn_harness::models::is_default_placeholder(&self.meta.model)
+            || facts.is_some_and(|facts| {
+                facts
+                    .default_models
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(self.meta.model.trim()))
+            });
+        if !on_default {
+            return false;
+        }
+        let resumes = match facts {
+            Some(facts) => Some(facts.resumes),
+            None => self
+                .efforts_source
+                .get()
+                .and_then(|source| source.agent_resumes(agent_id)),
+        };
+        resumes.unwrap_or(true)
+    }
+
+    /// Whether the saved model and level are still the ones the live session
+    /// started with (or was switched to in place), so reconciling the level
+    /// against its catalogue cannot undo a newer choice.
+    fn settings_match_session_start(&self) -> bool {
+        self.session_settings.as_ref().is_some_and(|started| {
+            started.model == self.meta.model
+                && started.reasoning_effort == self.meta.reasoning_effort
+        })
+    }
+
     /// The live session, when there is one.
     fn live_session(&self) -> Option<&SharedSession> {
         self.session.live()
@@ -4382,7 +4550,7 @@ impl ThreadManager {
             meter: std::sync::OnceLock::new(),
             text_generation: std::sync::OnceLock::new(),
             worktrees: std::sync::OnceLock::new(),
-            reported_efforts: std::sync::OnceLock::new(),
+            reported_efforts: Arc::new(std::sync::OnceLock::new()),
             settle_hooks: std::sync::RwLock::new(Vec::new()),
             lifecycle_settings: std::sync::RwLock::new(Arc::new(
                 crate::thread_lifecycle::ThreadLifecycleSettingsStore::in_memory(
@@ -4414,6 +4582,8 @@ impl ThreadManager {
             fork_copy_grace_override: std::sync::Mutex::new(None),
             #[cfg(test)]
             fork_copy_backstop_fired: AtomicUsize::new(0),
+            #[cfg(test)]
+            controls_waiters: AtomicUsize::new(0),
             #[cfg(test)]
             fork_publish_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -4518,6 +4688,30 @@ impl ThreadManager {
     /// also use. Called once by daemon assembly.
     pub fn set_reported_efforts(&self, source: Arc<dyn ReportedEfforts>) {
         let _ = self.inner.reported_efforts.set(source);
+    }
+
+    /// The levels the selected model is known to offer: an ACP thread reads
+    /// its configured agent's catalogue, any other harness its detected list.
+    fn model_efforts(&self, meta: &ThreadMeta) -> Vec<String> {
+        self.efforts_for(meta.harness, meta.agent_id.as_deref(), &meta.model)
+    }
+
+    /// [`Self::model_efforts`] for `model` on `harness` (and its agent).
+    fn efforts_for(
+        &self,
+        harness: HarnessKind,
+        agent_id: Option<&str>,
+        model: &str,
+    ) -> Vec<String> {
+        if harness == HarnessKind::Acp {
+            let Some(source) = self.inner.reported_efforts.get() else {
+                return Vec::new();
+            };
+            return agent_id
+                .map(|agent| source.agent_reported_efforts(agent, model))
+                .unwrap_or_default();
+        }
+        self.reported_efforts(harness, model)
     }
 
     /// The effort levels the detected list reports for `model` on `harness`.
@@ -5399,7 +5593,13 @@ impl ThreadManager {
             scheduled_limit: None,
             resume_at: None,
             limit: None,
-            advertised_efforts: Vec::new(),
+            advertised_efforts: None,
+            controls_version: 0,
+            controls_refresh_queued: Arc::new(AtomicBool::new(false)),
+            model_change_pending: false,
+            level_reconcile: None,
+            agent_facts: None,
+            efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -5642,7 +5842,13 @@ impl ThreadManager {
             scheduled_limit: None,
             resume_at: None,
             limit: None,
-            advertised_efforts: Vec::new(),
+            advertised_efforts: None,
+            controls_version: 0,
+            controls_refresh_queued: Arc::new(AtomicBool::new(false)),
+            model_change_pending: false,
+            level_reconcile: None,
+            agent_facts: None,
+            efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -6142,7 +6348,13 @@ impl ThreadManager {
             scheduled_limit: None,
             resume_at: None,
             limit: None,
-            advertised_efforts: Vec::new(),
+            advertised_efforts: None,
+            controls_version: 0,
+            controls_refresh_queued: Arc::new(AtomicBool::new(false)),
+            model_change_pending: false,
+            level_reconcile: None,
+            agent_facts: None,
+            efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
             session_settings: None,
             settings_lock: Arc::new(Mutex::new(())),
@@ -9506,7 +9718,11 @@ impl ThreadManager {
             // The new harness's models know nothing about the old one's
             // service tiers, so the per-model answers go with the catalogue.
             record.meta.model_fast.clear();
-            record.advertised_efforts.clear();
+            record.advertised_efforts = None;
+            record.controls_version = 0;
+            record.controls_refresh_queued = Arc::new(AtomicBool::new(false));
+            record.model_change_pending = false;
+            record.level_reconcile = None;
             record.context_window = None;
             let domain = vec![ThreadEvent::HarnessSwitched {
                 from,
@@ -9589,13 +9805,26 @@ impl ThreadManager {
         // session switched away from.
         let settings_lock = handle.lock().await.settings_lock.clone();
         let _settings = settings_lock.lock().await;
-        let (harness, mut settings, session, fast_by_model) = {
+        let (
+            harness,
+            mut settings,
+            mut session,
+            fast_by_model,
+            agent_id,
+            model_pending,
+            levels_unknown,
+        ) = {
             let record = handle.lock().await;
             (
                 record.meta.harness,
                 ThreadSettings::of(&record.meta),
                 record.session.live().cloned(),
                 record.meta.model_fast.clone(),
+                record.meta.agent_id.clone(),
+                record.model_change_pending,
+                // No live session reports this model's levels, and nothing
+                // else can describe them.
+                record.default_levels_unknown() && record.advertised_efforts.is_none(),
             )
         };
 
@@ -9629,6 +9858,42 @@ impl ThreadManager {
             settings.fast,
             &self.reported_efforts(harness, &settings.model),
         )?;
+
+        // While an ACP model change waits for the next start, the live session
+        // runs the old model: a level is checked against what the agent says
+        // the selected model offers, and saved for that start rather than set
+        // on the old session.
+        if levels_unknown
+            && let ThreadSettingsChange::Effort(Some(_)) = &change
+            && let Some(effort) = settings.reasoning_effort.as_deref()
+        {
+            return Err(ManagerError::Unsupported(format!(
+                "reasoning effort `{effort}`; this agent resumes the conversation, so its default model's levels are unknown"
+            )));
+        }
+        if model_pending && let ThreadSettingsChange::Effort(Some(_)) = &change {
+            if let Some(effort) = settings.reasoning_effort.as_deref() {
+                let offered = self.efforts_for(harness, agent_id.as_deref(), &settings.model);
+                if !offered
+                    .iter()
+                    .any(|level| level.eq_ignore_ascii_case(effort))
+                {
+                    return Err(ManagerError::Unsupported(if offered.is_empty() {
+                        format!(
+                            "reasoning effort `{effort}`; model `{}` has not reported its levels yet",
+                            settings.model
+                        )
+                    } else {
+                        format!(
+                            "reasoning effort `{effort}`; model `{}` offers: {}",
+                            settings.model,
+                            offered.join(", ")
+                        )
+                    }));
+                }
+            }
+            session = None;
+        }
 
         // The fast tier belongs to the model, so a model a session has already
         // described as tierless refuses Fast here. This is the only check when
@@ -9702,7 +9967,12 @@ impl ThreadManager {
                         settings.model
                     )));
                 }
-                if let Some(effort) = settings.reasoning_effort.as_deref()
+                // Only an effort change is checked against these levels: they
+                // describe the model this session runs, and a model or mode
+                // change must not be refused over a saved level the next model
+                // decides (the switch reconciles it afterwards).
+                if matches!(change, ThreadSettingsChange::Effort(_))
+                    && let Some(effort) = settings.reasoning_effort.as_deref()
                     && !controls.efforts.is_empty()
                     && !controls
                         .efforts
@@ -9784,8 +10054,12 @@ impl ThreadManager {
         #[cfg(test)]
         self.pause_settings_commit().await;
 
-        let (summary, parked) = {
+        let (summary, parked, refresh) = {
             let mut record = handle.lock().await;
+            // A pending model change this switch resolves: agent updates were
+            // not stored while it was pending, and this switch's snapshot was
+            // read before this lock, so the newest controls are read again.
+            let mut cleared_pending = false;
             // Apply only this request's field. Another settings request may
             // have recorded its own field while this one waited for the live
             // switch; writing this request's whole pre-await snapshot would
@@ -9793,6 +10067,8 @@ impl ThreadManager {
             match &change {
                 ThreadSettingsChange::Mode(mode) => record.meta.runtime_mode = *mode,
                 ThreadSettingsChange::Model(_) => {
+                    // A new pick supersedes a level left to reconcile.
+                    record.level_reconcile = None;
                     record.meta.model = settings.model.clone();
                     // A different model can have a different context window;
                     // the proxy catalog fills the window again on the next
@@ -9802,6 +10078,7 @@ impl ThreadManager {
                     record.context_window = None;
                 }
                 ThreadSettingsChange::Effort(_) => {
+                    record.level_reconcile = None;
                     record.meta.reasoning_effort = settings.reasoning_effort.clone();
                 }
                 ThreadSettingsChange::Fast(_) => record.meta.fast = settings.fast,
@@ -9828,13 +10105,24 @@ impl ThreadManager {
                         ThreadSettingsChange::Fast(_) => started.fast = settings.fast,
                     }
                 }
+                // Any switch can change what the session offers: a new model
+                // brings its own effort list, catalogue and fast tier, and an
+                // ACP agent can change its options after an effort or mode
+                // switch too. The summary shows what the session now has.
+                // The snapshot was read before this lock; a newer one an agent
+                // update stored meanwhile wins.
                 if matches!(change, ThreadSettingsChange::Model(_)) {
-                    // A new model can advertise a different effort list, a
-                    // different catalogue or no fast tier; the summary must
-                    // show what the session now has, not the old model's.
-                    if let Some(controls) = switched_controls {
+                    // The session now runs the model the thread selects.
+                    cleared_pending = record.model_change_pending;
+                    record.model_change_pending = false;
+                }
+                if let Some(controls) = switched_controls
+                    && controls.version >= record.controls_version
+                    && !record.model_change_pending
+                {
+                    record.controls_version = controls.version;
+                    if matches!(change, ThreadSettingsChange::Model(_)) {
                         record.meta.advertised_models = controls.models.clone().unwrap_or_default();
-                        record.advertised_efforts = controls.efforts;
                         // The session now runs the model this request chose,
                         // so its answer is recorded for that model, and its
                         // catalogue's answers for the others it lists.
@@ -9843,13 +10131,63 @@ impl ThreadManager {
                             controls.fast,
                             &controls.fast_by_model,
                         );
+                    } else if let Some(models) = controls.models.clone() {
+                        record.meta.advertised_models = models;
                     }
+                    record.advertised_efforts = Some(controls.efforts);
+                }
+                // A level the session no longer offers (a new model's list,
+                // say) would be refused by the next start, and the picker
+                // could not show it to reset. A switch that resolved a pending
+                // change leaves that to the re-read queued below: its snapshot
+                // was read before this lock, and the agent may have announced
+                // the new model's levels since.
+                if cleared_pending {
+                    record.level_reconcile =
+                        record
+                            .session
+                            .generation()
+                            .map(|generation| LevelReconcile {
+                                generation,
+                                model: record.meta.model.clone(),
+                                effort: record.meta.reasoning_effort.clone(),
+                            });
+                } else {
+                    self.inner.drop_unoffered_effort(&mut record);
                 }
             } else {
                 // The switch happened on a session a Send has since replaced,
                 // or the adapter could not take it in place: the record still
                 // needs a session that really uses these values.
                 switched = false;
+                // An ACP agent names a model's levels only in a session, so a
+                // model change no session took leaves the saved level
+                // describing the old model. Unless the agent's catalogue names
+                // it for the new one, it is cleared: the next fresh session
+                // would otherwise ask for a level that model may refuse.
+                if record.meta.harness == HarnessKind::Acp
+                    && matches!(change, ThreadSettingsChange::Model(_))
+                    && let Some(saved) = record.meta.reasoning_effort.clone()
+                    && (record.default_levels_unknown()
+                        || !self
+                            .model_efforts(&record.meta)
+                            .iter()
+                            .any(|level| level.eq_ignore_ascii_case(&saved)))
+                {
+                    record.meta.reasoning_effort = None;
+                    if let Some(started) = record.session_settings.as_mut() {
+                        started.reasoning_effort = None;
+                    }
+                }
+                // The session that stays (a turn is running on it) describes
+                // the old model: its levels are no longer this thread's.
+                if record.meta.harness == HarnessKind::Acp
+                    && matches!(change, ThreadSettingsChange::Model(_))
+                    && record.session.live().is_some()
+                {
+                    record.model_change_pending = true;
+                    record.advertised_efforts = None;
+                }
             }
             // A setting the live session could not take is picked up by the
             // next start. The decision is made on the record as it is now, not
@@ -9862,8 +10200,30 @@ impl ThreadManager {
                 None
             };
             let (summary, _) = self.inner.emit(&mut record, Vec::new(), Vec::new()).await?;
-            (summary, parked)
+            let refresh = if cleared_pending
+                && let (Some(generation), Some(live)) =
+                    (record.session.generation(), record.live_session().cloned())
+                && !record.controls_refresh_queued.swap(true, Ordering::SeqCst)
+            {
+                Some((
+                    generation,
+                    live,
+                    Arc::clone(&record.controls_refresh_queued),
+                ))
+            } else {
+                None
+            };
+            (summary, parked, refresh)
         };
+        if let Some((generation, live, queued)) = refresh {
+            let inner = Arc::clone(&self.inner);
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                inner
+                    .refresh_controls_when_free(handle, generation, live, queued)
+                    .await;
+            });
+        }
         if let Some(session) = parked
             && let Err(error) = session.lock().await.shutdown().await
         {
@@ -10599,6 +10959,135 @@ impl ThreadManager {
 }
 
 impl Inner {
+    /// Stores what a live session reports about its controls, unless a newer
+    /// snapshot is already stored, and clears a saved effort the reported
+    /// catalogue no longer offers. Returns whether the record changed.
+    fn store_reported_controls(
+        &self,
+        record: &mut ThreadRecord,
+        controls: h4rn_harness::SessionControls,
+    ) -> bool {
+        // The live session runs a model the thread no longer selects.
+        if record.model_change_pending || controls.version < record.controls_version {
+            return false;
+        }
+        record.controls_version = controls.version;
+        let models = controls
+            .models
+            .clone()
+            .unwrap_or_else(|| record.meta.advertised_models.clone());
+        let mut changed = false;
+        if record.advertised_efforts.as_ref() != Some(&controls.efforts)
+            || record.meta.advertised_models != models
+        {
+            record.advertised_efforts = Some(controls.efforts);
+            record.meta.advertised_models = models;
+            changed = true;
+        }
+        // A switch that resolved a pending change asked for its level to be
+        // checked against newer controls, for as long as the record still
+        // holds that session, model and level: a new pick or a new session
+        // supersedes it. Otherwise the same guard as at attach: a model or
+        // level saved after this session started is newer than what its
+        // catalogue describes.
+        let reconcile_due = match &record.level_reconcile {
+            Some(due)
+                if Some(due.generation) == record.session.generation()
+                    && due.model == record.meta.model
+                    && due.effort == record.meta.reasoning_effort =>
+            {
+                true
+            }
+            Some(_) => {
+                record.level_reconcile = None;
+                false
+            }
+            None => false,
+        };
+        let dropped = (reconcile_due || record.settings_match_session_start())
+            && self.drop_unoffered_effort(record);
+        if dropped {
+            // The level it watched is gone.
+            record.level_reconcile = None;
+        }
+        dropped || changed
+    }
+
+    /// Reads a busy session's controls once its lock is free and stores them.
+    ///
+    /// The record is not held while waiting. A session that was replaced or
+    /// detached meanwhile no longer speaks for the thread, so its answer is
+    /// dropped.
+    async fn refresh_controls_when_free(
+        self: Arc<Self>,
+        handle: ThreadHandle,
+        generation: u64,
+        session: SharedSession,
+        queued: Arc<AtomicBool>,
+    ) {
+        let controls = {
+            let session = session.lock().await;
+            // Cleared before the read, so a change that lands after it queues
+            // another pass instead of being folded into this one unseen.
+            queued.store(false, Ordering::SeqCst);
+            session.controls()
+        };
+        let Some(controls) = controls else {
+            return;
+        };
+        let mut record = handle.lock().await;
+        if record.session.generation() != Some(generation) || !record.session.is_live(&session) {
+            return;
+        }
+        if self.store_reported_controls(&mut record, controls)
+            && let Err(error) = self.emit(&mut record, Vec::new(), Vec::new()).await
+        {
+            tracing::error!(
+                thread_id = %record.meta.thread_id,
+                %error,
+                "failed to publish a session's changed controls"
+            );
+        }
+    }
+
+    /// Clears a saved effort the live session's reported catalogue no longer
+    /// offers, and the effort the session's settings mirror, so the next start
+    /// does not ask for a level the agent would refuse. A built-in harness
+    /// also keeps a level its detected model reports, as the settings check
+    /// does. Returns whether it cleared one.
+    fn drop_unoffered_effort(&self, record: &mut ThreadRecord) -> bool {
+        let Some(offered) = record.advertised_efforts.as_ref() else {
+            return false;
+        };
+        let Some(saved) = record.meta.reasoning_effort.clone() else {
+            return false;
+        };
+        let names = |levels: &[String]| {
+            levels
+                .iter()
+                .any(|level| level.eq_ignore_ascii_case(&saved))
+        };
+        if names(offered) {
+            return false;
+        }
+        if record.meta.harness != HarnessKind::Acp
+            && names(
+                &self
+                    .reported_efforts
+                    .get()
+                    .map(|source| source.reported_efforts(record.meta.harness, &record.meta.model))
+                    .unwrap_or_default(),
+            )
+        {
+            return false;
+        }
+        record.meta.reasoning_effort = None;
+        if let Some(started) = record.session_settings.as_mut() {
+            started.reasoning_effort = None;
+        }
+        true
+    }
+
     /// Starts one title attempt in the background, at most one per thread.
     ///
     /// The first-prompt title is already on the row; a generated title replaces
@@ -11686,7 +12175,13 @@ impl Inner {
                 scheduled_limit: None,
                 resume_at: None,
                 limit: None,
-                advertised_efforts: Vec::new(),
+                advertised_efforts: None,
+                controls_version: 0,
+                controls_refresh_queued: Arc::new(AtomicBool::new(false)),
+                model_change_pending: false,
+                level_reconcile: None,
+                agent_facts: None,
+                efforts_source: Arc::clone(&self.reported_efforts),
                 mcp_token_revoked: false,
                 session_settings: None,
                 settings_lock: Arc::new(Mutex::new(())),
@@ -12563,7 +13058,7 @@ impl Inner {
         // an agent for nobody would leave a session no turn asked for, and a
         // failure would be blamed on whichever turn arrived next. The slot
         // returns to `None`, so a Send that arrives now starts its own session.
-        let (harness, snapshot, mut spec, generation, turn, mut started_settings) = {
+        let (harness, snapshot, mut spec, generation, turn, mut started_settings, launch_revision) = {
             let mut record = handle.lock().await;
             if record.closed || self.closed.load(Ordering::Relaxed) {
                 drop(record);
@@ -12661,6 +13156,18 @@ impl Inner {
             } else {
                 None
             };
+            // The configuration revision this launch runs, read with the
+            // command snapshot: what the session reports is about this
+            // configuration, even if the agent is edited while it starts.
+            let launch_revision = if harness_kind == HarnessKind::Acp {
+                record.meta.agent_id.as_deref().and_then(|agent_id| {
+                    self.reported_efforts
+                        .get()
+                        .and_then(|source| source.agent_revision(agent_id))
+                })
+            } else {
+                None
+            };
             if harness_kind == HarnessKind::Acp {
                 // One resolution: this fingerprint and the process this
                 // startup launches come from the same snapshot, so an edit in
@@ -12720,7 +13227,15 @@ impl Inner {
                     _ => None,
                 },
             };
-            (harness, snapshot, spec, generation, turn, started_settings)
+            (
+                harness,
+                snapshot,
+                spec,
+                generation,
+                turn,
+                started_settings,
+                launch_revision,
+            )
         };
 
         // CLIProxyAPI routing is applied only when the harness's toggle is on.
@@ -12886,10 +13401,11 @@ impl Inner {
                     .meta
                     .record_fast_answers(&described, controls.fast, &controls.fast_by_model);
             }
-            record.advertised_efforts = controls
-                .as_ref()
-                .map(|controls| controls.efforts.clone())
-                .unwrap_or_default();
+            record.advertised_efforts = controls.as_ref().map(|controls| controls.efforts.clone());
+            record.controls_version = controls.as_ref().map_or(0, |controls| controls.version);
+            record.controls_refresh_queued = Arc::new(AtomicBool::new(false));
+            record.model_change_pending = false;
+            record.level_reconcile = None;
             // A resumed session keeps the model the agent restored, which may
             // not be the id the thread asked for. Only reconcile when the model
             // this session was STARTED with is the agent's own default alias,
@@ -12914,6 +13430,50 @@ impl Inner {
             // settings; a later change it cannot switch in place is what
             // `detach_stale_session` notices.
             record.session_settings = Some(started_settings);
+            if let (Some(agent_id), Some(controls)) =
+                (record.meta.agent_id.clone(), controls.as_ref())
+                && record.meta.harness == HarnessKind::Acp
+            {
+                record.agent_facts = Some(AgentFacts {
+                    revision: launch_revision,
+                    agent_id,
+                    resumes: controls.resumes,
+                    default_models: controls.default_models.clone(),
+                });
+            }
+            // A model chosen while this session was starting is not the one it
+            // runs. Like a model change a running turn deferred, its levels
+            // are not this thread's: they are not published, and a level is
+            // checked against the chosen model until the next start.
+            // The saved model is satisfied when the session runs it, or when
+            // both name the agent's default alias (in any spelling it
+            // accepts): the session then runs whatever that alias resolves to.
+            let satisfied = |started: &str, saved: &str| {
+                controls.as_ref().is_some_and(|controls| {
+                    controls
+                        .current_model
+                        .as_deref()
+                        .is_some_and(|current| current.eq_ignore_ascii_case(saved.trim()))
+                        || (is_default_model(controls, saved)
+                            && is_default_model(controls, started))
+                })
+            };
+            if record.meta.harness == HarnessKind::Acp
+                && let Some(started) = record.session_settings.as_ref()
+                && started.model != record.meta.model
+                && !satisfied(&started.model, &record.meta.model)
+            {
+                record.model_change_pending = true;
+                record.advertised_efforts = None;
+            }
+            // A saved level this session's catalogue lacks is dropped now, so
+            // the picker never shows a level it cannot reset and the next
+            // start does not ask for it. Only while the saved model and level
+            // are still the ones this session started with: one written during
+            // startup is newer.
+            if record.settings_match_session_start() {
+                self.drop_unoffered_effort(&mut record);
+            }
             // This session was started for the captured turn: the pump can
             // tell its death from the end of a previous turn's agent.
             turn.note_started_generation(generation);
@@ -15296,6 +15856,48 @@ impl Inner {
             }
 
             match event {
+                HarnessEvent::ControlsChanged => {
+                    // The agent changed what this session offers on its own
+                    // (an ACP `config_option_update`). Read the controls again
+                    // so the picker shows them; only this pump's live session
+                    // speaks for the thread.
+                    if record.session.generation() != Some(generation) {
+                        continue;
+                    }
+                    let Some(live) = record.live_session().cloned() else {
+                        continue;
+                    };
+                    let controls = match live.try_lock() {
+                        Ok(session) => session.controls(),
+                        // Busy with a prompt or a switch: read them once it is
+                        // free, without holding this record meanwhile. One
+                        // waiter covers a burst of changes.
+                        Err(_) => {
+                            let queued = Arc::clone(&record.controls_refresh_queued);
+                            if !queued.swap(true, Ordering::SeqCst) {
+                                #[cfg(test)]
+                                self.controls_waiters.fetch_add(1, Ordering::SeqCst);
+                                let inner = Arc::clone(&self);
+                                let handle = handle.clone();
+                                let busy = Arc::clone(&live);
+                                tokio::spawn(async move {
+                                    inner
+                                        .refresh_controls_when_free(
+                                            handle, generation, busy, queued,
+                                        )
+                                        .await;
+                                });
+                            }
+                            continue;
+                        }
+                    };
+                    let Some(controls) = controls else {
+                        continue;
+                    };
+                    if !self.store_reported_controls(&mut record, controls) {
+                        continue;
+                    }
+                }
                 HarnessEvent::SessionStarted { session_id } => {
                     let fork_id = record.meta.thread_id.clone();
                     let release_copy = record
@@ -34128,6 +34730,1587 @@ mod tests {
             vec!["gpt-a", "gpt-b"],
             "the model catalogue survives the in-place switch"
         );
+    }
+
+    #[tokio::test]
+    async fn a_session_that_does_not_offer_the_saved_level_clears_it_at_attach() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, _settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_model_efforts([("gpt-a".to_string(), vec!["low".to_string()])])
+            .with_session_settings();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        request.model = "gpt-a".into();
+        // Codex accepts `high` in general; this model's session offers only
+        // `low`.
+        request.reasoning_effort = Some("high".into());
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        let summary = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(summary.reasoning_efforts, vec!["low"]);
+        assert_eq!(summary.reasoning_effort, None);
+        let handle = manager
+            .inner
+            .handle(&created.thread_id)
+            .await
+            .expect("handle");
+        let record = handle.lock().await;
+        assert_eq!(
+            record
+                .session_settings
+                .as_ref()
+                .and_then(|started| started.reasoning_effort.clone()),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_level_saved_during_startup_survives_the_sessions_catalogue() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_start_gate();
+        let (harness, injector) = harness.with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        let (harness, sessions) = harness.with_session_count();
+        // The session that starts offers only `low`.
+        efforts.set(["low".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+
+        // The person picks `high` while the session is still starting with none.
+        manager
+            .set_thread_reasoning_effort(&created.thread_id, Some("high".into()))
+            .await
+            .expect("a level chosen during startup is recorded");
+        gate.release();
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        // Neither the attach nor a later agent update may drop the newer
+        // choice: it belongs to the next start, not this session.
+        efforts.set(["low".to_string(), "medium".to_string()]);
+        injector.emit(HarnessEvent::ControlsChanged);
+        wait_for_efforts(&manager, &created.thread_id, &["low", "medium"]).await;
+        let summary = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_deferred_acp_model_change_drops_the_old_models_level() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_session_settings();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        manager
+            .set_thread_model(&created.thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+        manager
+            .set_thread_reasoning_effort(&created.thread_id, Some("high".into()))
+            .await
+            .expect("m-2 offers high");
+        // Back to the agent's default: no live session can take it, and
+        // nothing says the default model offers `high`.
+        let summary = manager
+            .set_thread_model(&created.thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        assert_eq!(summary.model, "default");
+        assert_eq!(summary.reasoning_effort, None);
+
+        let mut events = manager.subscribe();
+        manager
+            .send_message(&created.thread_id, "again".into(), Vec::new())
+            .await
+            .expect("send");
+        assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+        let last_start = settings
+            .get()
+            .into_iter()
+            .filter_map(|change| match change {
+                h4rn_harness::SettingChange::Started {
+                    model,
+                    reasoning_effort,
+                    ..
+                } => Some((model, reasoning_effort)),
+                _ => None,
+            })
+            .next_back();
+        assert_eq!(last_start, Some(("default".to_string(), None)));
+    }
+
+    /// An agent catalogue whose `default` alias offers `levels`, as a probe
+    /// reports them for agent `demo`.
+    struct AgentLevels(Vec<String>);
+
+    impl ReportedEfforts for AgentLevels {
+        fn reported_efforts(&self, _harness: HarnessKind, _model: &str) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+            if agent_id == "demo" && h4rn_harness::models::is_default_placeholder(model) {
+                self.0.clone()
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    /// An ACP thread on agent `demo` that switched to m-2 and picked `high`,
+    /// with the agent's catalogue offering `default_levels` on its default.
+    async fn acp_thread_on_m2_at_high(
+        default_levels: &[&str],
+    ) -> (
+        ThreadManager,
+        ThreadId,
+        tempfile::TempDir,
+        h4rn_harness::SessionSettings,
+    ) {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_session_settings();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        manager.set_reported_efforts(Arc::new(AgentLevels(
+            default_levels
+                .iter()
+                .map(|level| (*level).to_string())
+                .collect(),
+        )));
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+        manager
+            .set_thread_model(&created.thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+        manager
+            .set_thread_reasoning_effort(&created.thread_id, Some("high".into()))
+            .await
+            .expect("m-2 offers high");
+        (manager, created.thread_id, workspace, settings)
+    }
+
+    #[tokio::test]
+    async fn a_deferred_acp_model_change_keeps_a_level_the_agent_names_for_it() {
+        let (manager, thread_id, _workspace, _settings) =
+            acp_thread_on_m2_at_high(&["low", "HIGH"]).await;
+        let summary = manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_deferred_acp_model_change_clears_a_level_the_agent_does_not_name() {
+        let (manager, thread_id, _workspace, _settings) = acp_thread_on_m2_at_high(&["low"]).await;
+        let summary = manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        assert_eq!(summary.reasoning_effort, None);
+    }
+
+    #[tokio::test]
+    async fn a_pending_acp_model_change_hides_the_old_levels_and_checks_new_ones() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_session_settings();
+        let (harness, completion) = harness.with_later_completion_gate();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        // The agent's catalogue says its default model offers only `low`.
+        manager.set_reported_efforts(Arc::new(AgentLevels(vec!["low".to_string()])));
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        wait_for_idle(&manager, &thread_id).await;
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+
+        // A turn runs, so the switch back to the default waits for the next
+        // start and the session that stays still runs m-2.
+        manager
+            .send_message(&thread_id, "long turn".into(), Vec::new())
+            .await
+            .expect("send");
+        let summary = manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        assert_eq!(summary.model, "default");
+        assert!(summary.reasoning_efforts.is_empty());
+        assert!(
+            !summary.reasoning_efforts_reported,
+            "m-2's live levels are not the default's"
+        );
+
+        // `high` is m-2's, not the default's: refused, not saved.
+        let refused = manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect_err("the default model offers only low");
+        assert!(refused.to_string().contains("low"), "{refused}");
+        // `low` is saved for the next start, and the old session is untouched.
+        let summary = manager
+            .set_thread_reasoning_effort(&thread_id, Some("low".into()))
+            .await
+            .expect("the default model offers low");
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("low"));
+        assert!(
+            !settings
+                .get()
+                .iter()
+                .any(|change| matches!(change, h4rn_harness::SettingChange::Effort(_)))
+        );
+
+        completion.release();
+        wait_for_idle(&manager, &thread_id).await;
+        // The next turn starts the new session, whose list is published.
+        let mut events = manager.subscribe();
+        manager
+            .send_message(&thread_id, "next".into(), Vec::new())
+            .await
+            .expect("send");
+        assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(summary.reasoning_efforts_reported);
+        assert_eq!(summary.reasoning_efforts, vec!["low", "high"]);
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("low"));
+    }
+
+    #[tokio::test]
+    async fn a_model_chosen_during_startup_keeps_the_saved_level() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_model_efforts([
+                ("gpt-a".to_string(), vec!["low".to_string()]),
+                (
+                    "gpt-b".to_string(),
+                    vec!["low".to_string(), "high".to_string()],
+                ),
+            ])
+            .with_start_gate();
+        let (harness, sessions) = harness.with_session_count();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        request.model = "gpt-a".into();
+        request.reasoning_effort = Some("high".into());
+        let created = manager.create_thread(request).await.expect("create");
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+
+        // The person moves to gpt-b while the gpt-a session is still starting.
+        manager
+            .set_thread_model(&created.thread_id, "gpt-b".into())
+            .await
+            .expect("a model chosen during startup is recorded");
+        gate.release();
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        // The startup session's gpt-a list lacks `high`, but it describes a
+        // model the thread no longer selects: the level stays.
+        let summary = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(summary.model, "gpt-b");
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_model_change_is_not_refused_over_levels_the_old_session_offers() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, _settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_session_settings();
+        let (harness, completion) = harness.with_later_completion_gate();
+        let (harness, efforts) = harness.with_session_efforts();
+        // The live session offers only `low`; the agent's default offers both.
+        efforts.set(["low".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        manager.set_reported_efforts(Arc::new(AgentLevels(vec![
+            "low".to_string(),
+            "high".to_string(),
+        ])));
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        wait_for_idle(&manager, &thread_id).await;
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+        manager
+            .send_message(&thread_id, "long turn".into(), Vec::new())
+            .await
+            .expect("send");
+        manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect("the agent's default offers high");
+
+        // The live session offers only `low`, but that says nothing about the
+        // model chosen now.
+        manager
+            .set_thread_model(&thread_id, "m-1".into())
+            .await
+            .expect("a model change is not refused over the old session's levels");
+        completion.release();
+        wait_for_idle(&manager, &thread_id).await;
+    }
+
+    #[tokio::test]
+    async fn an_acp_model_chosen_during_startup_hides_the_started_models_levels() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_start_gate();
+        let (harness, sessions) = harness.with_session_count();
+        let (harness, efforts) = harness.with_session_efforts();
+        // The m-1 session offers `high`; nothing describes m-2's levels.
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        manager.set_reported_efforts(Arc::new(AgentLevels(vec!["low".to_string()])));
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "m-1".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("a model chosen during startup is recorded");
+        gate.release();
+        wait_for_idle(&manager, &thread_id).await;
+
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(summary.model, "m-2");
+        assert!(summary.reasoning_efforts.is_empty());
+        assert!(
+            !summary.reasoning_efforts_reported,
+            "the m-1 session's levels are not m-2's"
+        );
+        let refused = manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect_err("only m-1 is known to offer high");
+        assert!(refused.to_string().contains("m-2"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_resuming_agent_treats_the_default_alias_levels_as_unknown() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, _settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_resumable_sessions()
+            .with_session_settings();
+        let (harness, completion) = harness.with_later_completion_gate();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        // The probe says the default offers `high`, but a resumed session
+        // keeps the model it was running, so that says nothing about it.
+        manager.set_reported_efforts(Arc::new(AgentLevels(vec![
+            "low".to_string(),
+            "high".to_string(),
+        ])));
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        wait_for_idle(&manager, &thread_id).await;
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+        manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect("m-2 offers high");
+        manager
+            .send_message(&thread_id, "long turn".into(), Vec::new())
+            .await
+            .expect("send");
+        {
+            let handle = manager.inner.handle(&thread_id).await.expect("handle");
+            assert!(
+                handle.lock().await.meta.resume_id.is_some(),
+                "the thread will resume its session"
+            );
+        }
+
+        let summary = manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        assert_eq!(
+            summary.reasoning_effort, None,
+            "the target's levels are unknown"
+        );
+        let refused = manager
+            .set_thread_reasoning_effort(&thread_id, Some("low".into()))
+            .await
+            .expect_err("the default's levels are unknown on a resuming agent");
+        assert!(refused.to_string().contains("resumes"), "{refused}");
+
+        completion.release();
+        wait_for_idle(&manager, &thread_id).await;
+    }
+
+    #[tokio::test]
+    async fn an_idle_resuming_thread_on_the_default_reports_no_levels() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_resumable_sessions()
+            .with_session_settings();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        // The probe says the default offers `high`; a resumed session will
+        // not run the default, so that says nothing.
+        manager.set_reported_efforts(Arc::new(AgentLevels(vec![
+            "low".to_string(),
+            "high".to_string(),
+        ])));
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "m-1".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        wait_for_idle(&manager, &thread_id).await;
+
+        // Idle: the switch detaches the session, so nothing is pending.
+        let summary = manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias is deferred to the next start");
+        assert!(summary.reasoning_efforts_reported, "no levels, not unknown");
+        assert!(summary.reasoning_efforts.is_empty());
+
+        let refused = manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect_err("the default's levels are unknown on a resuming agent");
+        assert!(refused.to_string().contains("resumes"), "{refused}");
+
+        let mut events = manager.subscribe();
+        manager
+            .send_message(&thread_id, "again".into(), Vec::new())
+            .await
+            .expect("send");
+        assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+        let last_start = settings
+            .get()
+            .into_iter()
+            .filter_map(|change| match change {
+                h4rn_harness::SettingChange::Started {
+                    reasoning_effort, ..
+                } => Some(reasoning_effort),
+                _ => None,
+            })
+            .next_back();
+        assert_eq!(last_start, Some(None));
+    }
+
+    /// A thread with `high` saved while a switch to the default was pending,
+    /// resolved by an in-place switch to m-1 whose reply lists only `low`.
+    /// Between that reply and the commit the agent announces `announced` for
+    /// m-1. Returns the thread, its turn still running, once the announced
+    /// list is stored.
+    async fn resolve_pending_change(announced: &[&str]) -> ResolvedPending {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, _settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_session_settings();
+        let (harness, completion) = harness.with_later_completion_gate();
+        let (harness, injector) = harness.with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        manager.set_reported_efforts(Arc::new(AgentLevels(vec![
+            "low".to_string(),
+            "high".to_string(),
+        ])));
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        wait_for_idle(&manager, &thread_id).await;
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+        manager
+            .send_message(&thread_id, "long turn".into(), Vec::new())
+            .await
+            .expect("send");
+        manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias waits for the next start");
+        manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect("the agent's default offers high");
+
+        let commit = Arc::new(SettingsCommitPause::default());
+        *manager
+            .inner
+            .settings_commit_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(commit.clone());
+        let this = manager.clone();
+        let target = thread_id.clone();
+        let switch =
+            tokio::spawn(async move { this.set_thread_model(&target, "m-1".into()).await });
+        commit.switched.notified().await;
+        efforts.set_versioned(announced.iter().map(|level| (*level).to_string()), 9);
+        injector.emit(HarnessEvent::ControlsChanged);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        commit.commit.notify_one();
+        switch
+            .await
+            .expect("the settings task")
+            .expect("switch to m-1 in place");
+        *manager
+            .inner
+            .settings_commit_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
+        wait_for_efforts(&manager, &thread_id, announced).await;
+        ResolvedPending {
+            manager,
+            thread_id,
+            efforts,
+            injector,
+            completion,
+            _workspace: workspace,
+        }
+    }
+
+    /// The thread [`resolve_pending_change`] left, and its fake's handles.
+    struct ResolvedPending {
+        manager: ThreadManager,
+        thread_id: ThreadId,
+        efforts: h4rn_harness::SessionEfforts,
+        injector: h4rn_harness::EventInjector,
+        completion: h4rn_harness::Gate,
+        _workspace: tempfile::TempDir,
+    }
+
+    impl ResolvedPending {
+        async fn summary(&self) -> ThreadSummary {
+            self.manager
+                .get_thread(&self.thread_id, 0)
+                .await
+                .expect("summary")
+                .summary
+        }
+
+        /// Lets the running turn end.
+        async fn finish(self) {
+            self.completion.release();
+            wait_for_idle(&self.manager, &self.thread_id).await;
+        }
+    }
+
+    /// [`resolve_pending_change`], settled, as its summary.
+    async fn level_after_resolving_a_pending_change(announced: &[&str]) -> ThreadSummary {
+        let resolved = resolve_pending_change(announced).await;
+        let summary = resolved.summary().await;
+        resolved.finish().await;
+        summary
+    }
+
+    #[tokio::test]
+    async fn a_later_announcement_clears_a_level_the_resolved_model_dropped() {
+        let resolved = resolve_pending_change(&["low", "high"]).await;
+        assert_eq!(
+            resolved.summary().await.reasoning_effort.as_deref(),
+            Some("high")
+        );
+        // The saved level was chosen while the switch was pending, so the
+        // session's own settings never took it; the reconcile keeps watching.
+        resolved.efforts.set_versioned(["low".to_string()], 10);
+        resolved.injector.emit(HarnessEvent::ControlsChanged);
+        wait_for_efforts(&resolved.manager, &resolved.thread_id, &["low"]).await;
+        assert_eq!(resolved.summary().await.reasoning_effort, None);
+        resolved.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_level_picked_after_a_resolved_change_ends_the_reconcile() {
+        let resolved = resolve_pending_change(&["low", "high"]).await;
+        resolved
+            .manager
+            .set_thread_reasoning_effort(&resolved.thread_id, Some("low".into()))
+            .await
+            .expect("m-1 offers low");
+        let handle = resolved
+            .manager
+            .inner
+            .handle(&resolved.thread_id)
+            .await
+            .expect("handle");
+        assert_eq!(
+            handle.lock().await.level_reconcile,
+            None,
+            "the person's pick supersedes the level the switch left to check"
+        );
+        resolved.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_resolved_pending_change_keeps_a_level_the_new_model_announces() {
+        let summary = level_after_resolving_a_pending_change(&["low", "high"]).await;
+        assert_eq!(summary.reasoning_efforts, vec!["low", "high"]);
+        assert_eq!(
+            summary.reasoning_effort.as_deref(),
+            Some("high"),
+            "the switch's older snapshot must not clear it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resolved_pending_change_clears_a_level_the_new_model_lacks() {
+        let summary = level_after_resolving_a_pending_change(&["low", "medium"]).await;
+        assert_eq!(summary.reasoning_efforts, vec!["low", "medium"]);
+        assert_eq!(summary.reasoning_effort, None);
+    }
+
+    #[tokio::test]
+    async fn a_switch_resolving_a_pending_change_keeps_a_later_announcement() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, _settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_session_settings();
+        let (harness, completion) = harness.with_later_completion_gate();
+        let (harness, injector) = harness.with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        wait_for_idle(&manager, &thread_id).await;
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+        manager
+            .send_message(&thread_id, "long turn".into(), Vec::new())
+            .await
+            .expect("send");
+        manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias waits for the next start");
+
+        // Switching to m-1 resolves the pending change in place; the agent
+        // announces new levels after the switch read its snapshot.
+        let commit = Arc::new(SettingsCommitPause::default());
+        *manager
+            .inner
+            .settings_commit_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(commit.clone());
+        let this = manager.clone();
+        let target = thread_id.clone();
+        let switch =
+            tokio::spawn(async move { this.set_thread_model(&target, "m-1".into()).await });
+        commit.switched.notified().await;
+        efforts.set_versioned(["minimal".to_string()], 9);
+        injector.emit(HarnessEvent::ControlsChanged);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        commit.commit.notify_one();
+        switch
+            .await
+            .expect("the settings task")
+            .expect("switch to m-1 in place");
+        *manager
+            .inner
+            .settings_commit_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
+        // The announcement is not lost to the older snapshot.
+        wait_for_efforts(&manager, &thread_id, &["minimal"]).await;
+        completion.release();
+        wait_for_idle(&manager, &thread_id).await;
+    }
+
+    #[tokio::test]
+    async fn an_acp_session_running_the_saved_model_is_not_pending() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            // The agent reports running m-2, whatever it was started with.
+            .with_restored_model("m-2")
+            .with_start_gate();
+        let (harness, sessions) = harness.with_session_count();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "m-1".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("a model chosen during startup is recorded");
+        gate.release();
+        wait_for_idle(&manager, &thread_id).await;
+
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(summary.reasoning_efforts_reported);
+        assert_eq!(summary.reasoning_efforts, vec!["low", "high"]);
+    }
+
+    #[tokio::test]
+    async fn an_acp_session_already_on_the_saved_model_is_not_pending() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_start_gate();
+        let (harness, sessions) = harness.with_session_count();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+        // Another spelling of the same default alias, chosen during startup.
+        manager
+            .set_thread_model(&thread_id, "DEFAULT".into())
+            .await
+            .expect("a model chosen during startup is recorded");
+        gate.release();
+        wait_for_idle(&manager, &thread_id).await;
+
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(
+            summary.reasoning_efforts_reported,
+            "the session runs the agent's default, so its levels are this thread's"
+        );
+        assert_eq!(summary.reasoning_efforts, vec!["low", "high"]);
+    }
+
+    /// An agent catalogue whose probe offers `levels` on the default and
+    /// answers `resumes` for agent `demo` (`None`: never probed, or an older
+    /// daemon's record).
+    struct AgentProbe {
+        levels: Vec<String>,
+        resumes: Option<bool>,
+    }
+
+    impl ReportedEfforts for AgentProbe {
+        fn reported_efforts(&self, _harness: HarnessKind, _model: &str) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+            if agent_id == "demo" && h4rn_harness::models::is_default_placeholder(model) {
+                self.levels.clone()
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn agent_resumes(&self, agent_id: &str) -> Option<bool> {
+            if agent_id == "demo" {
+                self.resumes
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Runs one turn of an ACP thread on the agent's default, so it has a
+    /// stored resume id, then reopens the manager on the same journal with
+    /// `probe` installed. Returns the reopened manager and the thread.
+    async fn reopened_resumable_default_thread(probe: AgentProbe) -> (ThreadManager, ThreadId) {
+        reopened_default_thread_with(Arc::new(probe)).await
+    }
+
+    /// [`reopened_resumable_default_thread`] with any agent source installed.
+    async fn reopened_default_thread_with(
+        source: Arc<dyn ReportedEfforts>,
+    ) -> (ThreadManager, ThreadId) {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let journal: Arc<dyn Journal> =
+            Arc::new(SqliteJournal::in_memory().await.expect("journal"));
+        let host = HostId::new("host_test");
+        let fake = || {
+            FakeHarness::new()
+                .with_kind(HarnessKind::Acp)
+                .with_instance("demo")
+                .with_advertised_models(["m-1".to_string()])
+                .with_default_model("default")
+                .with_resumable_sessions()
+        };
+        let first =
+            open_test_manager_with_journal(fake(), host.clone(), Arc::clone(&journal)).await;
+        let mut request = new_thread(host.clone(), workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = first.create_thread(request).await.expect("create");
+        wait_for_idle(&first, &created.thread_id).await;
+        first.shutdown().await;
+        drop(first);
+
+        let restarted = open_test_manager_with_journal(fake(), host, journal).await;
+        restarted.set_reported_efforts(source);
+        (restarted, created.thread_id)
+    }
+
+    #[tokio::test]
+    async fn a_restored_resuming_thread_on_the_default_reports_no_levels() {
+        let (manager, thread_id) = reopened_resumable_default_thread(AgentProbe {
+            levels: vec!["low".to_string(), "high".to_string()],
+            resumes: Some(true),
+        })
+        .await;
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(summary.reasoning_efforts_reported, "no levels, not unknown");
+        assert!(summary.reasoning_efforts.is_empty());
+        let refused = manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect_err("the default's levels are unknown on a resuming agent");
+        assert!(refused.to_string().contains("resumes"), "{refused}");
+        manager.shutdown().await;
+    }
+
+    /// One configured agent `demo` as the agent list stores it after a probe.
+    struct ProbedAgent(Option<bool>);
+
+    #[async_trait::async_trait]
+    impl crate::harness_models::AgentModelSource for ProbedAgent {
+        fn agents(&self) -> Vec<crate::harness_models::AgentSnapshot> {
+            vec![crate::harness_models::AgentSnapshot {
+                id: "demo".into(),
+                installed: true,
+                models: vec![h4rn_protocol::AcpAgentModel {
+                    id: "m-1".into(),
+                    name: "M1".into(),
+                }],
+                efforts: vec!["low".into(), "high".into()],
+                resumes: self.0,
+                fingerprint: "demo-v1".into(),
+            }]
+        }
+
+        async fn probe(&self, _id: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn subscribe(&self) -> tokio::sync::broadcast::Receiver<()> {
+            tokio::sync::broadcast::channel(1).1
+        }
+    }
+
+    /// The daemon's real model service over a probed agent, as the thread
+    /// manager's agent source.
+    fn model_service_over(resumes: Option<bool>) -> Arc<dyn ReportedEfforts> {
+        Arc::new(crate::harness_models::HarnessModelService::new(
+            Arc::new(StaticHarnessCatalog::with(Arc::new(FakeHarness::new()))),
+            None,
+            Some(Arc::new(ProbedAgent(resumes))),
+            None,
+        ))
+    }
+
+    #[tokio::test]
+    async fn the_probed_capability_reaches_the_threads_decision() {
+        // The probe found the agent resumes: the default's levels are unknown.
+        let (manager, thread_id) =
+            reopened_default_thread_with(model_service_over(Some(true))).await;
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(summary.reasoning_efforts_reported);
+        assert!(summary.reasoning_efforts.is_empty());
+        assert!(
+            manager
+                .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+                .await
+                .is_err()
+        );
+        manager.shutdown().await;
+
+        // The probe found it starts afresh: the default's probed levels stand,
+        // so the picker falls back to them and a level is saved.
+        let (manager, thread_id) =
+            reopened_default_thread_with(model_service_over(Some(false))).await;
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(!summary.reasoning_efforts_reported);
+        let summary = manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect("an agent that starts afresh runs its default");
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_never_probed_for_resume_is_treated_as_resuming() {
+        // An acp-agents.json written before the daemon asked has no answer.
+        let (manager, thread_id) = reopened_resumable_default_thread(AgentProbe {
+            levels: vec!["low".to_string(), "high".to_string()],
+            resumes: None,
+        })
+        .await;
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(summary.reasoning_efforts_reported);
+        assert!(summary.reasoning_efforts.is_empty());
+        assert!(
+            manager
+                .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+                .await
+                .is_err()
+        );
+        manager.shutdown().await;
+    }
+
+    /// Agent `demo` as a test edits and re-probes it: its probed resume
+    /// answer and configuration revision change on demand.
+    struct EditableAgent {
+        levels: Vec<String>,
+        state: std::sync::Mutex<(Option<bool>, u64)>,
+    }
+
+    impl EditableAgent {
+        fn set(&self, resumes: Option<bool>, revision: u64) {
+            *self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = (resumes, revision);
+        }
+
+        fn get(&self) -> (Option<bool>, u64) {
+            *self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+    }
+
+    impl ReportedEfforts for EditableAgent {
+        fn reported_efforts(&self, _harness: HarnessKind, _model: &str) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+            if agent_id == "demo" && h4rn_harness::models::is_default_placeholder(model) {
+                self.levels.clone()
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn agent_resumes(&self, agent_id: &str) -> Option<bool> {
+            (agent_id == "demo").then(|| self.get().0).flatten()
+        }
+
+        fn agent_revision(&self, agent_id: &str) -> Option<u64> {
+            (agent_id == "demo").then(|| self.get().1)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_launched_before_an_edit_reports_for_the_old_configuration() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string()])
+            .with_default_model("default")
+            .with_resumable_sessions()
+            .with_start_gate();
+        let (harness, sessions) = harness.with_session_count();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let agent = Arc::new(EditableAgent {
+            levels: vec!["low".to_string(), "high".to_string()],
+            state: std::sync::Mutex::new((Some(true), 1)),
+        });
+        manager.set_reported_efforts(Arc::clone(&agent) as Arc<dyn ReportedEfforts>);
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+
+        // The agent is edited and the new configuration probed while the old
+        // command's session is still starting.
+        agent.set(Some(false), 2);
+        gate.release();
+        wait_for_idle(&manager, &thread_id).await;
+        let handle = manager.inner.handle(&thread_id).await.expect("handle");
+        let detached = {
+            let mut record = handle.lock().await;
+            let generation = record.session.generation().expect("a live session");
+            record.detach_session(generation)
+        };
+        if let Some(session) = detached {
+            let _ = session.lock().await.shutdown().await;
+        }
+
+        // The old session's "resumes" describes the old configuration; the
+        // edited agent's probe answers, and it starts afresh.
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(!summary.reasoning_efforts_reported);
+        manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect("the edited agent runs its default");
+    }
+
+    #[tokio::test]
+    async fn an_agent_edit_retires_what_its_old_sessions_reported() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let harness = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string()])
+            .with_default_model("default")
+            .with_resumable_sessions();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let agent = Arc::new(EditableAgent {
+            levels: vec!["low".to_string(), "high".to_string()],
+            state: std::sync::Mutex::new((Some(true), 1)),
+        });
+        manager.set_reported_efforts(Arc::clone(&agent) as Arc<dyn ReportedEfforts>);
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        wait_for_idle(&manager, &thread_id).await;
+        // The session reported resuming under revision 1, then went away.
+        let handle = manager.inner.handle(&thread_id).await.expect("handle");
+        let detached = {
+            let mut record = handle.lock().await;
+            let generation = record.session.generation().expect("a live session");
+            record.detach_session(generation)
+        };
+        if let Some(session) = detached {
+            let _ = session.lock().await.shutdown().await;
+        }
+        let summary_of = || async {
+            manager
+                .get_thread(&thread_id, 0)
+                .await
+                .expect("summary")
+                .summary
+        };
+        assert!(
+            summary_of().await.reasoning_efforts_reported,
+            "levels hidden"
+        );
+
+        // Edited, not probed yet: the old session's `true` is stale, and an
+        // unprobed agent is treated as resuming, so the levels stay hidden.
+        // Chosen over trusting the stale answer either way: guessing wrong
+        // would offer levels a resumed session refuses.
+        agent.set(None, 2);
+        assert!(summary_of().await.reasoning_efforts_reported);
+        assert!(
+            manager
+                .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+                .await
+                .is_err()
+        );
+
+        // A fresh probe of the edited agent says it starts afresh: the
+        // default's levels are offered again and a pick is accepted.
+        agent.set(Some(false), 2);
+        assert!(!summary_of().await.reasoning_efforts_reported);
+        let summary = manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect("the edited agent runs its default");
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_switch_that_drops_the_saved_level_clears_it_for_the_next_start() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_model_efforts([
+                ("gpt-a".to_string(), vec!["low".to_string()]),
+                (
+                    "gpt-b".to_string(),
+                    vec!["low".to_string(), "high".to_string()],
+                ),
+            ])
+            .with_session_settings();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        request.model = "gpt-b".into();
+        request.reasoning_effort = Some("high".into());
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        // gpt-a offers no `high`: the saved level goes, and the summary says so.
+        let summary = manager
+            .set_thread_model(&created.thread_id, "gpt-a".into())
+            .await
+            .expect("switch the model in place");
+        assert_eq!(summary.reasoning_efforts, vec!["low"]);
+        assert_eq!(summary.reasoning_effort, None);
+
+        // The next session starts with no level rather than one it lacks.
+        let handle = manager
+            .inner
+            .handle(&created.thread_id)
+            .await
+            .expect("handle");
+        let detached = {
+            let mut record = handle.lock().await;
+            assert_eq!(
+                record
+                    .session_settings
+                    .as_ref()
+                    .and_then(|started| started.reasoning_effort.clone()),
+                None,
+                "the live session's settings mirror is cleared too"
+            );
+            let generation = record.session.generation().expect("a live session");
+            record.detach_session(generation)
+        };
+        if let Some(session) = detached {
+            let _ = session.lock().await.shutdown().await;
+        }
+        manager
+            .send_message(&created.thread_id, "again".into(), Vec::new())
+            .await
+            .expect("send");
+        wait_for_idle(&manager, &created.thread_id).await;
+        let starts: Vec<Option<String>> = settings
+            .get()
+            .into_iter()
+            .filter_map(|change| match change {
+                h4rn_harness::SettingChange::Started {
+                    reasoning_effort, ..
+                } => Some(reasoning_effort),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts, vec![Some("high".to_string()), None]);
+    }
+
+    #[tokio::test]
+    async fn an_in_place_effort_switch_readvertises_efforts() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, _settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_session_settings();
+        let (harness, efforts) = harness.with_session_efforts();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        // The switch itself changes what the session offers (an ACP agent's
+        // reply to an effort switch can carry a new list).
+        efforts.set(["low".to_string(), "max".to_string()]);
+        let summary = manager
+            .set_thread_reasoning_effort(&created.thread_id, Some("low".into()))
+            .await
+            .expect("switch the effort in place");
+        assert_eq!(
+            summary.reasoning_efforts,
+            vec!["low", "max"],
+            "the summary shows the list the session offers after the switch"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_summary_says_whether_a_session_reported_its_levels() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, efforts) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_session_efforts();
+        // The live session offers no level at all.
+        efforts.set(Vec::<String>::new());
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        let summary = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(summary.reasoning_efforts.is_empty());
+        assert!(
+            summary.reasoning_efforts_reported,
+            "an empty list from a live session is a real answer"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_older_controls_snapshot_never_replaces_a_newer_one() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, injector) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        // An agent update stores a newer snapshot.
+        efforts.set_versioned(["low".to_string(), "max".to_string()], 5);
+        injector.emit(HarnessEvent::ControlsChanged);
+        wait_for_efforts(&manager, &created.thread_id, &["low", "max"]).await;
+
+        // A switch whose snapshot is older (read before that update landed)
+        // must not put the older catalogue back.
+        efforts.set_versioned(["low".to_string()], 3);
+        let summary = manager
+            .set_thread_reasoning_effort(&created.thread_id, Some("low".into()))
+            .await
+            .expect("switch the effort in place");
+        assert_eq!(summary.reasoning_efforts, vec!["low", "max"]);
+
+        // Neither may a late agent update.
+        injector.emit(HarnessEvent::ControlsChanged);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let stored = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(stored.reasoning_efforts, vec!["low", "max"]);
+    }
+
+    #[tokio::test]
+    async fn a_controls_change_while_the_session_is_busy_lands_after_it() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, injector) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        let live = manager
+            .inner
+            .handle(&created.thread_id)
+            .await
+            .expect("handle")
+            .lock()
+            .await
+            .live_session()
+            .cloned()
+            .expect("a live session");
+        // Hold the session as a prompt write or a switch would.
+        let busy = live.lock().await;
+        efforts.set(["minimal".to_string()]);
+        injector.emit(HarnessEvent::ControlsChanged);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let during = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_ne!(during.reasoning_efforts, vec!["minimal"]);
+
+        drop(busy);
+        wait_for_efforts(&manager, &created.thread_id, &["minimal"]).await;
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_changes_on_a_busy_session_queues_one_waiter() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, injector) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+
+        let live = manager
+            .inner
+            .handle(&created.thread_id)
+            .await
+            .expect("handle")
+            .lock()
+            .await
+            .live_session()
+            .cloned()
+            .expect("a live session");
+        let busy = live.lock().await;
+        for round in 0..20 {
+            efforts.set([format!("level-{round}")]);
+            injector.send(HarnessEvent::ControlsChanged).await;
+        }
+        // Let the pump take the last one before the session frees up.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(manager.inner.controls_waiters.load(Ordering::SeqCst), 1);
+
+        drop(busy);
+        wait_for_efforts(&manager, &created.thread_id, &["level-19"]).await;
+    }
+
+    /// Waits until the thread's summary offers `efforts`.
+    async fn wait_for_efforts(manager: &ThreadManager, thread_id: &ThreadId, efforts: &[&str]) {
+        for _ in 0..500 {
+            let summary = manager
+                .get_thread(thread_id, 0)
+                .await
+                .expect("summary")
+                .summary;
+            if summary.reasoning_efforts == efforts {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the summary never offered {efforts:?}");
+    }
+
+    #[tokio::test]
+    async fn a_session_that_changes_its_controls_republishes_them() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, injector) = FakeHarness::new()
+            .with_kind(HarnessKind::Codex)
+            .with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut events = manager.subscribe();
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Codex;
+        let created = manager.create_thread(request).await.expect("create");
+        wait_for_idle(&manager, &created.thread_id).await;
+        let before = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_ne!(before.reasoning_efforts, vec!["minimal"]);
+
+        // The agent changes its options on its own, between turns.
+        efforts.set(["minimal".to_string()]);
+        injector.emit(HarnessEvent::ControlsChanged);
+        let published = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match events.recv().await {
+                    Ok(WireEvent {
+                        event: Event::ThreadUpserted(summary),
+                        ..
+                    }) if summary.thread_id == created.thread_id
+                        && summary.reasoning_efforts == vec!["minimal"] =>
+                    {
+                        return summary;
+                    }
+                    Ok(_) => {}
+                    Err(error) => panic!("the event stream failed: {error:?}"),
+                }
+            }
+        })
+        .await
+        .expect("the new list is published");
+        assert_eq!(published.reasoning_efforts, vec!["minimal"]);
+        let stored = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert_eq!(stored.reasoning_efforts, vec!["minimal"]);
     }
 
     /// Fixed effort levels a detected model list reports, keyed by model.

@@ -542,6 +542,7 @@ function summary(input: {
     model: input.model,
     runtime_mode: "approval_required",
     reasoning_efforts: [],
+    reasoning_efforts_reported: false,
     models: [],
     fast: false,
     tab: input.tab,
@@ -2429,6 +2430,7 @@ class MockDaemon {
           model: body.model,
           runtime_mode: body.runtime_mode,
           reasoning_efforts: [],
+          reasoning_efforts_reported: false,
           models: [],
           ...(body.reasoning_effort ? { reasoning_effort: body.reasoning_effort } : {}),
           fast: body.fast,
@@ -5468,6 +5470,7 @@ function mockAcpAgent(spec: AcpAgentSpec): AcpAgent {
     installed: false,
     models: [],
     modes: [],
+    efforts: [],
   };
 }
 

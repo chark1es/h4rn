@@ -51,8 +51,11 @@ export function cloneFolderName(url: string): string {
   return tail && tail !== "." && tail !== ".." ? tail : "";
 }
 
-function joinPath(parent: string, name: string): string {
-  return `${parent.replace(/\/+$/, "")}/${name}`;
+/** Joins with the host's separator: `\\` for a Windows path, `/` otherwise. */
+export function joinPath(parent: string, name: string): string {
+  const windows = /^[A-Za-z]:\\|^\\\\/.test(parent);
+  const sep = windows ? "\\" : "/";
+  return `${parent.replace(windows ? /\\+$/ : /\/+$/, "")}${sep}${name}`;
 }
 
 /** Lists folders on the host; clicking one opens it. */
@@ -279,7 +282,7 @@ export function AddProjectDialog() {
     });
   };
 
-  const openName = listing?.path.split("/").filter(Boolean).pop();
+  const openName = listing?.path.split(/[\\/]/).filter(Boolean).pop();
   const submitLabel =
     mode === "import"
       ? importStarting || importRunning

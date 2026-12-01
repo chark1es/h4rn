@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ThreadSummary } from "@/gen";
 
-import { folderRows, sidebarProjects } from "./store";
+import { folderRows, shortPath, sidebarProjects } from "./store";
 
 function thread(
   overrides: Partial<ThreadSummary> & Pick<ThreadSummary, "thread_id" | "workspace_path">,
@@ -17,6 +17,7 @@ function thread(
     model: "claude-sonnet-5",
     runtime_mode: "approval_required",
     reasoning_efforts: [],
+    reasoning_efforts_reported: false,
     models: [],
     fast: false,
     tab: "done",
@@ -193,5 +194,18 @@ describe("folderRows", () => {
         rows.map((row) => row.thread_id),
       ),
     ).toEqual([["th_a2"], ["th_b"]]);
+  });
+});
+
+describe("shortPath", () => {
+  it("drops the Windows verbatim prefix", () => {
+    expect(shortPath("\\\\?\\C:\\")).toBe("C:\\");
+    expect(shortPath("\\\\?\\C:\\Users\\me\\repo")).toBe("C:\\Users\\me\\repo");
+    expect(shortPath("\\\\?\\UNC\\server\\share\\repo")).toBe("\\\\server\\share\\repo");
+  });
+
+  it("still shortens home paths", () => {
+    expect(shortPath("/home/me/repo")).toBe("~/repo");
+    expect(shortPath("/srv/code", "/srv")).toBe("~/code");
   });
 });

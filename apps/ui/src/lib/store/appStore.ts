@@ -2450,6 +2450,7 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
     model: input.model,
     runtime_mode: input.runtimeMode ?? "approval_required",
     reasoning_efforts: [],
+    reasoning_efforts_reported: false,
     models: [],
     ...(input.reasoningEffort ? { reasoning_effort: input.reasoningEffort } : {}),
     fast: input.fast ?? false,

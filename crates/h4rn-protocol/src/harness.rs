@@ -130,6 +130,14 @@ pub struct HarnessModel {
     /// CLI's order. Empty when the CLI reports none.
     #[serde(default)]
     pub efforts: Vec<String>,
+    // The CLI said this model has no effort control at all (Claude Code's
+    // `supportsEffort: false`), so no level may be offered or sent for it.
+    // Distinct from empty `efforts`, which only means the CLI listed none. A
+    // plain comment, kept last: ts-rs writes a doc comment's field with a
+    // trailing space before it.
+    #[allow(missing_docs)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effort_unsupported: bool,
 }
 
 /// Where a harness's model list came from.

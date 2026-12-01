@@ -20,8 +20,11 @@ import {
 } from "@/lib/store/appStore";
 import {
   effortLabel,
+  isDefaultModelChoice,
   modeLabel,
+  modelEffortsOf,
   nonDefaultSettings,
+  reportedEfforts,
   threadEffortChoices,
   threadFastSupported,
   threadModeChoices,
@@ -67,10 +70,14 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
     summary.harness,
     agent?.modes.map((mode) => mode.id),
   );
+  // A configured agent's probed levels describe its default model only, so
+  // they stand in only while the thread is on it and no session has reported
+  // its own catalogue.
   const efforts = threadEffortChoices(
     summary.harness,
-    summary.reasoning_efforts ?? [],
-    detectedModel(detected, summary.model)?.efforts,
+    summary.harness === "acp" ? reportedEfforts(summary) : (summary.reasoning_efforts ?? []),
+    modelEffortsOf(detectedModel(detected, summary.model)),
+    isDefaultModelChoice(summary.model, detected) ? agent?.efforts : undefined,
   );
   const fast = threadFastSupported(summary);
   const models = threadModelChoices(
@@ -180,9 +187,14 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
             </>
           )}
 
-          {efforts.length > 0 ? (
+          {/* A saved level the catalogue no longer offers still gets its reset
+              item, so it can always be cleared. */}
+          {efforts.length > 0 || summary.reasoning_effort ? (
             <>
               <div className="q-tctrl-head">{t("controls.effort")}</div>
+              {efforts.length === 0 && summary.reasoning_effort ? (
+                <p className="q-tctrl-note">{effortLabel(summary.reasoning_effort)}</p>
+              ) : null}
               <Listbox
                 aria-label={t("controls.effort")}
                 activation="manual"
@@ -209,11 +221,6 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
                   </ListboxItem>
                 ) : null}
               </Listbox>
-            </>
-          ) : summary.reasoning_effort ? (
-            <>
-              <div className="q-tctrl-head">{t("controls.effort")}</div>
-              <p className="q-tctrl-note">{effortLabel(summary.reasoning_effort)}</p>
             </>
           ) : null}
 

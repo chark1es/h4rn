@@ -3484,6 +3484,7 @@ mod tests {
             runtime_mode: h4rn_protocol::RuntimeMode::ApprovalRequired,
             reasoning_effort: None,
             reasoning_efforts: Vec::new(),
+            reasoning_efforts_reported: false,
             models: Vec::new(),
             fast: false,
             fast_models: None,

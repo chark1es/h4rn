@@ -700,6 +700,250 @@ describe("NewThreadDialog drafts", () => {
     });
   });
 
+  it("offers an ACP agent's stored thinking levels and starts with the one picked", async () => {
+    mock.createThread.mockResolvedValue(true);
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.agents = [
+      {
+        id: "demo",
+        name: "Demo agent",
+        command: "demo-agent",
+        env: {},
+        working_dir: { kind: "thread_workspace" },
+        installed: true,
+        models: [{ id: "demo-model", name: "Demo" }],
+        modes: [{ id: "default", name: "Default", description: null }],
+        efforts: ["low", "high"],
+        version: null,
+        path: "/usr/bin/demo-agent",
+      },
+    ];
+    // This device may not probe: the levels come from the daemon's stored
+    // result, and the listed model names none of its own.
+    mock.harness.probeErrors = { demo: "admin scope required" };
+    applyCatalog(
+      native("acp", [listed("default", "Default", true), listed("demo-model", "Demo")], "demo"),
+    );
+
+    render(<NewThreadDialog />);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+
+    const effort = await screen.findByRole("combobox", { name: "Reasoning effort: Default" });
+    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    const levels = (await screen.findAllByRole("option")).map((option) => option.textContent);
+    expect(levels).toEqual(["Default", "Low", "High"]);
+    fireEvent.click(screen.getByRole("option", { name: "High" }));
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Reasoning effort: High" })).toBeTruthy(),
+    );
+
+    fireEvent.change(textarea(), { target: { value: "think it through" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      harness: "acp",
+      agentId: "demo",
+      reasoningEffort: "high",
+    });
+  });
+
+  it("can start with an agent level that is literally named default", async () => {
+    mock.createThread.mockResolvedValue(true);
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.agents = [
+      {
+        id: "demo",
+        name: "Demo agent",
+        command: "demo-agent",
+        env: {},
+        working_dir: { kind: "thread_workspace" },
+        installed: true,
+        models: [],
+        modes: [{ id: "default", name: "Default", description: null }],
+        efforts: ["default", "high"],
+        version: null,
+        path: "/usr/bin/demo-agent",
+      },
+    ];
+    mock.harness.probeErrors = { demo: "admin scope required" };
+    applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
+
+    render(<NewThreadDialog />);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+
+    const effort = await screen.findByRole("combobox", { name: "Reasoning effort: Default" });
+    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    // The first "Default" sends nothing; the second is the agent's level.
+    const options = await screen.findAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual(["Default", "Default", "High"]);
+    const level = options[1];
+    if (!level) throw new Error("the agent's level is listed");
+    fireEvent.click(level);
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+
+    fireEvent.change(textarea(), { target: { value: "use the default level" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      harness: "acp",
+      reasoningEffort: "default",
+    });
+  });
+
+  it("prefers a fresh probe's thinking levels over the stored ones", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.agents = [
+      {
+        id: "demo",
+        name: "Demo agent",
+        command: "demo-agent",
+        env: {},
+        working_dir: { kind: "thread_workspace" },
+        installed: true,
+        models: [],
+        modes: [],
+        efforts: ["low"],
+        version: null,
+        path: "/usr/bin/demo-agent",
+      },
+    ];
+    mock.harness.probes = {
+      demo: {
+        id: "demo",
+        installed: true,
+        version: null,
+        models: [{ id: "demo-model", name: "Demo" }],
+        modes: [],
+        efforts: ["minimal", "max"],
+        error: null,
+      },
+    };
+    applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
+
+    render(<NewThreadDialog />);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+
+    const effort = await screen.findByRole("combobox", { name: "Reasoning effort: Default" });
+    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    const levels = (await screen.findAllByRole("option")).map((option) => option.textContent);
+    expect(levels).toEqual(["Default", "Minimal", "Max"]);
+  });
+
+  it("shows no levels for a concrete ACP model, or when a fresh probe found none", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.agents = [
+      {
+        id: "demo",
+        name: "Demo agent",
+        command: "demo-agent",
+        env: {},
+        working_dir: { kind: "thread_workspace" },
+        installed: true,
+        models: [{ id: "demo-model", name: "Demo" }],
+        modes: [],
+        efforts: ["low", "high"],
+        version: null,
+        path: "/usr/bin/demo-agent",
+      },
+    ];
+    // The device may not probe, so the stored levels describe the default.
+    mock.harness.probeErrors = { demo: "admin scope required" };
+    applyCatalog(
+      native("acp", [listed("default", "Default", true), listed("demo-model", "Demo")], "demo"),
+    );
+
+    render(<NewThreadDialog />);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+    await screen.findByRole("combobox", { name: "Reasoning effort: Default" });
+
+    // The probe described the default model only; a concrete one shows none.
+    fireEvent.change(modelField(), { target: { value: "demo-model" } });
+    await waitFor(() =>
+      expect(screen.queryByRole("combobox", { name: /Reasoning effort/ })).toBeNull(),
+    );
+
+    // A probe that ran and found no level beats the stored list.
+    cleanup();
+    mock.harness.probeErrors = {};
+    mock.harness.probes = {
+      demo: {
+        id: "demo",
+        installed: true,
+        version: null,
+        models: [{ id: "demo-model", name: "Demo" }],
+        modes: [],
+        efforts: [],
+        error: null,
+      },
+    };
+    render(<NewThreadDialog />);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Harness: Claude Code" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Harness: Claude Code" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Demo agent/ }));
+    await waitFor(() => expect(modelField().value).toBe("default"));
+    expect(screen.queryByRole("combobox", { name: /Reasoning effort/ })).toBeNull();
+  });
+
+  it("shows no effort note for a model with no effort control", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    applyCatalog(
+      native("claude_code", [
+        listed("default", "Default (recommended)", true),
+        { ...listed("plain", "Plain"), effort_unsupported: true },
+      ]),
+    );
+
+    render(<NewThreadDialog />);
+    await waitFor(() => expect(modelField().value).toBe("default"));
+    fireEvent.change(modelField(), { target: { value: "plain" } });
+    await waitFor(() => expect(modelField().value).toBe("plain"));
+    expect(screen.queryByRole("combobox", { name: /Reasoning effort/ })).toBeNull();
+    expect(screen.queryByText("Effort")).toBeNull();
+  });
+
   it("does not keep the Start-press flag after the pointer is cancelled", async () => {
     writeNewThreadDraft("host_a", "~/code/web", "web work");
     flushDrafts();

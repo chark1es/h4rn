@@ -404,6 +404,8 @@ pub struct FakeHarness {
     start_attempts: Option<Arc<AtomicUsize>>,
     /// The model of every session this harness actually started.
     session_models: Option<SessionModels>,
+    /// An effort list the test imposes on every session's controls.
+    session_efforts: Option<SessionEfforts>,
     /// Every startup's resume and fork intent, when a test asked for it.
     session_starts: Option<SessionStarts>,
     /// Every prompt a session was asked to write, when a test asked for it.
@@ -435,6 +437,8 @@ pub struct FakeHarness {
     instances: Vec<String>,
     /// Whether a live session accepts in-place setting changes.
     switchable: bool,
+    /// Whether sessions report that a later start resumes them.
+    resumable: bool,
     /// A test-only count of sessions this harness shut down.
     shutdown_count: Option<ShutdownCount>,
     /// A test-only switch: prompts after the first `n` fail as a dead transport.
@@ -662,6 +666,38 @@ impl ShutdownCount {
 /// instead of attaching the session that was booting the old model.
 #[derive(Clone, Debug, Default)]
 pub struct SessionModels(Arc<Mutex<Vec<String>>>);
+
+/// The effort list every session of this harness reports from now on, set by
+/// the test, so it can model an agent that changes its options on its own.
+#[derive(Clone, Debug, Default)]
+pub struct SessionEfforts(Arc<Mutex<(Option<Vec<String>>, u64)>>);
+
+impl SessionEfforts {
+    /// Makes every session report `efforts` from its next `controls` call.
+    pub fn set(&self, efforts: impl IntoIterator<Item = String>) {
+        self.lock().0 = Some(efforts.into_iter().collect());
+    }
+
+    /// [`Self::set`], with the controls snapshot reporting `version`, so a test
+    /// can hand the daemon an older snapshot after a newer one.
+    pub fn set_versioned(&self, efforts: impl IntoIterator<Item = String>, version: u64) {
+        *self.lock() = (Some(efforts.into_iter().collect()), version);
+    }
+
+    fn get(&self) -> Option<Vec<String>> {
+        self.lock().0.clone()
+    }
+
+    fn version(&self) -> u64 {
+        self.lock().1
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Option<Vec<String>>, u64)> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
 
 impl SessionModels {
     /// The models of the sessions started so far, in order.
@@ -918,9 +954,11 @@ impl Default for FakeHarness {
             restored_model: None,
             default_models: Vec::new(),
             model_efforts: None,
+            session_efforts: None,
             model_fast: BTreeMap::new(),
             instances: Vec::new(),
             switchable: true,
+            resumable: false,
             completion_gate: None,
             completion_gate_first_send: true,
             session_count: None,
@@ -963,6 +1001,7 @@ impl Default for FakeModels {
                     description: None,
                     is_default: true,
                     efforts: vec!["low".into(), "high".into()],
+                    effort_unsupported: false,
                 },
                 h4rn_protocol::HarnessModel {
                     id: "fake-model".into(),
@@ -970,6 +1009,7 @@ impl Default for FakeModels {
                     description: Some("Echoes every message".into()),
                     is_default: false,
                     efforts: vec!["low".into(), "high".into()],
+                    effort_unsupported: false,
                 },
             ]))),
             probes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -1262,6 +1302,14 @@ impl FakeHarness {
         (self, models)
     }
 
+    /// Lets the test change the effort list sessions report, as an agent that
+    /// announces new options on its own would.
+    pub fn with_session_efforts(mut self) -> (Self, SessionEfforts) {
+        let efforts = SessionEfforts::default();
+        self.session_efforts = Some(efforts.clone());
+        (self, efforts)
+    }
+
     /// Records each startup's resume id and native-fork intent.
     pub fn with_session_starts(mut self) -> (Self, SessionStarts) {
         let starts = SessionStarts::default();
@@ -1353,6 +1401,13 @@ impl FakeHarness {
     /// the settings log proves.
     pub fn with_unswitchable_settings(mut self) -> Self {
         self.switchable = false;
+        self
+    }
+
+    /// Reports every session as one a later start resumes, as an ACP agent
+    /// that can load or resume a session does.
+    pub fn with_resumable_sessions(mut self) -> Self {
+        self.resumable = true;
         self
     }
 
@@ -1985,9 +2040,11 @@ impl Harness for FakeHarness {
             restored_model: self.restored_model.clone(),
             default_models: self.default_models.clone(),
             model_efforts: self.model_efforts.clone(),
+            session_efforts: self.session_efforts.clone(),
             model_fast: self.model_fast.clone(),
             current_model: spec.model.clone(),
             switchable: self.switchable,
+            resumable: self.resumable,
             primed,
             delay,
             send_gate: self
@@ -2057,12 +2114,16 @@ pub struct FakeSession {
     default_models: Vec<String>,
     /// Efforts each model offers, when a test asked for per-model catalogues.
     model_efforts: Option<BTreeMap<String, Vec<String>>>,
+    /// An effort list the test imposed, overriding the catalogue above.
+    session_efforts: Option<SessionEfforts>,
     /// Which models offer a fast tier, when a test asked for one.
     model_fast: BTreeMap<String, bool>,
     /// The model this session runs, so its effort catalogue can follow it.
     current_model: String,
     /// Whether this session accepts in-place setting changes.
     switchable: bool,
+    /// Whether this session reports that a later start resumes it.
+    resumable: bool,
     /// The daemon's first `send` is the input that started the scripted turn.
     primed: bool,
     /// Env-gated pause before an echo turn, for cancel-flow e2e tests.
@@ -2166,9 +2227,14 @@ impl HarnessSession for FakeSession {
                 .map(|efforts| efforts.keys().cloned().collect())
         });
         let efforts = self
-            .model_efforts
+            .session_efforts
             .as_ref()
-            .and_then(|efforts| efforts.get(&self.current_model).cloned())
+            .and_then(SessionEfforts::get)
+            .or_else(|| {
+                self.model_efforts
+                    .as_ref()
+                    .and_then(|efforts| efforts.get(&self.current_model).cloned())
+            })
             .unwrap_or(base.efforts);
         Some(crate::SessionControls {
             modes: base.modes,
@@ -2186,6 +2252,11 @@ impl HarnessSession for FakeSession {
             switch_model: self.switchable,
             switch_effort: self.switchable,
             switch_fast: self.switchable,
+            version: self
+                .session_efforts
+                .as_ref()
+                .map_or(0, SessionEfforts::version),
+            resumes: self.resumable,
         })
     }
 

@@ -524,6 +524,221 @@ describe("inbox start composer drafts", () => {
   });
 });
 
+/** Claude Code with each model's own thinking levels. */
+const CLAUDE_LEVELS: HarnessModelCatalog = {
+  ...CLAUDE,
+  models: [
+    {
+      id: "default",
+      display_name: "Default (recommended)",
+      description: null,
+      is_default: true,
+      efforts: ["low", "high", "max"],
+    },
+    {
+      id: "model-a",
+      display_name: "Model A",
+      description: null,
+      is_default: false,
+      efforts: ["low", "high"],
+    },
+    {
+      id: "model-plain",
+      display_name: "Model Plain",
+      description: null,
+      is_default: false,
+      efforts: [],
+      effort_unsupported: true,
+    },
+  ],
+};
+
+/** OpenCode: its models carry no thread-level thinking control. */
+const OPENCODE: HarnessModelCatalog = {
+  ...CLAUDE,
+  harness: "opencode",
+  models: [
+    { id: "provider/one", display_name: "One", description: null, is_default: true, efforts: [] },
+  ],
+};
+
+function openModelMenu() {
+  fireEvent.pointerDown(screen.getByRole("button", { name: "Model" }), {
+    button: 0,
+    ctrlKey: false,
+    pointerType: "mouse",
+  });
+}
+
+describe("inbox start composer thinking level", () => {
+  beforeEach(() => {
+    flushDrafts();
+    window.localStorage.clear();
+    mock.createThread.mockReset();
+    mock.createThread.mockResolvedValue(true);
+    mock.state.connection.status = "online";
+    mock.state.ui.newThreadOpen = false;
+    mock.state.projects = [];
+    mock.state.hosts.host_ui.harnesses = ["claude_code"];
+    resetModelStoreForTests({ catalogs: { claude_code: CLAUDE_LEVELS }, loaded: true });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    mock.state.hosts.host_ui.harnesses = ["claude_code"];
+  });
+
+  it("offers the chosen model's levels and starts the thread with the one picked", async () => {
+    render(<InboxDetailEmpty />);
+    await waitFor(() => expect(taskBox().disabled).toBe(false));
+
+    openModelMenu();
+    const group = await screen.findByRole("group", { name: "Reasoning effort" });
+    const levels = Array.from(group.querySelectorAll('[role="menuitemradio"]')).map(
+      (item) => item.textContent,
+    );
+    expect(levels).toEqual(["Default", "Low", "High", "Max"]);
+
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "High" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Model" }).textContent).toContain("High"),
+    );
+
+    fireEvent.change(taskBox(), { target: { value: "think hard" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start thread" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalled());
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      model: "default",
+      reasoningEffort: "high",
+    });
+  });
+
+  it("keeps a level the next model offers and resets one it does not", async () => {
+    render(<InboxDetailEmpty />);
+    await waitFor(() => expect(taskBox().disabled).toBe(false));
+    const trigger = () => screen.getByRole("button", { name: "Model" });
+
+    openModelMenu();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "High" }));
+    await waitFor(() => expect(trigger().textContent).toContain("High"));
+
+    // Model A offers High too: the choice stands.
+    openModelMenu();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Model A/ }));
+    await waitFor(() => expect(trigger().textContent).toContain("Model A"));
+    expect(trigger().textContent).toContain("High");
+
+    // Back on the default, Max is offered; Model A does not offer it.
+    openModelMenu();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Default \(recommended\)/ }));
+    await waitFor(() => expect(trigger().textContent).toContain("Default (recommended)"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    openModelMenu();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Max" }));
+    await waitFor(() => expect(trigger().textContent).toContain("Max"));
+    openModelMenu();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Model A/ }));
+    await waitFor(() => expect(trigger().textContent).toContain("Model A"));
+    expect(trigger().textContent).not.toContain("Max");
+
+    fireEvent.change(taskBox(), { target: { value: "back to default" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start thread" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalled());
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      model: "model-a",
+      reasoningEffort: null,
+    });
+  });
+
+  it("keeps models and levels apart even when an id looks like a level", async () => {
+    resetModelStoreForTests({
+      catalogs: {
+        claude_code: {
+          ...CLAUDE_LEVELS,
+          models: [
+            ...CLAUDE_LEVELS.models,
+            {
+              id: "level:high",
+              display_name: "Odd id",
+              description: null,
+              is_default: false,
+              efforts: [],
+            },
+          ],
+        },
+      },
+      loaded: true,
+    });
+    render(<InboxDetailEmpty />);
+    await waitFor(() => expect(taskBox().disabled).toBe(false));
+
+    openModelMenu();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "High" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Model" }).textContent).toContain("High"),
+    );
+    fireEvent.change(taskBox(), { target: { value: "levels are not models" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start thread" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalled());
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      model: "default",
+      reasoningEffort: "high",
+    });
+  });
+
+  it("drops the level for a Claude model that has no effort control", async () => {
+    render(<InboxDetailEmpty />);
+    await waitFor(() => expect(taskBox().disabled).toBe(false));
+    const trigger = () => screen.getByRole("button", { name: "Model" });
+
+    openModelMenu();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "High" }));
+    await waitFor(() => expect(trigger().textContent).toContain("High"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    openModelMenu();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Model Plain/ }));
+    await waitFor(() => expect(trigger().textContent).toContain("Model Plain"));
+    expect(trigger().textContent).not.toContain("High");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    openModelMenu();
+    await screen.findByRole("menuitemradio", { name: /Model Plain/ });
+    // No harness-wide levels stand in for the model's explicit "none".
+    expect(screen.queryByRole("group", { name: "Reasoning effort" })).toBeNull();
+
+    fireEvent.change(taskBox(), { target: { value: "no effort" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start thread" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalled());
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      model: "model-plain",
+      reasoningEffort: null,
+    });
+  });
+
+  it("shows no level group for a model without a thinking control", async () => {
+    mock.state.hosts.host_ui.harnesses = ["opencode"] as never;
+    resetModelStoreForTests({ catalogs: { opencode: OPENCODE }, loaded: true });
+    render(<InboxDetailEmpty />);
+    await waitFor(() => expect(taskBox().disabled).toBe(false));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Model" }).textContent).toContain("One"),
+    );
+
+    openModelMenu();
+    await screen.findByRole("menuitemradio", { name: /One/ });
+    expect(screen.queryByRole("group", { name: "Reasoning effort" })).toBeNull();
+
+    fireEvent.change(taskBox(), { target: { value: "no levels" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start thread" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalled());
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      harness: "opencode",
+      reasoningEffort: null,
+    });
+  });
+});
+
 describe("inbox start composer language", () => {
   beforeEach(() => {
     flushDrafts();
