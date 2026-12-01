@@ -88,7 +88,14 @@
     "speed": "速度",
     "fastHint": "優先サービスティア、使用量が増えます",
     "noFastTier": "このモデルに高速ティアはありません",
-    "unknownFastTier": "このモデルの高速ティアは不明です"
+    "unknownFastTier": "このモデルの高速ティアは不明です",
+    "viaProxy": "CLIProxyAPI 経由",
+    "modeHints": {
+      "approval_required": "ファイルの編集やコマンドの実行の前に確認します。",
+      "auto_accept_edits": "ファイルは自動で編集し、コマンドの前に確認します。",
+      "plan": "読み取りと計画のみで、何も変更しません。",
+      "full_access": "確認なしで編集とコマンド実行を行います。"
+    }
   },
   "attachments": {
     "label": "添付ファイル",

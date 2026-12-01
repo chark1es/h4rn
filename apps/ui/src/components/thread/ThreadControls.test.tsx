@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { ThreadSummary } from "@/gen";
-import { suggestionsOf } from "@/test/popups";
+import { installPopupStubs } from "@/test/popups";
 import { ThreadControls } from "./ThreadControls";
 
 const mock = vi.hoisted(() => ({
@@ -35,6 +35,7 @@ vi.mock("@/features/harnesses/harnessStore", () => ({
 
 vi.mock("@/features/proxy/proxyStore", () => ({
   useProxyCatalog: () => undefined,
+  useProxy: () => undefined,
   proxyModelsFor: () => [],
 }));
 
@@ -84,6 +85,8 @@ function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
   };
 }
 
+beforeAll(installPopupStubs);
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -91,81 +94,118 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
+/** Opens a menu trigger the way a mouse does. */
+function press(trigger: HTMLElement) {
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+}
+
+const effortTrigger = () => screen.queryByRole("button", { name: /^Reasoning effort|^Fast$/ });
+const permissionTrigger = () => screen.getByRole("button", { name: /^Permissions:/ });
+const modelTrigger = () => screen.getByRole("button", { name: /^Model:/ });
+
+function openEffort() {
+  const trigger = effortTrigger();
+  if (!trigger) throw new Error("no effort control");
+  press(trigger);
+}
+
+function levelsOffered(): (string | null)[] {
+  return screen.getAllByRole("menuitemradio").map((row) => row.textContent);
+}
+
 describe("ThreadControls", () => {
-  it("shows the model and only the settings that differ from the default", () => {
+  it("shows the model, and names the mode only when it differs from the default", () => {
     render(<ThreadControls summary={summary({ runtime_mode: "full_access" })} />);
-    expect(screen.getByText("claude-sonnet-5-5")).toBeTruthy();
-    expect(screen.getByText("Full access")).toBeTruthy();
+    expect(modelTrigger().textContent).toContain("claude-sonnet-5-5");
+    expect(permissionTrigger().textContent).toBe("Full access");
+    cleanup();
+
+    render(<ThreadControls summary={summary()} />);
+    // The default mode is a quiet glyph, still named for screen readers.
+    expect(permissionTrigger().textContent).toBe("");
+    expect(permissionTrigger().getAttribute("aria-label")).toBe("Permissions: Approval required");
   });
 
-  it("changes the permission mode from the panel", () => {
+  it("changes the permission mode from its segmented row", () => {
     render(<ThreadControls summary={summary()} />);
-    fireEvent.click(screen.getByText("claude-sonnet-5-5"));
-    expect(screen.getByRole("dialog", { name: "Thread settings" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("option", { name: "Plan" }));
+    press(permissionTrigger());
+    const row = screen.getByRole("group", { name: "Permission mode" });
+    expect(
+      within(row)
+        .getAllByRole("menuitemradio")
+        .map((item) => item.getAttribute("aria-label")),
+    ).toEqual(["Approval required", "Auto-accept edits", "Plan", "Full access"]);
+    fireEvent.click(within(row).getByRole("menuitemradio", { name: "Plan" }));
     expect(mock.actions.setThreadRuntimeMode).toHaveBeenCalledWith("th_1", "plan");
   });
 
-  it("opens the permission picker from the shortcut event", () => {
+  it("opens the permission menu from the shortcut event", () => {
     render(<ThreadControls summary={summary()} />);
-    fireEvent(window, new CustomEvent("h4rn:permissions"));
-    expect(screen.getByRole("dialog", { name: "Thread settings" })).toBeTruthy();
+    act(() => {
+      window.dispatchEvent(new CustomEvent("h4rn:permissions"));
+    });
+    expect(screen.getByRole("menuitemradio", { name: "Plan" })).toBeTruthy();
   });
 
   it("offers effort and fast only where the harness has them", () => {
-    const { unmount } = render(
+    render(
       <ThreadControls
         summary={summary({ harness: "codex", reasoning_effort: "high", fast_available: true })}
       />,
     );
-    fireEvent.click(screen.getByText("claude-sonnet-5-5"));
-    expect(screen.getByLabelText("Reasoning effort")).toBeTruthy();
-    expect(screen.getByText("Fast")).toBeTruthy();
-    unmount();
-
+    expect(effortTrigger()?.textContent).toContain("High");
+    openEffort();
+    expect(screen.getByRole("menuitemradio", { name: "High" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("menuitemcheckbox", { name: /Fast/ })).toBeTruthy();
     cleanup();
+
     render(<ThreadControls summary={summary({ harness: "opencode" })} />);
-    fireEvent.click(screen.getByText("claude-sonnet-5-5"));
-    expect(screen.queryByLabelText("Reasoning effort")).toBeNull();
-    expect(screen.queryByText("Fast")).toBeNull();
+    expect(effortTrigger()).toBeNull();
+  });
+
+  it("changes the level and turns Fast on from the menu", () => {
+    render(
+      <ThreadControls
+        summary={summary({ harness: "codex", model: "gpt-a", fast_available: true })}
+      />,
+    );
+    openEffort();
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Low" }));
+    expect(mock.actions.setThreadReasoningEffort).toHaveBeenCalledWith("th_1", "low");
+    openEffort();
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Fast/ }));
+    expect(mock.actions.setThreadFast).toHaveBeenCalledWith("th_1", true);
   });
 
   it("hides the Fast row when the model's tier is unknown", () => {
     // Nothing has described this model (an older daemon, or a model this
     // thread never ran): the harness-wide answer must not offer the row.
     render(<ThreadControls summary={summary({ harness: "codex", model: "gpt-c" })} />);
-    fireEvent.click(screen.getByText("gpt-c"));
-    expect(screen.queryByText("Fast")).toBeNull();
+    if (effortTrigger()) openEffort();
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Fast/ })).toBeNull();
   });
 
   it("drops the Fast row when a switch lands on a model without one", () => {
+    const models = ["gpt-a", "gpt-b"];
     render(
       <ThreadControls
-        summary={summary({
-          harness: "codex",
-          model: "gpt-a",
-          models: ["gpt-a", "gpt-b"],
-          fast_available: true,
-        })}
+        summary={summary({ harness: "codex", model: "gpt-a", models, fast_available: true })}
       />,
     );
-    fireEvent.click(screen.getByText("gpt-a"));
-    expect(screen.getByText("Fast")).toBeTruthy();
+    openEffort();
+    expect(screen.getByRole("menuitemcheckbox", { name: /Fast/ })).toBeTruthy();
     cleanup();
 
     // The daemon reports the new model has no service tier: the row is gone.
     render(
       <ThreadControls
-        summary={summary({
-          harness: "codex",
-          model: "gpt-b",
-          models: ["gpt-a", "gpt-b"],
-          fast_available: false,
-        })}
+        summary={summary({ harness: "codex", model: "gpt-b", models, fast_available: false })}
       />,
     );
-    fireEvent.click(screen.getByText("gpt-b"));
-    expect(screen.queryByText("Fast")).toBeNull();
+    if (effortTrigger()) openEffort();
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Fast/ })).toBeNull();
   });
 
   it("keeps a checked Fast row when the model has no tier, so it can be turned off", () => {
@@ -174,42 +214,38 @@ describe("ThreadControls", () => {
         summary={summary({ harness: "codex", model: "gpt-b", fast: true, fast_available: false })}
       />,
     );
-    fireEvent.click(screen.getByText("gpt-b"));
-    fireEvent.click(screen.getByRole("option", { name: /^Fast/ }));
+    openEffort();
+    expect(screen.getByText("This model has no fast tier")).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Fast/ }));
     expect(mock.actions.setThreadFast).toHaveBeenCalledWith("th_1", false);
   });
 
-  it("shows no permission rows for an agent whose modes are unknown", () => {
+  it("shows a note, not a mode row, for an agent whose modes are unknown", () => {
     mock.agents = [{ id: "demo", modes: [{ id: "code" }], models: [{ id: "m-1" }] }];
     render(
       <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "m-1" })} />,
     );
-    fireEvent.click(screen.getByText("m-1"));
+    press(permissionTrigger());
     // h4rn maps none of the agent's ids, so it offers no mode instead of
     // pretending the built-in four are available.
-    expect(screen.queryByRole("menu", { name: "Permission mode" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Permission mode" })).toBeNull();
     expect(screen.getByText(/the agent manages its own mode/)).toBeTruthy();
   });
 
   it("offers an agent's probed levels only on its default model, before a session", () => {
     mock.agents = [{ id: "demo", modes: [], models: [{ id: "m-1" }], efforts: ["low", "high"] }];
-    const { unmount } = render(
+    render(
       <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "default" })} />,
     );
-    fireEvent.click(screen.getByText("default"));
-    const levels = Array.from(
-      screen.getByLabelText("Reasoning effort").querySelectorAll('[role="option"]'),
-    ).map((row) => row.textContent);
-    expect(levels).toEqual(["Low", "High"]);
-    unmount();
+    openEffort();
+    expect(levelsOffered()).toEqual(["Default", "Low", "High"]);
+    cleanup();
 
     // The probe said nothing about a concrete model's levels.
-    cleanup();
     render(
       <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "m-1" })} />,
     );
-    fireEvent.click(screen.getByText("m-1"));
-    expect(screen.queryByLabelText("Reasoning effort")).toBeNull();
+    expect(effortTrigger()).toBeNull();
   });
 
   it("can always reset a saved level, even one no longer offered", () => {
@@ -226,9 +262,10 @@ describe("ThreadControls", () => {
         })}
       />,
     );
-    fireEvent.click(screen.getByText("m-1"));
-    const reset = screen.getByRole("option", { name: /Harness default/ });
-    fireEvent.click(reset);
+    openEffort();
+    // The saved level still shows, checked, beside the default that clears it.
+    expect(levelsOffered()).toEqual(["Default", "Max"]);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Default" }));
     expect(mock.actions.setThreadReasoningEffort).toHaveBeenCalledWith("th_1", null);
   });
 
@@ -245,11 +282,10 @@ describe("ThreadControls", () => {
         })}
       />,
     );
-    fireEvent.click(screen.getByText("default"));
-    expect(screen.queryByLabelText("Reasoning effort")).toBeNull();
+    expect(effortTrigger()).toBeNull();
   });
 
-  it("offers the agent's advertised modes and models in the composer", async () => {
+  it("offers the agent's advertised modes and the live session's models", () => {
     mock.agents = [
       {
         id: "demo",
@@ -262,12 +298,33 @@ describe("ThreadControls", () => {
         summary={summary({ harness: "acp", agent_id: "demo", model: "m-1", models: ["m-3"] })}
       />,
     );
-    fireEvent.click(screen.getByText("m-1"));
-    const rows = screen.getAllByRole("option").map((row) => row.textContent);
-    expect(rows.some((text) => text?.includes("Auto-accept edits"))).toBe(true);
-    expect(rows.some((text) => text?.includes("Full access"))).toBe(true);
+    press(permissionTrigger());
+    const modes = screen.getAllByRole("menuitemradio").map((row) => row.getAttribute("aria-label"));
+    expect(modes).toEqual(["Auto-accept edits", "Full access"]);
+    act(() => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    });
+
+    fireEvent.click(modelTrigger());
     // The live session's catalogue wins over the probe's cached list.
-    const models = await suggestionsOf(screen.getByRole("combobox", { name: "Model" }));
-    expect(models).toEqual(["m-1", "m-3"]);
+    const listed = screen.getAllByRole("option").map((row) => row.textContent);
+    expect(listed).toEqual([expect.stringContaining("m-1"), expect.stringContaining("m-3")]);
+  });
+
+  it("switches to a listed model, or to an id typed into the search", () => {
+    render(
+      <ThreadControls
+        summary={summary({ harness: "codex", model: "gpt-a", models: ["gpt-a", "gpt-b"] })}
+      />,
+    );
+    fireEvent.click(modelTrigger());
+    fireEvent.click(screen.getByRole("option", { name: /gpt-b/ }));
+    expect(mock.actions.setThreadModel).toHaveBeenCalledWith("th_1", "gpt-b");
+
+    fireEvent.click(modelTrigger());
+    const search = screen.getByRole("combobox", { name: "Model" });
+    fireEvent.change(search, { target: { value: "my-alias" } });
+    fireEvent.click(screen.getByRole("option", { name: /Use “my-alias”/ }));
+    expect(mock.actions.setThreadModel).toHaveBeenCalledWith("th_1", "my-alias");
   });
 });

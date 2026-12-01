@@ -88,7 +88,14 @@
     "speed": "速度",
     "fastHint": "优先服务层级，用量更高",
     "noFastTier": "此模型没有快速层级",
-    "unknownFastTier": "尚不清楚此模型是否有快速层级"
+    "unknownFastTier": "尚不清楚此模型是否有快速层级",
+    "viaProxy": "通过 CLIProxyAPI",
+    "modeHints": {
+      "approval_required": "编辑文件或运行命令前先询问。",
+      "auto_accept_edits": "自行编辑文件；运行命令前询问。",
+      "plan": "只阅读和规划，不做任何更改。",
+      "full_access": "编辑文件和运行命令都不再询问。"
+    }
   },
   "attachments": {
     "label": "附件",

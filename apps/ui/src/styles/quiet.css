@@ -2397,8 +2397,26 @@
   font-size: 12px;
   font-weight: 500;
 }
-.q-model:hover {
+.q-model:hover,
+.q-model[data-open] {
   background: var(--hover);
+  color: var(--fg-1);
+}
+.q-model:disabled {
+  opacity: 0.45;
+}
+/* The composer's thread controls: one small trigger each, toolbar-tight. */
+.q-tctrls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.q-tctrls > .q-model:first-child {
+  min-width: 0;
+}
+.q-tctrls .q-model .truncate {
+  max-width: 200px;
 }
 /* The header's harness name is a quiet control that opens the switch panel. */
 .q-harness-switch {
