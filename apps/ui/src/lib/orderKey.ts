@@ -59,3 +59,70 @@ export function topOfRunOrderKey(keys: Iterable<string | null | undefined>): str
   }
   return orderKeyBetween(null, first);
 }
+
+/**
+ * `count` keys spread evenly through the key space, in order, each leaving
+ * room before it (T3's `generateSpreadPinOrderKeys`). Used to rewrite a
+ * section when a neighbour has no key or the keys have run out of room.
+ */
+export function spreadOrderKeys(count: number): string[] {
+  let width = 2;
+  let space = DIGITS.length ** width;
+  while (space <= (count + 1) * 2) {
+    width += 1;
+    space *= DIGITS.length;
+  }
+  const step = space / (count + 1);
+  const keys: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    let value = Math.round(step * (i + 1));
+    // A key never ends in the smallest digit, so there is room before it.
+    if (value % DIGITS.length === 0) value += 1;
+    let key = "";
+    for (let digit = 0; digit < width; digit += 1) {
+      key = DIGITS.charAt(value % DIGITS.length) + key;
+      value = Math.floor(value / DIGITS.length);
+    }
+    keys.push(key);
+  }
+  return keys;
+}
+
+export type OrderAssignment = { id: string; orderKey: string };
+
+/**
+ * The key writes that put `movedId` where it sits in `orderedIds` (T3's
+ * `planPinnedReorder`). One write when both neighbours have keys with room
+ * between them; otherwise every listed row gets a fresh, evenly spread key.
+ * `keysById` also holds rows that are not listed (a search hides them);
+ * their keys are kept free, and only listed rows are written.
+ */
+export function planReorder(input: {
+  orderedIds: readonly string[];
+  keysById: ReadonlyMap<string, string | null | undefined>;
+  movedId: string;
+}): OrderAssignment[] {
+  const { orderedIds, keysById, movedId } = input;
+  const listed = new Set(orderedIds);
+  const reserved = new Set(
+    [...keysById].flatMap(([id, key]) => (!listed.has(id) && key != null ? [key] : [])),
+  );
+  const at = orderedIds.indexOf(movedId);
+  if (at === -1) return [];
+  const beforeId = at > 0 ? orderedIds[at - 1] : null;
+  const afterId = at < orderedIds.length - 1 ? orderedIds[at + 1] : null;
+  const beforeKey = beforeId != null ? (keysById.get(beforeId) ?? null) : null;
+  const afterKey = afterId != null ? (keysById.get(afterId) ?? null) : null;
+  if ((beforeId == null || beforeKey != null) && (afterId == null || afterKey != null)) {
+    let key = orderKeyBetween(beforeKey, afterKey);
+    while (key !== null && reserved.has(key)) key = orderKeyBetween(key, afterKey);
+    if (key !== null) return [{ id: movedId, orderKey: key }];
+  }
+  const keys = spreadOrderKeys(orderedIds.length + reserved.size)
+    .filter((key) => !reserved.has(key))
+    .slice(0, orderedIds.length);
+  return orderedIds.flatMap((id, index) => {
+    const key = keys[index] as string;
+    return keysById.get(id) === key ? [] : [{ id, orderKey: key }];
+  });
+}
