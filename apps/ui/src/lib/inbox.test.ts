@@ -102,6 +102,21 @@ describe("needsAttention", () => {
     expect(needsAttention(thread({ agent_state: "rate_limited", pinned: true }), NOW)).toBe(false);
   });
 
+  it("ignores an older daemon's Done-unread attention but keeps its actionable fields", () => {
+    const done = { tab: "done" as const, needs_attention: true, unread: true };
+    expect(needsAttention(thread(done), NOW)).toBe(false);
+    expect(needsAttention(thread({ ...done, pending_guest_requests: 1 }), NOW)).toBe(true);
+    expect(needsAttention(thread({ ...done, agent_state: "awaiting_approval" }), NOW)).toBe(true);
+    expect(needsAttention(thread({ ...done, agent_state: "error" }), NOW)).toBe(true);
+  });
+
+  it("trusts a current daemon's attention", () => {
+    expect(
+      needsAttention(thread({ section: "active", needs_attention: true, unread: true }), NOW),
+    ).toBe(true);
+    expect(needsAttention(thread({ section: "active", needs_attention: false }), NOW)).toBe(false);
+  });
+
   it("does not raise attention for a snoozed thread", () => {
     expect(
       needsAttention(
@@ -127,7 +142,7 @@ describe("matchesFilter", () => {
     expect(matchesFilter(thread(), { ...FILTER, harness: "codex" }, NOW, "Build box")).toBe(false);
     expect(
       matchesFilter(
-        thread({ needs_attention: true }),
+        thread({ needs_attention: true, section: "active" }),
         { ...FILTER, needsAttention: true },
         NOW,
         "B",

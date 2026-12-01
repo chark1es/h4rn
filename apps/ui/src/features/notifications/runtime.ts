@@ -72,8 +72,6 @@ export type RuntimeState = Pick<
   "connection" | "threads" | "hosts" | "lastSyncAt" | "localHostId" | "daemonMachineId"
 >;
 
-/** The parts of a thread summary a transition is measured against. */
-
 /** The bits of remote state the notifier reads. */
 export type RuntimeRemote = {
   user: RemoteState["user"];

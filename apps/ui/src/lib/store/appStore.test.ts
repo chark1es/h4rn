@@ -30,6 +30,7 @@ import { H4rnRequestError, protoError } from "@/lib/client/errors";
 import type { EventEnvelope } from "@/lib/client/types";
 import { drafts, flushDrafts, readThreadDraft } from "@/lib/drafts";
 import { setLocalePreference } from "@/lib/i18n";
+import { threadSection } from "@/lib/inbox";
 import { resetThreadUndo, undoLatestThreadAction } from "@/lib/threadUndo";
 import { lastToast, shownToasts } from "@/test/toasts";
 import {
@@ -1290,5 +1291,43 @@ describe("queued messages", () => {
     await loadThreads();
 
     await vi.waitFor(() => expect(queueIds("queue_thread")).toEqual(["qm_one"]));
+  });
+});
+
+describe("a turn starting", () => {
+  function started(summary: ThreadSummary): ThreadSummary | undefined {
+    store.setState({ ...getState(), threads: { [summary.thread_id]: summary } });
+    const next = applyEvent(getState(), {
+      seq: 1,
+      event: {
+        type: "turn_started",
+        thread_id: summary.thread_id,
+        turn_id: "turn_1",
+        started_at: "2026-01-01T00:01:00.000Z",
+      },
+    });
+    return next.threads[summary.thread_id];
+  }
+
+  it("moves a current daemon's row to Working before the next summary lands", () => {
+    const idle = {
+      ...threadSummary({ threadId: "th_turn", host: "host_turn" }),
+      tab: "done" as const,
+      section: "active" as const,
+      working: false,
+    };
+    const next = started(idle);
+    expect(next?.working).toBe(true);
+    expect(next && threadSection(next, Date.parse("2026-01-01T00:01:00.000Z"))).toBe("working");
+  });
+
+  it("leaves an older daemon's summary on its legacy tab", () => {
+    const idle = {
+      ...threadSummary({ threadId: "th_old", host: "host_turn" }),
+      tab: "done" as const,
+    };
+    const next = started(idle);
+    expect(next?.tab).toBe("working");
+    expect(next?.working).toBeUndefined();
   });
 });

@@ -124,6 +124,7 @@
     "newThreadInLabel": "New thread in {{name}} on {{host}}",
     "newThreadInTitle": "New thread in {{name}}",
     "empty": "No threads yet. Start one",
+    "noActive": "No active threads. Start one",
     "nameLabel": "Project name",
     "toasts": {
       "keepFailed": "Couldn't keep the project.",

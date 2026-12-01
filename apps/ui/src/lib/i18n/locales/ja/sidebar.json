@@ -119,6 +119,7 @@
     "newThreadInLabel": "{{host}} の {{name}} で新しいスレッド",
     "newThreadInTitle": "{{name}} で新しいスレッド",
     "empty": "スレッドはまだありません。新しく始める",
+    "noActive": "アクティブなスレッドはありません。新しく始める",
     "nameLabel": "プロジェクト名",
     "toasts": {
       "keepFailed": "プロジェクトを残せませんでした。",

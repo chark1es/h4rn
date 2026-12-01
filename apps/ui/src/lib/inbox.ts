@@ -43,10 +43,19 @@ export function isSnoozed(thread: ThreadSummary, now: number): boolean {
   return Number.isFinite(until) ? until > now : false;
 }
 
+/**
+ * Whether the thread is raising a hand. An older daemon's `needs_attention`
+ * also counts "Done and not yet settled", which opening the thread never
+ * clears and which the row words as Done, so for those summaries only the
+ * actionable fields count.
+ */
 export function needsAttention(thread: ThreadSummary, now: number): boolean {
   if (isSnoozed(thread, now)) return false;
+  const daemonSays = isLegacySummary(thread)
+    ? (thread.pending_guest_requests ?? 0) > 0
+    : thread.needs_attention;
   return (
-    thread.needs_attention ||
+    daemonSays ||
     thread.agent_state === "awaiting_approval" ||
     thread.agent_state === "error" ||
     (thread.agent_state === "rate_limited" && !thread.pinned)

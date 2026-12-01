@@ -129,6 +129,7 @@
     "newThreadInLabel": "Nuevo hilo en {{name}} en {{host}}",
     "newThreadInTitle": "Nuevo hilo en {{name}}",
     "empty": "Aún no hay hilos. Empieza uno",
+    "noActive": "No hay hilos activos. Empieza uno",
     "nameLabel": "Nombre del proyecto",
     "toasts": {
       "keepFailed": "No se pudo mantener el proyecto.",

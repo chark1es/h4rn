@@ -119,6 +119,7 @@
     "newThreadInLabel": "在 {{host}} 上的 {{name}} 中新建对话",
     "newThreadInTitle": "在 {{name}} 中新建对话",
     "empty": "还没有对话。开始一个",
+    "noActive": "没有活跃的对话。开始一个",
     "nameLabel": "项目名称",
     "toasts": {
       "keepFailed": "无法保留该项目。",

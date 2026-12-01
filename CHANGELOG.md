@@ -70,11 +70,12 @@ All notable changes to h4rn are recorded here. The format follows
   request; settling on a merge is shown as not available yet) and, for this device, the Working
   section and a confirmation before unpinning. **Settings → Labs → Group threads by project**
   brings back project folders for those who prefer them; a project you added keeps its folder
-  and "New thread here" even when its only thread is pinned or settled, on the phone too. A notification for a finished turn now
+  and "New thread here" even when its only thread is pinned or settled, on the phone too, and
+  says "No active threads" rather than "No threads yet" when it has threads elsewhere. A notification for a finished turn now
   follows the thread stopping work, so a pinned thread that finishes notifies too. Connected to
   an older h4rn, the list still works from its tabs and says to update h4rn for the rest; Undo
   puts a settled thread back in the tab it came from, and rows say Done rather than an Unread
-  that opening the thread could not clear.
+  that opening the thread could not clear (and a Done thread no longer counts as needing you).
 
 - **Updates download in the background and wait for you.** A new release downloads on its own; a
   small capsule at the bottom of the sidebar shows the progress and then offers "Restart to

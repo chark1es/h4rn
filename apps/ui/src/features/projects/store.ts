@@ -280,6 +280,12 @@ export type SidebarProject = ProjectGroup & {
   project: Project | null;
   /** The folder's latest activity across all its threads, for activity sorting. */
   lastActivity: number;
+  /**
+   * Whether the project has any thread at all, in any section. A kept folder
+   * with none Active may still have pinned, snoozed or settled threads, so it
+   * reads "No active threads" rather than "No threads yet".
+   */
+  hasThreads: boolean;
 };
 
 /** The folder a project group's "New thread here" starts in. */
@@ -339,6 +345,7 @@ export function sidebarProjects(input: {
         threads: [],
         project,
         lastActivity: activity.get(key) ?? 0,
+        hasThreads: true,
       };
       groups.set(key, group);
     }
@@ -355,6 +362,7 @@ export function sidebarProjects(input: {
       // Its threads' latest activity, wherever they sit now; a project with
       // no threads at all sorts by when it was added.
       lastActivity: activity.get(key) ?? (Date.parse(project.created_at) || 0),
+      hasThreads: activity.has(key),
     });
   }
 

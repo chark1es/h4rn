@@ -321,7 +321,7 @@ export function ProjectGroupSection({
       ) : group.threads.length === 0 ? (
         <div className="q-rows">
           <button type="button" className="q-pg-empty" onClick={newThreadHere}>
-            {t("projects.empty")}
+            {t(group.hasThreads ? "projects.noActive" : "projects.empty")}
           </button>
         </div>
       ) : (

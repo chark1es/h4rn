@@ -31,7 +31,7 @@ import type { ConnectionSnapshot, EventEnvelope } from "@/lib/client/types";
 import { drafts, moveLocalThreadDraft } from "@/lib/drafts";
 import { i18n } from "@/lib/i18n";
 import { joinSentences } from "@/lib/i18n/sentences";
-import { isSettled } from "@/lib/inbox";
+import { isLegacySummary, isSettled } from "@/lib/inbox";
 import { topOfRunOrderKey } from "@/lib/orderKey";
 import { pushRoute, type Route, readRoute, replaceRoute, routePath } from "@/lib/router";
 import { applyTerminalTheme } from "@/lib/terminalTheme";
@@ -1224,7 +1224,12 @@ export function applyEvent(state: AppState, envelope: EventEnvelope): AppState {
       if (event.state === "awaiting_approval") nextSummary.needs_attention = true;
     }
     if (event.type === "turn_started") {
+      // An ADR-056 daemon sorts by `working`, not the legacy `tab`, so set
+      // both and the row moves to Working now rather than when the next
+      // summary lands. Turn end is left to the daemon: it holds the row in
+      // Working for a 2-second grace that clearing `working` here would skip.
       nextSummary.tab = "working";
+      if (!isLegacySummary(summary)) nextSummary.working = true;
       nextSummary.unread = false;
       nextSummary.last_activity = event.started_at;
     }

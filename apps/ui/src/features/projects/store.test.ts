@@ -128,6 +128,22 @@ describe("sidebar projects with no Active thread", () => {
     expect(api?.lastActivity).toBe(Date.parse("2026-11-25T10:00:00Z"));
   });
 
+  it("tells a kept folder with only pinned or settled threads from one with none", () => {
+    const pinned = thread({ thread_id: "th_api", workspace_path: "/code/api", pinned: true });
+    const active = thread({ thread_id: "th_docs", workspace_path: "/code/docs" });
+    const groups = sidebarProjects({
+      visible: [active],
+      all: [pinned, active],
+      projects: [project("api"), project("docs"), project("fresh")],
+      prefs: { ...prefs, projectSort: "name", order: [] },
+    });
+    expect(groups.map((group) => [group.name, group.threads.length, group.hasThreads])).toEqual([
+      ["api", 0, true],
+      ["docs", 1, true],
+      ["fresh", 0, false],
+    ]);
+  });
+
   it("drops a folder that is not a registered project once no thread of it is Active", () => {
     const settled = thread({ thread_id: "th_old", workspace_path: "/code/scratch" });
     expect(

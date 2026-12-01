@@ -171,7 +171,7 @@ export function PhoneInbox() {
                               })}
                               onClick={newThreadHere}
                             >
-                              {t("projects.empty")}
+                              {t(group.hasThreads ? "projects.noActive" : "projects.empty")}
                             </button>
                           </div>
                         ) : closed && shown.length === 0 ? null : (
