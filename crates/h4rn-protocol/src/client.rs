@@ -1816,6 +1816,53 @@ pub enum ClientRequest {
         #[serde(default)]
         path: Option<String>,
     },
+    /// Clone a repository in the background and register it as a project.
+    ///
+    /// Answers at once with the clone's starting state; progress arrives as
+    /// [`crate::ServerFrame::ProjectCloneEvent`] frames and the last frame
+    /// carries the project or the error. A folder that already holds the same
+    /// repository is opened instead of cloned.
+    StartProjectClone {
+        /// Host that clones.
+        host: HostId,
+        /// Clone URL, or `owner/repo` for GitHub.
+        url: String,
+        /// Existing folder to clone into; `None` uses the h4rn-managed root
+        /// (see [`Self::GetProjectSettings`]), created when missing.
+        #[serde(default)]
+        parent: Option<String>,
+        /// Folder name; defaults to the repository name.
+        #[serde(default)]
+        folder: Option<String>,
+        /// Display name; defaults to the folder name.
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Stop a running clone and remove its partial folder.
+    CancelProjectClone {
+        /// Host that runs the clone.
+        host: HostId,
+        /// Clone to stop.
+        clone_id: String,
+    },
+    /// The clones running now, plus ones that ended in the last minutes.
+    ListProjectClones {
+        /// Host to ask.
+        host: HostId,
+    },
+    /// Read where cloned repositories go on a host.
+    GetProjectSettings {
+        /// Host to ask.
+        host: HostId,
+    },
+    /// Change where cloned repositories go on a host.
+    SetProjectSettings {
+        /// Host to change.
+        host: HostId,
+        /// New root folder (`~` expands); `None` goes back to `~/h4rn`.
+        #[serde(default)]
+        managed_root: Option<String>,
+    },
     // ------------------------------------------------------------------
     // Guest links: one thread, one browser, no account (ADR-044).
     // ------------------------------------------------------------------
@@ -1945,6 +1992,8 @@ impl ClientRequest {
             | Self::LinearGetIssue { .. }
             | Self::ListThreadIssues { .. }
             | Self::ListProjects { .. }
+            | Self::ListProjectClones { .. }
+            | Self::GetProjectSettings { .. }
             | Self::ScanSessionImports { .. }
             | Self::SessionImportStatus { .. }
             | Self::GetNetworkAccess
@@ -2034,6 +2083,8 @@ impl ClientRequest {
             | Self::FsDiffCommits { .. }
             | Self::FsBranches { .. }
             | Self::AddProject { .. }
+            | Self::StartProjectClone { .. }
+            | Self::CancelProjectClone { .. }
             | Self::BrowseDirectories { .. } => Files,
             Self::McpUpsert { .. }
             | Self::McpRemove { .. }
@@ -2085,6 +2136,7 @@ impl ClientRequest {
             | Self::SetGuestSettings { .. }
             | Self::SetAgentAlertSettings { .. }
             | Self::SetThreadLifecycleSettings { .. }
+            | Self::SetProjectSettings { .. }
             | Self::CreateSchedule { .. }
             | Self::UpdateSchedule { .. }
             | Self::DeleteSchedule { .. }

@@ -102,6 +102,14 @@ pub enum ServerFrame {
         /// The latest state of the run.
         event: crate::import::ImportEvent,
     },
+    /// An ephemeral clone progress frame, outside the durable log.
+    ///
+    /// A reconnecting client asks again with
+    /// [`crate::ClientRequest::ListProjectClones`]; progress is not replayed.
+    ProjectCloneEvent {
+        /// The clone's latest state.
+        event: crate::projects::ProjectCloneEvent,
+    },
 }
 
 /// A device paired directly (LAN/tailnet) with this computer.
@@ -898,6 +906,21 @@ pub enum ResponseBody {
     Project {
         /// The project.
         project: crate::projects::Project,
+    },
+    /// One background clone.
+    ProjectClone {
+        /// The clone's current state.
+        clone: crate::projects::ProjectClone,
+    },
+    /// The background clones a host knows about.
+    ProjectClones {
+        /// Running clones and recently ended ones, oldest first.
+        clones: Vec<crate::projects::ProjectClone>,
+    },
+    /// Where cloned repositories go on a host.
+    ProjectSettings {
+        /// The settings.
+        settings: crate::projects::ProjectSettings,
     },
     /// Folders inside one directory.
     Directories {
