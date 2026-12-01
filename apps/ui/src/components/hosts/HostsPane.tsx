@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useNow } from "@/hooks/use-now";
 import { harnessLabel, hostPlatformLabel, machineSeed } from "@/lib/entities";
+import { hostEnabled } from "@/lib/host-switch";
 import { formatAge, formatRelativeTime } from "@/lib/i18n";
 import { useApp } from "@/lib/store/appStore";
 
@@ -16,10 +17,13 @@ export function HostsPane() {
   const hosts = useApp((state) => state.hosts);
   const loading = useApp((state) => state.loadingThreads);
   const now = useNow();
-  const list = Object.values(hosts).sort((a, b) => {
-    if (a.online !== b.online) return a.online ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
+  // A host switched off in Connect is listed only under Settings → Hosts.
+  const list = Object.values(hosts)
+    .filter(hostEnabled)
+    .sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
 
   return (
     <main className="flex h-full min-h-0 flex-1 flex-col bg-bg">

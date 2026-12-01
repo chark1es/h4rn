@@ -522,6 +522,12 @@ export class SecureTransport implements Transport {
       return;
     }
     if (event.type === "error") {
+      if (event.error?.code === "host_disabled") {
+        // The machine's main host is switched off (ADR-057): name that and
+        // the way back, in the reader's language, rather than relay text.
+        this.handlers?.onError({ kind: "relayHostDisabled" });
+        return;
+      }
       this.handlers?.onError({
         kind: "relayError",
         message: event.error?.hint ?? event.error?.message ?? undefined,

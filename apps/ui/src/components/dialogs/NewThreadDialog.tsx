@@ -46,6 +46,7 @@ import { useThreadSettings } from "@/features/threads/settings";
 import type { HarnessKind, HostId, RuntimeMode } from "@/gen";
 import { DEFAULT_NEW_THREAD_WORKSPACE, drafts } from "@/lib/drafts";
 import { HARNESS_LABELS, HARNESS_SLUGS, threadHarnessLabel } from "@/lib/entities";
+import { hostEnabled } from "@/lib/host-switch";
 import { detectedHarnesses, HARNESS_THINKING } from "@/lib/models";
 import { NewThreadDraftSession, type NewThreadDraftSnapshot } from "@/lib/newThreadDraft";
 import { closeNewThread, createThread, useApp } from "@/lib/store/appStore";
@@ -138,7 +139,7 @@ export function NewThreadDialog() {
   const onlineHosts = useMemo(
     () =>
       Object.values(hosts)
-        .filter((host) => host.online)
+        .filter((host) => host.online && hostEnabled(host))
         .sort((a, b) => a.name.localeCompare(b.name)),
     [hosts],
   );

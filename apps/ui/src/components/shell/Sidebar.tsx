@@ -74,6 +74,7 @@ import { useNow } from "@/hooks/use-now";
 import { errorWords } from "@/lib/client/errors";
 import { harnessLabel, machineSeed } from "@/lib/entities";
 import { absoluteTime } from "@/lib/format";
+import { hostEnabled, machineEnabled } from "@/lib/host-switch";
 import { formatAge, formatDateTime, formatList, formatNumber } from "@/lib/i18n";
 import { isSnoozed, needsAttention, snoozedThreads, tabCounts, threadsForTab } from "@/lib/inbox";
 import type { CommandId } from "@/lib/keybindings";
@@ -198,10 +199,14 @@ function useHostRows(): HostRow[] {
       );
       const rows: HostRow[] = [];
       for (const machine of machines) {
+        // A switched-off host leaves the menu and the online count; a machine
+        // whose main host is off cannot be connected to, so none of its rows
+        // can be chosen (ADR-057). Settings → Hosts still lists them.
+        if (!machineEnabled(machine)) continue;
         const active = machine.id === activeMachineId;
         const machineHosts =
           machine.hosts.length > 0
-            ? machine.hosts
+            ? machine.hosts.filter(hostEnabled)
             : [{ id: machine.id, name: machine.name, kind: "host" as const, distro: null }];
         for (const host of machineHosts) {
           const local = localByName.get(host.name.toLowerCase());
@@ -226,7 +231,8 @@ function useHostRows(): HostRow[] {
       }
       return rows;
     }
-    const list = Object.values(hosts);
+    // The daemon drops a switched-off distro itself and marks its own host.
+    const list = Object.values(hosts).filter(hostEnabled);
     const roots = list
       .filter((host) => !host.platform.startsWith("wsl:"))
       .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
@@ -1075,10 +1081,10 @@ export function McpHealthGlyph({ status }: { status: ReturnType<typeof serverSta
 
 /** Names the host that is actually down; several read as a count, none known as the daemon. */
 function unreachableHostLine(
-  hosts: Record<string, { name: string; online: boolean }>,
+  hosts: Record<string, { name: string; online: boolean; enabled?: boolean }>,
   t: TFunction<["sidebar", "common"]>,
 ): string {
-  const down = Object.values(hosts).filter((host) => !host.online);
+  const down = Object.values(hosts).filter((host) => hostEnabled(host) && !host.online);
   if (down.length === 1) {
     const name = down[0]?.name;
     return name ? t("unreachable.host", { name }) : t("unreachable.aHost");

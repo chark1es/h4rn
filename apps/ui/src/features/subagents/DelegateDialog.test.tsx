@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Starts i18n with the English catalogue, as main.tsx does in the app.
 import "@/lib/i18n";
@@ -68,6 +68,24 @@ describe("DelegateDialog draft", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("does not offer a host switched off in Connect", async () => {
+    mock.state.hosts = {
+      host_a: { host_id: "host_a", name: "atlas", online: true, harnesses: ["claude_code"] },
+      host_b: {
+        host_id: "host_b",
+        name: "Ubuntu",
+        online: true,
+        harnesses: ["claude_code"],
+        enabled: false,
+      },
+    };
+    render(<DelegateDialog thread={thread()} />);
+    const picker = await waitFor(() => screen.getByRole("combobox", { name: /Host/ }));
+    fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await screen.findByRole("option", { name: /atlas/ });
+    expect(screen.queryByRole("option", { name: /Ubuntu/ })).toBeNull();
   });
 
   it("keeps the task, summary and budget when the parent summary refreshes", () => {

@@ -91,7 +91,9 @@
     "manage": "Manage hosts",
     "toasts": {
       "machineGone": "That machine is no longer available.",
-      "selectFailed": "Could not select that machine."
+      "selectFailed": "Could not select that machine.",
+      "switchedOff": "{{name}} is disabled, so h4rn disconnected from it.",
+      "machineOff": "{{name}} is disabled. Enable it in Settings → Hosts & devices to connect."
     },
     "errors": {
       "noNoiseKey": "{{name}} has not published its connection key yet. Run {{command}} on it again."

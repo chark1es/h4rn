@@ -446,9 +446,18 @@
     "reachable": "Accesible",
     "online": "En línea",
     "offline": "Sin conexión",
+    "disabled": "Desactivado",
     "connecting": "Conectando…",
     "disconnect": "Desconectar",
     "connect": "Conectar",
+    "switch": {
+      "label": "Activar {{name}}",
+      "confirmTitle": "¿Desactivar {{name}}?",
+      "confirmBody": "Se cerrará tu conexión con él. Seguirá desactivado en todos los dispositivos con sesión en esta cuenta hasta que vuelvas a activarlo.",
+      "confirm": "Desactivar",
+      "enableFailed": "No se pudo activar {{name}}.",
+      "disableFailed": "No se pudo desactivar {{name}}."
+    },
     "loadingHosts": "Cargando hosts…",
     "noHostsYet": "Ningún host responde todavía. Inicia el daemon o conecta una máquina remota arriba.",
     "noneInstalled": "Ninguno instalado",
@@ -467,7 +476,8 @@
       "connection": "Conexión",
       "presence": "Presencia",
       "harnesses": "Harnesses",
-      "latency": "Latencia"
+      "latency": "Latencia",
+      "enabled": "Activado"
     }
   },
   "network": {

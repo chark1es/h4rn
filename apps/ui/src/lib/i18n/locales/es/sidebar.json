@@ -96,7 +96,9 @@
     "manage": "Gestionar hosts",
     "toasts": {
       "machineGone": "Esa máquina ya no está disponible.",
-      "selectFailed": "No se pudo seleccionar esa máquina."
+      "selectFailed": "No se pudo seleccionar esa máquina.",
+      "switchedOff": "{{name}} está desactivado, así que h4rn se desconectó de él.",
+      "machineOff": "{{name}} está desactivado. Actívalo en Ajustes → Hosts y dispositivos para conectarte."
     },
     "errors": {
       "noNoiseKey": "{{name}} aún no ha publicado su clave de conexión. Vuelve a ejecutar {{command}} en esa máquina."

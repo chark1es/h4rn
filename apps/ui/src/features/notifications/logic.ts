@@ -19,6 +19,7 @@ import type {
   TurnStatus,
 } from "@/gen";
 import type { ConnectionStatus, EventEnvelope } from "@/lib/client/types";
+import { hostEnabled, machineEnabled } from "@/lib/host-switch";
 import { i18n } from "@/lib/i18n";
 
 import type { NotificationSettings } from "./settings";
@@ -467,7 +468,11 @@ export function hostPresence(source: PresenceSource): Record<string, HostState> 
 
   const next: Record<string, HostState> = {};
   for (const machine of source.machines) {
-    const hosts = machineHosts(machine);
+    // A switched-off host raises no alert (ADR-057): it leaves presence, so
+    // no offline transition can be drafted for it. A machine whose main host
+    // is off takes its distributions with it, since nothing can reach them.
+    if (!machineEnabled(machine)) continue;
+    const hosts = machineHosts(machine).filter(hostEnabled);
     const connectedMachine = machine.id === connectedMachineId;
     for (const host of hosts) {
       if (suppressed.has(host.id)) continue;
@@ -485,7 +490,7 @@ export function hostPresence(source: PresenceSource): Record<string, HostState> 
 function machineHosts(machine: MachineSummary): MachineSummary["hosts"] {
   return machine.hosts.length > 0
     ? machine.hosts
-    : [{ id: machine.id, name: machine.name, kind: "host", distro: null }];
+    : [{ id: machine.id, name: machine.name, kind: "host", distro: null, enabled: true }];
 }
 
 /**

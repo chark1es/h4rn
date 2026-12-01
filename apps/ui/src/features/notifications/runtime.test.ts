@@ -84,7 +84,7 @@ function machine(
   id: string,
   name: string,
   online: boolean,
-  hosts: MachineSummary["hosts"] = [{ id, name, kind: "host", distro: null }],
+  hosts: MachineSummary["hosts"] = [{ id, name, kind: "host", distro: null, enabled: true }],
 ): MachineSummary {
   return {
     id,
@@ -124,6 +124,7 @@ function host(hostId: string, name: string): HostSummary {
     harnesses: [],
     latency_ms: null,
     path: null,
+    enabled: true,
   };
 }
 
@@ -635,8 +636,8 @@ describe("host offline delivery", () => {
   const online = machine("m_atlas", "atlas", true);
   const offline = machine("m_atlas", "atlas", false);
   const windowsOnline = machine("m_atlas", "atlas", true, [
-    { id: "h_windows", name: "atlas", kind: "host", distro: null },
-    { id: "h_wsl", name: "Ubuntu", kind: "wsl", distro: "Ubuntu" },
+    { id: "h_windows", name: "atlas", kind: "host", distro: null, enabled: true },
+    { id: "h_wsl", name: "Ubuntu", kind: "wsl", distro: "Ubuntu", enabled: true },
   ]);
   const windowsOffline = machine("m_atlas", "atlas", false, windowsOnline.hosts);
 

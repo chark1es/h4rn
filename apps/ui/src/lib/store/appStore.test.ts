@@ -52,6 +52,7 @@ function hostSummary(hostId: string): HostSummary {
     harnesses: ["claude_code"],
     latency_ms: null,
     path: null,
+    enabled: true,
   };
 }
 

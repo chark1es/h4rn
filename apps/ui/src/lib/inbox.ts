@@ -1,5 +1,6 @@
 import type { HarnessKind, HostId, ThreadSummary, ThreadTab } from "@/gen";
 import { harnessLabel, harnessSlug } from "@/lib/entities";
+import { hostEnabled } from "@/lib/host-switch";
 import type { AppState, ThreadFilterState } from "@/lib/store/appStore";
 
 export const TAB_ORDER: ThreadTab[] = ["working", "done", "settled"];
@@ -98,6 +99,7 @@ export function harnessOptions(state: AppState): Array<{ harness: HarnessKind; h
   const seen = new Set<string>();
   const options: Array<{ harness: HarnessKind; host: HostId }> = [];
   for (const host of Object.values(state.hosts)) {
+    if (!hostEnabled(host)) continue;
     for (const harness of host.harnesses) {
       const key = `${host.host_id}:${harness}`;
       if (seen.has(key)) continue;

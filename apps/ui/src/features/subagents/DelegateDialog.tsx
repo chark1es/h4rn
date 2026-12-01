@@ -20,6 +20,7 @@ import { useModelChoice } from "@/features/models/modelChoice";
 import { useHarnessModels } from "@/features/models/modelStore";
 import type { HarnessKind, HostId, SubagentIsolation, ThreadSummary } from "@/gen";
 import { HARNESS_LABELS, HARNESS_SLUGS } from "@/lib/entities";
+import { hostEnabled } from "@/lib/host-switch";
 import { useApp } from "@/lib/store/appStore";
 import { localOnlyHostOptions } from "@/lib/thread-hosts";
 
@@ -79,7 +80,7 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
   const onlineHosts = useMemo(
     () =>
       Object.values(hosts)
-        .filter((candidate) => candidate.online)
+        .filter((candidate) => candidate.online && hostEnabled(candidate))
         .sort((a, b) => a.name.localeCompare(b.name)),
     [hosts],
   );

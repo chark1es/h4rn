@@ -244,6 +244,10 @@
       "message": "The relay reported an error.",
       "hint": "Check that the daemon is running, then reconnect."
     },
+    "relayHostDisabled": {
+      "message": "This machine is disabled.",
+      "hint": "Enable it in Settings → Hosts & devices, then connect again."
+    },
     "relayBadPayload": {
       "message": "The relay sent an invalid data payload.",
       "hint": "Check that the daemon is running, then reconnect."

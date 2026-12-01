@@ -438,9 +438,18 @@
     "reachable": "可访问",
     "online": "在线",
     "offline": "离线",
+    "disabled": "已停用",
     "connecting": "正在连接…",
     "disconnect": "断开连接",
     "connect": "连接",
+    "switch": {
+      "label": "启用 {{name}}",
+      "confirmTitle": "停用 {{name}}？",
+      "confirmBody": "你将与它断开连接。在你重新启用之前，登录此账户的每台设备上它都保持停用。",
+      "confirm": "停用",
+      "enableFailed": "无法启用 {{name}}。",
+      "disableFailed": "无法停用 {{name}}。"
+    },
     "loadingHosts": "正在加载主机…",
     "noHostsYet": "还没有主机响应。请启动守护进程，或在上方连接远程机器。",
     "noneInstalled": "未安装",
@@ -459,7 +468,8 @@
       "connection": "连接",
       "presence": "在线状态",
       "harnesses": "Harness",
-      "latency": "延迟"
+      "latency": "延迟",
+      "enabled": "启用"
     }
   },
   "network": {

@@ -245,6 +245,10 @@
       "message": "El relay informó de un error.",
       "hint": "Comprueba que el daemon está en ejecución y vuelve a conectar."
     },
+    "relayHostDisabled": {
+      "message": "Esta máquina está desactivada.",
+      "hint": "Actívala en Ajustes → Hosts y dispositivos y vuelve a conectar."
+    },
     "relayBadPayload": {
       "message": "El relay envió una carga de datos no válida.",
       "hint": "Comprueba que el daemon está en ejecución y vuelve a conectar."
