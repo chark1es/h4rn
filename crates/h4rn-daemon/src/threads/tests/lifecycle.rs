@@ -835,6 +835,7 @@ impl LinkFactsSource for TestLinks {
         h4rn_core::LinkFacts {
             has_link: watched,
             watched,
+            ..h4rn_core::LinkFacts::default()
         }
     }
 
