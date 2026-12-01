@@ -2827,11 +2827,48 @@ allowed. Background work also keeps a thread's worktree: a thread held by a
 watch or a working child counts as busy for worktree removal, from its
 lifecycle Working without the 2-second exit grace.
 A subagent child settles with its parent, in the same sweep at any depth, and
-never on its own clock. Settling on a merged or closed pull
-request is stored as a setting now but needs cached pull-request outcomes,
-which a later change adds. An import lands Settled at its last activity, as
+never on its own clock. A linked pull request that merged or closed settles a
+thread too (see "Settling from pull requests" below). An import lands Settled at its last activity, as
 h4rn's placement rather than the person's (so it never reports a move by
 hand), and a fork lands Active.
+
+**Settling from pull requests (`thread_lifecycle: 4`).** T3's
+`resolveAutoSettlementAt` rules, ported to `h4rn-core`. Only links whose PR
+had not ended when they were linked count: a link added after its PR merged
+or closed records finished work, and an ended PR with no time counts as
+ended before the link. Any counted link that is open, or whose state is
+unknown (never read, or the last read failed), leaves only inactivity to
+settle the thread. Otherwise the link that ended last decides: a closed PR
+settles the thread, and a merged one does when "settle on merge" is on (the
+default, T3's `sidebarAutoSettleOnMerge`), in both cases only when it ended
+at or after the later of the thread's creation and the last message the
+person typed, so a PR that ended before they came back does not put the
+thread away. T3 has no separate setting for closed PRs. With inactivity at
+Never and settle on merge off, nothing settles on its own, as in T3.
+"Keep threads with a pull request" still only blocks inactivity, so a merge
+after the last message settles a kept thread. `settled_at` is the thread's
+last activity, not the merge time, because T3's code returns the activity
+time there. A watched PR is
+background work and keeps the thread out of the sweep, as before.
+
+Reading every link each minute would cost a forge request per link per
+sweep, so this is the one exception to "a PR's state is never cached"
+(docs/forges.md): `daemon_pr_links` gains nullable `state`, `merged_at`,
+`closed_at` and `checked_at` columns (forward-only; an older daemon ignores
+them) that hold **only a final outcome**. An open PR is never cached as
+open, and a read that finds a PR open again clears the row. Merged is
+final and never read again. Closed can be reopened, so a close settles a
+thread only from a read in the last two minutes; an older cached close is
+read again first. The sweep itself never reads a forge: for a thread that
+is ready to settle but for its links (not pinned, not Never, nothing
+pending, no watch) it asks one background task to read the links that have
+not ended, at most once per PR every ten minutes (shared by every thread
+linking it), with a doubling wait after failures (up to six hours) and the
+forge's own wait on a rate limit; the open-or-not result of those reads is
+daemon memory. When a read finds an end or a reopen, it asks for another
+sweep, which decides again under the record lock from the journal as it is
+then. Linking a PR records the outcome the link read saw, and listing a
+thread's PRs keeps the cache in step with what it read.
 
 **T3's code over its doc.** T3's user doc says pinning does not prevent
 automatic settlement; its code has excluded pinned threads since 2026-10-02.

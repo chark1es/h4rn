@@ -3,7 +3,9 @@
 //! A link is durable metadata owned by the thread journal: the forge account,
 //! repository and PR number. The state shown beside a link always comes from a
 //! fresh forge read; a failed read is reported as such, never cached as if it
-//! were true.
+//! were true. The one thing kept is how a PR ended (merged or closed), which
+//! the auto-settle sweep reads instead of the forge ([`PrLinkOutcome`],
+//! ADR-056); an open PR is never cached.
 //!
 //! A watch is daemon memory. While the thread is active, the daemon polls the
 //! PR every two minutes — one poll shared by every thread watching the same

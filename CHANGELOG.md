@@ -7,6 +7,17 @@ All notable changes to h4rn are recorded here. The format follows
 
 ### Added
 
+- **Threads settle when their pull request merges or closes, as in T3 Code.** When a thread's
+  linked pull request merges or closes after your last message, the thread moves to Settled at the
+  next sweep, even while your apps are closed. **Settings → Threads → Auto-settle → Settle threads
+  whose pull request merged** turns this off for merges (it is on by default); a closed pull request
+  settles the thread either way. A pull request you link after it already merged does not settle the
+  thread, an open one leaves only inactivity to settle it, and a reopened one is noticed before
+  anything settles. h4rn checks a linked pull request only while its thread is otherwise ready to
+  settle, at most every ten minutes, and backs off when the forge fails or rate-limits it. Pull
+  request summaries now say when a pull request merged or closed (Bitbucket Cloud, which does not
+  report it, uses the last update).
+
 - **Pick a reasoning effort wherever you pick a model, ACP agents included.** The start screen's
   model menu now lists the chosen model's own effort levels and starts the thread with the one you
   pick. A configured ACP agent shows the levels it advertises (its `thought_level` option) in the
