@@ -2879,7 +2879,12 @@ and Move up/down, as a single request instead: `UnpinThread`,
 `section_keys` for the neighbours a re-spread drop rewrites. The daemon checks
 every key and neighbour before writing, applies the moved thread's change
 (unpin, un-settle, wake and key) in one journal write, then the neighbours'
-keys; a neighbour that left the section in between keeps its place. With
+keys; a neighbour that left the section in between keeps its place. The
+journal writes one thread at a time, so once the moved thread is written the
+request succeeds: a neighbour's key that then fails to save is logged, not
+reported as a refusal that would tell the client nothing moved. Two rows left
+on one key sort by thread id on every client, and the next drop between them
+re-spreads the section. With
 `section_keys`, a pin's `order_key` also moves a thread that is already
 pinned. The fields default to absent, so older clients are unchanged; a
 client offers dragging, Move up/down and Arrange threads only to a daemon

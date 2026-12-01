@@ -19,9 +19,11 @@ All notable changes to h4rn are recorded here. The format follows
   within Pinned, and within Active while the Working section is off, dragging reorders. The
   dragged row says what the drop will do (Pin, Unpin, Settle, Un-settle or Wake), the other rows
   slide aside to show where it lands, the section under the pointer turns blue, and Escape
-  cancels, as does switching away; releasing outside the list drops nothing. A drop shows at
+  cancels, as does switching away or the thread moving on another device; releasing outside the
+  list drops nothing. With no pins, the top edge pins wherever the row was grabbed. A drop shows at
   once and is sent as one change, so if h4rn refuses it nothing is left half moved. Press a row's Settle,
-  Un-settle or Wake button and drag up or down to do the same to every row in between. **Move
+  Un-settle or Wake button and drag up or down to do the same to every row in between; a range
+  settle offers one Undo for all of them. **Move
   up** and **Move down** are in the thread menu. On the phone, a thread's menu opens **Arrange
   threads**: drag a handle to reorder, pin or unpin, drop on Settled to settle, or expand Snoozed
   or Settled to bring a thread back; each drop saves. Pinning or unpinning no longer scrolls the
