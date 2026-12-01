@@ -12,6 +12,7 @@ import {
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChipSelect } from "@/components/common/ChipSelect";
+import { SuggestInput } from "@/components/ui/autocomplete";
 import { Button } from "@/components/ui/button";
 import { ENTER, Kbd, MOD } from "@/components/ui/kbd";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
@@ -37,7 +38,7 @@ import {
   effortItemValue,
   useEffortChoice,
 } from "@/features/models/effortChoice";
-import { ModelField } from "@/features/models/ModelField";
+import { modelSuggestions, useModelStatus } from "@/features/models/ModelField";
 import { useModelChoice } from "@/features/models/modelChoice";
 import { detectedModel, useHarnessModels } from "@/features/models/modelStore";
 import { shortPath, useProjects } from "@/features/projects/store";
@@ -330,6 +331,17 @@ export function NewThreadView() {
   // A failed probe falls back to the result the daemon stored in the list.
   const probeFailed = Boolean(probeError) || Boolean(probe?.error);
   const agentModels = acpModelChoices(probe, probeFailed, selectedAgent?.models);
+  const modelIds = [
+    ...new Set([...detected.map((entry) => entry.id), ...(harness === "acp" ? agentModels : [])]),
+  ];
+  const modelStatus = useModelStatus(
+    harness,
+    harness === "acp" ? agentId : null,
+    harness === "acp"
+      ? (selectedAgent?.name ?? t("newThread.agent.theAgent"))
+      : HARNESS_LABELS[harness],
+    model,
+  );
   // Only a mode h4rn can actually select is offered; an agent that names its
   // own modes is left alone.
   const agentModes = acpModeChoices(probe, probeFailed, selectedAgent?.modes);
@@ -527,32 +539,43 @@ export function NewThreadView() {
     </Tip>
   );
 
+  const hostChip =
+    onlineHosts.length > 0 ? (
+      <ChipSelect
+        id="new-thread-host"
+        size="chip"
+        label={t("fields.host")}
+        placeholder={t("fields.noOnlineHosts")}
+        value={host}
+        options={hostOptions}
+        onChange={(value) => {
+          if (value === "") return;
+          const nextHost = hosts[value];
+          const nextHarness = detectedHarnesses(HARNESSES, installed, nextHost?.harnesses)[0];
+          // Reselecting the bound host changes nothing: the harness and
+          // model chosen there must survive it.
+          const hostChanged = value !== boundHost;
+          hostChosen.current = true;
+          showDraft(draftSession().selectHost(value));
+          if (nextHarness && harness !== "acp" && hostChanged) {
+            setHarness(nextHarness);
+            setAgentId(null);
+          }
+        }}
+      />
+    ) : null;
+
   const controls = (
-    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-      {onlineHosts.length > 0 ? (
-        <ChipSelect
-          id="new-thread-host"
-          size="chip"
-          label={t("fields.host")}
-          placeholder={t("fields.noOnlineHosts")}
-          value={host}
-          options={hostOptions}
-          onChange={(value) => {
-            if (value === "") return;
-            const nextHost = hosts[value];
-            const nextHarness = detectedHarnesses(HARNESSES, installed, nextHost?.harnesses)[0];
-            // Reselecting the bound host changes nothing: the harness and
-            // model chosen there must survive it.
-            const hostChanged = value !== boundHost;
-            hostChosen.current = true;
-            showDraft(draftSession().selectHost(value));
-            if (nextHarness && harness !== "acp" && hostChanged) {
-              setHarness(nextHarness);
-              setAgentId(null);
-            }
-          }}
-        />
-      ) : null}
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-1.5",
+        // One row on a phone that scrolls sideways, so the box keeps its height
+        // and Start stays in thumb reach.
+        isPhone
+          ? "flex-1 flex-nowrap overflow-x-auto [scrollbar-width:none] [&>*]:shrink-0"
+          : "flex-wrap",
+      )}
+    >
       <ChipSelect
         id="new-thread-harness"
         size="chip"
@@ -576,22 +599,19 @@ export function NewThreadView() {
           setAgentId(null);
         }}
       />
-      <ModelField
+      <SuggestInput
         id="new-thread-model"
-        className="w-48 max-w-full [&_input]:h-7 [&_input]:text-xs"
-        ariaLabel={t("fields.model")}
-        harness={harness}
-        agentId={harness === "acp" ? agentId : null}
-        name={
-          harness === "acp"
-            ? (selectedAgent?.name ?? t("newThread.agent.theAgent"))
-            : HARNESS_LABELS[harness]
-        }
+        aria-label={t("fields.model")}
         value={model}
-        onChange={setModel}
+        onValueChange={setModel}
         // A probe from this device can name models the stored list does not
         // have yet.
-        extra={harness === "acp" ? agentModels : []}
+        suggestions={modelSuggestions(modelIds, detected)}
+        showLabel={t("common:showSuggestions")}
+        placeholder={t("common:models.choose")}
+        mono
+        className="w-44 max-w-full"
+        inputClassName="h-7 text-xs"
       />
       {efforts.length > 0 ? (
         <ChipSelect
@@ -639,8 +659,12 @@ export function NewThreadView() {
     </div>
   );
 
-  const note =
-    harness === "acp" && (probing || probe?.error || probeError)
+  // Only a problem with the model list needs words here; the count and what
+  // `default` means are in the suggestions themselves.
+  const modelProblem = modelStatus.line?.tone === "error" ? modelStatus.line.text : null;
+  const note = modelProblem
+    ? modelProblem
+    : harness === "acp" && (probing || probe?.error || probeError)
       ? probing
         ? t("newThread.agent.readingModels")
         : (probe?.error ?? t("newThread.agent.probeFailed", { error: probeError }))
@@ -664,7 +688,7 @@ export function NewThreadView() {
       <span className="truncate">{t("newThread.branch.fixed", { path: shownPath })}</span>
     </p>
   ) : gitProject ? (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2">
       <SegmentedControl
         aria-label={t("newThread.branch.where")}
         value={envMode}
@@ -690,7 +714,7 @@ export function NewThreadView() {
               placeholder={t("newThread.worktree.branchPlaceholder")}
               aria-label={t("newThread.worktree.branchLabel")}
               spellCheck={false}
-              className="w-44 min-w-0 bg-transparent font-mono text-xs text-fg outline-none placeholder:text-fg-3"
+              className="w-36 min-w-0 bg-transparent font-mono text-xs text-fg outline-none placeholder:font-sans placeholder:text-fg-3"
             />
           </label>
           <Tip label={t("newThread.branch.fromOriginHint")}>
@@ -851,7 +875,10 @@ export function NewThreadView() {
                 }
               />
             </div>
-            <div className="q-comp-f flex-wrap" style={{ rowGap: 6 }}>
+            <div
+              className={cn("q-comp-f", isPhone ? "flex-nowrap gap-1.5" : "flex-wrap")}
+              style={{ rowGap: 6 }}
+            >
               <Tip label={offline ? t("newThread.reconnectToAttach") : t("newThread.attachTitle")}>
                 <button
                   type="button"
@@ -864,7 +891,7 @@ export function NewThreadView() {
                 </button>
               </Tip>
               {controls}
-              <span className="grow" />
+              {isPhone ? null : <span className="grow" />}
               <button
                 type="button"
                 className={cn("q-send", canStart && "ready")}
@@ -878,10 +905,16 @@ export function NewThreadView() {
             </div>
           </fieldset>
 
-          <div className="flex min-h-7 min-w-0 items-center gap-3 px-1">
+          <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-1">
+            {hostChip}
             <div className="min-w-0 flex-1">{branchToolbar}</div>
             {note ? (
-              <span className="hidden shrink-0 text-xs text-fg-3 sm:inline">{note}</span>
+              <span
+                role={modelProblem ? "alert" : undefined}
+                className={cn("text-xs", modelProblem ? "text-destructive" : "text-fg-3")}
+              >
+                {note}
+              </span>
             ) : null}
             <span className="hidden shrink-0 items-center gap-1.5 text-xs text-fg-3 sm:inline-flex">
               <Kbd>

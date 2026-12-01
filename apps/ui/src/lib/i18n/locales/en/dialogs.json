@@ -112,7 +112,7 @@
       "fromOriginHint": "Fetches the remote first and branches from its default branch (like origin/main), so the thread starts on what is published now. Off: branches from your local checkout.",
       "chatFolder": "Runs in its own new folder. A chat has no branch or worktree.",
       "fixed": "This agent always runs in {{path}}.",
-      "plain": "Not a git project: runs in {{path}}."
+      "plain": "Runs in {{path}}."
     },
     "origin": {
       "title": "Couldn't start from the remote.",

@@ -110,7 +110,7 @@
       "fromOriginHint": "先获取远程仓库，再从它的默认分支（例如 origin/main）创建分支，让对话从当前已发布的内容开始。关闭时从你的本地检出创建分支。",
       "chatFolder": "在自己的新文件夹中运行。聊天没有分支或 worktree。",
       "fixed": "此智能体始终在 {{path}} 中运行。",
-      "plain": "不是 git 项目：在 {{path}} 中运行。"
+      "plain": "在 {{path}} 中运行。"
     },
     "origin": {
       "title": "无法从远程仓库开始。",

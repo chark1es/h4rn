@@ -3,6 +3,28 @@
 All notable changes to h4rn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## Unreleased
+
+### Added
+
+- **New thread works like T3 Code's: choose a project, then type.** New thread (`⌘⇧N`, the
+  sidebar, the palette) opens a searchable "New thread in…" list of your projects, most recently
+  used first with the current thread's project leading, so `⌘⇧N`, `Enter` and typing is all it
+  takes. A project's own New thread skips the list. The draft opens in the main view like T3's
+  draft chat: the composer with harness, model, effort and mode, and under it a branch toolbar to
+  run in the project's checkout (**Local**) or a **New worktree**. **Add project…** in the list
+  opens Add project and carries on into the new thread once the project is added.
+- **Chats: threads without a project.** "No project" in the list starts a chat. The daemon gives
+  each chat its own new, empty folder (`~/h4rn/chats/<name from your first message>` by default),
+  chats sit together in a **Chats** group in the sidebar and the phone inbox, and a chat has no
+  worktree or branch. A fork of a chat is a chat too.
+- **New worktrees can start from the remote's default branch.** **From origin** in the branch
+  toolbar (on by default, remembered per device) fetches the remote's default branch (`origin/main`
+  or whatever it is) and starts the new worktree's branch from the fresh commit, without tracking
+  it, like T3 Code's `startFromOrigin`. It works with any git remote. When the repository has no
+  remote or the remote cannot be reached, nothing is created and the draft offers to start from the
+  local branch instead. A local thread never fetches, as in T3.
+
 ## 1.3.0 — 2026-12-01
 
 A release for thread management and hosts. Threads are kept the way T3 Code keeps them: pinned,

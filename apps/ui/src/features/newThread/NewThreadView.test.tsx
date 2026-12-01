@@ -1136,7 +1136,7 @@ describe("NewThreadView drafts", () => {
     mock.projects = [{ host: "host_a", path: "/home/you/code", git: false }];
     view.rerender(<NewThreadView />);
     expect(screen.queryByRole("radio", { name: "New worktree" })).toBeNull();
-    expect(screen.getByText("Not a git project: runs in ~/code.")).toBeTruthy();
+    expect(screen.getByText("Runs in ~/code.")).toBeTruthy();
 
     mock.projects = [{ host: "host_a", path: "/home/you/code", git: true }];
     view.rerender(<NewThreadView />);

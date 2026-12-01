@@ -275,7 +275,7 @@ without leaving h4rn.
 |---|---|---|---|
 | Open thread | Main area replaces; sidebar selection persists | Main area replaces | Full-screen push |
 | Back | Browser/app back returns to previous detail | Back returns to list | Back returns to list |
-| New thread | 640 px dialog | 480 px sheet | Full-screen sheet |
+| New thread | Project chooser (centred, like the palette), then the draft in the main area | Same | Full-screen chooser, then the draft full-screen |
 | Delete/revoke | Alert dialog | Alert dialog | Confirmation sheet |
 | Command palette | Centered 560 px | Centered 560 px | Full-height search sheet |
 | Right panel | Third column or hidden | Overlay | `Changes \| Subagents \| Preview` sheet |
@@ -521,7 +521,7 @@ The palette is grouped, fuzzy, and context-aware: commands that apply to the foc
 
 | Group | Command | Shortcut | Notes |
 |---|---|---|---|
-| Threads | New thread… | `⌘⇧N` | Opens host/harness picker |
+| Threads | New thread… | `⌘⇧N` | Opens the "New thread in…" project chooser |
 | Threads | Search threads… | `/` | Searches title, host, harness, branch, latest message |
 | Threads | Open thread: “Fix flaky auth” | — | Dynamic, recent threads |
 | Threads | Snooze (the soonest option) / Wake thread | `⌘⌥S` | Wake while snoozed; Custom… when no options are set |
@@ -666,54 +666,64 @@ sequenceDiagram
 
 **Preconditions:** at least one paired host with at least one installed harness.
 
+New thread works like T3 Code's: choose where, then type. Three keys from
+anywhere to typing the first message: `⌘⇧N`, `Enter` (the most recent project
+is highlighted, the current thread's project first), then the task.
+
 ```mermaid
 flowchart TD
-    A["New thread (⌘⇧N)"] --> B{"Any paired host?"}
-    B -- no --> P["Pair a host"] --> B
-    B -- yes --> C["Pick host"]
-    C --> D["Pick harness instance"]
-    D --> E{"Harness installed and healthy?"}
-    E -- no --> F["Install / start harness on host"] --> D
-    E -- yes --> G["Pick model, runtime mode, worktree"]
-    G --> H["Write task, attach files"]
-    H --> I["Start"]
-    I --> J["Run queued → Working"]
-    J --> K["Stream tokens + tool calls"]
-    K --> L{"Approval or question?"}
-    L -- yes --> M["Standby bar: Go / Hold"]
-    M --> K
-    L -- no --> N{"Turn finished?"}
-    N -- yes --> O["Active (unread)"]
-    N -- no --> K
+    A["New thread (⌘⇧N, sidebar, palette)"] --> C["New thread in…: projects, recent first"]
+    P["A project's own New thread"] --> D
+    C -- "a project" --> D["Draft in the main view"]
+    C -- "No project" --> E["Chat draft: its own new folder"]
+    C -- "Add project…" --> F["Add project dialog"] -- "project added" --> D
+    D --> G["Composer: task, harness, model, effort, mode"]
+    E --> G
+    G --> H["Branch toolbar: Local or New worktree (git projects), From origin"]
+    H --> I["Start ⌘⏎"]
+    I -- "remote unreachable" --> J["Stays in the draft: Try again / Start from local branch"]
+    I --> K["Thread opens; draft closes"]
 ```
 
-**Desktop wireframe** — New thread dialog. It is a form, not a chat hero:
+**Chooser** — a palette-style list (search, ↑↓, ↵, Esc). Rows show the project
+name and its path; with projects on more than one host, the host too:
 
 ```
-+-- New thread ---------------------------------------------------+
-|                                                                |
-|  Host            Harness                  Model                |
-|  [ (o) atlas  v] [ (o) Claude Code  v]    [ sonnet-5.5     v]  |
-|    ( ) orion       ( ) Codex                                   |
-|    ( ) atlas/WSL   ( ) OpenCode                                |
-|                                                                |
-|  Mode                         Where                            |
-|  [ Approval required      v]  [ ~/code/api             v]      |
-|                               [ main → new worktree   v]       |
-|                                                                |
-|  +----------------------------------------------------------+  |
-|  | Describe the task. Use @ for files and hosts, / for       |  |
-|  | commands.                                                 |  |
-|  |                                                           |  |
-|  +----------------------------------------------------------+  |
-|  @ file or host    / command    [!] 2 attachments   ~0 tokens  |
-|                                                                |
-|  This will run Claude Code on atlas. Nothing runs until Start. |
-|                                        [ Cancel ] [ Start ⌘⏎ ] |
-+----------------------------------------------------------------+
++---------------------------------------------------------------+
+| Search projects…                                              |
++---------------------------------------------------------------+
+| [folder-git] api            Current   ~/code/api              |
+| [chat]       No project               A chat in its own folder|
+| [folder-git] web                      ~/code/web              |
+| [folder]     scratch                  ~/code/scratch          |
+| [folder+]    Add project…  Open a folder or clone a repository|
++---------------------------------------------------------------+
+| ↑↓ Move   ↵ Choose   Esc Close                                |
++---------------------------------------------------------------+
 ```
 
-**After Start** — the dialog closes, the thread is created and selected, and the list switches to Working. The first turn shows cue `01` and the orb before the first token arrives (a skeleton, not a spinner):
+**Draft** — the main view, like T3 Code's draft chat. The header names the
+project (a button back to the chooser); the composer carries the controls;
+the branch toolbar sits under it:
+
+```
++-- New thread / [api v] -------------------------------- [x] --+
+|                                                               |
+|  api                                                          |
+|  Works in ~/code/api on atlas.                                |
+|  +---------------------------------------------------------+  |
+|  | Describe the task. Use @ for files and hosts, …          |  |
+|  |                                                         |  |
+|  | [clip] [Claude Code v] [default v] [Default v] [Mode v] (^)| |
+|  +---------------------------------------------------------+  |
+|  [atlas v] [Local|New worktree] [branch (optional)] From origin [on]   ⌘⏎ start |
++---------------------------------------------------------------+
+```
+
+On a phone the chooser and the draft are full screen, and the composer's
+controls are one row that scrolls sideways so Start stays in reach.
+
+**After Start** — the draft closes once the thread exists, the thread is selected, and the list switches to Working. The first turn shows cue `01` and the orb before the first token arrives (a skeleton, not a spinner):
 
 ```
 +------+----------------------------+-------------------------------------+
@@ -738,47 +748,17 @@ flowchart TD
 +------+----------------------------+-------------------------------------+
 ```
 
-**Phone wireframe** — New thread is a full-screen sheet with the same fields stacked; the host and harness rows show blobatars and capability hints:
-
-```
-+-- New thread ----------------+
-| Cancel            Start      |
-|                              |
-| HOST                         |
-| (o) [blob] atlas      online |
-| ( ) [blob] orion      idle   |
-| ( ) [blob] atlas/WSL  online |
-|                              |
-| HARNESS · atlas              |
-| (o) [blob] Claude Code       |
-| ( ) [blob] Codex             |
-| ( ) [blob] OpenCode          |
-|                              |
-| MODEL    sonnet-5.5       >  |
-| MODE     Approval required>  |
-| WHERE    ~/code/api       >  |
-|          main → worktree     |
-|                              |
-| +--------------------------+ |
-| | Describe the task…       | |
-| +--------------------------+ |
-|                              |
-| [@ file]  [/ command]  [+]   |
-|                              |
-| [        Start           ]   |
-+------------------------------+
-```
-
 **Rules**
 
+- New thread asks where first. A project's own New thread action (its sidebar row, or the composer's New thread command inside a thread) skips the chooser. "No project" starts a chat: the daemon gives it its own new, empty folder (`~/h4rn/chats/<slug>` by default); chats have no worktree or branch and sit together in the sidebar's and the phone inbox's **Chats** group. "Add project…" opens Add project and continues into the new thread once the project is added.
 - Host and harness are separate choices, always visible together. The harness list contains **instances** (a machine can run two Claude accounts); each row shows a blobatar, health and the model count.
 - Only installed/healthy harnesses are selectable. A missing harness is an inline row with `Install on atlas` and a one-line reason; it never silently disappears.
 - Runtime mode defaults to **Approval required**. `Auto` and `Full access` require an explicit selection and carry a one-line consequence under the field (“Runs tools without asking; still interruptible”).
-- Worktree default: on for a git repo, named `h4rn/<slug>`; the branch line previews exactly where edits will land. “Run in current checkout” is available but labeled.
+- Worktree: **Local** (the project's own checkout) by default; **New worktree** is offered for a registered git project and names its branch `h4rn/<slug>` unless one is typed. **From origin** (on by default, remembered per device) fetches the remote's default branch first and starts the new branch there, as T3 Code's `startFromOrigin`; a local thread never fetches, as in T3. When the remote is missing or unreachable, nothing is created and the draft offers **Start from local branch**.
 - Attachments: paste, drop, or `⌘U`; images get thumbnails, text over 32 KiB becomes a text-file attachment, and every attachment shows a size. A failed upload keeps the draft and shows a retry per file.
 - The Start button states the consequence: “Runs Claude Code on atlas”. If the host is offline, Start is disabled with “atlas is offline — [Reconnect]”, not a generic error.
 - Starting is idempotent per draft: double-Enter does not create two threads.
-- The Task box keeps an unsent draft per host and folder on this device, so cancelling and reopening the dialog does not lose what you typed; the draft switches when you commit the folder (leave the field or press Enter), switching folders leaves the old folder's text saved there, and the last folder used on a host is remembered. Attachments are not persisted. The box stays disabled with a quiet “Connecting…” until a host is known, so text is never typed into a slot that does not exist yet. Start sends exactly what is on screen to the folder on screen, and clears only the draft the text came from. The empty inbox's Start a thread box is the same slot always on screen, so its text also survives a reload, a folder change and the dialog opening on top of it. It opens on the folder and draft last used on the host; the automatic first-project choice is never remembered as the last folder, but it shows that folder's draft and text typed while it is on screen is saved with that folder, so a reload shows the same folder and text. It waits while the box has unsent text. Pressing Start there blurs the folder field, and that blur does not swap the task box before the send, whether Start was clicked or reached with Tab, so the visible task goes to the folder as typed. A typed folder that already holds a saved draft keeps it: text typed while another folder's chip is shown stays in the slot it was typed in instead of replacing that draft, which is only possible because the box never moves into a non-empty slot on a keystroke. If Start loses focus without being pressed and focus leaves the composer, the folder field's skipped commit runs then, so the box shows that folder's own draft before the next keystroke can land anywhere. The box blanks only when the draft it sent was really cleared and it is still showing the slot it sent, so a Start that finishes after the person switched folders leaves the folder now on screen with its draft in the box and in storage. It picks up the dialog's text when the dialog closes, as well as another tab's text for the same slot.
+- The Task box keeps an unsent draft per host and folder on this device (a chat has one slot per host), so leaving the draft and coming back does not lose what you typed; choosing another project shows that project's own text, and the old project's text stays saved there. Attachments are not persisted. The box stays disabled with a quiet “Connecting…” until a host is known, so text is never typed into a slot that does not exist yet. Start sends exactly what is on screen to the folder on screen, and clears only the draft the text came from. The empty inbox's Start a thread box is the same slot always on screen, so its text also survives a reload, a folder change and the dialog opening on top of it. It opens on the folder and draft last used on the host; the automatic first-project choice is never remembered as the last folder, but it shows that folder's draft and text typed while it is on screen is saved with that folder, so a reload shows the same folder and text. It waits while the box has unsent text. Pressing Start there blurs the folder field, and that blur does not swap the task box before the send, whether Start was clicked or reached with Tab, so the visible task goes to the folder as typed. A typed folder that already holds a saved draft keeps it: text typed while another folder's chip is shown stays in the slot it was typed in instead of replacing that draft, which is only possible because the box never moves into a non-empty slot on a keystroke. If Start loses focus without being pressed and focus leaves the composer, the folder field's skipped commit runs then, so the box shows that folder's own draft before the next keystroke can land anywhere. The box blanks only when the draft it sent was really cleared and it is still showing the slot it sent, so a Start that finishes after the person switched folders leaves the folder now on screen with its draft in the box and in storage. It picks up the dialog's text when the dialog closes, as well as another tab's text for the same slot.
 
 **Failure paths**
 
