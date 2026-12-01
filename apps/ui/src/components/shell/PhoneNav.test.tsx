@@ -52,9 +52,11 @@ describe("Phone tab bar", () => {
 
   it("counts threads that need you in the badge", () => {
     mock.state.threads = {
-      a: { needs_attention: true, agent_state: "idle" },
-      b: { needs_attention: false, agent_state: "error" },
-      c: { needs_attention: false, agent_state: "idle" },
+      a: { section: "active", needs_attention: true, agent_state: "idle" },
+      b: { section: "active", needs_attention: false, agent_state: "error" },
+      c: { section: "active", needs_attention: false, agent_state: "idle" },
+      // An older daemon's Done-unread reads as Done, not as needing you.
+      d: { tab: "done", needs_attention: true, unread: true, agent_state: "idle" },
     };
     render(<PhoneNav />);
     expect(screen.getByRole("button", { current: "page" }).textContent).toBe("2Inbox");

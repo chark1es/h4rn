@@ -103,12 +103,17 @@ const SHOTS = [
     wait: '[aria-label="Thread stream"]',
   },
   {
-    name: "inbox-done",
+    // The folding sections open: Working, Snoozed and Settled (ADR-056).
+    name: "inbox-sections",
     device: "desktop",
     path: "/t/thr_h",
     wait: '[aria-label="Thread stream"]',
     action: async (page) => {
-      await page.getByRole("radio", { name: /Done/ }).click();
+      const sidebar = page.getByRole("navigation", { name: "Threads" });
+      for (const name of [/^Working/, /^Snoozed/, /^Settled/]) {
+        const heading = sidebar.getByRole("button", { name });
+        if ((await heading.count()) > 0) await heading.first().click();
+      }
       await page.waitForTimeout(400);
     },
   },
@@ -393,6 +398,19 @@ const SHOTS = [
     device: "phone",
     path: "/",
     wait: "text=Fix flaky auth test",
+  },
+  {
+    name: "p-inbox-sections",
+    device: "phone",
+    path: "/",
+    wait: "text=Fix flaky auth test",
+    action: async (page) => {
+      for (const name of [/^Working/, /^Snoozed/, /^Settled/]) {
+        const heading = page.getByRole("button", { name });
+        if ((await heading.count()) > 0) await heading.first().click();
+      }
+      await page.waitForTimeout(400);
+    },
   },
   {
     name: "p-thread",

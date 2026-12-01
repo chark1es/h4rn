@@ -56,10 +56,6 @@
   },
   "threadActions": {
     "theHost": "ホスト",
-    "moveToSettled": "{{host}} でスレッドを整理できませんでした。",
-    "moveToDone": "{{host}} で「完了」に移動できませんでした。",
-    "moveToWorking": "{{host}} で「作業中」に移動できませんでした。",
-    "acknowledge": "{{host}} で確認できませんでした。",
     "settle": "{{host}} でスレッドを整理できませんでした。",
     "pin": "{{host}} でピン留めできませんでした。",
     "unpin": "{{host}} でピン留めを解除できませんでした。",
@@ -73,7 +69,10 @@
     "fastOff": "{{host}} で高速モードをオフにできませんでした。",
     "rename": "{{host}} で名前を変更できませんでした。",
     "switchHarness": "{{host}} で harness を切り替えられませんでした。",
-    "rewind": "{{host}} で巻き戻せませんでした。"
+    "rewind": "{{host}} で巻き戻せませんでした。",
+    "unsettle": "{{host}} でスレッドの整理を解除できませんでした。",
+    "autoSettle": "{{host}} でスレッドの自動整理を変更できませんでした。",
+    "reorder": "{{host}} でスレッドの位置を戻せませんでした。"
   },
   "approval": {
     "approveFailed": "{{host}} に承認を送信できませんでした。",
@@ -348,5 +347,14 @@
     "requestFailed": "IndexedDB の要求に失敗しました。",
     "writeFailed": "IndexedDB への書き込みに失敗しました。",
     "writeAborted": "IndexedDB への書き込みが中止されました。"
+  },
+  "undo": {
+    "settled_other": "{{count, number}} 件のスレッドを整理しました",
+    "snoozed_other": "{{count, number}} 件のスレッドをスヌーズしました",
+    "unpinned_other": "{{count, number}} 件のスレッドのピン留めを外しました",
+    "undone_settled_other": "{{count, number}} 件のスレッドの整理を元に戻しました",
+    "undone_snoozed_other": "{{count, number}} 件のスレッドのスヌーズを元に戻しました",
+    "undone_unpinned_other": "{{count, number}} 件のスレッドのピン留めを戻しました",
+    "action": "元に戻す"
   }
 }

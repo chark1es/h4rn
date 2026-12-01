@@ -24,12 +24,14 @@ import {
   failedOutcomeDraft,
   finishedBody,
   finishedDraft,
+  finishedTransition,
   type HostState,
   hostPresence,
   type LastTurn,
   type NotificationQueue,
   offlineTransitions,
   type PresenceSource,
+  type SummaryBaseline,
   stillOffline,
   threadTitle,
 } from "./logic";
@@ -213,7 +215,7 @@ describe("finished-turn notifications", () => {
   function finished(
     next: ThreadSummary,
     options: {
-      previous?: Pick<ThreadSummary, "tab" | "needs_attention" | "agent_state">;
+      previous?: SummaryBaseline;
       settings?: NotificationSettings;
       focus?: FocusSnapshot;
       lastTurn?: LastTurn;
@@ -417,6 +419,76 @@ describe("finished-turn notifications", () => {
         settings: settings({ finishedTurns: false }),
       }),
     ).toBeNull();
+  });
+});
+
+describe("finished turns on an ADR-056 daemon", () => {
+  const working = { tab: "working" as const, section: "working" as const, working: true };
+  const was = (patch: Partial<SummaryBaseline> = {}): SummaryBaseline => ({
+    needs_attention: false,
+    agent_state: "thinking",
+    ...working,
+    active_turn_id: "turn_1",
+    ...patch,
+  });
+  const now = (patch: Partial<SummaryBaseline>): SummaryBaseline => ({
+    tab: "done",
+    needs_attention: false,
+    agent_state: "done",
+    section: "active",
+    working: false,
+    ...patch,
+  });
+
+  it("is when the thread stops working and its run completed", () => {
+    expect(finishedTransition(was(), now({}))).toBe("done");
+  });
+
+  it("is not while the daemon's 2-second grace keeps the thread working", () => {
+    const { active_turn_id: _turn, ...graced } = was({ agent_state: "done" });
+    expect(finishedTransition(was(), graced)).toBeNull();
+  });
+
+  it("is not while a turn is still running (paused by a limit)", () => {
+    expect(
+      finishedTransition(was(), now({ agent_state: "rate_limited", active_turn_id: "turn_1" })),
+    ).toBeNull();
+  });
+
+  it("counts a pinned thread that stops working, which the old Working pin hid", () => {
+    expect(
+      finishedTransition(was({ section: "pinned" }), now({ section: "pinned", tab: "done" })),
+    ).toBe("done");
+  });
+
+  it("is not a thread that settles as it stops working (a placement)", () => {
+    expect(
+      finishedTransition(
+        was(),
+        now({ section: "settled", settled_override: "settled", tab: "settled" }),
+      ),
+    ).toBeNull();
+  });
+
+  it("no longer means landing in Done: an idle thread moving between sections is quiet", () => {
+    expect(finishedTransition(now({ section: "pinned" }), now({ section: "active" }))).toBeNull();
+  });
+
+  it("announces the transition with a live completion", () => {
+    const next = summary(THREAD, {
+      tab: "done",
+      agent_state: "done",
+      section: "active",
+      working: false,
+    });
+    expect(
+      finishedDraft(was(), next, {
+        settings: NOTIFICATION_DEFAULTS,
+        focus: { windowFocused: false, openThreadId: null, connection: "online" },
+        lastTurn: { status: "completed", error: null },
+        liveCompletion: true,
+      })?.kind,
+    ).toBe("finished");
   });
 });
 

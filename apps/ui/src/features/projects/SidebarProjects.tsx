@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ThreadRow } from "@/components/inbox/ThreadRow";
+import { ThreadRows } from "@/components/inbox/ThreadSections";
 import {
   Menu,
   MenuContent,
@@ -26,22 +26,18 @@ import { Tip } from "@/components/ui/tooltip";
 import type { HostSummary } from "@/gen";
 import { monogram } from "@/lib/grouping";
 import { formatNumber } from "@/lib/i18n";
-import { needsAttention } from "@/lib/inbox";
+import { needsAttention, shelfRows } from "@/lib/inbox";
 import {
-  acknowledgeThread,
   openAddProject,
   openNewThread,
-  openThread,
   pushToast,
-  setThreadTab,
-  snoozeThread,
-  togglePin,
   toggleProject,
   useApp,
 } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
 import {
   addProject,
+  folderOf,
   moveProject,
   PROJECT_SORTS,
   type ProjectSort,
@@ -54,10 +50,6 @@ import {
   type ThreadSort,
   useProjects,
 } from "./store";
-
-function folderOf(group: SidebarProject): string {
-  return group.project?.path ?? group.threads[0]?.workspace_path ?? "";
-}
 
 /** "Projects" heading with the sort menu and Add project. */
 export function ProjectsHeader() {
@@ -128,6 +120,7 @@ export function ProjectGroupSection({
   onDragging,
   hosts,
   selectedId,
+  revealId,
   closed,
   now,
 }: {
@@ -138,11 +131,14 @@ export function ProjectGroupSection({
   onDragging: (key: string | null) => void;
   hosts: Record<string, HostSummary>;
   selectedId: string | null;
+  /** The thread on screen (`routeThreadId`), which a closed folder still shows. */
+  revealId: string | null;
   closed: boolean;
   now: number;
 }) {
   const { t } = useTranslation("sidebar");
   const [renaming, setRenaming] = useState(false);
+  const shown = shelfRows(group.threads, !closed, revealId);
   const [dropBefore, setDropBefore] = useState(false);
   const you = group.threads.some((thread) => needsAttention(thread, now));
   const active = group.threads.some((thread) => thread.thread_id === selectedId);
@@ -310,34 +306,33 @@ export function ProjectGroupSection({
           </>
         )}
       </div>
-      {closed ? null : group.threads.length === 0 ? (
+      {closed ? (
+        // A closed folder still shows the open thread, as T3 keeps it.
+        shown.length > 0 ? (
+          <ThreadRows
+            threads={shown}
+            hosts={hosts}
+            selectedId={selectedId}
+            now={now}
+            withProject={false}
+            showHost={false}
+          />
+        ) : null
+      ) : group.threads.length === 0 ? (
         <div className="q-rows">
           <button type="button" className="q-pg-empty" onClick={newThreadHere}>
-            {t("projects.empty")}
+            {t(group.hasThreads ? "projects.noActive" : "projects.empty")}
           </button>
         </div>
       ) : (
-        <div className="q-rows">
-          {group.threads.map((thread) => (
-            <ThreadRow
-              key={thread.thread_id}
-              thread={thread}
-              host={hosts[thread.host]}
-              index={0}
-              compact
-              selected={selectedId === thread.thread_id}
-              tabStop={selectedId === thread.thread_id}
-              resumeAt={thread.resume_at ?? thread.limit?.reset_at ?? null}
-              now={now}
-              onOpen={() => openThread(thread.thread_id)}
-              onAcknowledge={() => void acknowledgeThread(thread.thread_id)}
-              onSettle={() => void setThreadTab(thread.thread_id, "settled")}
-              onReopen={() => void setThreadTab(thread.thread_id, "done")}
-              onPin={() => void togglePin(thread.thread_id)}
-              onSnooze={(until) => void snoozeThread(thread.thread_id, until)}
-            />
-          ))}
-        </div>
+        <ThreadRows
+          threads={group.threads}
+          hosts={hosts}
+          selectedId={selectedId}
+          now={now}
+          withProject={false}
+          showHost={false}
+        />
       )}
     </section>
   );

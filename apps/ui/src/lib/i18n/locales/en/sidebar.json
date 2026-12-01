@@ -9,7 +9,6 @@
   "untitledThread": "New thread",
   "search": "Search or run",
   "resize": "Resize sidebar",
-  "stateTabs": "Thread state",
   "loadingProjects": "Loading projects",
   "loadingThreads": "Loading threads",
   "empty": {
@@ -19,12 +18,7 @@
     "addProject": "Add a project…",
     "noMatch": "No threads match",
     "noMatchBody": "Clear the search to see every thread again.",
-    "clearSearch": "Clear search",
-    "working": "Working is clear",
-    "done": "Done is empty",
-    "settled": "Settled is empty",
-    "workingBody": "Threads with a running turn, a pending approval or a failed step appear here.",
-    "stateBody": "Nothing is waiting in this state right now."
+    "clearSearch": "Clear search"
   },
   "offline": {
     "title": "Offline",
@@ -100,7 +94,6 @@
     }
   },
   "snoozed": {
-    "title": "Snoozed",
     "wakesIn": "wakes in {{age}}",
     "wakesSoon": "wakes soon"
   },
@@ -133,6 +126,7 @@
     "newThreadInLabel": "New thread in {{name}} on {{host}}",
     "newThreadInTitle": "New thread in {{name}}",
     "empty": "No threads yet. Start one",
+    "noActive": "No active threads. Start one",
     "nameLabel": "Project name",
     "toasts": {
       "keepFailed": "Couldn't keep the project.",
@@ -148,18 +142,8 @@
   },
   "row": {
     "actionsFor": "Actions for {{title}}",
-    "acknowledgeTitle": "Acknowledge {{title}}",
     "harnessOn": "{{harness}} on {{host}}",
-    "resumeNow": "Resume now",
-    "acknowledge": "Acknowledge",
-    "reopen": "Reopen",
-    "settleNow": "Settle now",
     "share": "Share with guest…",
-    "unpin": "Unpin from Working",
-    "keep": "Keep in Working",
-    "snoozeHours_one": "Snooze for {{count, number}} h",
-    "snoozeHours_other": "Snooze for {{count, number}} h",
-    "snoozeTomorrow": "Snooze until tomorrow",
     "resumes": "Resumes {{time}}",
     "status": {
       "request": "Request",
@@ -180,10 +164,54 @@
       "searching": "Searching",
       "reading": "Reading",
       "editing": "Editing"
-    }
+    },
+    "pinned": "Pinned",
+    "settleTitle": "Settle {{title}}",
+    "unsettleTitle": "Un-settle {{title}}",
+    "wakeTitle": "Wake {{title}}"
   },
   "phoneNav": {
     "label": "Main",
     "pulls": "PRs"
+  },
+  "sections": {
+    "pinned": "Pinned",
+    "active": "Active",
+    "working": "Working",
+    "snoozed": "Snoozed",
+    "settled": "Settled",
+    "showMore_one": "Show {{count, number}} more",
+    "showMore_other": "Show {{count, number}} more"
+  },
+  "menu": {
+    "pin": "Pin thread",
+    "unpin": "Unpin thread",
+    "settle": "Settle thread",
+    "unsettle": "Un-settle thread",
+    "snooze": "Snooze",
+    "wake": "Wake thread",
+    "autoSettle": "Auto-settle behavior",
+    "autoSettleFollow": "Follow settings",
+    "autoSettleNever": "Never",
+    "updateDaemon": "Update h4rn on this machine to set auto-settle per thread."
+  },
+  "snooze": {
+    "inMinutes_one": "In {{count, number}} minute",
+    "inMinutes_other": "In {{count, number}} minutes",
+    "inHours_one": "In {{count, number}} hour",
+    "inHours_other": "In {{count, number}} hours",
+    "inDays_one": "In {{count, number}} day",
+    "inDays_other": "In {{count, number}} days",
+    "thisMorning": "This morning",
+    "thisAfternoon": "This afternoon",
+    "thisEvening": "This evening",
+    "tomorrow": "Tomorrow",
+    "nextWeek": "Next week",
+    "nextWeekday": "Next {{day}}"
+  },
+  "unpinConfirm": {
+    "title": "Unpin “{{title}}”?",
+    "titleUntitled": "Unpin this thread?",
+    "body": "It moves out of Pinned. You can undo it for a few seconds."
   }
 }

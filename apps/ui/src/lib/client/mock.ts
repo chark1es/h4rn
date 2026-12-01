@@ -68,6 +68,8 @@ import type {
   TerminalExit,
   TerminalInfo,
   TextGenerationSettings,
+  ThreadLifecycleSettings,
+  ThreadSection,
   ThreadSummary,
   ToolCall,
   TrackedWorktree,
@@ -214,6 +216,19 @@ function usage(input: number, output: number, durationMs: number, costMicros: nu
 }
 
 const TOTAL_USAGE: Usage = usage(3_000, 15_400, 252_000, 420_000);
+
+/**
+ * The ADR-056 section a mock summary sits in, worked out from its stored
+ * fields the way the daemon's `section` does (Snoozed, Settled, Pinned,
+ * Working, Active).
+ */
+function mockSection(summary: ThreadSummary): ThreadSection {
+  const until = summary.snoozed_until ? Date.parse(summary.snoozed_until) : 0;
+  if (until > Date.now()) return "snoozed";
+  if (summary.settled_override === "settled") return "settled";
+  if (summary.pinned) return "pinned";
+  return summary.working ? "working" : "active";
+}
 
 /** Whether an agent state means a turn is in flight. */
 function workingAgentState(state: ThreadSummary["agent_state"]): boolean {
@@ -516,7 +531,7 @@ function summary(input: {
   ttftMs?: number;
   contextWindow?: number;
 }): ThreadSummary {
-  return {
+  const base: ThreadSummary = {
     thread_id: input.id,
     parent_thread_id: null,
     host: input.host,
@@ -561,6 +576,27 @@ function summary(input: {
     ...(input.state === "thinking" ? { active_turn_id: `turn_${input.id}` } : {}),
     steer: input.harness === "codex",
   };
+  // ADR-056 fields, as a current daemon sends them. A raised hand is not
+  // Working (T3's predicate), so an approval waits in Active.
+  const lastActivity = -input.lastActivityMs - 5_000;
+  const working =
+    input.tab === "working" &&
+    (input.state === "queued" ||
+      (workingAgentState(input.state) && input.state !== "awaiting_approval"));
+  const stored: ThreadSummary = {
+    ...base,
+    working,
+    created_at: iso(lastActivity - 3_600_000),
+    last_user_message_at: iso(lastActivity - 60_000),
+    last_turn_requested_at: iso(lastActivity - 60_000),
+    ...(input.state === "done" ? { last_turn_completed_at: iso(lastActivity) } : {}),
+    ...(input.tab === "settled"
+      ? { settled_override: "settled" as const, settled_at: iso(lastActivity) }
+      : {}),
+    ...(input.pinned ? { pinned_at: iso(lastActivity - 1_800_000) } : {}),
+    ...(input.snoozedMs ? { snooze_until: iso(input.snoozedMs), snoozed_at: iso(-60_000) } : {}),
+  };
+  return { ...stored, section: mockSection(stored) };
 }
 
 function buildThreads(scenario: string): Map<string, MockThread> {
@@ -1963,6 +1999,11 @@ class MockDaemon {
   private skillInventory: SkillInventory;
   /** Settings → Labs → Rewind files with Edit from here, off by default. */
   private rewindFilesEnabled = false;
+  private lifecycleSettings: ThreadLifecycleSettings = {
+    auto_settle_after_days: 7,
+    settle_on_merge: true,
+    keep_pull_requests: false,
+  };
   private guestLinksEnabled = false;
   private textGenerationSettings: TextGenerationSettings = {
     title: { mode: "off", harness: null, generator_id: null, model: null },
@@ -2521,6 +2562,29 @@ class MockDaemon {
           settings: { enabled: this.guestLinksEnabled },
         });
         return;
+      case "get_thread_lifecycle_settings":
+        this.ok(frame.id, { type: "thread_lifecycle_settings", settings: this.lifecycleSettings });
+        return;
+      case "set_thread_lifecycle_settings":
+        this.lifecycleSettings = { ...body.settings };
+        this.ok(frame.id, { type: "thread_lifecycle_settings", settings: this.lifecycleSettings });
+        return;
+      case "set_thread_auto_settle":
+      case "reorder_active_thread": {
+        const entry = this.threads.get(body.thread_id);
+        this.ok(frame.id, { type: "ack" });
+        if (!entry) return;
+        if (body.type === "reorder_active_thread") {
+          entry.summary = { ...entry.summary, active_order_key: body.order_key };
+        } else if (body.enabled) {
+          const { auto_settle_disabled_at: _never, ...rest } = entry.summary;
+          entry.summary = rest;
+        } else {
+          entry.summary = { ...entry.summary, auto_settle_disabled_at: iso() };
+        }
+        this.emit(body.thread_id, { type: "thread_upserted", ...entry.summary });
+        return;
+      }
       case "get_rewind_settings":
         this.ok(frame.id, {
           type: "rewind_settings",
@@ -2896,11 +2960,11 @@ class MockDaemon {
         const entry = this.threads.get(body.thread_id);
         this.ok(frame.id, { type: "ack" });
         if (!entry) return;
-        entry.summary = {
-          ...entry.summary,
-          snoozed_until: body.until,
-          last_activity: iso(),
-        };
+        const { snooze_until: _stored, snoozed_at: _at, ...awake } = entry.summary;
+        const snoozed: ThreadSummary = body.until
+          ? { ...awake, snoozed_until: body.until, snooze_until: body.until, snoozed_at: iso() }
+          : { ...awake, snoozed_until: null };
+        entry.summary = { ...snoozed, section: mockSection(snoozed) };
         this.emit(body.thread_id, { type: "thread_upserted", ...entry.summary });
         return;
       }

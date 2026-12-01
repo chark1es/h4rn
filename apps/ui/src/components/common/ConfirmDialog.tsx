@@ -11,12 +11,16 @@ import {
 } from "@/components/ui/alert-dialog";
 import { buttonVariants } from "@/components/ui/button";
 
-/** A small destructive-action confirmation shared by Changes and Forges. */
+/**
+ * A small confirmation shared by Changes, Forges and the thread menus. It is
+ * destructive by default; `tone="default"` is for a reversible step (Unpin).
+ */
 export function ConfirmDialog({
   open,
   title,
   description,
   confirmLabel,
+  tone = "destructive",
   onOpenChange,
   onConfirm,
 }: {
@@ -24,6 +28,7 @@ export function ConfirmDialog({
   title: string;
   description: string;
   confirmLabel: string;
+  tone?: "destructive" | "default";
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 }) {
@@ -45,7 +50,7 @@ export function ConfirmDialog({
           <AlertDialogClose className={buttonVariants({ variant: "secondary" })}>
             {t("cancel")}
           </AlertDialogClose>
-          <AlertDialogClose value="confirm" className={buttonVariants({ variant: "destructive" })}>
+          <AlertDialogClose value="confirm" className={buttonVariants({ variant: tone })}>
             {confirmLabel}
           </AlertDialogClose>
         </AlertDialogFooter>

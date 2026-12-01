@@ -4,7 +4,19 @@ import type { HostSummary, ThreadSummary } from "@/gen";
 const fake = vi.hoisted(() => {
   const response: { current: unknown } = { current: null };
   const request = vi.fn(async (_request: unknown) => response.current);
-  return { response, request, client: { request } };
+  // The connection hooks `startConnection` registers; a test fires `ready`.
+  const ready: { current: ((info: unknown) => void) | null } = { current: null };
+  const client = {
+    request,
+    onStatus: () => () => undefined,
+    onEvent: () => () => undefined,
+    onReady: (listener: (info: unknown) => void) => {
+      ready.current = listener;
+      return () => undefined;
+    },
+    start: () => undefined,
+  };
+  return { response, request, ready, client };
 });
 
 vi.mock("@/lib/client/config", () => ({
@@ -13,10 +25,13 @@ vi.mock("@/lib/client/config", () => ({
 }));
 
 import { onManualPlacement } from "@/features/notifications/placement";
+import { setConfirmUnpin } from "@/features/threads/settings";
 import { H4rnRequestError, protoError } from "@/lib/client/errors";
 import type { EventEnvelope } from "@/lib/client/types";
 import { drafts, flushDrafts, readThreadDraft } from "@/lib/drafts";
 import { setLocalePreference } from "@/lib/i18n";
+import { threadSection } from "@/lib/inbox";
+import { resetThreadUndo, undoLatestThreadAction } from "@/lib/threadUndo";
 import { lastToast, shownToasts } from "@/test/toasts";
 import {
   applyEvent,
@@ -30,16 +45,22 @@ import {
   moveQueuedMessage,
   noticeRewindFallback,
   openThread,
+  pinThread,
   planRewind,
+  requestUnpin,
   rewindThread,
   sendMessage,
   sendQueuedNow,
-  setThreadTab,
+  setThreadAutoSettle,
   settleThread,
+  snoozeThread,
+  startConnection,
   steerOldestQueued,
   store,
   syncQueueWithSummary,
   togglePin,
+  unpinThread,
+  unsettleThread,
 } from "./appStore";
 
 function hostSummary(hostId: string): HostSummary {
@@ -426,7 +447,7 @@ describe("manual placements", () => {
     const seen: string[] = [];
     const unsubscribe = onManualPlacement((threadId) => seen.push(threadId));
 
-    await setThreadTab("thread_placed", "done");
+    await unsettleThread("thread_placed");
     unsubscribe();
 
     expect(seen).toEqual(["thread_placed"]);
@@ -438,7 +459,7 @@ describe("manual placements", () => {
     const seen: string[] = [];
     const unsubscribe = onManualPlacement((threadId) => seen.push(threadId));
 
-    await setThreadTab("thread_failed", "done");
+    await unsettleThread("thread_failed");
     unsubscribe();
 
     expect(seen).toEqual([]);
@@ -448,53 +469,175 @@ describe("manual placements", () => {
 describe("stored lifecycle (ADR-056)", () => {
   const sent = () => fake.request.mock.calls.map((call) => call[0] as { type: string });
 
+  function seed(threadId: string, patch: Partial<ThreadSummary> = {}, lifecycle = 2) {
+    const state = getState();
+    store.setState({
+      ...state,
+      threadLifecycle: lifecycle,
+      threads: {
+        ...state.threads,
+        [threadId]: { ...threadSummary({ threadId, host: "atlas" }), ...patch },
+      },
+    });
+  }
+
   beforeEach(() => {
     fake.response.current = { type: "ack" };
     fake.request.mockClear();
+    resetThreadUndo();
+    // Sonner dismisses the replaced Undo toast on the next frame.
+    vi.stubGlobal("requestAnimationFrame", (callback: () => void) => setTimeout(callback, 0));
+    vi.stubGlobal("cancelAnimationFrame", (handle: ReturnType<typeof setTimeout>) =>
+      clearTimeout(handle),
+    );
   });
 
   afterEach(() => {
     store.setState({ ...getState(), threadLifecycle: 1 });
+    resetThreadUndo();
+    setConfirmUnpin(false);
+    vi.unstubAllGlobals();
   });
 
-  it("keeps the legacy requests for a daemon that speaks the three tabs", async () => {
-    store.setState({ ...getState(), threadLifecycle: 1 });
-    await setThreadTab("thread_old", "settled");
+  it("uses the legacy requests on a daemon older than ADR-056", async () => {
+    seed("thread_old", {}, 1);
     await settleThread("thread_old");
+    await unsettleThread("thread_old");
+    await pinThread("thread_old");
+    await unpinThread("thread_old");
+    await snoozeThread("thread_old", "2999-01-01T00:00:00.000Z");
+    expect(await setThreadAutoSettle("thread_old", false)).toBe(false);
     openThread("thread_old");
-    expect(sent().map((request) => request.type)).toEqual(["set_thread_tab", "set_thread_tab"]);
+    expect(sent()).toEqual([
+      { type: "set_thread_tab", thread_id: "thread_old", tab: "settled", pinned: false },
+      { type: "set_thread_tab", thread_id: "thread_old", tab: "done", pinned: false },
+      { type: "set_thread_tab", thread_id: "thread_old", tab: "working", pinned: true },
+      { type: "set_thread_tab", thread_id: "thread_old", tab: "working", pinned: false },
+      { type: "snooze", thread_id: "thread_old", until: "2999-01-01T00:00:00.000Z" },
+    ]);
   });
 
-  it("maps the old moves onto the stored commands and visits on open", async () => {
-    const state = getState();
-    store.setState({
-      ...state,
-      threadLifecycle: 2,
-      threads: {
-        ...state.threads,
-        thread_new: { ...threadSummary({ threadId: "thread_new", host: "atlas" }), pinned: false },
-      },
-    });
-    await setThreadTab("thread_new", "settled");
-    await setThreadTab("thread_new", "done");
-    await setThreadTab("thread_new", "working", true);
-    await setThreadTab("thread_new", "working", false);
+  it("sends the stored commands and visits on open", async () => {
+    seed("thread_new");
     await settleThread("thread_new");
-    await togglePin("thread_new");
+    await unsettleThread("thread_new");
+    await pinThread("thread_new");
+    await unpinThread("thread_new");
+    await setThreadAutoSettle("thread_new", false);
     openThread("thread_new");
     expect(sent()).toEqual([
       { type: "settle_thread", thread_id: "thread_new" },
       { type: "unsettle_thread", thread_id: "thread_new", restore: false },
-      { type: "pin_thread", thread_id: "thread_new" },
+      // A new pin goes to the top of the pinned run.
+      { type: "pin_thread", thread_id: "thread_new", order_key: "n" },
       { type: "unpin_thread", thread_id: "thread_new" },
-      { type: "settle_thread", thread_id: "thread_new" },
-      { type: "pin_thread", thread_id: "thread_new" },
+      { type: "set_thread_auto_settle", thread_id: "thread_new", enabled: false },
       { type: "visit_thread", thread_id: "thread_new" },
     ]);
   });
 
+  it("puts a new pin above the pins that already have a key", async () => {
+    seed("thread_pinned", {
+      pinned: true,
+      pinned_at: "2026-01-01T00:00:00.000Z",
+      pin_order_key: "c",
+    });
+    seed("thread_pin_me");
+    await pinThread("thread_pin_me");
+    const pin = sent()[0] as { order_key?: string };
+    expect(pin.order_key && pin.order_key < "c").toBe(true);
+  });
+
+  it("undoes a settle by putting the thread back where it was", async () => {
+    seed("thread_back", {
+      pinned: true,
+      pinned_at: "2026-01-01T00:00:00.000Z",
+      pin_order_key: "c",
+      unsettled_at: "2026-01-01T01:00:00.000Z",
+      snooze_until: "2999-01-01T00:00:00.000Z",
+    });
+    await settleThread("thread_back");
+    fake.request.mockClear();
+    expect(undoLatestThreadAction()).toBe(true);
+    await vi.waitFor(() => expect(sent()).toHaveLength(3));
+    expect(sent()).toEqual([
+      {
+        type: "unsettle_thread",
+        thread_id: "thread_back",
+        restore: true,
+        restore_unsettled_at: "2026-01-01T01:00:00.000Z",
+      },
+      { type: "pin_thread", thread_id: "thread_back", order_key: "c" },
+      { type: "snooze", thread_id: "thread_back", until: "2999-01-01T00:00:00.000Z" },
+    ]);
+  });
+
+  it.each([
+    { name: "a Working thread", patch: { tab: "working" as const }, tab: "working", pinned: false },
+    { name: "a Done thread", patch: { tab: "done" as const }, tab: "done", pinned: false },
+    {
+      name: "a pinned Working thread",
+      patch: { tab: "working" as const, pinned: true },
+      tab: "working",
+      pinned: true,
+    },
+  ])("undoes a settle on an older daemon by moving $name back", async ({ patch, tab, pinned }) => {
+    seed("thread_legacy_back", patch, 1);
+    await settleThread("thread_legacy_back");
+    fake.request.mockClear();
+    expect(undoLatestThreadAction()).toBe(true);
+    await vi.waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()).toEqual([
+      { type: "set_thread_tab", thread_id: "thread_legacy_back", tab, pinned },
+    ]);
+  });
+
+  it("withdraws a pending Undo when the connection is ready again", async () => {
+    seed("thread_reconnect", { tab: "done" });
+    await settleThread("thread_reconnect");
+    startConnection();
+    expect(fake.ready.current).not.toBeNull();
+    fake.response.current = { type: "threads", threads: [] };
+    fake.ready.current?.({
+      reconnected: true,
+      hosts: [],
+      localHostId: "atlas",
+      daemonTimezone: "",
+      threadLifecycle: 2,
+      serverVersion: "test",
+      deviceId: "device_test",
+      daemonMachineId: null,
+    });
+    fake.request.mockClear();
+    // The Undo was planned from the list before the reconnect; it must not fire.
+    expect(undoLatestThreadAction()).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // A reconnect reloads the list and open logs, and restores nothing.
+    expect(
+      sent().filter((request) => !["list_threads", "get_thread"].includes(request.type)),
+    ).toEqual([]);
+  });
+
+  it("offers no Undo for an action the daemon refused", async () => {
+    seed("thread_refused");
+    fake.request.mockRejectedValueOnce(new Error("a turn is running"));
+    await settleThread("thread_refused");
+    expect(undoLatestThreadAction()).toBe(false);
+  });
+
+  it("asks before unpinning when this device wants a confirmation", async () => {
+    seed("thread_confirm", { pinned: true, pinned_at: "2026-01-01T00:00:00.000Z" });
+    setConfirmUnpin(true);
+    requestUnpin("thread_confirm");
+    expect(getState().ui.unpinConfirm).toBe("thread_confirm");
+    expect(sent()).toEqual([]);
+    togglePin("thread_confirm");
+    expect(sent()).toEqual([]);
+    store.setState({ ...getState(), ui: { ...getState().ui, unpinConfirm: null } });
+  });
+
   it("notes a stored settle as the person's placement", async () => {
-    store.setState({ ...getState(), threadLifecycle: 2 });
+    seed("thread_placed_v2");
     const seen: string[] = [];
     const unsubscribe = onManualPlacement((threadId) => seen.push(threadId));
     await settleThread("thread_placed_v2");
@@ -527,14 +670,14 @@ describe("thread action failures", () => {
     fake.response.current = null;
 
     fake.request.mockRejectedValueOnce(new Error("the host is unreachable"));
-    await setThreadTab("thread_tab", "done");
-    expect(lastToast()?.title).toBe("Moving to Done failed on atlas.");
+    await unsettleThread("thread_tab");
+    expect(lastToast()?.title).toBe("Un-settling failed on atlas.");
 
     await setLocalePreference("es");
     fake.request.mockRejectedValueOnce(new Error("the host is unreachable"));
-    const pending = setThreadTab("thread_tab", "settled");
+    const pending = settleThread("thread_tab");
     // What is in flight is a kind; nothing stores English words.
-    expect(getState().pendingActions.thread_tab).toBe("moveToSettled");
+    expect(getState().pendingActions.thread_tab).toBe("settle");
     await pending;
     const toast = lastToast();
     expect(toast?.title).toBe("No se pudo resolver el hilo en atlas.");
@@ -561,7 +704,7 @@ describe("thread action failures", () => {
     expect(lastToast()?.title).toBe("No se pudo resolver el hilo en atlas.");
 
     fake.request.mockRejectedValueOnce(new Error("the host is unreachable"));
-    await togglePin("thread_settle");
+    await pinThread("thread_settle");
     expect(lastToast()?.title).toBe("No se pudo fijar el hilo en atlas.");
   });
 });
@@ -1150,5 +1293,43 @@ describe("queued messages", () => {
     await loadThreads();
 
     await vi.waitFor(() => expect(queueIds("queue_thread")).toEqual(["qm_one"]));
+  });
+});
+
+describe("a turn starting", () => {
+  function started(summary: ThreadSummary): ThreadSummary | undefined {
+    store.setState({ ...getState(), threads: { [summary.thread_id]: summary } });
+    const next = applyEvent(getState(), {
+      seq: 1,
+      event: {
+        type: "turn_started",
+        thread_id: summary.thread_id,
+        turn_id: "turn_1",
+        started_at: "2026-01-01T00:01:00.000Z",
+      },
+    });
+    return next.threads[summary.thread_id];
+  }
+
+  it("moves a current daemon's row to Working before the next summary lands", () => {
+    const idle = {
+      ...threadSummary({ threadId: "th_turn", host: "host_turn" }),
+      tab: "done" as const,
+      section: "active" as const,
+      working: false,
+    };
+    const next = started(idle);
+    expect(next?.working).toBe(true);
+    expect(next && threadSection(next, Date.parse("2026-01-01T00:01:00.000Z"))).toBe("working");
+  });
+
+  it("leaves an older daemon's summary on its legacy tab", () => {
+    const idle = {
+      ...threadSummary({ threadId: "th_old", host: "host_turn" }),
+      tab: "done" as const,
+    };
+    const next = started(idle);
+    expect(next?.tab).toBe("working");
+    expect(next?.working).toBeUndefined();
   });
 });

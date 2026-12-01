@@ -1,8 +1,27 @@
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
-import { setDefaultPermissionMode, useThreadSettings } from "@/features/threads/settings";
+import { Switch } from "@/components/ui/switch";
+import {
+  AUTO_SETTLE_DEFAULT_DAYS,
+  AUTO_SETTLE_MAX_DAYS,
+  AUTO_SETTLE_MIN_DAYS,
+  clampAutoSettleDays,
+  loadLifecycleSettings,
+  saveLifecycleSettings,
+  useLifecycleSettings,
+} from "@/features/threads/lifecycleSettings";
+import {
+  setConfirmUnpin,
+  setDefaultPermissionMode,
+  setGroupByProject,
+  setWorkingSection,
+  useThreadSettings,
+} from "@/features/threads/settings";
 import type { RuntimeMode } from "@/gen";
+import { errorWords } from "@/lib/client/errors";
+import { threadLifecycleSupported, useApp } from "@/lib/store/appStore";
 import { MODE_CHOICES } from "@/lib/threadControls";
 
 /**
@@ -42,6 +61,242 @@ export function NewThreadDefaults() {
         </div>
       </div>
       <p className="q-field-note">{t("threads.planNote")}</p>
+    </div>
+  );
+}
+
+/** Whether the connected daemon stores ADR-056 placement and its settings. */
+function useLifecycleDaemon(): boolean {
+  return useApp((state) => threadLifecycleSupported(state));
+}
+
+/** The 1–90 day field. It saves on Enter or when it loses focus, as T3's does. */
+function AutoSettleDays({
+  days,
+  disabled,
+  onCommit,
+}: {
+  days: number;
+  disabled: boolean;
+  onCommit: (days: number) => void;
+}) {
+  const { t } = useTranslation("settings");
+  const [text, setText] = useState(String(days));
+  useEffect(() => setText(String(days)), [days]);
+  const commit = () => {
+    const next = clampAutoSettleDays(Number(text));
+    if (next === null) {
+      setText(String(days));
+      return;
+    }
+    if (next !== days) onCommit(next);
+  };
+  return (
+    <>
+      <input
+        className="q-input q-num"
+        type="number"
+        inputMode="numeric"
+        min={AUTO_SETTLE_MIN_DAYS}
+        max={AUTO_SETTLE_MAX_DAYS}
+        step={1}
+        value={text}
+        disabled={disabled}
+        aria-label={t("threads.autoSettle.days")}
+        style={{ width: 72 }}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit();
+          }
+        }}
+      />
+      <span className="q-faint" style={{ fontSize: 12 }}>
+        {t("threads.autoSettle.daysUnit", { count: clampAutoSettleDays(Number(text)) ?? days })}
+      </span>
+    </>
+  );
+}
+
+/**
+ * Settings → Threads → Auto-settle: the daemon's machine-wide rules. They
+ * run on the daemon every minute, so they apply while the apps are closed.
+ */
+export function AutoSettleSettings() {
+  const { t } = useTranslation(["settings", "common"]);
+  const lifecycle = useLifecycleDaemon();
+  const connection = useApp((state) => state.connection.status);
+  const { settings, loading, saving, error } = useLifecycleSettings();
+
+  useEffect(() => {
+    if (lifecycle && connection === "online") void loadLifecycleSettings();
+  }, [lifecycle, connection]);
+
+  if (!lifecycle) {
+    return (
+      <div className="q-group">
+        <h2>{t("threads.autoSettle.title")}</h2>
+        <p className="q-field-note">{t("threads.autoSettle.updateDaemon")}</p>
+      </div>
+    );
+  }
+  if (!settings) {
+    return (
+      <div className="q-group">
+        <h2>{t("threads.autoSettle.title")}</h2>
+        {error && !loading ? (
+          <div className="q-empty">
+            <p className="m-0">{errorWords(error).message}</p>
+            <button
+              type="button"
+              className="q-btn secondary"
+              style={{ marginTop: 12 }}
+              onClick={() => void loadLifecycleSettings()}
+            >
+              {t("common:tryAgain")}
+            </button>
+          </div>
+        ) : (
+          <div className="q-skel h-30" role="status" aria-busy="true" />
+        )}
+      </div>
+    );
+  }
+  const days = settings.auto_settle_after_days;
+  return (
+    <div className="q-group">
+      <h2>{t("threads.autoSettle.title")}</h2>
+      <div className="q-field">
+        <div className="lab">
+          <div className="t">{t("threads.autoSettle.inactive")}</div>
+          <div className="s">{t("threads.autoSettle.inactiveHint")}</div>
+        </div>
+        <div className="ctl">
+          <Switch
+            checked={days !== null}
+            aria-label={t("threads.autoSettle.inactive")}
+            disabled={saving}
+            onCheckedChange={() =>
+              void saveLifecycleSettings({
+                auto_settle_after_days: days === null ? AUTO_SETTLE_DEFAULT_DAYS : null,
+              })
+            }
+          />
+        </div>
+      </div>
+      {days !== null ? (
+        <>
+          <div className="q-field">
+            <div className="lab">
+              <div className="t">{t("threads.autoSettle.days")}</div>
+              <div className="s">{t("threads.autoSettle.daysHint")}</div>
+            </div>
+            <div className="ctl">
+              <AutoSettleDays
+                days={days}
+                disabled={saving}
+                onCommit={(next) => void saveLifecycleSettings({ auto_settle_after_days: next })}
+              />
+            </div>
+          </div>
+          <div className="q-field">
+            <div className="lab">
+              <div className="t">{t("threads.autoSettle.keepPullRequests")}</div>
+              <div className="s">{t("threads.autoSettle.keepPullRequestsHint")}</div>
+            </div>
+            <div className="ctl">
+              <Switch
+                checked={settings.keep_pull_requests}
+                aria-label={t("threads.autoSettle.keepPullRequests")}
+                disabled={saving}
+                onCheckedChange={() =>
+                  void saveLifecycleSettings({ keep_pull_requests: !settings.keep_pull_requests })
+                }
+              />
+            </div>
+          </div>
+        </>
+      ) : null}
+      <div className="q-field">
+        <div className="lab">
+          <div className="t">{t("threads.autoSettle.merged")}</div>
+          <div className="s">{t("threads.autoSettle.mergedHint")}</div>
+        </div>
+        <div className="ctl">
+          {/* Not built yet: h4rn does not cache pull-request outcomes, so this
+              stays off and cannot be changed rather than claiming to work. */}
+          <Switch checked={false} disabled aria-label={t("threads.autoSettle.merged")} />
+        </div>
+      </div>
+      <p className="q-field-note">{t("threads.autoSettle.note")}</p>
+    </div>
+  );
+}
+
+/** Settings → Threads → Sidebar: this device's choices, as T3 keeps them per device. */
+export function SidebarThreadSettings() {
+  const { t } = useTranslation("settings");
+  const settings = useThreadSettings();
+  return (
+    <div className="q-group">
+      <h2>{t("threads.sidebar.title")}</h2>
+      <div className="q-field">
+        <div className="lab">
+          <div className="t">{t("threads.sidebar.working")}</div>
+          <div className="s">{t("threads.sidebar.workingHint")}</div>
+        </div>
+        <div className="ctl">
+          <Switch
+            checked={settings.workingSection}
+            aria-label={t("threads.sidebar.working")}
+            onCheckedChange={() => setWorkingSection(!settings.workingSection)}
+          />
+        </div>
+      </div>
+      <div className="q-field">
+        <div className="lab">
+          <div className="t">{t("threads.sidebar.confirmUnpin")}</div>
+          <div className="s">{t("threads.sidebar.confirmUnpinHint")}</div>
+        </div>
+        <div className="ctl">
+          <Switch
+            checked={settings.confirmUnpin}
+            aria-label={t("threads.sidebar.confirmUnpin")}
+            onCheckedChange={() => setConfirmUnpin(!settings.confirmUnpin)}
+          />
+        </div>
+      </div>
+      <p className="q-field-note">{t("threads.sidebar.deviceNote")}</p>
+    </div>
+  );
+}
+
+/**
+ * Settings → Labs → Sidebar: T3's "boring sidebar" (Labs → Group by
+ * project), per device and off by default.
+ */
+export function GroupByProjectSetting() {
+  const { t } = useTranslation("settings");
+  const settings = useThreadSettings();
+  return (
+    <div className="q-group">
+      <h2>{t("labs.sidebar")}</h2>
+      <div className="q-field">
+        <div className="lab">
+          <div className="t">{t("labs.groupByProject")}</div>
+          <div className="s">{t("labs.groupByProjectHint")}</div>
+        </div>
+        <div className="ctl">
+          <Switch
+            checked={settings.groupByProject}
+            aria-label={t("labs.groupByProject")}
+            onCheckedChange={() => setGroupByProject(!settings.groupByProject)}
+          />
+        </div>
+      </div>
+      <p className="q-field-note">{t("labs.groupByProjectNote")}</p>
     </div>
   );
 }

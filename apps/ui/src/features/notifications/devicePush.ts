@@ -13,7 +13,9 @@
 
 import { remoteStore } from "@/features/remote/remoteStore";
 import { currentConnectClient } from "@/features/remote/session";
+import type { ThreadSummary } from "@/gen";
 import { i18n } from "@/lib/i18n";
+import { isWorking } from "@/lib/inbox";
 import {
   type DevicePushPermission,
   deviceAlertsPlatform,
@@ -152,18 +154,18 @@ export async function setDeviceLiveUpdates(enabled: boolean): Promise<void> {
  *
  * A Live Update for one of these is stale: the turn ended by a Stop, a grouped
  * finish that names no thread, or while the app was closed. A queued turn that
- * keeps the thread Working is not listed. Neither is any thread this machine
+ * keeps the thread working is not listed. Neither is any thread this machine
  * does not know: it may be another machine's agent, still running, and its
  * `working` frame comes once per turn, so cancelling it would lose it for good.
  */
 export function stoppedThreads(threads: Record<string, ThreadTurnState>): string[] {
   return Object.entries(threads)
-    .filter(([, thread]) => thread.tab !== "working")
+    .filter(([, thread]) => !isWorking(thread))
     .map(([threadId]) => threadId)
     .sort();
 }
 
-type ThreadTurnState = { tab: string };
+type ThreadTurnState = Pick<ThreadSummary, "tab" | "section" | "working">;
 
 /** Whether this install is signed in to Connect right now. */
 function signedIn(): boolean {

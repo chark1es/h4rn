@@ -12,6 +12,7 @@ import { useIsPhone } from "@/hooks/use-media-query";
 import { glyphForAgentState } from "@/lib/agent";
 import { harnessLabel } from "@/lib/entities";
 import { absoluteTime } from "@/lib/format";
+import { isUnread, isWorking } from "@/lib/inbox";
 import { onPhonePanel } from "@/lib/phonePanels";
 import {
   ensureThread,
@@ -24,6 +25,7 @@ import {
   setPanelTab,
   toggleTerminal,
   useApp,
+  visitThread,
 } from "@/lib/store/appStore";
 import type { ApprovalItem, MessageItem } from "@/lib/store/projection";
 import { cn } from "@/lib/utils";
@@ -119,6 +121,14 @@ export function ThreadPane({ threadId }: { threadId: string }) {
     setApprovalSheetOpen(false);
     setRewindTarget(null);
   }, [threadId]);
+
+  // While the thread is open it stays seen, as in T3: a turn that finishes
+  // under the person's eyes, or a thread reached by a link or a reload, is
+  // recorded as visited instead of reading Unread in the list.
+  const unread = summary ? isUnread(summary) : false;
+  useEffect(() => {
+    if (unread) visitThread(threadId);
+  }, [threadId, unread]);
 
   // The delegated row in the stream opens the right panel's Subagents tab on
   // desktop, or the sheet's Subagents segment on a phone.
@@ -257,7 +267,7 @@ export function ThreadPane({ threadId }: { threadId: string }) {
         stale={stale}
       />
 
-      {loaded && offline && summary.tab === "working" ? (
+      {loaded && offline && isWorking(summary) ? (
         <div
           className="q-banner wrap"
           style={{ margin: "12px auto 0", maxWidth: 656, width: "calc(100% - 64px)" }}

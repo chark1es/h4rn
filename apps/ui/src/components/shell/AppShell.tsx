@@ -15,6 +15,7 @@ import { CommandPalette } from "@/components/dialogs/CommandPalette";
 import { NewThreadDialog } from "@/components/dialogs/NewThreadDialog";
 import { ShortcutsDialog } from "@/components/dialogs/ShortcutsDialog";
 import { PhoneInbox } from "@/components/inbox/PhoneInbox";
+import { UnpinConfirmDialog } from "@/components/inbox/UnpinConfirmDialog";
 import { IssuesPage } from "@/components/pages/IssuesPage";
 import { LibraryPage } from "@/components/pages/LibraryPage";
 import { PairingPage } from "@/components/pages/PairingPage";
@@ -952,6 +953,7 @@ function ShellLayout() {
           onClose={closeLinkPullRequest}
         />
         <ShortcutsDialog />
+        <UnpinConfirmDialog />
       </div>
     );
   }
@@ -1021,6 +1023,7 @@ function ShellLayout() {
         onClose={closeLinkPullRequest}
       />
       <ShortcutsDialog />
+      <UnpinConfirmDialog />
     </div>
   );
 }

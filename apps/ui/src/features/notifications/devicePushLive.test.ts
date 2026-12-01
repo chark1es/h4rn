@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { ThreadTab } from "@/gen";
 import { stoppedThreads } from "./devicePush";
 
 const ANDROID_USER_AGENT = "Mozilla/5.0 (Linux; Android 16; Pixel 9)";
@@ -22,7 +23,7 @@ async function freshApp() {
 
 type Store = Awaited<ReturnType<typeof freshApp>>["store"];
 
-function thread(tab: string, parent: string | null = null) {
+function thread(tab: ThreadTab, parent: string | null = null) {
   return { tab, parent_thread_id: parent };
 }
 
@@ -68,6 +69,16 @@ describe("the threads whose Live Update has ended", () => {
         th_child: thread("working", "th_a"),
       }),
     ).toEqual(["th_a", "th_b"]);
+  });
+
+  it("read the daemon's working flag where it sends one (ADR-056)", () => {
+    expect(
+      stoppedThreads({
+        th_idle: { tab: "done", section: "active", working: false },
+        th_busy: { tab: "working", section: "working", working: true },
+        th_pinned_busy: { tab: "working", section: "pinned", working: true },
+      }),
+    ).toEqual(["th_idle"]);
   });
 });
 

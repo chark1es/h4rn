@@ -118,14 +118,16 @@ afterEach(async () => {
 
 describe("the thread view in another language", () => {
   it("names the agent's state in the active language, for every surface that shows the orb", async () => {
-    expect(glyphForThread({ ...summary, agent_state: "done", unread: true }, true).label).toBe(
-      "Done · unread",
-    );
+    expect(
+      glyphForThread({ ...summary, section: "active", agent_state: "done", unread: true }, true)
+        .label,
+    ).toBe("Done · unread");
 
     await setLocalePreference("zh-CN");
-    expect(glyphForThread({ ...summary, agent_state: "done", unread: true }, true).label).toBe(
-      "已完成 · 未读",
-    );
+    expect(
+      glyphForThread({ ...summary, section: "active", agent_state: "done", unread: true }, true)
+        .label,
+    ).toBe("已完成 · 未读");
     expect(glyphForThread(summary, false).label).toBe("主机无法连接");
     expect(glyphForToolStatus("denied").label).toBe("已拒绝");
 
@@ -160,7 +162,8 @@ describe("the thread view in another language", () => {
     expect(
       await screen.findByRole("menuitem", { name: "Bifurcar desde el último turno" }),
     ).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Mantener en «En curso»" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /Fijar el hilo/ })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /Resolver el hilo/ })).toBeTruthy();
   });
 
   it("words turn outcomes, usage limits and plans in the active language", async () => {

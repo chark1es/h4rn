@@ -788,6 +788,31 @@ pub fn effective_snoozed(state: &ThreadState, now: DateTime<Utc>) -> bool {
     }
 }
 
+/// When the stored snooze woke, or `None` while it has not (T3's
+/// `threadWokeAt`).
+///
+/// A raised hand wakes the thread early, at the failure or question that
+/// raised it (falling back to when it was snoozed); otherwise the snooze
+/// wakes at its time once that has passed. An explicit wake clears the
+/// stored snooze, so it has no wake time to report.
+pub fn woke_at(state: &ThreadState, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let until = state.snoozed_until?;
+    if raised_hand_while_snoozed(state) {
+        let failed = state.failure_at.filter(|at| {
+            state.pending_failure && state.snoozed_at.is_none_or(|snoozed| *at > snoozed)
+        });
+        let asked = state.question_asked_at.filter(|at| {
+            state.pending_question && state.snoozed_at.is_some_and(|snoozed| *at > snoozed)
+        });
+        return match (failed, asked) {
+            (Some(failed), Some(asked)) => Some(failed.max(asked)),
+            (Some(edge), None) | (None, Some(edge)) => Some(edge),
+            (None, None) => state.snoozed_at,
+        };
+    }
+    (until <= now).then_some(until)
+}
+
 /// Alias of [`effective_snoozed`] kept for readers that only ask "hidden?".
 pub fn is_snoozed(state: &ThreadState, now: DateTime<Utc>) -> bool {
     effective_snoozed(state, now)

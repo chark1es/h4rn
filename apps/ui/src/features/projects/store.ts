@@ -20,6 +20,7 @@ import type {
 import { toProtoError } from "@/lib/client/errors";
 import { type ProjectGroup, projectKey, projectName } from "@/lib/grouping";
 import { i18n } from "@/lib/i18n";
+import { shelfRows } from "@/lib/inbox";
 import { getClient, getState, pushToast } from "@/lib/store/appStore";
 
 export type ProjectSort = "activity" | "added" | "name" | "manual";
@@ -261,12 +262,36 @@ export function moveProject(keys: string[], moved: string, before: string | null
 // Sidebar groups
 // ---------------------------------------------------------------------------
 
+/**
+ * The rows the folders show, folder by folder: a closed folder shows only the
+ * open thread, which T3 keeps visible (`routeThreadOnly`) so the person never
+ * loses it. Next and Previous thread walk these in place of the Active list.
+ */
+export function folderRows(
+  groups: readonly SidebarProject[],
+  closed: Readonly<Record<string, boolean>>,
+  selectedId: string | null,
+): ThreadSummary[][] {
+  return groups.map((group) => shelfRows(group.threads, closed[group.key] !== true, selectedId));
+}
+
 export type SidebarProject = ProjectGroup & {
   /** The registered project, when the daemon has one for this folder. */
   project: Project | null;
-  /** Every thread in the folder, before the tab filter, for activity sorting. */
+  /** The folder's latest activity across all its threads, for activity sorting. */
   lastActivity: number;
+  /**
+   * Whether the project has any thread at all, in any section. A kept folder
+   * with none Active may still have pinned, snoozed or settled threads, so it
+   * reads "No active threads" rather than "No threads yet".
+   */
+  hasThreads: boolean;
 };
+
+/** The folder a project group's "New thread here" starts in. */
+export function folderOf(group: SidebarProject): string {
+  return group.project?.path ?? group.threads[0]?.workspace_path ?? "";
+}
 
 /** `~/code/api` for display when the path is under the host user's home. */
 export function shortPath(path: string, home?: string | null): string {
@@ -280,8 +305,15 @@ export function shortPath(path: string, home?: string | null): string {
 }
 
 /**
- * Builds the sidebar's project groups: every folder with a visible thread,
- * plus registered projects that have no threads yet, sorted by preference.
+ * Builds the sidebar's project folders (grouping by project, T3's "boring
+ * sidebar"): every folder with an Active thread, plus every registered
+ * project, sorted by preference. A registered project keeps its folder (its
+ * menu and "New thread here") even when none of its threads is Active, for
+ * example when its only thread is pinned above the folders or settled below
+ * them: T3 keeps a folder for a project it is told to keep, and h4rn keeps
+ * the ones the person added. `visible` comes already in
+ * section order (Active by the last send, as T3's folders list it), which a
+ * folder keeps unless threads are sorted by name.
  */
 export function sidebarProjects(input: {
   visible: ThreadSummary[];
@@ -315,20 +347,24 @@ export function sidebarProjects(input: {
         threads: [],
         project,
         lastActivity: activity.get(key) ?? 0,
+        hasThreads: true,
       };
       groups.set(key, group);
     }
     group.threads.push(thread);
   }
   for (const [key, project] of registered) {
-    if (groups.has(key) || activity.has(key)) continue;
+    if (groups.has(key)) continue;
     groups.set(key, {
       key,
       name: project.name,
       host: project.host,
       threads: [],
       project,
-      lastActivity: Date.parse(project.created_at) || 0,
+      // Its threads' latest activity, wherever they sit now; a project with
+      // no threads at all sorts by when it was added.
+      lastActivity: activity.get(key) ?? (Date.parse(project.created_at) || 0),
+      hasThreads: activity.has(key),
     });
   }
 
@@ -340,14 +376,12 @@ export function sidebarProjects(input: {
     group.project ? Date.parse(group.project.created_at) || 0 : group.lastActivity;
 
   const list = [...groups.values()];
-  for (const group of list) {
-    group.threads.sort(
-      prefs.threadSort === "name"
-        ? (left, right) => left.title.localeCompare(right.title, undefined, { sensitivity: "base" })
-        : (left, right) =>
-            Number(right.pinned) - Number(left.pinned) ||
-            Date.parse(right.last_activity) - Date.parse(left.last_activity),
-    );
+  if (prefs.threadSort === "name") {
+    for (const group of list) {
+      group.threads.sort((left, right) =>
+        left.title.localeCompare(right.title, undefined, { sensitivity: "base" }),
+      );
+    }
   }
   switch (prefs.projectSort) {
     case "name":

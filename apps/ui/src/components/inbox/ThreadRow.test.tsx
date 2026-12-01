@@ -4,6 +4,18 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HostSummary, ThreadSummary } from "@/gen";
+import { getState, store } from "@/lib/store/appStore";
+
+const actions = vi.hoisted(() => ({
+  settleThread: vi.fn(async () => true),
+  unsettleThread: vi.fn(async () => true),
+  wakeThread: vi.fn(async () => true),
+}));
+
+vi.mock("@/lib/store/appStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/store/appStore")>()),
+  ...actions,
+}));
 
 import { ThreadRow } from "./ThreadRow";
 
@@ -58,15 +70,9 @@ function renderRow(branch: string | null) {
     <ThreadRow
       thread={summary(branch)}
       host={undefined}
-      index={0}
       selected={false}
       now={Date.parse("2026-01-01T00:00:00.000Z")}
       onOpen={vi.fn()}
-      onAcknowledge={vi.fn()}
-      onSettle={vi.fn()}
-      onReopen={vi.fn()}
-      onPin={vi.fn()}
-      onSnooze={vi.fn()}
     />,
   );
 }
@@ -146,22 +152,42 @@ describe("ThreadRow", () => {
 
   it("shows Request in the sidebar while a guest message waits", () => {
     render(
-      <ThreadRow
-        thread={thread}
-        host={host}
-        index={0}
-        selected={false}
-        now={Date.now()}
-        onOpen={vi.fn()}
-        onAcknowledge={vi.fn()}
-        onSettle={vi.fn()}
-        onReopen={vi.fn()}
-        onPin={vi.fn()}
-        onSnooze={vi.fn()}
-      />,
+      <ThreadRow thread={thread} host={host} selected={false} now={Date.now()} onOpen={vi.fn()} />,
     );
     expect(screen.getByText("Request")).toBeTruthy();
     expect(screen.getByRole("option", { name: /Fix the flaky auth test/ })).toBeTruthy();
+  });
+
+  it("words a finished, unvisited row Unread, but Done on an older daemon that cannot clear it", () => {
+    const finished = {
+      ...thread,
+      agent_state: "done" as const,
+      needs_attention: false,
+      pending_guest_requests: 0,
+      unread: true,
+    };
+    const { unmount } = render(
+      <ThreadRow
+        thread={{ ...finished, section: "active", working: false }}
+        host={host}
+        selected={false}
+        now={Date.now()}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Unread")).toBeTruthy();
+    unmount();
+    render(
+      <ThreadRow
+        thread={{ ...finished, tab: "done" }}
+        host={host}
+        selected={false}
+        now={Date.now()}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("Unread")).toBeNull();
+    expect(screen.getByText("Done")).toBeTruthy();
   });
 
   it("keeps a more urgent approval visible over the Request word", () => {
@@ -169,15 +195,9 @@ describe("ThreadRow", () => {
       <ThreadRow
         thread={{ ...thread, agent_state: "awaiting_approval" }}
         host={host}
-        index={0}
         selected={false}
         now={Date.now()}
         onOpen={vi.fn()}
-        onAcknowledge={vi.fn()}
-        onSettle={vi.fn()}
-        onReopen={vi.fn()}
-        onPin={vi.fn()}
-        onSnooze={vi.fn()}
       />,
     );
     expect(screen.getByText("Needs approval")).toBeTruthy();
@@ -185,26 +205,22 @@ describe("ThreadRow", () => {
 });
 
 describe("ThreadRow actions", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
 
-  function renderRow(onAcknowledge = vi.fn()) {
+  function renderRow(patch: Partial<ThreadSummary> = {}) {
     render(
       <ThreadRow
-        thread={{ ...thread, tab: "done", agent_state: "done" }}
+        thread={{ ...thread, tab: "done", agent_state: "done", section: "active", ...patch }}
         host={host}
-        index={0}
         selected
         tabStop
-        now={Date.now()}
+        now={Date.parse("2026-11-23T10:00:00Z")}
         onOpen={vi.fn()}
-        onAcknowledge={onAcknowledge}
-        onSettle={vi.fn()}
-        onReopen={vi.fn()}
-        onPin={vi.fn()}
-        onSnooze={vi.fn()}
       />,
     );
-    return onAcknowledge;
   }
 
   it("keeps buttons out of the option", () => {
@@ -214,19 +230,133 @@ describe("ThreadRow actions", () => {
     expect(screen.getByRole("button", { name: /Actions for/ }).tabIndex).toBe(0);
   });
 
+  it("offers Settle on hover for an active thread", async () => {
+    renderRow();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Settle Fix the flaky auth test" }));
+    });
+    expect(actions.settleThread).toHaveBeenCalledWith("th_1");
+  });
+
+  it("offers Un-settle on a settled thread and Wake on a snoozed one", async () => {
+    renderRow({ settled_override: "settled", section: "settled" });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Un-settle Fix the flaky auth test" }));
+    });
+    expect(actions.unsettleThread).toHaveBeenCalledWith("th_1");
+    cleanup();
+    renderRow({ snoozed_until: "2999-01-01T00:00:00Z", section: "snoozed" });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Wake Fix the flaky auth test" }));
+    });
+    expect(actions.wakeThread).toHaveBeenCalledWith("th_1");
+  });
+
+  it("marks a pinned row with a pin", () => {
+    renderRow({ pinned: true, section: "pinned" });
+    expect(screen.getByRole("img", { name: "Pinned" })).toBeTruthy();
+  });
+
   it("opens the row menu from the keyboard's context menu key and runs an item", async () => {
-    const onAcknowledge = renderRow();
+    renderRow();
     const option = screen.getByRole("option");
     option.focus();
     await act(async () => {
       // Browsers turn Shift+F10 and the menu key into a contextmenu event on the focused element.
       fireEvent.contextMenu(option);
     });
-    const item = screen.getByRole("menuitem", { name: "Acknowledge" });
-    expect(item.getAttribute("aria-keyshortcuts")).toMatch(/Alt\+A$/);
+    expect(screen.queryByRole("menuitem", { name: /Acknowledge/ })).toBeNull();
+    const item = screen.getByRole("menuitem", { name: /Settle thread/ });
+    expect(item.getAttribute("aria-keyshortcuts")).toMatch(/Shift\+S$/);
     await act(async () => {
       fireEvent.click(item);
     });
-    expect(onAcknowledge).toHaveBeenCalledTimes(1);
+    expect(actions.settleThread).toHaveBeenCalledWith("th_1");
+  });
+});
+
+describe("ThreadRow on a daemon with thread lifecycle", () => {
+  let restorePhone: (() => void) | null = null;
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    restorePhone?.();
+    restorePhone = null;
+    store.setState({ ...getState(), threadLifecycle: 1 });
+  });
+
+  function phone(matches: boolean) {
+    const original = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: (query: string) => ({
+        matches: matches && query === "(max-width: 639px)",
+        media: query,
+        onchange: null,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        dispatchEvent: () => false,
+      }),
+    });
+    restorePhone = () =>
+      Object.defineProperty(window, "matchMedia", { writable: true, value: original });
+  }
+
+  function renderRow(patch: Partial<ThreadSummary>) {
+    store.setState({ ...getState(), threadLifecycle: 2 });
+    render(
+      <ThreadRow
+        thread={{
+          ...thread,
+          tab: "done",
+          agent_state: "done",
+          section: "active",
+          needs_attention: false,
+          pending_guest_requests: 0,
+          ...patch,
+        }}
+        host={host}
+        selected
+        tabStop
+        now={Date.parse("2026-11-23T10:00:00Z")}
+        onOpen={vi.fn()}
+      />,
+    );
+  }
+
+  it("has no hover Settle on a working row, but its menu still offers Settle", async () => {
+    renderRow({ working: true, section: "working", agent_state: "thinking" });
+    expect(screen.queryByRole("button", { name: "Settle Fix the flaky auth test" })).toBeNull();
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    expect(screen.getByRole("menuitem", { name: /Settle thread/ })).toBeTruthy();
+  });
+
+  it("on a phone, shows one disabled Snooze row and no empty Snooze heading when snoozing is refused", async () => {
+    phone(true);
+    renderRow({ pending_guest_requests: 1 });
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    // The only "Snooze" is the disabled row: no heading with nothing under it.
+    const words = screen.getAllByText("Snooze");
+    expect(words).toHaveLength(1);
+    const row = words[0]?.closest('[role="menuitem"]');
+    expect(row?.hasAttribute("data-disabled")).toBe(true);
+    expect(screen.queryByRole("menuitem", { name: /In 1 hour/ })).toBeNull();
+  });
+
+  it("on a phone, lists the snooze choices under their heading when snoozing is allowed", async () => {
+    phone(true);
+    renderRow({});
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    const heading = screen.getByText("Snooze");
+    expect(heading.closest('[role="menuitem"]')).toBeNull();
+    expect(screen.getByRole("menuitem", { name: /In 1 hour/ })).toBeTruthy();
   });
 });

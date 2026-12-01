@@ -8,7 +8,6 @@
   "untitledThread": "新しいスレッド",
   "search": "検索または実行",
   "resize": "サイドバーの幅を変更",
-  "stateTabs": "スレッドの状態",
   "loadingProjects": "プロジェクトを読み込み中",
   "loadingThreads": "スレッドを読み込み中",
   "empty": {
@@ -18,12 +17,7 @@
     "addProject": "プロジェクトを追加…",
     "noMatch": "一致するスレッドはありません",
     "noMatchBody": "検索をクリアすると、すべてのスレッドが再び表示されます。",
-    "clearSearch": "検索をクリア",
-    "working": "「作業中」は空です",
-    "done": "「完了」は空です",
-    "settled": "「整理済み」は空です",
-    "workingBody": "実行中のターン、保留中の承認、失敗したステップがあるスレッドがここに表示されます。",
-    "stateBody": "この状態で待っているものは今はありません。"
+    "clearSearch": "検索をクリア"
   },
   "offline": {
     "title": "オフライン",
@@ -95,7 +89,6 @@
     }
   },
   "snoozed": {
-    "title": "スヌーズ中",
     "wakesIn": "{{age}}後に再表示",
     "wakesSoon": "まもなく再表示"
   },
@@ -128,6 +121,7 @@
     "newThreadInLabel": "{{host}} の {{name}} で新しいスレッド",
     "newThreadInTitle": "{{name}} で新しいスレッド",
     "empty": "スレッドはまだありません。新しく始める",
+    "noActive": "アクティブなスレッドはありません。新しく始める",
     "nameLabel": "プロジェクト名",
     "toasts": {
       "keepFailed": "プロジェクトを残せませんでした。",
@@ -143,17 +137,8 @@
   },
   "row": {
     "actionsFor": "{{title}} の操作",
-    "acknowledgeTitle": "{{title}} を確認",
     "harnessOn": "{{host}} の {{harness}}",
-    "resumeNow": "今すぐ再開",
-    "acknowledge": "確認",
-    "reopen": "再び開く",
-    "settleNow": "今すぐ整理",
     "share": "ゲストと共有…",
-    "unpin": "「作業中」から外す",
-    "keep": "「作業中」に残す",
-    "snoozeHours_other": "{{count, number}} 時間スヌーズ",
-    "snoozeTomorrow": "明日までスヌーズ",
     "resumes": "{{time}} に再開",
     "status": {
       "request": "リクエスト",
@@ -174,10 +159,50 @@
       "searching": "検索中",
       "reading": "読み取り中",
       "editing": "編集中"
-    }
+    },
+    "pinned": "ピン留め",
+    "settleTitle": "{{title}} を整理",
+    "unsettleTitle": "{{title}} の整理を解除",
+    "wakeTitle": "{{title}} のスヌーズを解除"
   },
   "phoneNav": {
     "label": "メイン",
     "pulls": "PR"
+  },
+  "sections": {
+    "pinned": "ピン留め",
+    "active": "アクティブ",
+    "working": "作業中",
+    "snoozed": "スヌーズ中",
+    "settled": "整理済み",
+    "showMore_other": "さらに {{count, number}} 件を表示"
+  },
+  "menu": {
+    "pin": "スレッドをピン留め",
+    "unpin": "ピン留めを外す",
+    "settle": "スレッドを整理",
+    "unsettle": "整理を解除",
+    "snooze": "スヌーズ",
+    "wake": "スヌーズを解除",
+    "autoSettle": "自動整理",
+    "autoSettleFollow": "設定に従う",
+    "autoSettleNever": "しない",
+    "updateDaemon": "スレッドごとに自動整理を設定するには、このマシンの h4rn をアップデートしてください。"
+  },
+  "snooze": {
+    "inMinutes_other": "{{count, number}} 分後",
+    "inHours_other": "{{count, number}} 時間後",
+    "inDays_other": "{{count, number}} 日後",
+    "thisMorning": "今日の午前",
+    "thisAfternoon": "今日の午後",
+    "thisEvening": "今晩",
+    "tomorrow": "明日",
+    "nextWeek": "来週",
+    "nextWeekday": "来週の{{day}}"
+  },
+  "unpinConfirm": {
+    "title": "「{{title}}」のピン留めを外しますか？",
+    "titleUntitled": "このスレッドのピン留めを外しますか？",
+    "body": "「ピン留め」から外れます。数秒間は元に戻せます。"
   }
 }

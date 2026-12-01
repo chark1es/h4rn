@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { Switch } from "@/components/ui/switch";
+import { GroupByProjectSetting } from "@/features/threads/ThreadSettings";
 import { errorWords } from "@/lib/client/errors";
 import { loadOutsideAgentSettings, setOutsideAgentEnabled, useAccess } from "../access/store";
 import { loadRewindSettings, setRewindFilesEnabled, useRewindSettings } from "../rewind/settings";
@@ -36,6 +37,7 @@ export function GuestSettingsForm() {
     <div className="q-form">
       <h1>{t("labs.title")}</h1>
       <p className="lead">{t("labs.lead")}</p>
+      <GroupByProjectSetting />
       <div className="q-group">
         <h2>{t("labs.threads")}</h2>
         <div className="q-field">

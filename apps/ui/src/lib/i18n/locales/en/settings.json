@@ -188,9 +188,33 @@
     "defaultPermissions": "Default permissions",
     "planNote": "Plan is offered only by harnesses with a real plan mode; a harness that cannot honour the mode refuses it when the thread starts.",
     "title": "Threads",
-    "lead": "Defaults for threads started from this device: their permission mode, and how h4rn names them. A thread keeps its own settings once it exists.",
+    "lead": "How threads start and where they go: the permission mode a new thread starts in, when idle threads settle, the sidebar’s sections, and how h4rn names threads.",
     "titles": "Titles",
-    "connectForTitles": "Connect to the daemon to read the title model."
+    "connectForTitles": "Connect to the daemon to read the title model.",
+    "autoSettle": {
+      "title": "Auto-settle",
+      "inactive": "Settle inactive threads",
+      "inactiveHint": "A thread with no activity for this long moves to Settled on its own.",
+      "days": "Days before settling",
+      "daysHint": "1 to 90 days. Any new message brings a thread back.",
+      "daysUnit_one": "day",
+      "daysUnit_other": "days",
+      "keepPullRequests": "Keep threads with a pull request",
+      "keepPullRequestsHint": "Inactivity does not settle a thread with a linked pull request.",
+      "merged": "Settle threads whose pull request merged",
+      "mergedHint": "Not available yet: h4rn does not track when a linked pull request merges.",
+      "note": "These rules run on this machine every minute, even while your apps are closed. Changing them does not bring back threads that already settled.",
+      "updateDaemon": "Update h4rn on this machine to change auto-settle. Until then it settles threads after 24 hours idle, as before.",
+      "failed": "The auto-settle rules did not change"
+    },
+    "sidebar": {
+      "title": "Sidebar",
+      "working": "Working section",
+      "workingHint": "Fold threads that are working into their own section. They return to the top of the list when they finish or need you. Grouping by project in Labs has no Working section.",
+      "confirmUnpin": "Confirm before unpinning",
+      "confirmUnpinHint": "Ask before a thread leaves Pinned from its menu or the shortcut.",
+      "deviceNote": "These apply to this device only."
+    }
   },
   "schedules": {
     "title": "Scheduled tasks",
@@ -1140,7 +1164,11 @@
     "outsideAgentsOAuth": "Outside agents (OAuth)",
     "outsideAgentsHint": "Let Claude Code, Codex or another local MCP client sign in over OAuth and work with your projects and threads. Off by default. Turning it off revokes every grant and drops every sign-in waiting for you.",
     "outsideOffNote": "While this is off, h4rn’s OAuth routes do not exist, outside-agent tokens are refused, and no sign-in can be created. Agents h4rn runs keep their own tools.",
-    "rewindFilesFailed": "The rewind file switch could not be changed"
+    "rewindFilesFailed": "The rewind file switch could not be changed",
+    "sidebar": "Sidebar",
+    "groupByProject": "Group threads by project",
+    "groupByProjectHint": "Put active threads in a folder for each project. Pinned stays above the folders, and Snoozed and Settled stay below them. The Working section is off in this mode.",
+    "groupByProjectNote": "This device only. Off by default, so the sidebar is one list."
   },
   "access": {
     "title": "Sharing & access",

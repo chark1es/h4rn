@@ -18,13 +18,12 @@
       "previous": "Hilo anterior",
       "reply": "Ir al compositor",
       "permissions": "Permisos del hilo",
-      "settle": "Resolver el hilo",
-      "acknowledge": "Confirmar (Terminado)",
-      "snooze": "Posponer una hora",
-      "pin": "Mantener en «En curso»",
-      "reopen": "Reabrir un hilo resuelto",
+      "settle": "Resolver o reabrir el hilo",
+      "snooze": "Posponer una hora o reactivar",
+      "pin": "Fijar o desfijar el hilo",
       "steerQueuedMessage": "Dirigir el mensaje en cola más antiguo",
-      "editQueuedMessage": "Editar el mensaje en cola más reciente"
+      "editQueuedMessage": "Editar el mensaje en cola más reciente",
+      "undo": "Deshacer la última acción del hilo"
     },
     "settings": {
       "open": "Ajustes"
@@ -38,11 +37,6 @@
       "issues": "Ir a los issues",
       "usage": "Ir al uso",
       "tools": "Ir a los servidores MCP y skills"
-    },
-    "tab": {
-      "working": "Mostrar «En curso»",
-      "done": "Mostrar «Terminado»",
-      "settled": "Mostrar «Resuelto»"
     },
     "approval": {
       "approve": "Aprobar la acción pendiente",
@@ -90,7 +84,7 @@
       "switchHarness": "Cambiar de harness…",
       "linkPullRequest": "Vincular un pull request…",
       "fork": "Bifurcar desde el último turno",
-      "unpin": "Quitar de «En curso»",
+      "unpin": "Desfijar el hilo",
       "searchThreads": "Buscar hilos…",
       "pairDevice": "Vincular un dispositivo…",
       "hosts": "Hosts",
@@ -103,7 +97,14 @@
       "showSidebar": "Mostrar barra lateral",
       "hideSidebar": "Ocultar barra lateral",
       "copyLink": "Copiar enlace del hilo",
-      "reconnect": "Reconectar con el daemon"
+      "reconnect": "Reconectar con el daemon",
+      "pin": "Fijar el hilo",
+      "settle": "Resolver el hilo",
+      "unsettle": "Reabrir el hilo",
+      "wake": "Reactivar el hilo",
+      "autoSettleNever": "No resolver nunca este hilo automáticamente",
+      "autoSettleFollow": "Resolver este hilo según los ajustes",
+      "snooze": "Posponer: {{choice}}"
     },
     "footer": {
       "move": "Mover",

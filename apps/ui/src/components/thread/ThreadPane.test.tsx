@@ -32,6 +32,8 @@ const mock = vi.hoisted(() => {
     context_fill_percent: null,
     needs_attention: false,
     unread: false,
+    // Unset: a daemon older than ADR-056, which sends no section.
+    section: undefined as "active" | undefined,
     resume_at: null,
     rewind: "handoff",
     file_rewind: false,
@@ -67,6 +69,7 @@ const mock = vi.hoisted(() => {
     openInIde: vi.fn(),
     openThread: vi.fn(),
     sendMessage: vi.fn(),
+    visitThread: vi.fn(),
   };
 });
 
@@ -86,6 +89,7 @@ vi.mock("@/lib/store/appStore", () => ({
   openInIde: mock.openInIde,
   openThread: mock.openThread,
   sendMessage: mock.sendMessage,
+  visitThread: mock.visitThread,
   rewindRefusal: () => null,
   filesRewindAvailable: () => false,
   planRewind: vi.fn(async () => ({
@@ -241,5 +245,26 @@ describe("ThreadPane phone / commands", () => {
       ),
     );
     expect(mock.setPanelTab).not.toHaveBeenCalled();
+  });
+});
+
+describe("ThreadPane visits", () => {
+  afterEach(() => {
+    mock.state.threads.thread_ui.unread = false;
+    mock.state.threads.thread_ui.section = undefined;
+    mock.visitThread.mockReset();
+  });
+
+  it("records a visit while an unread thread is open, as T3 keeps it seen", () => {
+    // Visits are ADR-056's: only a daemon that sends sections records them.
+    mock.state.threads.thread_ui.section = "active";
+    mock.state.threads.thread_ui.unread = true;
+    render(<ThreadPane threadId="thread_ui" />);
+    expect(mock.visitThread).toHaveBeenCalledWith("thread_ui");
+  });
+
+  it("sends nothing for a thread that is already read", () => {
+    render(<ThreadPane threadId="thread_ui" />);
+    expect(mock.visitThread).not.toHaveBeenCalled();
   });
 });

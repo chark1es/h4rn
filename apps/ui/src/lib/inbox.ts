@@ -1,9 +1,42 @@
-import type { HarnessKind, HostId, ThreadSummary, ThreadTab } from "@/gen";
+/**
+ * The thread list's sections (ADR-056), ported from T3 Code.
+ *
+ * Every thread is in exactly one section, in T3's precedence: Snoozed, then
+ * Settled, then Pinned, then Working (only while the Working section is on),
+ * then Active. The daemon stores settlement, pins, order keys and snoozes and
+ * works out `working`, its 2-second exit grace and `returned_at`; this module
+ * only sorts and partitions what the summaries say, so the TypeScript stays
+ * view-only (ADR-001).
+ *
+ * The sort helpers are ports of T3's `threadSort.ts` (`sortSettledThreads`,
+ * `sortPinnedThreadsByOrderKey`, `sortActiveThreadsByOrderKey`) and
+ * `threadInbox.ts` (`sortInboxThreadsByReturn`, `sortWorkingThreadsBySend`).
+ *
+ * A daemon older than ADR-056 sends no stored placement. Its summaries carry
+ * only the legacy `tab`, `pinned` and `snoozed_until`, so the section is
+ * derived from those instead (`isLegacySummary`).
+ */
+import type { HarnessKind, HostId, ThreadSection, ThreadSummary } from "@/gen";
 import { harnessLabel, harnessSlug } from "@/lib/entities";
 import { hostEnabled } from "@/lib/host-switch";
+import type { Route } from "@/lib/router";
 import type { AppState, ThreadFilterState } from "@/lib/store/appStore";
 
-export const TAB_ORDER: ThreadTab[] = ["working", "done", "settled"];
+/** The five sections, in the order the list shows them. */
+export const SECTION_ORDER: readonly ThreadSection[] = [
+  "pinned",
+  "active",
+  "working",
+  "snoozed",
+  "settled",
+];
+
+/** The sections that fold away, closed by default (T3's shelves). */
+export type ShelfSection = "working" | "snoozed" | "settled";
+
+/** Settled shows its newest threads first and more on request, as T3 pages it. */
+export const SETTLED_TAIL_INITIAL = 10;
+export const SETTLED_TAIL_PAGE = 25;
 
 export function isSnoozed(thread: ThreadSummary, now: number): boolean {
   if (!thread.snoozed_until) return false;
@@ -11,27 +44,329 @@ export function isSnoozed(thread: ThreadSummary, now: number): boolean {
   return Number.isFinite(until) ? until > now : false;
 }
 
-export function snoozedUntil(thread: ThreadSummary, now: number): number | null {
-  if (!isSnoozed(thread, now) || !thread.snoozed_until) return null;
-  return Date.parse(thread.snoozed_until);
-}
-
+/**
+ * Whether the thread is raising a hand. An older daemon's `needs_attention`
+ * also counts "Done and not yet settled", which opening the thread never
+ * clears and which the row words as Done, so for those summaries only the
+ * actionable fields count.
+ */
 export function needsAttention(thread: ThreadSummary, now: number): boolean {
   if (isSnoozed(thread, now)) return false;
+  const daemonSays = isLegacySummary(thread)
+    ? (thread.pending_guest_requests ?? 0) > 0
+    : thread.needs_attention;
   return (
-    thread.needs_attention ||
+    daemonSays ||
     thread.agent_state === "awaiting_approval" ||
     thread.agent_state === "error" ||
     (thread.agent_state === "rate_limited" && !thread.pinned)
   );
 }
 
-export function compareThreads(a: ThreadSummary, b: ThreadSummary, now: number): number {
-  const attention = Number(needsAttention(b, now)) - Number(needsAttention(a, now));
-  if (attention !== 0) return attention;
-  const pinned = Number(b.pinned) - Number(a.pinned);
-  if (pinned !== 0) return pinned;
-  return Date.parse(b.last_activity) - Date.parse(a.last_activity);
+/**
+ * Whether this summary came from a daemon older than ADR-056: those never
+ * send `section`, so their placement lives only in the legacy `tab`.
+ */
+export function isLegacySummary(thread: Pick<ThreadSummary, "section">): boolean {
+  return thread.section === undefined;
+}
+
+/**
+ * Whether a turn finished since the person last opened the thread (T3's
+ * unread). An older daemon records no visits: its `unread` means "in the
+ * Done tab and not yet settled", which opening the thread never clears, so
+ * the list does not claim it and words the row as Done, as before.
+ */
+export function isUnread(thread: Pick<ThreadSummary, "section" | "unread">): boolean {
+  return !isLegacySummary(thread) && thread.unread;
+}
+
+/** The stored settlement says Settled (or, on an older daemon, the Settled tab). */
+export function isSettled(
+  thread: Pick<ThreadSummary, "section" | "tab" | "settled_override">,
+): boolean {
+  return isLegacySummary(thread) ? thread.tab === "settled" : thread.settled_override === "settled";
+}
+
+/** The daemon's Working predicate, including its 2-second exit grace. */
+export function isWorking(thread: Pick<ThreadSummary, "section" | "tab" | "working">): boolean {
+  return isLegacySummary(thread) ? thread.tab === "working" : thread.working === true;
+}
+
+/**
+ * The section a thread belongs in. `workingSection` off folds Working
+ * threads into Active, as T3 does when its Working section is turned off.
+ */
+export function threadSection(
+  thread: ThreadSummary,
+  now: number,
+  workingSection = true,
+): ThreadSection {
+  if (isSnoozed(thread, now)) return "snoozed";
+  if (isSettled(thread)) return "settled";
+  if (thread.pinned) return "pinned";
+  if (workingSection && isWorking(thread)) return "working";
+  return "active";
+}
+
+function ms(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** When the thread was created; an older daemon's summary falls back to its last activity. */
+function createdMs(thread: ThreadSummary): number {
+  return ms(thread.created_at) ?? ms(thread.last_activity) ?? 0;
+}
+
+function byId(left: ThreadSummary, right: ThreadSummary): number {
+  return left.thread_id < right.thread_id ? -1 : left.thread_id > right.thread_id ? 1 : 0;
+}
+
+function newestFirst(threads: readonly ThreadSummary[], at: (thread: ThreadSummary) => number) {
+  const stamps = new Map(threads.map((thread) => [thread, at(thread)]));
+  return [...threads].sort(
+    (left, right) => (stamps.get(right) ?? 0) - (stamps.get(left) ?? 0) || byId(left, right),
+  );
+}
+
+/**
+ * Pinned: threads with an order key first, by key; then threads without one,
+ * newest first. A new pin is given a key at the top of the run.
+ */
+export function sortPinnedByOrderKey(threads: readonly ThreadSummary[]): ThreadSummary[] {
+  const keyed = threads.filter((thread) => thread.pin_order_key != null);
+  const keyless = threads.filter((thread) => thread.pin_order_key == null);
+  keyed.sort((left, right) => {
+    const a = left.pin_order_key ?? "";
+    const b = right.pin_order_key ?? "";
+    return a < b ? -1 : a > b ? 1 : byId(left, right);
+  });
+  return [...keyed, ...newestFirst(keyless, createdMs)];
+}
+
+/**
+ * Active with the Working section off: threads without an order key come
+ * first, newest of created or un-settled first, so new and un-settled
+ * threads land on top. Threads with a key follow, by key.
+ */
+export function sortActiveByOrderKey(threads: readonly ThreadSummary[]): ThreadSummary[] {
+  const anchor = (thread: ThreadSummary) =>
+    Math.max(createdMs(thread), ms(thread.unsettled_at) ?? 0);
+  const stamps = new Map(threads.map((thread) => [thread, anchor(thread)]));
+  return [...threads].sort((left, right) => {
+    const a = left.active_order_key;
+    const b = right.active_order_key;
+    if (a == null && b != null) return -1;
+    if (a != null && b == null) return 1;
+    let order = 0;
+    if (a != null && b != null) order = a < b ? -1 : a > b ? 1 : 0;
+    else order = (stamps.get(right) ?? 0) - (stamps.get(left) ?? 0);
+    return order || byId(left, right);
+  });
+}
+
+/**
+ * Active with the Working section on: by when each thread came back to the
+ * person, the latest of creation, un-settling, the last turn's request and
+ * completion, and the moment it stopped working.
+ */
+export function sortInboxByReturn(threads: readonly ThreadSummary[]): ThreadSummary[] {
+  return newestFirst(threads, (thread) =>
+    Math.max(
+      createdMs(thread),
+      ms(thread.unsettled_at) ?? 0,
+      ms(thread.last_turn_requested_at) ?? 0,
+      ms(thread.last_turn_completed_at) ?? 0,
+      ms(thread.returned_at) ?? 0,
+    ),
+  );
+}
+
+/**
+ * Working: by when the person last sent work, the last message sent into the
+ * thread, or the last turn's request when there is none.
+ */
+export function sortWorkingBySend(threads: readonly ThreadSummary[]): ThreadSummary[] {
+  return newestFirst(threads, (thread) =>
+    Math.max(
+      createdMs(thread),
+      ms(thread.last_user_message_at ?? thread.last_turn_requested_at) ?? 0,
+    ),
+  );
+}
+
+/** Snoozed: the earliest wake first. */
+export function sortSnoozed(threads: readonly ThreadSummary[]): ThreadSummary[] {
+  return [...threads].sort(
+    (left, right) =>
+      (ms(left.snoozed_until) ?? 0) - (ms(right.snoozed_until) ?? 0) || byId(left, right),
+  );
+}
+
+/**
+ * When a settled thread settled: `settled_at`, or its last activity when the
+ * stamp is missing or malformed (an older daemon).
+ */
+export function settledTimestamp(thread: ThreadSummary): number {
+  const settled = ms(thread.settled_at);
+  if (settled !== null) return settled;
+  const activity = [
+    thread.last_user_message_at,
+    thread.last_turn_requested_at,
+    thread.last_turn_completed_at,
+  ]
+    .map(ms)
+    .filter((value): value is number => value !== null);
+  if (activity.length > 0) return Math.max(...activity);
+  return ms(thread.last_activity) ?? 0;
+}
+
+/** Settled: newest settlement first; ties by id so the order is stable. */
+export function sortSettled(threads: readonly ThreadSummary[]): ThreadSummary[] {
+  return newestFirst(threads, settledTimestamp);
+}
+
+export type InboxPartition = Record<ThreadSection, ThreadSummary[]>;
+
+export type PartitionOptions = {
+  now: number;
+  /** The per-device Working section; off folds Working threads into Active. */
+  workingSection: boolean;
+  /** Project folders list Active by the last send, as T3's grouped mode does. */
+  sortActiveBySend?: boolean;
+};
+
+/** Splits threads into the five sections and sorts each the way T3 does. */
+export function partitionThreads(
+  threads: readonly ThreadSummary[],
+  options: PartitionOptions,
+): InboxPartition {
+  const parts: InboxPartition = { pinned: [], active: [], working: [], snoozed: [], settled: [] };
+  for (const thread of threads) {
+    parts[threadSection(thread, options.now, options.workingSection)].push(thread);
+  }
+  return {
+    pinned: sortPinnedByOrderKey(parts.pinned),
+    active: options.sortActiveBySend
+      ? sortWorkingBySend(parts.active)
+      : options.workingSection
+        ? sortInboxByReturn(parts.active)
+        : sortActiveByOrderKey(parts.active),
+    working: sortWorkingBySend(parts.working),
+    snoozed: sortSnoozed(parts.snoozed),
+    settled: sortSettled(parts.settled),
+  };
+}
+
+/** The sidebar's layout preferences that change the partition. */
+export type InboxLayout = { workingSection: boolean; groupByProject: boolean };
+
+/**
+ * The partition the sidebar and the phone inbox show for the current search
+ * and filter. Project folders turn the Working section off and sort Active by
+ * the last send, as T3's grouped mode does.
+ */
+export function inboxForState(state: AppState, now: number, layout: InboxLayout): InboxPartition {
+  const visible = Object.values(state.threads).filter(
+    (thread) =>
+      matchesQuery(thread, state.ui.query) &&
+      matchesFilter(thread, state.ui.filter, now, state.hosts[thread.host]?.name),
+  );
+  return partitionThreads(visible, {
+    now,
+    workingSection: layout.workingSection && !layout.groupByProject,
+    sortActiveBySend: layout.groupByProject,
+  });
+}
+
+/**
+ * The thread actually on screen, which a closed section or folder still
+ * reveals (T3's route thread, `routeRowThreadKey`): the thread route's own
+ * thread, or the selected thread while the IDE shows it. Back to the Inbox,
+ * a settings page or any other page has none, so a collapsed shelf shows
+ * nothing even though the selection still remembers the last thread.
+ */
+export function routeThreadId(route: Route, selectedId: string | null): string | null {
+  if (route.kind === "thread") return route.threadId;
+  if (route.kind === "ide") return selectedId;
+  return null;
+}
+
+/**
+ * The rows of a folded section that still show: none while it is closed,
+ * except the open thread, which T3 keeps visible so the person never loses it.
+ */
+export function shelfRows(
+  threads: readonly ThreadSummary[],
+  open: boolean,
+  selectedId: string | null,
+): ThreadSummary[] {
+  if (open) return [...threads];
+  return threads.filter((thread) => thread.thread_id === selectedId);
+}
+
+/** Settled's visible tail: the first `count` rows, plus the open thread if it is further down. */
+export function settledTail(
+  threads: readonly ThreadSummary[],
+  count: number,
+  selectedId: string | null,
+): ThreadSummary[] {
+  const visible = threads.slice(0, count);
+  if (selectedId && !visible.some((thread) => thread.thread_id === selectedId)) {
+    const selected = threads.find((thread) => thread.thread_id === selectedId);
+    if (selected) visible.push(selected);
+  }
+  return visible;
+}
+
+/** What the list currently shows beyond the partition itself. */
+export type InboxView = {
+  /** Which folding sections are open. */
+  open: Record<ShelfSection, boolean>;
+  /** The thread on screen (`routeThreadId`), which a closed section still shows. */
+  selectedId: string | null;
+  /** How many Settled rows the "Show more" tail shows. */
+  settledCount: number;
+  /**
+   * With "Group by project" on, each folder's shown rows in folder order;
+   * they replace Active, and a closed folder contributes none.
+   */
+  folders?: ReadonlyArray<readonly ThreadSummary[]> | undefined;
+};
+
+/** The Settled rows the shelf shows: its tail while open, else only the open thread. */
+export function settledShown(
+  threads: readonly ThreadSummary[],
+  open: boolean,
+  count: number,
+  selectedId: string | null,
+): ThreadSummary[] {
+  return open ? settledTail(threads, count, selectedId) : shelfRows(threads, false, selectedId);
+}
+
+/**
+ * The rows the list renders, in order, as T3's `orderedThreads`: Pinned,
+ * Active (or the open folders' rows), then each folding section's rows while
+ * it is open (and the open thread while it is closed), with Settled cut at
+ * its "Show more" tail. Next and Previous thread walk this, so they never
+ * land on a row the person cannot see.
+ */
+export function visibleInboxOrder(parts: InboxPartition, view: InboxView): ThreadSummary[] {
+  const { open, selectedId } = view;
+  return [
+    ...parts.pinned,
+    ...(view.folders ? view.folders.flat() : parts.active),
+    ...shelfRows(parts.working, open.working, selectedId),
+    ...shelfRows(parts.snoozed, open.snoozed, selectedId),
+    ...settledShown(parts.settled, open.settled, view.settledCount, selectedId),
+  ];
+}
+
+/** Every thread in list order (Pinned, Active, Working, Snoozed, Settled). */
+export function inboxOrder(parts: InboxPartition): ThreadSummary[] {
+  return SECTION_ORDER.flatMap((section) => parts[section]);
 }
 
 export function matchesQuery(thread: ThreadSummary, query: string): boolean {
@@ -59,40 +394,9 @@ export function matchesFilter(
   if (filter.host && thread.host !== filter.host) return false;
   if (filter.harness && thread.harness !== filter.harness) return false;
   if (filter.needsAttention && !needsAttention(thread, now)) return false;
-  if (filter.unread && !thread.unread) return false;
+  if (filter.unread && !isUnread(thread)) return false;
   if (filter.host && !hostName) return false;
   return true;
-}
-
-export function threadsForTab(state: AppState, tab: ThreadTab, now: number): ThreadSummary[] {
-  return Object.values(state.threads)
-    .filter(
-      (thread) =>
-        thread.tab === tab &&
-        !isSnoozed(thread, now) &&
-        matchesQuery(thread, state.ui.query) &&
-        matchesFilter(thread, state.ui.filter, now, state.hosts[thread.host]?.name),
-    )
-    .sort((a, b) => compareThreads(a, b, now));
-}
-
-export function snoozedThreads(state: AppState, now: number): ThreadSummary[] {
-  return Object.values(state.threads)
-    .filter((thread) => isSnoozed(thread, now) && matchesQuery(thread, state.ui.query))
-    .sort((a, b) => (snoozedUntil(a, now) ?? 0) - (snoozedUntil(b, now) ?? 0));
-}
-
-export function tabCounts(state: AppState, now: number): Record<ThreadTab, number> {
-  const counts: Record<ThreadTab, number> = { working: 0, done: 0, settled: 0 };
-  for (const thread of Object.values(state.threads)) {
-    if (isSnoozed(thread, now)) continue;
-    counts[thread.tab] += 1;
-  }
-  return counts;
-}
-
-export function pathForTab(tab: ThreadTab): ThreadTab {
-  return tab;
 }
 
 export function harnessOptions(state: AppState): Array<{ harness: HarnessKind; host: HostId }> {

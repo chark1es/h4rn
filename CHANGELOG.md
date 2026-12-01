@@ -77,6 +77,35 @@ All notable changes to h4rn are recorded here. The format follows
   judges each thread as it was at the first attempt and leaves alone any thread you have already
   moved since. Downgrading the daemon afterwards is not supported.
 
+- **The thread list has T3 Code's sections instead of the Working / Done / Settled tabs.** The
+  sidebar and the phone inbox are one list: pinned threads first, then active ones, with
+  Working, Snoozed and Settled folded away at the bottom (closed by default; each remembers
+  whether you opened it on that device). New and un-settled threads land on top, threads you
+  are waiting on sit in Working until they come back to you, and Settled shows its newest
+  threads with "Show more". A finished turn you have not seen yet shows the blue dot until you
+  open the thread. Every thread's menu, its header and the command palette offer Pin, Settle or
+  Un-settle, Snooze (in 1 or 3 hours, this evening, tomorrow morning or next week) or Wake, and
+  "Auto-settle behavior" (Never or Follow settings). Snooze is greyed out when h4rn would refuse
+  it, such as just after you queue a message, and a row offers no Settle button h4rn could not
+  honour, such as while a turn runs or a typed message waits. A snoozed thread comes back the moment its time is up. Next and
+  Previous thread skip rows you cannot see, and a closed section or project
+  folder still shows the thread you have open (but not, once you go back to the inbox, the one
+  you last had open). Settling a thread whose snooze has woken marks what finished while it
+  slept as seen. Unpinning, settling and snoozing show Undo
+  for five seconds, and ⌘Z / Ctrl+Z undoes the latest one until you type or paste something;
+  undoing a settle puts the thread back exactly where it was. Acknowledge, Keep in Working and Reopen are gone: ⌘⇧S settles or
+  un-settles, ⌘⌥P pins or unpins, and the ⌘1–3 tab shortcuts are removed. **Settings → Threads**
+  now has the daemon's Auto-settle rules (1 to 90 days or never, keep threads with a pull
+  request; settling on a merge is shown as not available yet) and, for this device, the Working
+  section and a confirmation before unpinning. **Settings → Labs → Group threads by project**
+  brings back project folders for those who prefer them; a project you added keeps its folder
+  and "New thread here" even when its only thread is pinned or settled, on the phone too, and
+  says "No active threads" rather than "No threads yet" when it has threads elsewhere. A notification for a finished turn now
+  follows the thread stopping work, so a pinned thread that finishes notifies too. Connected to
+  an older h4rn, the list still works from its tabs and says to update h4rn for the rest; Undo
+  puts a settled thread back in the tab it came from, and rows say Done rather than an Unread
+  that opening the thread could not clear (and a Done thread no longer counts as needing you).
+
 - **Updates download in the background and wait for you.** A new release downloads on its own; a
   small capsule at the bottom of the sidebar shows the progress and then offers "Restart to
   update", with the release notes one click away. A toast says when the download is ready. Nothing

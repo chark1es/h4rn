@@ -11,7 +11,7 @@ import { useTranslation } from "react-i18next";
 import { pendingMcpApprovals, useMcp } from "@/features/mcp/store";
 import { useNow } from "@/hooks/use-now";
 import { formatNumber } from "@/lib/i18n";
-import { isSnoozed } from "@/lib/inbox";
+import { needsAttention } from "@/lib/inbox";
 import type { Route } from "@/lib/router";
 import { navigate, useApp } from "@/lib/store/appStore";
 
@@ -70,13 +70,8 @@ export function PhoneNav() {
   const approvals = useMcp((state) => state.approvals);
   const now = useNow();
   const needsYou =
-    Object.values(threads).filter(
-      (thread) =>
-        !isSnoozed(thread, now) &&
-        (thread.needs_attention ||
-          thread.agent_state === "awaiting_approval" ||
-          thread.agent_state === "error"),
-    ).length + pendingMcpApprovals(approvals).length;
+    Object.values(threads).filter((thread) => needsAttention(thread, now)).length +
+    pendingMcpApprovals(approvals).length;
 
   return (
     <nav className="q-ph-tabbar" aria-label={t("phoneNav.label")}>
