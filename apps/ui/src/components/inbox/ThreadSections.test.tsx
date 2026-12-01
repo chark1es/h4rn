@@ -4,6 +4,22 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { installPopupStubs } from "@/test/popups";
 
+// The daemon's registered projects, which the grouped inbox lists as folders.
+const daemon = vi.hoisted(() => ({ projects: [] as unknown[] }));
+
+vi.mock("@/lib/store/appStore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/store/appStore")>();
+  return {
+    ...actual,
+    getClient: () => ({
+      request: async (request: { type: string }) =>
+        request.type === "list_projects"
+          ? { type: "projects", projects: daemon.projects }
+          : { type: "directories", listing: { home: null } },
+    }),
+  };
+});
+
 vi.mock("@/features/harnesses/harnessStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/features/harnesses/harnessStore")>();
   return { ...actual, useHarnessVersions: () => undefined, useHarnesses: () => 0 };
@@ -11,7 +27,8 @@ vi.mock("@/features/harnesses/harnessStore", async (importOriginal) => {
 
 import { reloadThreadSettings, setGroupByProject } from "@/features/threads/settings";
 import type { ThreadSummary } from "@/gen";
-import { getState, store } from "@/lib/store/appStore";
+import { projectKey } from "@/lib/grouping";
+import { getState, navigate, openThread, store } from "@/lib/store/appStore";
 import { Sidebar } from "../shell/Sidebar";
 import { PhoneInbox } from "./PhoneInbox";
 
@@ -83,7 +100,13 @@ function seed(threads: ThreadSummary[]) {
       },
     },
     threads: Object.fromEntries(threads.map((item) => [item.thread_id, item])),
-    ui: { ...getState().ui, route: { kind: "inbox" }, selectedThreadId: null, query: "" },
+    ui: {
+      ...getState().ui,
+      route: { kind: "inbox" },
+      selectedThreadId: null,
+      query: "",
+      layout: { ...getState().ui.layout, closedProjects: {} },
+    },
   });
 }
 
@@ -149,9 +172,51 @@ describe("the phone inbox's sections", () => {
 
   it("keeps the open thread visible in a closed section", () => {
     seed(EVERY_SECTION);
-    store.setState({ ...getState(), ui: { ...getState().ui, selectedThreadId: "t_old" } });
+    store.setState({
+      ...getState(),
+      ui: {
+        ...getState().ui,
+        route: { kind: "thread", threadId: "t_old" },
+        selectedThreadId: "t_old",
+      },
+    });
     render(<PhoneInbox />);
     expect(titles().some((row) => row.includes("Settled work"))).toBe(true);
+  });
+
+  it("reveals nothing in a closed section or folder once Back leaves the thread", async () => {
+    seed(EVERY_SECTION);
+    for (const id of ["t_busy", "t_nap", "t_old"]) {
+      act(() => openThread(id));
+      act(() => navigate({ kind: "inbox" }));
+      // The selection still remembers the thread, but nothing is open.
+      expect(getState().ui.selectedThreadId).toBe(id);
+      render(<PhoneInbox />);
+      const shown = titles();
+      expect(shown.some((row) => row.includes("Busy work"))).toBe(false);
+      expect(shown.some((row) => row.includes("Napping work"))).toBe(false);
+      expect(shown.some((row) => row.includes("Settled work"))).toBe(false);
+      cleanup();
+    }
+
+    // A closed project folder, likewise.
+    setGroupByProject(true);
+    const busy = EVERY_SECTION.find((item) => item.thread_id === "t_busy") as ThreadSummary;
+    act(() => openThread("t_busy"));
+    store.setState({
+      ...getState(),
+      ui: {
+        ...getState().ui,
+        layout: {
+          ...getState().ui.layout,
+          closedProjects: { [projectKey(busy)]: true },
+        },
+      },
+    });
+    render(<PhoneInbox />);
+    expect(titles().some((row) => row.includes("Busy work"))).toBe(true);
+    act(() => navigate({ kind: "inbox" }));
+    expect(titles().some((row) => row.includes("Busy work"))).toBe(false);
   });
 
   it("names Settled even when it is empty, and hides empty Working and Snoozed", () => {
@@ -179,6 +244,31 @@ describe("the phone inbox's sections", () => {
     expect(within(api).queryByText("Pinned work")).toBeNull();
     expect(titles().some((row) => row.includes("Pinned work"))).toBe(true);
   });
+
+  it("keeps a registered project's folder and New thread here with no Active thread", async () => {
+    daemon.projects = [
+      {
+        id: "proj_docs",
+        host: "host_a",
+        path: "/work/docs",
+        name: "docs",
+        created_at: "2026-01-01T00:00:00Z",
+        git: true,
+      },
+    ];
+    seed(EVERY_SECTION);
+    store.setState({ ...getState(), localHostId: "host_a" });
+    setGroupByProject(true);
+    render(<PhoneInbox />);
+    const docs = await screen.findByRole("region", { name: /^docs/ });
+    const start = within(docs).getByRole("button", { name: "New thread in docs on atlas" });
+    await act(async () => {
+      fireEvent.click(start);
+    });
+    expect(getState().ui.newThreadOpen).toBe(true);
+    expect(getState().ui.newThreadPreset).toEqual({ host: "host_a", workspace: "/work/docs" });
+    daemon.projects = [];
+  });
 });
 
 describe("the desktop sidebar's sections", () => {
@@ -192,6 +282,16 @@ describe("the desktop sidebar's sections", () => {
     // Rows outside a folder lead with their project.
     const active = screen.getByRole("option", { name: /Active work/ });
     expect(active.textContent).toContain("api");
+  });
+
+  it("reveals nothing in a closed section once the thread is closed", () => {
+    seed(EVERY_SECTION);
+    act(() => openThread("t_old"));
+    render(<Sidebar />);
+    expect(screen.queryByRole("option", { name: /Settled work/ })).not.toBeNull();
+    act(() => navigate({ kind: "inbox" }));
+    expect(getState().ui.selectedThreadId).toBe("t_old");
+    expect(screen.queryByRole("option", { name: /Settled work/ })).toBeNull();
   });
 
   it("shows project folders and the Projects heading when grouping is on", () => {

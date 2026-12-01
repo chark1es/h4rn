@@ -6071,6 +6071,13 @@ button.q-upd-notes:hover {
   background: var(--hover);
   color: var(--fg-2);
 }
+/* Phone: in line with the folder name, with a full-size tap target. */
+.q-ph-pg .q-pg-empty {
+  min-height: 44px;
+  padding: 12px 16px 12px 46px;
+  border-radius: 0;
+  font-size: 14px;
+}
 /* Add project dialog */
 .q-addp-modes {
   display: grid;

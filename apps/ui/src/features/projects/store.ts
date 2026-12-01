@@ -282,6 +282,11 @@ export type SidebarProject = ProjectGroup & {
   lastActivity: number;
 };
 
+/** The folder a project group's "New thread here" starts in. */
+export function folderOf(group: SidebarProject): string {
+  return group.project?.path ?? group.threads[0]?.workspace_path ?? "";
+}
+
 /** `~/code/api` for display when the path is under the host user's home. */
 export function shortPath(path: string, home?: string | null): string {
   if (home && (path === home || path.startsWith(`${home}/`))) {
