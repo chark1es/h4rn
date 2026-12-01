@@ -9808,7 +9808,7 @@ impl ThreadManager {
                 {
                     return Err(ManagerError::Unsupported(if offered.is_empty() {
                         format!(
-                            "reasoning effort `{effort}`; model `{}` has not reported its levels yet, so choose one after its session starts",
+                            "reasoning effort `{effort}`; model `{}` has not reported its levels yet",
                             settings.model
                         )
                     } else {
@@ -34946,7 +34946,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_model_change_is_not_refused_over_the_old_sessions_levels() {
+    async fn a_model_change_is_not_refused_over_levels_the_old_session_offers() {
         let workspace = tempfile::tempdir().expect("tempdir");
         let (harness, _settings) = FakeHarness::new()
             .with_kind(HarnessKind::Acp)
@@ -35050,7 +35050,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_resuming_agent_treats_the_default_aliass_levels_as_unknown() {
+    async fn a_resuming_agent_treats_the_default_alias_levels_as_unknown() {
         let workspace = tempfile::tempdir().expect("tempdir");
         let (harness, _settings) = FakeHarness::new()
             .with_kind(HarnessKind::Acp)
