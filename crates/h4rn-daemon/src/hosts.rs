@@ -11,8 +11,13 @@ use std::sync::{Arc, RwLock};
 
 use chrono::Utc;
 use h4rn_protocol::{HarnessKind, HostId, HostSummary, MachineHost, MachineHostKind};
+use tokio::sync::broadcast;
 
 use crate::harnesses::HarnessCatalog;
+
+/// Pending host-list notices per receiver. Each one says only "re-read", so a
+/// handful is plenty: a lagged receiver still sees a later notice.
+const HOST_CHANGE_CAPACITY: usize = 8;
 
 /// Resolved host inventory for one daemon.
 #[derive(Clone)]
@@ -23,6 +28,9 @@ pub struct HostInventory {
     /// Hosts the account owner switched off in Connect (ADR-057), shared by
     /// every clone so the peer sync's update reaches the server and alerts.
     disabled: Arc<RwLock<HashSet<HostId>>>,
+    /// Fires when a switch changes the client host list, so every connected
+    /// client re-reads it without waiting for a reconnect (ADR-057).
+    changes: broadcast::Sender<()>,
 }
 
 impl HostInventory {
@@ -80,6 +88,7 @@ impl HostInventory {
             extra,
             catalog,
             disabled: Arc::default(),
+            changes: broadcast::channel(HOST_CHANGE_CAPACITY).0,
         }
     }
 
@@ -185,7 +194,18 @@ impl HostInventory {
             return false;
         }
         *disabled = off;
+        drop(disabled);
+        // No client connected is not an error: the next `hello` carries the
+        // new list anyway.
+        let _ = self.changes.send(());
         true
+    }
+
+    /// Notices that the client host list changed (a host switched on or
+    /// off). Each notice means "re-read `client_summaries`"; a receiver that
+    /// lagged still gets the newest one.
+    pub fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.changes.subscribe()
     }
 
     fn disabled_set(&self) -> HashSet<HostId> {
@@ -462,6 +482,29 @@ mod tests {
         assert!(!inventory.apply_switches(&[connect_host("Ubuntu", MachineHostKind::Wsl, false)]));
         assert!(inventory.apply_switches(&[connect_host("Ubuntu", MachineHostKind::Wsl, true)]));
         assert_eq!(server_view.client_summaries().len(), 3);
+    }
+
+    #[test]
+    fn a_switch_change_notifies_every_clone_once() {
+        let catalog = std::sync::Arc::new(StaticHarnessCatalog::new());
+        let inventory = HostInventory::detect(catalog)
+            .with_local(HostId::new("host_atlas"), "atlas")
+            .with_wsl_entry("Ubuntu");
+        // The server's forwarders subscribe through their own clone.
+        let mut server_side = inventory.clone().subscribe();
+        let off = [connect_host("Ubuntu", MachineHostKind::Wsl, false)];
+
+        assert!(inventory.apply_switches(&off));
+        assert!(server_side.try_recv().is_ok(), "a change is announced");
+        // The same answer again is not news.
+        assert!(!inventory.apply_switches(&off));
+        assert!(server_side.try_recv().is_err(), "no change, no notice");
+
+        assert!(inventory.apply_switches(&[connect_host("Ubuntu", MachineHostKind::Wsl, true)]));
+        assert!(
+            server_side.try_recv().is_ok(),
+            "switching back on is announced"
+        );
     }
 
     #[test]

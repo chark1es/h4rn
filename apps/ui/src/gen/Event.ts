@@ -12,6 +12,7 @@ import type { FsTurnChanges } from "./FsTurnChanges";
 import type { GuestRequest } from "./GuestRequest";
 import type { HarnessKind } from "./HarnessKind";
 import type { HostId } from "./HostId";
+import type { HostSummary } from "./HostSummary";
 import type { Item } from "./Item";
 import type { McpCaller } from "./McpCaller";
 import type { McpServerStatusKind } from "./McpServerStatusKind";
@@ -328,7 +329,11 @@ number: number,
 /**
  * New snapshot, including the aggregate state.
  */
-checks: ForgeChecks, } | { "type": "skills_changed", 
+checks: ForgeChecks, } | { "type": "hosts_changed", 
+/**
+ * Every host this daemon offers, as `ListHosts` returns them.
+ */
+hosts: Array<HostSummary>, } | { "type": "skills_changed", 
 /**
  * Host whose skills changed.
  */
