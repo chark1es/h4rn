@@ -3,6 +3,25 @@
 All notable changes to h4rn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## Unreleased
+
+### Changed
+
+- **Closing the h4rn window keeps h4rn and your threads running.** Closing the window used to quit
+  h4rn (unless Keep running in tray was on) and stop every running thread with it. Now the window
+  hides to the tray when Keep running in tray is on, hides to the Dock on macOS, and is minimized on
+  Windows and Linux; open h4rn again to bring it back. Quit from the tray menu, the macOS app menu
+  (⌘Q), Ctrl+Q on Windows and Linux, or **Settings → General → Quit h4rn**. The settings row now
+  says where the window goes.
+
+### Fixed
+
+- **A collapsed sidebar can always be brought back.** On the inbox, pull requests, issues, usage
+  and settings, hiding the sidebar left no button to show it again, and ⌘B/Ctrl+B did nothing while
+  a text field had focus. Those pages now keep Show sidebar and New thread in a slim rail on the
+  left, like T3 Code's top-bar toggle, and the shortcut works while typing (the terminal keeps
+  Ctrl+B).
+
 ## 1.3.0 — 2026-12-01
 
 A release for thread management and hosts. Threads are kept the way T3 Code keeps them: pinned,
