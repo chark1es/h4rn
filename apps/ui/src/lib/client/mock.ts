@@ -40,6 +40,7 @@ import type {
   McpTransportView,
   PairScope,
   Project,
+  ProjectClone,
   ProjectSource,
   ProtoError,
   ProxyEnvLine,
@@ -2057,6 +2058,10 @@ class MockDaemon {
       git: true,
     },
   ];
+  /** Background clones, with the timers that move them along. */
+  private clones = new Map<string, ProjectClone>();
+  /** The managed clone folder; null is `~/h4rn`. */
+  private managedRoot: string | null = null;
   private folders = new Map<string, { git: boolean }>([
     ["/home/you", { git: false }],
     ["/home/you/code", { git: false }],
@@ -3500,6 +3505,51 @@ class MockDaemon {
         this.projects = this.projects.filter((entry) => entry.id !== body.project_id);
         this.ok(frame.id, { type: "ack" });
         return;
+      case "start_project_clone":
+        this.startClone(frame.id, body.host, body.url, body.parent, body.folder, body.name);
+        return;
+      case "cancel_project_clone": {
+        const clone = this.clones.get(body.clone_id);
+        if (!clone) {
+          this.err(frame.id, "not_found", `no clone ${body.clone_id} on this host`, null);
+          return;
+        }
+        if (clone.state === "running") {
+          this.folders.delete(clone.path);
+          this.updateClone(clone.clone_id, {
+            state: "cancelled",
+            stalled: false,
+            bytes_per_second: null,
+            finished_at: iso(),
+          });
+        }
+        this.ok(frame.id, {
+          type: "project_clone",
+          clone: this.clones.get(body.clone_id) ?? clone,
+        });
+        return;
+      }
+      case "list_project_clones":
+        this.ok(frame.id, { type: "project_clones", clones: [...this.clones.values()] });
+        return;
+      case "get_project_settings":
+        this.ok(frame.id, { type: "project_settings", settings: this.projectSettings() });
+        return;
+      case "set_project_settings": {
+        const root = body.managed_root?.trim() ? this.expand(body.managed_root) : null;
+        if (root && !root.startsWith("/")) {
+          this.err(
+            frame.id,
+            "invalid_request",
+            `${body.managed_root} is not an absolute path`,
+            "Start the path with / or ~.",
+          );
+          return;
+        }
+        this.managedRoot = root === "/home/you/h4rn" ? null : root;
+        this.ok(frame.id, { type: "project_settings", settings: this.projectSettings() });
+        return;
+      }
       case "browse_directories": {
         const listing = this.browse(body.path);
         if (!listing) {
@@ -5325,6 +5375,129 @@ class MockDaemon {
     // A clone takes a moment on a real host; mirror that so the busy state shows.
     const delay = source.type === "clone" ? 900 : 120;
     window.setTimeout(() => this.ok(id, { type: "project", project }), delay);
+  }
+
+  private projectSettings() {
+    return {
+      managed_root: this.managedRoot ?? "/home/you/h4rn",
+      default_managed_root: "/home/you/h4rn",
+    };
+  }
+
+  private updateClone(cloneId: string, patch: Partial<ProjectClone>): void {
+    const current = this.clones.get(cloneId);
+    if (!current) return;
+    const clone = { ...current, ...patch };
+    this.clones.set(cloneId, clone);
+    if (this.disposed) return;
+    const frame: ServerFrame = { kind: "project_clone_event", event: { clone } };
+    this.handlers.onMessage(wire(frame));
+  }
+
+  /**
+   * A clone that moves through git's stages over about a minute, so the
+   * progress bar, its amounts and Cancel can be seen and photographed.
+   */
+  private startClone(
+    id: number,
+    host: string,
+    url: string,
+    parent: string | null,
+    folder: string | null,
+    name: string | null,
+  ): void {
+    const trimmed = url.trim();
+    if (!/^(https?:|git@|ssh:|[\w.-]+\/[\w.-]+$)/.test(trimmed)) {
+      this.err(
+        id,
+        "invalid_request",
+        `“${url}” is not a repository URL`,
+        "Paste an HTTPS or SSH clone URL, or type owner/repo for GitHub.",
+      );
+      return;
+    }
+    const root = parent ? this.expand(parent) : (this.managedRoot ?? "/home/you/h4rn");
+    this.folders.set(root, this.folders.get(root) ?? { git: false });
+    const repo =
+      folder?.trim() ||
+      trimmed
+        .replace(/\/+$/, "")
+        .split(/[/:]/)
+        .pop()
+        ?.replace(/\.git$/, "") ||
+      "repo";
+    const path = `${root}/${repo}`;
+    const display = /^[\w.-]+\/[\w.-]+$/.test(trimmed)
+      ? `https://github.com/${trimmed.replace(/\.git$/, "")}.git`
+      : trimmed;
+    const existing = this.projects.find((entry) => entry.path === path);
+    const clone: ProjectClone = {
+      clone_id: uid("cln"),
+      host,
+      url: display,
+      path,
+      state: existing ? "done" : "running",
+      stage: existing ? "checkout" : "connecting",
+      stage_percent: existing ? 100 : null,
+      percent: existing ? 100 : null,
+      received_bytes: null,
+      bytes_per_second: null,
+      stalled: false,
+      error: null,
+      project: existing ?? null,
+      reused: Boolean(existing),
+      started_at: iso(),
+      finished_at: existing ? iso() : null,
+    };
+    this.clones.set(clone.clone_id, clone);
+    this.ok(id, { type: "project_clone", clone });
+    if (existing) return;
+
+    const total = 1_480_000_000;
+    const running = () => this.clones.get(clone.clone_id)?.state === "running";
+    const step = (at: number, patch: () => Partial<ProjectClone>) =>
+      this.later(at, () => {
+        if (running()) this.updateClone(clone.clone_id, patch());
+      });
+    step(600, () => ({ stage: "counting", stage_percent: 38 }));
+    step(1_200, () => ({ stage: "counting", stage_percent: 100 }));
+    for (let tick = 0; tick <= 60; tick += 1) {
+      const share = tick / 60;
+      step(1_600 + tick * 900, () => ({
+        stage: "receiving",
+        stage_percent: Math.round(share * 100),
+        percent: Math.round(share * 80),
+        received_bytes: Math.round(total * share),
+        bytes_per_second: 24_600_000 + (tick % 5) * 410_000,
+      }));
+    }
+    step(57_000, () => ({
+      stage: "resolving",
+      stage_percent: 60,
+      percent: 87,
+      bytes_per_second: null,
+    }));
+    step(59_000, () => ({ stage: "checkout", stage_percent: 50, percent: 96 }));
+    this.later(61_000, () => {
+      if (!running()) return;
+      this.folders.set(path, { git: true });
+      const project: Project = {
+        id: uid("prj"),
+        host,
+        path,
+        name: name?.trim() || repo,
+        created_at: iso(),
+        git: true,
+      };
+      this.projects = [...this.projects, project];
+      this.updateClone(clone.clone_id, {
+        state: "done",
+        stage_percent: 100,
+        percent: 100,
+        project,
+        finished_at: iso(),
+      });
+    });
   }
 
   private err(id: number, code: ProtoError["code"], message: string, hint: string | null): void {

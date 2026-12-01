@@ -41,6 +41,7 @@ import {
   setNotificationSetting,
   useNotificationSettings,
 } from "@/features/notifications/settings";
+import { ManagedFolderSettings } from "@/features/projects/ManagedFolderSettings";
 import { ProxySettings } from "@/features/proxy/ProxySettings";
 import { useRemote } from "@/features/remote/remoteStore";
 import { LiveAccountForm, LiveHostsForm } from "@/features/remote/SettingsRemote";
@@ -900,7 +901,15 @@ const FORMS: Record<string, () => React.ReactNode> = {
     </>
   ),
   harnesses: HarnessSettings,
-  worktrees: WorktreeSettings,
+  // Worktrees and clones are the folders h4rn manages on this machine.
+  worktrees: () => (
+    <>
+      <WorktreeSettings />
+      <div className="q-form pt-0">
+        <ManagedFolderSettings />
+      </div>
+    </>
+  ),
   schedules: SchedulesSettings,
   resume: AutoResumeSettings,
   forges: ForgeSettings,

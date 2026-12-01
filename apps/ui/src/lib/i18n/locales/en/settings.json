@@ -803,6 +803,14 @@
       "pathAbsolute": "The working directory must be an absolute path."
     }
   },
+  "clonedRepos": {
+    "heading": "Cloned repositories",
+    "hint": "Repositories you clone by URL go into one folder on this machine, each in a folder named after the repository. Projects already cloned stay where they are.",
+    "location": "Folder",
+    "locationHint": "An absolute path or one starting with <code>~/</code>. Empty uses <code>{{path}}</code>.",
+    "saved": "Saved on this machine.",
+    "reset": "Use default"
+  },
   "worktrees": {
     "title": "Worktrees",
     "lead": "Git worktrees h4rn created for threads and subagents, and the ones your threads and their subagents worked in. Clearing removes the checkout from disk.",
