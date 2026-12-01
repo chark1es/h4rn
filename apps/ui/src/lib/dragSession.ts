@@ -2,23 +2,35 @@
  * One pointer drag's listeners and exits, shared by the sidebar's row drag,
  * its range sweep and the phone's Arrange sheet, so every drag ends the same
  * way. A release commits; everything else cancels: Escape, `pointercancel`,
- * losing pointer capture, the window losing focus, the page being hidden,
- * and `cancel()` (the owner unmounting or closing).
+ * the window losing focus, the page being hidden, `cancel()` (the owner
+ * unmounting or closing), and the pressed element leaving the page.
  *
- * The session is the single owner of its window listeners: whichever exit
- * comes first removes them all, and the rest do nothing.
+ * Once the press becomes a drag, the owner calls `capture()`: the pressed
+ * element takes pointer capture, so the drag keeps its pointer over other
+ * windows' frames and iframes, and losing that capture cancels. A press that
+ * has not moved is not captured, so its click still lands where it was made.
+ * The drag's own hit-testing is by geometry, so capture does not change
+ * where a drop lands.
+ *
+ * The session is the single owner of its listeners and its capture:
+ * whichever exit comes first removes them all, and the rest do nothing.
  */
 export type DragSession = {
   /** Ends the drag without committing, as any interruption does. */
   cancel(): void;
   /** Removes the listeners without calling back (the owner is ending the drag itself). */
   stop(): void;
+  /** Holds the pointer on the pressed element for the rest of the drag. */
+  capture(): void;
   readonly active: boolean;
 };
 
 export function startDragSession(options: {
   pointerId: number;
-  /** The element that took the press; losing pointer capture there cancels. */
+  /**
+   * The element that took the press. It holds the pointer once `capture()`
+   * is called; losing that capture, or the element leaving the page, cancels.
+   */
   target?: Element | null;
   onMove: (event: PointerEvent) => void;
   onRelease: (event: PointerEvent) => void;
@@ -32,13 +44,24 @@ export function startDragSession(options: {
 }): DragSession {
   const { pointerId, target } = options;
   let active = true;
+  let captured = false;
   const ours = (event: PointerEvent) => event.pointerId === pointerId;
+  // A row removed mid-drag (another device moved or deleted its thread)
+  // takes its capture with it, and the browser may report that only to the
+  // document, so each event checks the element is still there.
+  const detached = () => target != null && !target.isConnected;
 
   const move = (event: PointerEvent) => {
-    if (ours(event)) options.onMove(event);
+    if (!ours(event)) return;
+    if (detached()) cancel();
+    else options.onMove(event);
   };
   const up = (event: PointerEvent) => {
     if (!ours(event)) return;
+    if (detached()) {
+      cancel();
+      return;
+    }
     stop();
     options.onRelease(event);
   };
@@ -65,7 +88,23 @@ export function startDragSession(options: {
     window.removeEventListener("keydown", key, { capture: true });
     window.removeEventListener("blur", blur);
     document.removeEventListener("visibilitychange", hidden);
-    target?.removeEventListener("lostpointercapture", interrupted as EventListener);
+    document.removeEventListener("lostpointercapture", interrupted as EventListener, {
+      capture: true,
+    });
+    // The listener is gone first, so letting go here does not cancel.
+    if (captured && target?.hasPointerCapture?.(pointerId)) {
+      target.releasePointerCapture(pointerId);
+    }
+  }
+
+  function capture(): void {
+    if (!active || captured || !target?.setPointerCapture) return;
+    try {
+      target.setPointerCapture(pointerId);
+      captured = true;
+    } catch {
+      // The pointer is already up or gone; its release or cancel ends the drag.
+    }
   }
 
   function cancel(): void {
@@ -80,11 +119,16 @@ export function startDragSession(options: {
   window.addEventListener("keydown", key, { capture: true });
   window.addEventListener("blur", blur);
   document.addEventListener("visibilitychange", hidden);
-  target?.addEventListener("lostpointercapture", interrupted as EventListener);
+  // Heard on the document: an element removed from the page loses its
+  // capture there, not on itself.
+  document.addEventListener("lostpointercapture", interrupted as EventListener, {
+    capture: true,
+  });
 
   return {
     cancel,
     stop,
+    capture,
     get active() {
       return active;
     },

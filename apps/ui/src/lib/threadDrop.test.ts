@@ -7,6 +7,7 @@ import {
   arrangeVerb,
   buildListItems,
   dragGapOffset,
+  dropProbe,
   type ListItem,
   orderAfterMove,
   planAssignments,
@@ -244,6 +245,35 @@ describe("planDrop", () => {
   });
 });
 
+describe("dropProbe", () => {
+  // A 30 px row whose centre sits at 75; the list starts at 0 and, with no
+  // pins, its top 12 px pin.
+  const edge = { top: 0, line: 12 };
+  const centers = [-1, 12, 15, 45, 75, 105];
+  const dragged = 4;
+
+  it.each([
+    ["near its top", 62],
+    ["in the middle", 75],
+    ["near its bottom", 88],
+  ])("a row grabbed %s pins exactly when the pointer is in the top band", (_label, grab) => {
+    const center = 75;
+    const at = (pointer: number) =>
+      slotAt(centers, dragged, dropProbe(center + (pointer - grab), pointer, edge));
+    // Slot 1 is between the Pinned header and the divider: a pin.
+    expect(at(5)).toBe(1);
+    expect(at(11)).toBe(1);
+    // Just below the band never pins, however low the row was grabbed.
+    expect(at(13)).toBeGreaterThanOrEqual(2);
+    expect(at(20)).toBeGreaterThanOrEqual(2);
+  });
+
+  it("follows the row's centre away from the edge, or when there are pins", () => {
+    expect(dropProbe(80, 70, edge)).toBe(80);
+    expect(dropProbe(80, 5, null)).toBe(80);
+  });
+});
+
 describe("planReorder", () => {
   it("keeps a hidden row's key free when inserting between listed neighbours", () => {
     const midpoint = orderKeyBetween("f", "t") as string;
@@ -279,6 +309,23 @@ describe("planReorder", () => {
     const keys = assignments.map(({ orderKey }) => orderKey);
     expect(keys).toEqual([...keys].sort());
     expect(keys.every((key) => !reserved.includes(key))).toBe(true);
+  });
+
+  it("re-spreads the section when a drop lands between two rows that share a key", () => {
+    // A neighbour whose new key failed to save can leave two rows on one key.
+    const assignments = planReorder({
+      orderedIds: ["a", "moved", "b"],
+      keysById: new Map([
+        ["a", "m"],
+        ["b", "m"],
+        ["moved", "t"],
+      ]),
+      movedId: "moved",
+    });
+    expect(assignments.map(({ id }) => id)).toEqual(["a", "moved", "b"]);
+    const keys = assignments.map(({ orderKey }) => orderKey);
+    expect(new Set(keys).size).toBe(3);
+    expect(keys).toEqual([...keys].sort());
   });
 
   it.each([0, 1, 650, 676, 2_000])("spreads %i unique keys with room before each", (count) => {

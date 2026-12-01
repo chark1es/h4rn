@@ -12,8 +12,11 @@
  * handling intercepts it on Windows. Dragging by pointer needs no new
  * dependency, and the same geometry drives the phone's arrange sheet.
  *
- * Positions are measured once when a drag starts, in the scroll container's
+ * Positions are measured when a drag starts, in the scroll container's
  * content coordinates, so scrolling during the drag only moves the pointer.
+ * A change to the list mid-drag (another device moved a thread) measures
+ * again, so the drop lands where the rows now are; if the dragged thread
+ * itself leaves its section, the drag cancels, as in T3.
  * Rows slide by inline transforms, so a pointer move never re-renders React;
  * only a change of target section or verb does. A pointer outside the list
  * (beside it or above or below it) has no target, so releasing there does
@@ -36,6 +39,7 @@ import { dropInFlight, dropThread } from "@/lib/store/appStore";
 import {
   type DropVerb,
   dragGapOffset,
+  dropProbe,
   type ListItem,
   listItemId,
   planDrop,
@@ -48,9 +52,9 @@ import {
 /** How far the pointer moves before a press becomes a drag (T3's activation distance). */
 const DRAG_DISTANCE = 4;
 /**
- * When there are no pins, a dragged row whose centre comes within this much
- * of the list's top pins (T3's "drag to the top edge"); just below it, the
- * row goes to the top of Active.
+ * When there are no pins, a pointer within this much of the list's top pins
+ * (T3's "drag to the top edge"), wherever the row was grabbed; just below
+ * it, the row goes to Active.
  */
 const PIN_EDGE = 12;
 /** Auto-scroll starts this close to the list's top or bottom. */
@@ -95,6 +99,8 @@ type Session = {
   scroller: HTMLElement;
   rootTop: number;
   measured: Measured[];
+  /** The list's ids as last measured, to notice a change mid-drag. */
+  itemsKey: string;
   slides: Array<{ element: HTMLElement; top: number }>;
   source: Measured | null;
   clientX: number;
@@ -112,6 +118,12 @@ function contentY(scroller: HTMLElement, clientY: number): number {
 
 function elementTop(scroller: HTMLElement, element: Element): number {
   return contentY(scroller, element.getBoundingClientRect().top);
+}
+
+function itemsKeyOf(items: readonly ListItem[]): string {
+  return items
+    .map((item) => (item.kind === "thread" ? `${item.section}:${item.key}` : item.marker))
+    .join("\n");
 }
 
 function scrollerOf(root: HTMLElement): HTMLElement {
@@ -182,6 +194,32 @@ export function useThreadDrag(input: {
     [],
   );
 
+  // The list changed under a drag (another device moved, added or removed a
+  // thread): measure again so the drop lands where the rows now are. A
+  // dragged thread that left its section ends the drag, as T3 does.
+  const itemsKey = itemsKeyOf(input.items);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the list's ids are the trigger; the session and helpers are read through refs.
+  useLayoutEffect(() => {
+    const current = session.current;
+    const root = latest.current.rootRef.current;
+    if (!current?.started || !root || current.itemsKey === itemsKey) return;
+    const still = latest.current.items.some(
+      (item) => item.kind === "thread" && item.key === current.key && item.section === current.from,
+    );
+    if (!still) {
+      current.exit?.cancel();
+      return;
+    }
+    // Measure the rows where they sit, not where the drag slid them, and keep
+    // the dragged row under the pointer if rows above it came or went.
+    clearSlides(current);
+    const before = current.source?.top ?? 0;
+    measure(current, root);
+    current.startContentY += (current.source?.top ?? before) - before;
+    current.view = null;
+    update(current);
+  }, [itemsKey]);
+
   function measure(current: Session, root: HTMLElement): void {
     const { scroller } = current;
     const rootTop = elementTop(scroller, root);
@@ -193,6 +231,7 @@ export function useThreadDrag(input: {
       byId.set(`marker:${element.dataset.dragMarker}`, element);
     }
     const { items, parts } = latest.current;
+    current.itemsKey = itemsKeyOf(items);
     const lastPinned = parts.pinned.at(-1);
     const lastPinnedElement = lastPinned ? byId.get(lastPinned.thread_id) : undefined;
     const pinnedBottom = lastPinnedElement
@@ -232,10 +271,15 @@ export function useThreadDrag(input: {
     current.row.style.transform = `translateY(${shown}px)`;
     const { items, parts, activeTimeOrdered, threads } = latest.current;
     const draggedIndex = current.measured.findIndex((entry) => entry.id === current.key);
+    const pinLine = current.measured.find((entry) => entry.id === "marker:pinned-divider")?.top;
+    const edge =
+      parts.pinned.length === 0 && pinLine !== undefined
+        ? { top: current.rootTop, line: pinLine }
+        : null;
     const slot = slotAt(
       current.measured.map((entry) => entry.center),
       draggedIndex,
-      source.center + delta,
+      dropProbe(source.center + delta, pointer, edge),
     );
     const target = overList(scroller, current.clientX, current.clientY)
       ? resolveDropTarget(items, current.key, slot)
@@ -358,6 +402,7 @@ export function useThreadDrag(input: {
           return;
         }
         current.started = true;
+        current.exit?.capture();
         measure(current, root);
         autoScroll(current);
       }
@@ -410,6 +455,7 @@ export function useThreadDrag(input: {
       scroller,
       rootTop: 0,
       measured: [],
+      itemsKey: "",
       slides: [],
       source: null,
       clientX: event.clientX,
@@ -468,6 +514,7 @@ export function useThreadDrag(input: {
       if (!started) {
         if (Math.hypot(moved.clientX - startX, moved.clientY - startY) < DRAG_DISTANCE) return;
         started = true;
+        exit.capture();
       }
       moved.preventDefault();
       const order = rowsInSection().map((row) => row.dataset.dragItem ?? "");

@@ -318,6 +318,7 @@ function ArrangementSheet() {
       if (!current.started) {
         if (Math.abs(moved.clientY - current.startY) < DRAG_DISTANCE) return;
         current.started = true;
+        current.exit?.capture();
         current.rows = measure(scroller);
         current.sourceRow =
           current.rows.find((row) => row.key === thread.thread_id) ?? current.sourceRow;

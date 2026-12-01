@@ -86,6 +86,55 @@ describe("a drag session", () => {
     expectDetached(calls, target);
   });
 
+  it("captures the pointer only when asked, and lets go when it ends", () => {
+    const { calls, target, session } = start();
+    let held = false;
+    const set = vi.fn(() => {
+      held = true;
+    });
+    const release = vi.fn(() => {
+      held = false;
+    });
+    Object.assign(target, {
+      setPointerCapture: set,
+      releasePointerCapture: release,
+      hasPointerCapture: () => held,
+    });
+    expect(set).not.toHaveBeenCalled();
+    session.capture();
+    session.capture();
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(set).toHaveBeenCalledWith(1);
+    window.dispatchEvent(pointer("pointerup"));
+    expect(release).toHaveBeenCalledWith(1);
+    // Letting go of its own capture is not an interruption.
+    expect(calls.release).toHaveBeenCalledTimes(1);
+    expect(calls.cancel).not.toHaveBeenCalled();
+  });
+
+  it("cancels when the pressed element leaves the page", () => {
+    const { calls, target } = start();
+    window.dispatchEvent(pointer("pointermove"));
+    expect(calls.move).toHaveBeenCalledTimes(1);
+    target.remove();
+    // The browser reports a removed element's lost capture to the document.
+    document.dispatchEvent(pointer("lostpointercapture"));
+    expect(calls.cancel).toHaveBeenCalledTimes(1);
+    expect(calls.move).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["moves", "pointermove"],
+    ["is released", "pointerup"],
+  ])("cancels instead of continuing when the pointer %s after the element left", (_l, type) => {
+    const { calls, target } = start();
+    target.remove();
+    window.dispatchEvent(pointer(type));
+    expect(calls.cancel).toHaveBeenCalledTimes(1);
+    expect(calls.move).not.toHaveBeenCalled();
+    expect(calls.release).not.toHaveBeenCalled();
+  });
+
   it("leaves Escape alone before the press has become a drag", () => {
     const { calls, session } = start(false);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));

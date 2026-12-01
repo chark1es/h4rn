@@ -8,7 +8,7 @@ import { getState, store } from "@/lib/store/appStore";
 
 const actions = vi.hoisted(() => ({
   dropThread: vi.fn(async () => true),
-  settleThread: vi.fn(async () => true),
+  settleThreads: vi.fn(async () => undefined),
   unsettleThread: vi.fn(async () => true),
   wakeThread: vi.fn(async () => true),
   moveThread: vi.fn(async () => true),
@@ -353,6 +353,119 @@ describe("dragging a thread in the sidebar", () => {
     expect(actions.dropThread).not.toHaveBeenCalled();
   });
 
+  it("holds the pointer on the row once the press becomes a drag, and lets go after", () => {
+    renderList();
+    const target = row("a3") as HTMLElement;
+    let held = false;
+    const set = vi.fn(() => {
+      held = true;
+    });
+    const releaseCapture = vi.fn(() => {
+      held = false;
+    });
+    Object.assign(target, {
+      setPointerCapture: set,
+      releasePointerCapture: releaseCapture,
+      hasPointerCapture: () => held,
+    });
+    press(target, 105);
+    moveTo(104);
+    // A press that has not moved keeps its click where it was made.
+    expect(set).not.toHaveBeenCalled();
+    moveTo(60);
+    expect(set).toHaveBeenCalledWith(1);
+    release(60);
+    expect(releaseCapture).toHaveBeenCalledWith(1);
+    expect(actions.dropThread).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a drag whose row is taken out of the page", () => {
+    renderList();
+    press(row("a3") as HTMLElement, 105);
+    moveTo(60);
+    expect(row("a2")?.style.transform).toBe(`translateY(${ROW}px)`);
+    act(() => row("a3")?.remove());
+    moveTo(55);
+    release(55);
+    expect(actions.dropThread).not.toHaveBeenCalled();
+    expect(row("a2")?.style.transform).toBe("");
+  });
+
+  it("measures again when a thread arrives mid-drag, so the drop is where the row is shown", () => {
+    const view = renderList();
+    press(row("a3") as HTMLElement, 105);
+    moveTo(50);
+    // Another device brings a new thread to the top of Active.
+    const arrived = thread("a0", { active_order_key: "b" });
+    const next = [...threads, arrived];
+    store.setState({
+      ...getState(),
+      threads: Object.fromEntries(next.map((entry) => [entry.thread_id, entry])),
+    });
+    view.rerender(
+      <div className="q-scroll">
+        <ThreadSections
+          variant="side"
+          parts={partitionThreads(next, { now: Date.now(), workingSection: false })}
+          hosts={{}}
+          selectedId={null}
+          revealId={null}
+          now={Date.now()}
+          showHost={false}
+        />
+      </div>,
+    );
+    // Layout now: p1 0–30, a0 30–60, a1 60–90, a2 90–120, a3 120–150.
+    moveTo(50);
+    // The dragged row stays under the pointer (centre 50, from 120 to 35)...
+    expect(row("a3")?.style.transform).toBe("translateY(-85px)");
+    // ...the gap opens below a0, where the row will land...
+    expect(row("a0")?.style.transform).toBe("");
+    expect(row("a1")?.style.transform).toBe(`translateY(${ROW}px)`);
+    expect(row("a2")?.style.transform).toBe(`translateY(${ROW}px)`);
+    release(50);
+    // ...and the drop goes there.
+    const [, plan] = actions.dropThread.mock.calls[0] as unknown as [
+      string,
+      { kind: string; order: string[] },
+    ];
+    expect(plan.kind).toBe("move-active");
+    expect(plan.order).toEqual(["a0", "a3", "a1", "a2"]);
+  });
+
+  it("cancels when the dragged thread leaves its section mid-drag", () => {
+    const view = renderList();
+    press(row("a3") as HTMLElement, 105);
+    moveTo(60);
+    const settled = threads.map((entry) =>
+      entry.thread_id === "a3"
+        ? { ...entry, settled_override: "settled" as const, settled_at: "2026-01-01T00:00:00Z" }
+        : entry,
+    );
+    store.setState({
+      ...getState(),
+      threads: Object.fromEntries(settled.map((entry) => [entry.thread_id, entry])),
+    });
+    view.rerender(
+      <div className="q-scroll">
+        <ThreadSections
+          variant="side"
+          parts={partitionThreads(settled, { now: Date.now(), workingSection: false })}
+          hosts={{}}
+          selectedId={null}
+          revealId={null}
+          now={Date.now()}
+          showHost={false}
+        />
+      </div>,
+    );
+    // Cancelled at once: the rows it slid are back, before any other event.
+    expect(document.querySelector(".lifted")).toBeNull();
+    expect(row("a2")?.style.transform).toBe("");
+    release(60);
+    expect(actions.dropThread).not.toHaveBeenCalled();
+  });
+
   it("a press that does not move is a click, not a drag", () => {
     renderList();
     press(row("a2") as HTMLElement, 75);
@@ -390,7 +503,7 @@ describe("dragging a thread in the sidebar", () => {
 });
 
 describe("dragging with no pins", () => {
-  it("pins at the top edge, opening the gap above the first row", () => {
+  function renderUnpinned() {
     const state = getState();
     const unpinned = threads.map((entry) =>
       entry.thread_id === "p1" ? thread("p1", { active_order_key: "b" }) : entry,
@@ -415,6 +528,10 @@ describe("dragging with no pins", () => {
         />
       </div>,
     );
+  }
+
+  it("pins at the top edge, opening the gap above the first row", () => {
+    renderUnpinned();
     // Layout: p1 0–30, a1 30–60, a2 60–90, a3 90–120 (all Active).
     press(row("a2") as HTMLElement, 75);
     moveTo(5);
@@ -436,6 +553,25 @@ describe("dragging with no pins", () => {
     ];
     expect(plan).toMatchObject({ kind: "move-active" });
     expect(plan.order[0]).toBe("a2");
+  });
+
+  it.each([
+    ["near its top", 62],
+    ["in the middle", 75],
+    ["near its bottom", 88],
+  ])("the top edge pins the same for a row grabbed %s", (_label, grab) => {
+    renderUnpinned();
+    press(row("a2") as HTMLElement, grab);
+    moveTo(5);
+    expect(document.querySelector(".q-drag-edge[data-target]")).not.toBeNull();
+    release(5);
+    expect((actions.dropThread.mock.calls[0] as unknown[] | undefined)?.[2]).toBe("pinned");
+    // Just below the band never pins, wherever the row was held.
+    press(row("a2") as HTMLElement, grab);
+    moveTo(14);
+    expect(document.querySelector(".q-drag-edge[data-target]")).toBeNull();
+    release(14);
+    expect((actions.dropThread.mock.calls[1] as unknown[] | undefined)?.[2]).toBe("active");
   });
 });
 
@@ -463,11 +599,8 @@ describe("range action", () => {
       );
     });
     await act(async () => undefined);
-    expect(actions.settleThread.mock.calls.map((call) => (call as unknown[])[0])).toEqual([
-      "a1",
-      "a2",
-      "a3",
-    ]);
+    // One batched settle, so the sweep raises one Undo for every row.
+    expect(actions.settleThreads.mock.calls).toEqual([[["a1", "a2", "a3"]]]);
     expect(document.querySelector(".swept")).toBeNull();
   });
 
@@ -492,7 +625,7 @@ describe("range action", () => {
     });
     expect(document.querySelector(".swept")).toBeNull();
     release(100);
-    expect(actions.settleThread).not.toHaveBeenCalled();
+    expect(actions.settleThreads).not.toHaveBeenCalled();
   });
 
   it("unmounting ends a sweep and lets go of its listeners", () => {
@@ -504,7 +637,7 @@ describe("range action", () => {
       expect(removed.mock.calls.some(([name]) => name === type)).toBe(true);
     }
     release(100);
-    expect(actions.settleThread).not.toHaveBeenCalled();
+    expect(actions.settleThreads).not.toHaveBeenCalled();
   });
 
   it("Escape cancels a sweep", () => {
@@ -523,7 +656,7 @@ describe("range action", () => {
     });
     expect(document.querySelector(".swept")).toBeNull();
     release(100);
-    expect(actions.settleThread).not.toHaveBeenCalled();
+    expect(actions.settleThreads).not.toHaveBeenCalled();
     expect(screen.queryByText("Pinned")).toBeNull();
   });
 });

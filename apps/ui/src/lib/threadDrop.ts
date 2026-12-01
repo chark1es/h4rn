@@ -382,6 +382,26 @@ export function slotAt(centers: readonly number[], draggedIndex: number, y: numb
   return slot;
 }
 
+/**
+ * The point a drag's slot is read from. Elsewhere it is the dragged row's
+ * centre, as T3's closest-centre sorting uses. With no pins, the top edge
+ * that pins is decided by the pointer instead (T3 reads the pointer at the
+ * Pinned/Active boundary), so where the row was grabbed does not move the
+ * band: a pointer within `edge.line` pins, and a pointer below it never does.
+ * `edge.top` is the list's top and `edge.line` the edge's lower bound, both
+ * in the list's content coordinates.
+ */
+export function dropProbe(
+  rowCenter: number,
+  pointer: number,
+  edge: { top: number; line: number } | null,
+): number {
+  if (edge === null) return rowCenter;
+  // Between the Pinned header (just above the top) and the edge line.
+  if (pointer < edge.line) return (edge.top + edge.line) / 2;
+  return Math.max(rowCenter, edge.line + 0.5);
+}
+
 /** Where a move sends a thread: a step, or a place next to another row of a section. */
 export type MoveDestination =
   | "up"
