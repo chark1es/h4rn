@@ -90,7 +90,7 @@ cached, so nothing carrying a version or the updater key is reused.
 2. Add a `CHANGELOG.md` section for the version and update `deploy/.env.example`,
    `deploy/docker-compose.yml` and the Helm `image.tag` default only if the
    default image tag should move.
-3. Merge to `dev`, then tag the merge commit:
+3. Merge to `main`, then tag the merge commit:
 
    ```sh
    git tag -a v1.0.0 -m "h4rn 1.0.0"

@@ -3,7 +3,14 @@
 All notable changes to h4rn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
-## Unreleased
+## 1.3.0 — 2026-12-01
+
+A release for thread management and hosts. Threads are kept the way T3 Code keeps them: pinned,
+active, snoozed and settled sections you can drag between, your own snooze options, and threads
+that settle on their own when their pull request merges or closes. You can turn any host off for
+your whole account, pick a reasoning effort wherever you pick a model, and updates download in the
+background. The daemon protocol version is still 1; older clients keep working against a 1.3.0
+daemon and say to update for the new thread features.
 
 ### Added
 
