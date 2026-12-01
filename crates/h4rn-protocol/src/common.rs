@@ -384,6 +384,12 @@ pub struct HostSummary {
     /// Filled by the client from `TransportStatus`; the daemon reports `None`.
     #[serde(default)]
     pub path: Option<crate::transport::TransportPathKind>,
+    /// Whether the account owner left this host switched on in Connect
+    /// (ADR-057). The daemon never drops its own host from the list, so a
+    /// disabled local host is reported with `false` and clients hide it. An
+    /// older daemon does not send the field, so a missing value reads as on.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 /// Token and cost accounting for a turn or a thread (ADR-024).
