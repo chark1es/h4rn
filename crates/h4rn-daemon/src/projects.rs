@@ -48,6 +48,12 @@ fn internal(message: impl Into<String>) -> ProtoError {
     ProtoError::plain(ProtoErrorCode::Internal, message)
 }
 
+/// Canonicalizes `path` without the `\\?\` prefix Windows adds, so the folder
+/// picker and the sidebar show `C:\Users\...` rather than `\\?\C:\Users\...`.
+fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(crate::service::strip_verbatim_prefix)
+}
+
 impl ProjectService {
     /// Loads the list from `data_dir`, treating a missing file as empty.
     pub fn open(data_dir: &Path, host: HostId) -> anyhow::Result<Self> {
@@ -180,7 +186,7 @@ impl ProjectService {
                 path
             }
         };
-        let path = std::fs::canonicalize(&folder)
+        let path = canonical(&folder)
             .map_err(|error| internal(format!("could not open {}: {error}", folder.display())))?;
         self.register(path, name).await
     }
@@ -188,7 +194,12 @@ impl ProjectService {
     async fn register(&self, path: PathBuf, name: Option<String>) -> Result<Project, ProtoError> {
         let path_text = path.display().to_string();
         let mut projects = self.projects.lock().await;
-        if let Some(existing) = projects.iter().find(|project| project.path == path_text) {
+        // A project added before paths were simplified on Windows is stored as
+        // `\\?\C:\...`; re-adding the same folder must still find it.
+        if let Some(existing) = projects.iter().find(|project| {
+            project.path == path_text
+                || crate::service::strip_verbatim_prefix(PathBuf::from(&project.path)) == path
+        }) {
             return Ok(existing.clone());
         }
         let project = Project {
@@ -247,7 +258,7 @@ impl ProjectService {
             Some(path) => self.expand(path)?,
             None => self.home.clone(),
         };
-        let path = std::fs::canonicalize(&path).map_err(|error| {
+        let path = canonical(&path).map_err(|error| {
             invalid(
                 format!("cannot open {}: {error}", path.display()),
                 "Check the path, or start from your home folder.",

@@ -270,6 +270,8 @@ export type SidebarProject = ProjectGroup & {
 
 /** `~/code/api` for display when the path is under the host user's home. */
 export function shortPath(path: string, home?: string | null): string {
+  // Windows verbatim paths (`\\?\C:\...`, `\\?\UNC\server\...`) read as the plain form.
+  path = path.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
   if (home && (path === home || path.startsWith(`${home}/`))) {
     return `~${path.slice(home.length)}`;
   }
