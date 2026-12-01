@@ -1194,6 +1194,16 @@ impl ThreadRecordHold {
     }
 }
 
+/// The saved level a resolved pending model change left to reconcile: the
+/// session, model and level it was recorded for. A change to any of them means
+/// the person (or a new session) has since decided, so it no longer applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LevelReconcile {
+    generation: u64,
+    model: String,
+    effort: Option<String>,
+}
+
 /// What one configured ACP agent's live session reported about it,
 /// remembered on its thread so a detach does not forget it.
 #[derive(Clone, Debug)]
@@ -1378,9 +1388,12 @@ struct ThreadRecord {
     /// to accept a level. Reset with the session.
     model_change_pending: bool,
     /// A switch that resolved a pending model change left the saved level to
-    /// be checked against the next controls stored for the session: the
-    /// switch's own snapshot predates its commit. Reset with the session.
-    level_reconcile_due: bool,
+    /// be checked against the controls stored for the session after it: the
+    /// switch's own snapshot predates its commit, and the level was saved
+    /// while the session could not take it, so the settings-match guard does
+    /// not cover it. Active while it still describes the record (see
+    /// [`LevelReconcile`]); reset with the session.
+    level_reconcile: Option<LevelReconcile>,
     /// What this thread's ACP agent's live sessions reported. Kept across a
     /// detach (it describes the agent, not one session), but not persisted:
     /// without it the agent's probe answers, read live.
@@ -3732,7 +3745,7 @@ impl ThreadRecord {
         self.controls_version = 0;
         self.controls_refresh_queued = Arc::new(AtomicBool::new(false));
         self.model_change_pending = false;
-        self.level_reconcile_due = false;
+        self.level_reconcile = None;
         self.session_settings = None;
         // A fresh session mints a fresh tool token, so whatever this one had
         // is no longer owed.
@@ -3797,7 +3810,7 @@ impl ThreadRecord {
         self.controls_version = 0;
         self.controls_refresh_queued = Arc::new(AtomicBool::new(false));
         self.model_change_pending = false;
-        self.level_reconcile_due = false;
+        self.level_reconcile = None;
         self.session_settings = None;
         // The session that had the dead token is gone; the next startup mints
         // a new one, so there is nothing left to restart for.
@@ -5579,7 +5592,7 @@ impl ThreadManager {
             controls_version: 0,
             controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             model_change_pending: false,
-            level_reconcile_due: false,
+            level_reconcile: None,
             agent_facts: None,
             efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
@@ -5828,7 +5841,7 @@ impl ThreadManager {
             controls_version: 0,
             controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             model_change_pending: false,
-            level_reconcile_due: false,
+            level_reconcile: None,
             agent_facts: None,
             efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
@@ -6334,7 +6347,7 @@ impl ThreadManager {
             controls_version: 0,
             controls_refresh_queued: Arc::new(AtomicBool::new(false)),
             model_change_pending: false,
-            level_reconcile_due: false,
+            level_reconcile: None,
             agent_facts: None,
             efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
@@ -9691,7 +9704,7 @@ impl ThreadManager {
             record.controls_version = 0;
             record.controls_refresh_queued = Arc::new(AtomicBool::new(false));
             record.model_change_pending = false;
-            record.level_reconcile_due = false;
+            record.level_reconcile = None;
             record.context_window = None;
             let domain = vec![ThreadEvent::HarnessSwitched {
                 from,
@@ -10036,6 +10049,8 @@ impl ThreadManager {
             match &change {
                 ThreadSettingsChange::Mode(mode) => record.meta.runtime_mode = *mode,
                 ThreadSettingsChange::Model(_) => {
+                    // A new pick supersedes a level left to reconcile.
+                    record.level_reconcile = None;
                     record.meta.model = settings.model.clone();
                     // A different model can have a different context window;
                     // the proxy catalog fills the window again on the next
@@ -10045,6 +10060,7 @@ impl ThreadManager {
                     record.context_window = None;
                 }
                 ThreadSettingsChange::Effort(_) => {
+                    record.level_reconcile = None;
                     record.meta.reasoning_effort = settings.reasoning_effort.clone();
                 }
                 ThreadSettingsChange::Fast(_) => record.meta.fast = settings.fast,
@@ -10109,7 +10125,15 @@ impl ThreadManager {
                 // was read before this lock, and the agent may have announced
                 // the new model's levels since.
                 if cleared_pending {
-                    record.level_reconcile_due = true;
+                    record.level_reconcile =
+                        record
+                            .session
+                            .generation()
+                            .map(|generation| LevelReconcile {
+                                generation,
+                                model: record.meta.model.clone(),
+                                effort: record.meta.reasoning_effort.clone(),
+                            });
                 } else {
                     self.inner.drop_unoffered_effort(&mut record);
                 }
@@ -10943,12 +10967,32 @@ impl Inner {
             changed = true;
         }
         // A switch that resolved a pending change asked for its level to be
-        // checked against these newer controls. Otherwise the same guard as
-        // at attach: a model or level saved after this session started is
-        // newer than what its catalogue describes.
-        let reconcile = std::mem::take(&mut record.level_reconcile_due)
-            || record.settings_match_session_start();
-        (reconcile && self.drop_unoffered_effort(record)) || changed
+        // checked against newer controls, for as long as the record still
+        // holds that session, model and level: a new pick or a new session
+        // supersedes it. Otherwise the same guard as at attach: a model or
+        // level saved after this session started is newer than what its
+        // catalogue describes.
+        let reconcile_due = match &record.level_reconcile {
+            Some(due)
+                if Some(due.generation) == record.session.generation()
+                    && due.model == record.meta.model
+                    && due.effort == record.meta.reasoning_effort =>
+            {
+                true
+            }
+            Some(_) => {
+                record.level_reconcile = None;
+                false
+            }
+            None => false,
+        };
+        let dropped = (reconcile_due || record.settings_match_session_start())
+            && self.drop_unoffered_effort(record);
+        if dropped {
+            // The level it watched is gone.
+            record.level_reconcile = None;
+        }
+        dropped || changed
     }
 
     /// Reads a busy session's controls once its lock is free and stores them.
@@ -12117,7 +12161,7 @@ impl Inner {
                 controls_version: 0,
                 controls_refresh_queued: Arc::new(AtomicBool::new(false)),
                 model_change_pending: false,
-                level_reconcile_due: false,
+                level_reconcile: None,
                 agent_facts: None,
                 efforts_source: Arc::clone(&self.reported_efforts),
                 mcp_token_revoked: false,
@@ -13343,7 +13387,7 @@ impl Inner {
             record.controls_version = controls.as_ref().map_or(0, |controls| controls.version);
             record.controls_refresh_queued = Arc::new(AtomicBool::new(false));
             record.model_change_pending = false;
-            record.level_reconcile_due = false;
+            record.level_reconcile = None;
             // A resumed session keeps the model the agent restored, which may
             // not be the id the thread asked for. Only reconcile when the model
             // this session was STARTED with is the agent's own default alias,
@@ -35255,8 +35299,9 @@ mod tests {
     /// A thread with `high` saved while a switch to the default was pending,
     /// resolved by an in-place switch to m-1 whose reply lists only `low`.
     /// Between that reply and the commit the agent announces `announced` for
-    /// m-1. Returns the settled summary.
-    async fn level_after_resolving_a_pending_change(announced: &[&str]) -> ThreadSummary {
+    /// m-1. Returns the thread, its turn still running, once the announced
+    /// list is stored.
+    async fn resolve_pending_change(announced: &[&str]) -> ResolvedPending {
         let workspace = tempfile::tempdir().expect("tempdir");
         let (harness, _settings) = FakeHarness::new()
             .with_kind(HarnessKind::Acp)
@@ -35324,14 +35369,86 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 
         wait_for_efforts(&manager, &thread_id, announced).await;
-        let summary = manager
-            .get_thread(&thread_id, 0)
-            .await
-            .expect("summary")
-            .summary;
-        completion.release();
-        wait_for_idle(&manager, &thread_id).await;
+        ResolvedPending {
+            manager,
+            thread_id,
+            efforts,
+            injector,
+            completion,
+            _workspace: workspace,
+        }
+    }
+
+    /// The thread [`resolve_pending_change`] left, and its fake's handles.
+    struct ResolvedPending {
+        manager: ThreadManager,
+        thread_id: ThreadId,
+        efforts: h4rn_harness::SessionEfforts,
+        injector: h4rn_harness::EventInjector,
+        completion: h4rn_harness::Gate,
+        _workspace: tempfile::TempDir,
+    }
+
+    impl ResolvedPending {
+        async fn summary(&self) -> ThreadSummary {
+            self.manager
+                .get_thread(&self.thread_id, 0)
+                .await
+                .expect("summary")
+                .summary
+        }
+
+        /// Lets the running turn end.
+        async fn finish(self) {
+            self.completion.release();
+            wait_for_idle(&self.manager, &self.thread_id).await;
+        }
+    }
+
+    /// [`resolve_pending_change`], settled, as its summary.
+    async fn level_after_resolving_a_pending_change(announced: &[&str]) -> ThreadSummary {
+        let resolved = resolve_pending_change(announced).await;
+        let summary = resolved.summary().await;
+        resolved.finish().await;
         summary
+    }
+
+    #[tokio::test]
+    async fn a_later_announcement_clears_a_level_the_resolved_model_dropped() {
+        let resolved = resolve_pending_change(&["low", "high"]).await;
+        assert_eq!(
+            resolved.summary().await.reasoning_effort.as_deref(),
+            Some("high")
+        );
+        // The saved level was chosen while the switch was pending, so the
+        // session's own settings never took it; the reconcile keeps watching.
+        resolved.efforts.set_versioned(["low".to_string()], 10);
+        resolved.injector.emit(HarnessEvent::ControlsChanged);
+        wait_for_efforts(&resolved.manager, &resolved.thread_id, &["low"]).await;
+        assert_eq!(resolved.summary().await.reasoning_effort, None);
+        resolved.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_level_picked_after_a_resolved_change_ends_the_reconcile() {
+        let resolved = resolve_pending_change(&["low", "high"]).await;
+        resolved
+            .manager
+            .set_thread_reasoning_effort(&resolved.thread_id, Some("low".into()))
+            .await
+            .expect("m-1 offers low");
+        let handle = resolved
+            .manager
+            .inner
+            .handle(&resolved.thread_id)
+            .await
+            .expect("handle");
+        assert_eq!(
+            handle.lock().await.level_reconcile,
+            None,
+            "the person's pick supersedes the level the switch left to check"
+        );
+        resolved.finish().await;
     }
 
     #[tokio::test]
