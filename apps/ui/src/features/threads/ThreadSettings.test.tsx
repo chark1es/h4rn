@@ -1,0 +1,184 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ThreadLifecycleSettings } from "@/gen";
+
+const mock = vi.hoisted(() => ({
+  request: vi.fn(),
+  lifecycle: 2,
+}));
+
+vi.mock("@/lib/store/appStore", () => ({
+  getClient: () => ({ request: mock.request }),
+  pushToast: vi.fn(),
+  threadLifecycleSupported: (state: { threadLifecycle: number }) => state.threadLifecycle >= 2,
+  useApp: (selector: (state: unknown) => unknown) =>
+    selector({ connection: { status: "online" }, threadLifecycle: mock.lifecycle }),
+}));
+
+import {
+  clampAutoSettleDays,
+  resetLifecycleSettingsForTests,
+} from "@/features/threads/lifecycleSettings";
+import { coerceThreadSettings, getThreadSettings, setGroupByProject } from "./settings";
+import { AutoSettleSettings, GroupByProjectSetting, SidebarThreadSettings } from "./ThreadSettings";
+
+let stored: ThreadLifecycleSettings;
+
+beforeEach(() => {
+  window.localStorage.clear();
+  resetLifecycleSettingsForTests();
+  mock.lifecycle = 2;
+  stored = { auto_settle_after_days: 7, settle_on_merge: true, keep_pull_requests: false };
+  mock.request.mockReset();
+  mock.request.mockImplementation(
+    async (body: { type: string; settings?: ThreadLifecycleSettings }) => {
+      if (body.type === "get_thread_lifecycle_settings") {
+        return { type: "thread_lifecycle_settings", settings: stored };
+      }
+      if (body.type === "set_thread_lifecycle_settings" && body.settings) {
+        stored = body.settings;
+        return { type: "thread_lifecycle_settings", settings: stored };
+      }
+      throw new Error(`unexpected request ${body.type}`);
+    },
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  setGroupByProject(false);
+});
+
+const sent = () =>
+  mock.request.mock.calls
+    .map((call) => call[0] as { type: string; settings?: ThreadLifecycleSettings })
+    .filter((body) => body.type === "set_thread_lifecycle_settings")
+    .map((body) => body.settings);
+
+describe("Settings → Threads → Auto-settle", () => {
+  it("shows the daemon's rules and saves a change to the day count", async () => {
+    render(<AutoSettleSettings />);
+    const days = (await screen.findByRole("spinbutton", {
+      name: "Days before settling",
+    })) as HTMLInputElement;
+    expect(days.value).toBe("7");
+
+    fireEvent.change(days, { target: { value: "14" } });
+    await act(async () => {
+      fireEvent.blur(days);
+    });
+    await waitFor(() =>
+      expect(sent()).toEqual([
+        { auto_settle_after_days: 14, settle_on_merge: true, keep_pull_requests: false },
+      ]),
+    );
+    // The daemon's answer is what the page shows.
+    expect(days.value).toBe("14");
+  });
+
+  it("refuses a day count outside 1 to 90 and puts the saved one back", async () => {
+    render(<AutoSettleSettings />);
+    const days = (await screen.findByRole("spinbutton", {
+      name: "Days before settling",
+    })) as HTMLInputElement;
+    fireEvent.change(days, { target: { value: "120" } });
+    await act(async () => {
+      fireEvent.keyDown(days, { key: "Enter" });
+    });
+    expect(sent()).toEqual([]);
+    expect(days.value).toBe("7");
+  });
+
+  it("turns inactivity settling off (Never) and back on at seven days", async () => {
+    render(<AutoSettleSettings />);
+    const toggle = await screen.findByRole("switch", { name: "Settle inactive threads" });
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    await waitFor(() => expect(sent().at(-1)?.auto_settle_after_days).toBeNull());
+    expect(screen.queryByRole("spinbutton", { name: "Days before settling" })).toBeNull();
+    // Keep threads with a pull request only matters while inactivity settles.
+    expect(screen.queryByRole("switch", { name: "Keep threads with a pull request" })).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("switch", { name: "Settle inactive threads" }));
+    });
+    await waitFor(() => expect(sent().at(-1)?.auto_settle_after_days).toBe(7));
+  });
+
+  it("saves Keep threads with a pull request", async () => {
+    render(<AutoSettleSettings />);
+    const keep = await screen.findByRole("switch", { name: "Keep threads with a pull request" });
+    await act(async () => {
+      fireEvent.click(keep);
+    });
+    await waitFor(() => expect(sent().at(-1)?.keep_pull_requests).toBe(true));
+  });
+
+  it("shows settling on a merged pull request as not available yet, never as on", async () => {
+    render(<AutoSettleSettings />);
+    const merged = (await screen.findByRole("switch", {
+      name: "Settle threads whose pull request merged",
+    })) as HTMLElement;
+    expect(merged.getAttribute("aria-checked")).toBe("false");
+    expect(merged.hasAttribute("disabled") || merged.getAttribute("aria-disabled") === "true").toBe(
+      true,
+    );
+    expect(screen.getByText(/h4rn does not track when a linked pull request merges/)).toBeTruthy();
+  });
+
+  it("asks an older daemon nothing and says to update it", () => {
+    mock.lifecycle = 1;
+    render(<AutoSettleSettings />);
+    expect(mock.request).not.toHaveBeenCalled();
+    expect(screen.getByText(/Update h4rn on this machine to change auto-settle/)).toBeTruthy();
+  });
+});
+
+describe("per-device thread settings", () => {
+  it("keeps the Working section on and unpin confirmation off by default", () => {
+    expect(coerceThreadSettings(null)).toMatchObject({
+      workingSection: true,
+      confirmUnpin: false,
+      groupByProject: false,
+      openSections: { working: false, snoozed: false, settled: false },
+    });
+  });
+
+  it("keeps defaults for missing or malformed fields", () => {
+    expect(
+      coerceThreadSettings({ workingSection: "no", openSections: { settled: true } }),
+    ).toMatchObject({
+      workingSection: true,
+      openSections: { working: false, snoozed: false, settled: true },
+    });
+  });
+
+  it("switches the Working section and unpin confirmation for this device", async () => {
+    render(<SidebarThreadSettings />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("switch", { name: "Working section" }));
+      fireEvent.click(screen.getByRole("switch", { name: "Confirm before unpinning" }));
+    });
+    expect(getThreadSettings()).toMatchObject({ workingSection: false, confirmUnpin: true });
+    expect(window.localStorage.getItem("h4rn.threads")).toContain('"workingSection":false');
+  });
+
+  it("turns on grouping by project from Labs", async () => {
+    render(<GroupByProjectSetting />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("switch", { name: "Group threads by project" }));
+    });
+    expect(getThreadSettings().groupByProject).toBe(true);
+  });
+
+  it("clamps typed day counts to whole days in range", () => {
+    expect(clampAutoSettleDays(0)).toBeNull();
+    expect(clampAutoSettleDays(91)).toBeNull();
+    expect(clampAutoSettleDays(2.4)).toBe(2);
+    expect(clampAutoSettleDays(Number.NaN)).toBeNull();
+  });
+});

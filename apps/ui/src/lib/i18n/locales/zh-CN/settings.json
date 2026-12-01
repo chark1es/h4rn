@@ -186,9 +186,32 @@
     "defaultPermissions": "默认权限",
     "planNote": "只有具备真正计划模式的 harness 才提供“计划”；无法遵循该模式的 harness 会在对话开始时拒绝。",
     "title": "对话",
-    "lead": "从此设备开始的对话的默认设置：权限模式，以及 h4rn 如何为其命名。对话创建后会保留自己的设置。",
+    "lead": "对话如何开始、去往何处：新对话的权限模式、空闲对话何时了结、侧边栏的分区，以及 h4rn 如何命名对话。",
     "titles": "标题",
-    "connectForTitles": "连接到守护进程后才能读取标题模型。"
+    "connectForTitles": "连接到守护进程后才能读取标题模型。",
+    "autoSettle": {
+      "title": "自动了结",
+      "inactive": "了结不活跃的对话",
+      "inactiveHint": "这么久没有活动的对话会自动移到“已了结”。",
+      "days": "了结前的天数",
+      "daysHint": "1 到 90 天。任何新消息都会让对话回来。",
+      "daysUnit_other": "天",
+      "keepPullRequests": "保留有拉取请求的对话",
+      "keepPullRequestsHint": "关联了拉取请求的对话不会因为不活跃而了结。",
+      "merged": "拉取请求合并后了结对话",
+      "mergedHint": "暂不可用：h4rn 还不跟踪关联的拉取请求何时合并。",
+      "note": "这些规则每分钟在这台机器上运行，即使应用都已关闭。更改规则不会让已了结的对话回来。",
+      "updateDaemon": "在这台机器上更新 h4rn 才能更改自动了结。在此之前，它仍会像以前一样在空闲 24 小时后了结对话。",
+      "failed": "自动了结规则未能更改"
+    },
+    "sidebar": {
+      "title": "侧边栏",
+      "working": "“进行中”分区",
+      "workingHint": "把正在进行的对话收进单独的分区。它们完成或需要你时会回到列表顶部。Labs 中的“按项目分组”没有此分区。",
+      "confirmUnpin": "取消置顶前确认",
+      "confirmUnpinHint": "通过菜单或快捷键取消置顶前先询问。",
+      "deviceNote": "仅对这台设备生效。"
+    }
   },
   "schedules": {
     "title": "定时任务",
@@ -1113,7 +1136,11 @@
     "outsideAgentsOAuth": "外部智能体（OAuth）",
     "outsideAgentsHint": "允许 Claude Code、Codex 或其他本地 MCP 客户端通过 OAuth 登录，并操作你的项目和对话。默认关闭。关闭后会撤销所有授权，并丢弃所有等待你处理的登录请求。",
     "outsideOffNote": "关闭时，h4rn 的 OAuth 路由不存在，外部智能体令牌会被拒绝，也无法创建登录请求。h4rn 运行的智能体保留自己的工具。",
-    "rewindFilesFailed": "无法更改回退文件开关"
+    "rewindFilesFailed": "无法更改回退文件开关",
+    "sidebar": "侧边栏",
+    "groupByProject": "按项目分组对话",
+    "groupByProjectHint": "把活跃的对话放进各自项目的文件夹。已置顶的在文件夹上方，稍后提醒和已了结的在下方。此模式下没有“进行中”分区。",
+    "groupByProjectNote": "仅对这台设备生效。默认关闭，侧边栏是一个列表。"
   },
   "access": {
     "title": "共享与访问",
