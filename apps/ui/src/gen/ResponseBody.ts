@@ -166,6 +166,9 @@ daemon_timezone: string,
  * tabs: only `SetThreadTab` and `Snooze` place a thread. `2` is
  * ADR-056's stored settlement, pins and order keys, with the
  * `SettleThread`, `PinThread`, `VisitThread` and related requests.
+ * `3` adds a drag's whole move in one request (`placement` and
+ * `section_keys`) and the shared snooze options in
+ * `ThreadLifecycleSettings`.
  */
 thread_lifecycle?: number, } | { "type": "hosts", 
 /**

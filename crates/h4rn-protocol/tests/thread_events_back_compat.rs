@@ -69,6 +69,7 @@ fn lifecycle_v2_requests_parse_with_their_defaults() {
             thread_id: h4rn_protocol::ThreadId::new("th_1"),
             restore: false,
             restore_unsettled_at: None,
+            placement: None,
         }
     );
     let pin: ClientRequest = serde_json::from_value(serde_json::json!({
@@ -83,6 +84,60 @@ fn lifecycle_v2_requests_parse_with_their_defaults() {
             ..
         }
     ));
+}
+
+#[test]
+fn a_drag_request_names_its_placement_and_an_older_one_still_parses() {
+    let plain: ClientRequest = serde_json::from_value(serde_json::json!({
+        "type": "unpin_thread",
+        "thread_id": "th_1",
+    }))
+    .expect("an unpin without a placement parses");
+    assert_eq!(
+        plain,
+        ClientRequest::UnpinThread {
+            thread_id: h4rn_protocol::ThreadId::new("th_1"),
+            placement: None,
+        }
+    );
+    let wake: ClientRequest = serde_json::from_value(serde_json::json!({
+        "type": "snooze",
+        "thread_id": "th_1",
+        "until": null,
+        "placement": {
+            "order_key": "c",
+            "section_keys": [{ "thread_id": "th_2", "order_key": "f" }],
+        },
+    }))
+    .expect("a wake with a placement parses");
+    assert_eq!(
+        wake,
+        ClientRequest::Snooze {
+            thread_id: h4rn_protocol::ThreadId::new("th_1"),
+            until: None,
+            placement: Some(h4rn_protocol::ActivePlacement {
+                order_key: Some("c".into()),
+                section_keys: Some(vec![h4rn_protocol::ThreadOrderKey {
+                    thread_id: h4rn_protocol::ThreadId::new("th_2"),
+                    order_key: "f".into(),
+                }]),
+            }),
+        }
+    );
+    let reorder: ClientRequest = serde_json::from_value(serde_json::json!({
+        "type": "reorder_active_thread",
+        "thread_id": "th_1",
+        "order_key": "m",
+    }))
+    .expect("a reorder without neighbours parses");
+    assert!(matches!(
+        reorder,
+        ClientRequest::ReorderActiveThread {
+            section_keys: None,
+            ..
+        }
+    ));
+    assert_eq!(h4rn_protocol::THREAD_LIFECYCLE, 3);
 }
 
 #[test]

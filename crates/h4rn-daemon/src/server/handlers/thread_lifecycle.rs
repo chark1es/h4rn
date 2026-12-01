@@ -4,11 +4,11 @@
 //! manager writes the stored event and fires the settle hooks (guest links,
 //! pull-request watches), so nothing here has side effects of its own.
 
-use h4rn_protocol::{ClientRequest, ProtoError, ResponseBody};
+use h4rn_protocol::{ActivePlacement, ClientRequest, ProtoError, ResponseBody};
 use tokio::task::JoinHandle;
 
 use crate::server::Connection;
-use crate::threads::ManagerError;
+use crate::threads::{ManagerError, ThreadArrangement};
 
 /// Requests owned by this service.
 pub(super) fn matches(request: &ClientRequest) -> bool {
@@ -44,22 +44,69 @@ pub(super) async fn handle(
             thread_id,
             restore,
             restore_unsettled_at,
+            placement: Some(placement),
+        } => ack(arrange_into_active(
+            manager,
+            &thread_id,
+            placement,
+            restore,
+            restore_unsettled_at,
+        )
+        .await),
+        ClientRequest::UnsettleThread {
+            thread_id,
+            restore,
+            restore_unsettled_at,
+            placement: None,
         } => ack(manager
             .unsettle_thread(&thread_id, restore, restore_unsettled_at)
             .await),
         ClientRequest::PinThread {
             thread_id,
             order_key,
+            section_keys: Some(section_keys),
+        } => ack(manager
+            .arrange_thread(
+                &thread_id,
+                ThreadArrangement::Pin { order_key },
+                section_keys,
+            )
+            .await),
+        ClientRequest::PinThread {
+            thread_id,
+            order_key,
+            section_keys: None,
         } => ack(manager.pin_thread(&thread_id, order_key).await),
-        ClientRequest::UnpinThread { thread_id } => ack(manager.unpin_thread(&thread_id).await),
+        ClientRequest::UnpinThread {
+            thread_id,
+            placement: Some(placement),
+        } => ack(arrange_into_active(manager, &thread_id, placement, false, None).await),
+        ClientRequest::UnpinThread {
+            thread_id,
+            placement: None,
+        } => ack(manager.unpin_thread(&thread_id).await),
         ClientRequest::ReorderPinnedThread {
             thread_id,
             order_key,
-        } => ack(manager.reorder_pinned_thread(&thread_id, order_key).await),
+            section_keys,
+        } => ack(manager
+            .arrange_thread(
+                &thread_id,
+                ThreadArrangement::ReorderPinned { order_key },
+                section_keys.unwrap_or_default(),
+            )
+            .await),
         ClientRequest::ReorderActiveThread {
             thread_id,
             order_key,
-        } => ack(manager.reorder_active_thread(&thread_id, order_key).await),
+            section_keys,
+        } => ack(manager
+            .arrange_thread(
+                &thread_id,
+                ThreadArrangement::ReorderActive { order_key },
+                section_keys.unwrap_or_default(),
+            )
+            .await),
         ClientRequest::SetThreadAutoSettle { thread_id, enabled } => {
             ack(manager.set_thread_auto_settle(&thread_id, enabled).await)
         }
@@ -82,6 +129,27 @@ pub(super) async fn handle(
         }
         other => Err(crate::server::not_implemented(&other)),
     }
+}
+
+/// A drag into Active, as one request (`thread_lifecycle` 3).
+pub(crate) async fn arrange_into_active(
+    manager: &crate::threads::ThreadManager,
+    thread_id: &h4rn_protocol::ThreadId,
+    placement: ActivePlacement,
+    restore: bool,
+    restore_unsettled_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<h4rn_protocol::ThreadSummary, ManagerError> {
+    manager
+        .arrange_thread(
+            thread_id,
+            ThreadArrangement::IntoActive {
+                order_key: placement.order_key,
+                restore,
+                restore_unsettled_at,
+            },
+            placement.section_keys.unwrap_or_default(),
+        )
+        .await
 }
 
 /// No transient events: every change is a stored thread event.

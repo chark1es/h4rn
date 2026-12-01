@@ -195,6 +195,35 @@ pub fn default_snooze_presets() -> Vec<SnoozePresetSetting> {
     ]
 }
 
+/// Another thread's new order key, written by the same request as a drag's
+/// move (ADR-056). A drop that runs out of room between two keys re-spreads
+/// the whole section, so the neighbours get new keys with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ThreadOrderKey {
+    /// The neighbour. It must already be in the section the keys belong to.
+    pub thread_id: ThreadId,
+    /// Its new key.
+    pub order_key: String,
+}
+
+/// Where a request that brings a thread back to Active puts it: a drag
+/// into Active, sent as one request so a refusal changes nothing.
+///
+/// The daemon also clears whatever else keeps the thread out of Active (its
+/// pin, its settlement, its snooze) and writes the key, all in one journal
+/// write, then writes the neighbours' keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ActivePlacement {
+    /// The thread's key in Active; `None` while Active is ordered by time.
+    #[serde(default)]
+    #[ts(optional)]
+    pub order_key: Option<String>,
+    /// Other Active threads' new keys.
+    #[serde(default)]
+    #[ts(optional)]
+    pub section_keys: Option<Vec<ThreadOrderKey>>,
+}
+
 /// Machine-wide thread settings (ADR-056): the auto-settle rules and the
 /// snooze options every device's menus list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

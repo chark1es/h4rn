@@ -701,6 +701,7 @@ async fn creates_streams_and_moves_between_active_pinned_and_settled() {
         .request(ClientRequest::PinThread {
             thread_id: thread_id.clone(),
             order_key: Some("m".into()),
+            section_keys: None,
         })
         .await
         .expect("pin");
@@ -1202,6 +1203,7 @@ async fn snooze_hides_a_thread_and_the_ticker_wakes_it() {
         .request(ClientRequest::Snooze {
             thread_id: thread_id.clone(),
             until: Some(until),
+            placement: None,
         })
         .await
         .expect("snooze");

@@ -37,8 +37,9 @@ use h4rn_protocol::{
     AgentState, ApprovalDecision, ApprovalKind, Attachment, AttachmentId, DeviceId, Event, ForkRef,
     FsTurnChanges, HarnessKind, HostId, Item, LimitBrief, LimitSource, MessageRole, ProtoError,
     ProtoErrorCode, QueueAction, QueueDirection, QueuedMessage, QueuedMessageId, ResumeFailover,
-    ResumeSchedule, ResumeState, RuntimeMode, SubagentId, ThreadFilter, ThreadId, ThreadSummary,
-    ThreadTab, ToolCallStatus, TurnId, TurnStatus, Usage, UsageReport, WorkGrant, WorktreeRequest,
+    ResumeSchedule, ResumeState, RuntimeMode, SubagentId, ThreadFilter, ThreadId, ThreadOrderKey,
+    ThreadSummary, ThreadTab, ToolCallStatus, TurnId, TurnStatus, Usage, UsageReport, WorkGrant,
+    WorktreeRequest,
 };
 use tokio::sync::{Mutex, broadcast};
 use tokio::task::JoinHandle;
@@ -9441,6 +9442,140 @@ impl ThreadManager {
             .map(|(summary, _)| summary)
     }
 
+    /// A drag's whole move in one request (ADR-056, `thread_lifecycle` 3).
+    ///
+    /// Every key and every neighbour is checked before anything is written,
+    /// so a refusal changes nothing. The moved thread's change is one journal
+    /// write (an unpin, un-settle, wake and key together); the neighbours'
+    /// new keys follow. A neighbour that left the section in between keeps
+    /// its own place: its key no longer applies.
+    pub async fn arrange_thread(
+        &self,
+        thread_id: &ThreadId,
+        arrangement: ThreadArrangement,
+        section_keys: Vec<ThreadOrderKey>,
+    ) -> Result<ThreadSummary, ManagerError> {
+        let section = arrangement.section();
+        if let Some(key) = arrangement.order_key() {
+            check_order_key(key)?;
+        }
+        let mut seen = HashSet::new();
+        for entry in &section_keys {
+            check_order_key(&entry.order_key)?;
+            if entry.thread_id == *thread_id || !seen.insert(entry.thread_id.clone()) {
+                return Err(ManagerError::InvalidRequest(format!(
+                    "the section keys must name other threads, once each; {} does not",
+                    entry.thread_id
+                )));
+            }
+        }
+        for entry in &section_keys {
+            let handle = self.inner.handle(&entry.thread_id).await?;
+            let record = handle.lock().await;
+            if !section.holds(&record.state) {
+                return Err(ManagerError::Conflict(format!(
+                    "thread {} is not in {}",
+                    entry.thread_id,
+                    section.name()
+                )));
+            }
+        }
+        let summary = {
+            let handle = self.inner.handle(thread_id).await?;
+            let mut record = handle.lock().await;
+            let now = self.now();
+            let state = &record.state;
+            let mut domain = Vec::new();
+            match arrangement {
+                ThreadArrangement::IntoActive {
+                    order_key,
+                    restore,
+                    restore_unsettled_at,
+                } => {
+                    if state.pinned() {
+                        domain.push(ThreadEvent::Unpinned { at: now });
+                    }
+                    if state.is_settled() {
+                        domain.push(ThreadEvent::Unsettled {
+                            restore,
+                            restore_unsettled_at,
+                            at: now,
+                        });
+                    }
+                    if state.snoozed_until.is_some() {
+                        domain.push(ThreadEvent::Unsnoozed {
+                            reason: h4rn_core::UnsnoozeReason::User,
+                            at: now,
+                        });
+                    }
+                    if let Some(order_key) = order_key {
+                        domain.push(ThreadEvent::ActiveReordered { order_key, at: now });
+                    }
+                }
+                ThreadArrangement::Pin { order_key } => {
+                    // A pin keeps an existing pin's key (T3's `thread.pin`),
+                    // so a drag that also moves a pinned thread says so.
+                    let moves = state.pinned() && order_key.is_some();
+                    domain.push(ThreadEvent::Pinned {
+                        order_key: order_key.clone(),
+                        at: now,
+                    });
+                    if let (true, Some(order_key)) = (moves, order_key) {
+                        domain.push(ThreadEvent::PinReordered { order_key, at: now });
+                    }
+                }
+                ThreadArrangement::ReorderPinned { order_key } => {
+                    if !state.pinned() {
+                        return Err(ManagerError::Conflict(format!(
+                            "thread {thread_id} is not pinned"
+                        )));
+                    }
+                    domain.push(ThreadEvent::PinReordered { order_key, at: now });
+                }
+                ThreadArrangement::ReorderActive { order_key } => {
+                    if !ArrangeSection::Active.holds(state) {
+                        return Err(ManagerError::Conflict(format!(
+                            "thread {thread_id} is pinned or settled, so it is not in Active"
+                        )));
+                    }
+                    domain.push(ThreadEvent::ActiveReordered { order_key, at: now });
+                }
+            }
+            if domain.is_empty() {
+                record.summary(&self.inner.options.settings, now)
+            } else {
+                self.inner
+                    .emit(&mut record, domain, Vec::new())
+                    .await
+                    .map(|(summary, _)| summary)?
+            }
+        };
+        for entry in section_keys {
+            let Ok(handle) = self.inner.handle(&entry.thread_id).await else {
+                continue;
+            };
+            let mut record = handle.lock().await;
+            if !section.holds(&record.state) {
+                continue;
+            }
+            let at = self.now();
+            let event = match section {
+                ArrangeSection::Pinned => ThreadEvent::PinReordered {
+                    order_key: entry.order_key,
+                    at,
+                },
+                ArrangeSection::Active => ThreadEvent::ActiveReordered {
+                    order_key: entry.order_key,
+                    at,
+                },
+            };
+            self.inner
+                .emit(&mut record, vec![event], Vec::new())
+                .await?;
+        }
+        Ok(summary)
+    }
+
     /// Sets one thread's auto-settle to Follow settings (`true`) or Never.
     pub async fn set_thread_auto_settle(
         &self,
@@ -18338,6 +18473,77 @@ fn visit_due(state: &ThreadState) -> bool {
 }
 
 /// Refuses an order key that T3's fractional scheme could not have made.
+/// A drag's move of one thread (ADR-056), for [`ThreadManager::arrange_thread`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadArrangement {
+    /// Into Active: unpin, un-settle and wake as needed, then the key.
+    IntoActive {
+        /// Its key in Active; `None` while Active is ordered by time.
+        order_key: Option<String>,
+        /// An un-settle restores `restore_unsettled_at` (see `UnsettleThread`).
+        restore: bool,
+        /// The value to restore.
+        restore_unsettled_at: Option<DateTime<Utc>>,
+    },
+    /// Into Pinned, or to another place in it.
+    Pin {
+        /// Its key in Pinned.
+        order_key: Option<String>,
+    },
+    /// Inside Pinned.
+    ReorderPinned {
+        /// Its new key.
+        order_key: String,
+    },
+    /// Inside Active.
+    ReorderActive {
+        /// Its new key.
+        order_key: String,
+    },
+}
+
+impl ThreadArrangement {
+    fn section(&self) -> ArrangeSection {
+        match self {
+            Self::IntoActive { .. } | Self::ReorderActive { .. } => ArrangeSection::Active,
+            Self::Pin { .. } | Self::ReorderPinned { .. } => ArrangeSection::Pinned,
+        }
+    }
+
+    fn order_key(&self) -> Option<&str> {
+        match self {
+            Self::IntoActive { order_key, .. } | Self::Pin { order_key } => order_key.as_deref(),
+            Self::ReorderPinned { order_key } | Self::ReorderActive { order_key } => {
+                Some(order_key)
+            }
+        }
+    }
+}
+
+/// The keyed section a drag's neighbour keys belong to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArrangeSection {
+    Pinned,
+    Active,
+}
+
+impl ArrangeSection {
+    /// Whether a thread is in the section its keys order.
+    fn holds(self, state: &h4rn_core::ThreadState) -> bool {
+        match self {
+            Self::Pinned => state.pinned(),
+            Self::Active => !state.pinned() && !state.is_settled(),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pinned => "Pinned",
+            Self::Active => "Active",
+        }
+    }
+}
+
 fn check_order_key(key: &str) -> Result<(), ManagerError> {
     if h4rn_core::is_valid_order_key(key) {
         Ok(())

@@ -1916,13 +1916,28 @@ impl Connection {
                         dropped: outcome.dropped,
                     })
                     .map_err(crate::threads::ManagerError::into_proto),
-                ClientRequest::Snooze { thread_id, until } => self
-                    .state
-                    .manager
-                    .snooze(&thread_id, until)
-                    .await
-                    .map(|_| ResponseBody::Ack)
-                    .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::Snooze {
+                    thread_id,
+                    until,
+                    placement,
+                } => match (until, placement) {
+                    (Some(_), Some(_)) => Err(crate::threads::ManagerError::InvalidRequest(
+                        "a placement only goes with a wake (until: null)".into(),
+                    )),
+                    (None, Some(placement)) => {
+                        handlers::thread_lifecycle::arrange_into_active(
+                            &self.state.manager,
+                            &thread_id,
+                            placement,
+                            false,
+                            None,
+                        )
+                        .await
+                    }
+                    (until, None) => self.state.manager.snooze(&thread_id, until).await,
+                }
+                .map(|_| ResponseBody::Ack)
+                .map_err(crate::threads::ManagerError::into_proto),
                 ClientRequest::Subscribe { topics, since_seq } => {
                     *self
                         .topics
