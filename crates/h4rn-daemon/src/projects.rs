@@ -325,6 +325,9 @@ impl ProjectService {
         } else {
             PathBuf::from(path)
         };
+        // git cannot create a folder under a `\\?\C:\...` path, and a project
+        // saved before paths were simplified still hands one back.
+        let expanded = crate::service::strip_verbatim_prefix(expanded);
         if !expanded.is_absolute() {
             return Err(invalid(
                 format!("{path} is not an absolute path"),

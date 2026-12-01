@@ -60,7 +60,7 @@ vi.mock("./ImportPanel", () => ({
   submitImport: vi.fn(),
 }));
 
-import { AddProjectDialog } from "./AddProjectDialog";
+import { AddProjectDialog, joinPath } from "./AddProjectDialog";
 
 afterEach(cleanup);
 
@@ -73,5 +73,14 @@ describe("AddProjectDialog", () => {
     expect(screen.getByTestId("import-panel")).toBeDefined();
     expect(screen.getByRole("button", { name: "Importing…" })).toBeDefined();
     expect(document.querySelector(".animate-spin")).toBeNull();
+  });
+});
+
+describe("joinPath", () => {
+  it("uses the separator of the host's path", () => {
+    expect(joinPath("/home/me/code/", "repo")).toBe("/home/me/code/repo");
+    expect(joinPath("C:\\Users\\me\\Github", "kubeify")).toBe("C:\\Users\\me\\Github\\kubeify");
+    expect(joinPath("C:\\", "kubeify")).toBe("C:\\kubeify");
+    expect(joinPath("\\\\server\\share", "repo")).toBe("\\\\server\\share\\repo");
   });
 });
