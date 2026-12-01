@@ -17,10 +17,16 @@ vi.mock("@/lib/store/appStore", async (importOriginal) => ({
   ...actions,
 }));
 
+import { closeArrange, useArrangeOpen } from "@/features/threads/arrange";
 import { closeCustomSnooze, useCustomSnooze } from "@/features/threads/customSnooze";
 import { ThreadRow } from "./ThreadRow";
 
 const seenCustomSnooze: Array<readonly string[] | null> = [];
+const seenArrange: boolean[] = [];
+function ArrangeProbe() {
+  seenArrange.push(useArrangeOpen());
+  return null;
+}
 function CustomSnoozeProbe() {
   seenCustomSnooze.push(useCustomSnooze());
   return null;
@@ -380,5 +386,20 @@ describe("ThreadRow on a daemon with thread lifecycle", () => {
     });
     expect(seenCustomSnooze.at(-1)).toEqual([thread.thread_id]);
     act(() => closeCustomSnooze());
+  });
+
+  it("offers Arrange threads… on a phone, which opens the sheet", async () => {
+    phone(true);
+    seenArrange.length = 0;
+    renderRow({});
+    render(<ArrangeProbe />);
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Arrange threads…" }));
+    });
+    expect(seenArrange.at(-1)).toBe(true);
+    act(() => closeArrange());
   });
 });
