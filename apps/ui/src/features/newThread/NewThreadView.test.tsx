@@ -12,6 +12,7 @@ const mock = vi.hoisted(() => {
     threads: Record<string, unknown>;
     ui: {
       newThreadOpen: boolean;
+      newThreadChooserOpen?: boolean;
       newThreadPreset: { host: string; workspace?: string; chat?: boolean } | null;
     };
   } = {
@@ -182,6 +183,7 @@ describe("NewThreadView drafts", () => {
     mock.state.localHostId = null;
     mock.state.threads = {};
     mock.state.ui.newThreadOpen = true;
+    mock.state.ui.newThreadChooserOpen = false;
     // The chooser (or a project's own action) names the folder.
     mock.state.ui.newThreadPreset = { host: "host_a", workspace: DEFAULT_NEW_THREAD_WORKSPACE };
     mock.harness.agents = [];
@@ -1318,6 +1320,21 @@ describe("NewThreadView drafts", () => {
     const start = screen.getByRole("button", { name: "Start" }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
     expect(start.title).toBe("Choose a project first.");
+  });
+
+  it("puts the cursor in the task box once the chooser has closed", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.newThreadChooserOpen = true;
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    textarea().blur();
+    expect(document.activeElement).not.toBe(textarea());
+
+    mock.state.ui.newThreadChooserOpen = false;
+    view.rerender(<NewThreadView />);
+    await waitFor(() => expect(document.activeElement).toBe(textarea()));
   });
 
   it("closes on Escape", async () => {

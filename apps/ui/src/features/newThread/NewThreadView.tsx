@@ -142,6 +142,7 @@ export function NewThreadView() {
   );
 
   const preset = useApp((state) => state.ui.newThreadPreset);
+  const chooserOpen = useApp((state) => state.ui.newThreadChooserOpen);
   const chat = preset?.chat === true;
   const [host, setHost] = useState<HostId | "">("");
   /** The host the draft session is bound to; empty until one resolves. */
@@ -434,6 +435,28 @@ export function NewThreadView() {
     if (!open) attachments.clear();
     // Clearing on close drops stale drafts between sessions.
   }, [open, attachments.clear]);
+
+  // Straight into typing, like T3: once the chooser has closed (its modal
+  // keeps the page inert while it animates out, and then returns focus to
+  // where it was opened), the task box takes focus. A few tries cover the
+  // exit animation; nothing is taken from a field the person moved to.
+  useEffect(() => {
+    if (!open || chooserOpen || !preset) return;
+    const box = textareaRef.current;
+    if (!box) return;
+    const timers = [0, 60, 180, 360].map((delay) =>
+      window.setTimeout(() => {
+        const active = document.activeElement;
+        if (active === box) return;
+        if (active && active !== document.body && active.closest("[data-testid=new-thread-view]"))
+          return;
+        box.focus();
+      }, delay),
+    );
+    return () => {
+      for (const timer of timers) window.clearTimeout(timer);
+    };
+  }, [open, chooserOpen, preset]);
 
   // Escape leaves the draft (its text stays saved), unless a popup or the
   // chooser is on top: those handle Escape themselves first.
