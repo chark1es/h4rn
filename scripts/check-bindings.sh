@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Fails when the checked-in TypeScript bindings differ from what the protocol
-# crate generates. CI runs this after `cargo test`; developers should run it
+# crate generates. CI makes the same check after its test run (the `rust-test`
+# job in .github/workflows/ci.yml); developers should run it
 # before committing a protocol change.
 #
 # The check compares the generated directory before and after regeneration
