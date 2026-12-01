@@ -513,6 +513,8 @@ async fn create_in_workspace(
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect("create thread");
@@ -1725,6 +1727,8 @@ async fn create_and_send_report_durable_ids_and_a_non_git_workspace_is_refused_f
             reasoning_effort: None,
             fast: false,
             worktree: Some(h4rn_protocol::WorktreeRequest::Generated(true)),
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect_err("a folder that is not a repository has no worktree");
@@ -1744,6 +1748,8 @@ async fn create_and_send_report_durable_ids_and_a_non_git_workspace_is_refused_f
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect("create thread");
@@ -1855,6 +1861,8 @@ async fn a_thread_runs_in_its_new_worktree_and_the_tracker_shows_the_thread() {
             reasoning_effort: None,
             fast: false,
             worktree: Some(h4rn_protocol::WorktreeRequest::Generated(true)),
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect("create a thread in a worktree")
@@ -2070,6 +2078,8 @@ async fn a_named_branch_checked_out_elsewhere_is_refused() {
             reasoning_effort: None,
             fast: false,
             worktree: Some(h4rn_protocol::WorktreeRequest::Named("busy".into())),
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect_err("a branch already checked out cannot be reused");
@@ -2124,6 +2134,8 @@ async fn a_worktree_for_another_host_is_refused_before_anything_is_created() {
             reasoning_effort: None,
             fast: false,
             worktree: Some(h4rn_protocol::WorktreeRequest::Generated(true)),
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect_err("another host's thread is not this daemon's");
@@ -3348,6 +3360,8 @@ async fn a_thread_without_a_chosen_model_is_refused() {
         reasoning_effort: None,
         fast: false,
         worktree: None,
+        start_from_origin: false,
+        chat: false,
     };
     for model in ["", "   ", "\t\n"] {
         let error = client
@@ -4502,6 +4516,8 @@ async fn an_edit_tool_call_reaches_the_client_with_its_diffstat() {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect("create thread");
@@ -4566,6 +4582,8 @@ async fn turn_completed_carries_the_turns_change_set() {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect("create thread");
@@ -4627,6 +4645,8 @@ async fn thread_summary_names_the_workspace_branch() {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect("create thread");
@@ -5905,6 +5925,8 @@ async fn opening_a_pr_from_a_thread_links_it() {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect("create thread");

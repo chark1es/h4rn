@@ -144,6 +144,11 @@ pub struct ThreadMeta {
     pub model_fast: BTreeMap<String, bool>,
     /// Worktree intent recorded at creation.
     pub worktree: Option<WorktreeRequest>,
+    /// Whether the thread is a chat (no project, its own chats folder).
+    ///
+    /// Kept on the row rather than read from the path, so a chat stays a chat
+    /// if the chats folder moves later.
+    pub chat: bool,
     /// Creation time, used as the initial lifecycle clock.
     pub created_at: DateTime<Utc>,
     /// Cumulative usage.
@@ -256,6 +261,7 @@ impl ThreadMeta {
             forked_from: None,
             handoff_pending: false,
             switch_generation: 0,
+            chat: false,
         }
     }
 
@@ -1254,6 +1260,7 @@ impl SqliteJournal {
                 forked_json    TEXT,
                 handoff_pending INTEGER NOT NULL DEFAULT 0,
                 switch_generation INTEGER NOT NULL DEFAULT 0,
+                chat           INTEGER NOT NULL DEFAULT 0,
                 queued_json    TEXT NOT NULL DEFAULT '[]',
                 claimed_json   TEXT NOT NULL DEFAULT '[]'
             )",
@@ -1281,6 +1288,7 @@ impl SqliteJournal {
                 ("forked_json", "TEXT"),
                 ("handoff_pending", "INTEGER NOT NULL DEFAULT 0"),
                 ("switch_generation", "INTEGER NOT NULL DEFAULT 0"),
+                ("chat", "INTEGER NOT NULL DEFAULT 0"),
                 ("reasoning_effort", "TEXT"),
                 ("fast", "INTEGER NOT NULL DEFAULT 0"),
                 ("model_fast_json", "TEXT NOT NULL DEFAULT '{}'"),
@@ -1838,8 +1846,8 @@ async fn upsert_thread_on(
     let model_fast_json = serde_json::to_string(&meta.model_fast)?;
     sqlx::query(
         "INSERT INTO daemon_threads
-            (thread_id, host, harness, title, title_source, workspace_path, model, created_at, usage_json, resume_id, runtime_mode, reasoning_effort, fast, model_fast_json, advertised_models_json, worktree_json, parent_thread_id, subagent_id, agent_id, agent_fingerprint, parked_json, queued_json, claimed_json, imported_json, rewind_json, worktree_identity_json, provider_turns_json, forked_json, handoff_pending, switch_generation)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (thread_id, host, harness, title, title_source, workspace_path, model, created_at, usage_json, resume_id, runtime_mode, reasoning_effort, fast, model_fast_json, advertised_models_json, worktree_json, parent_thread_id, subagent_id, agent_id, agent_fingerprint, parked_json, queued_json, claimed_json, imported_json, rewind_json, worktree_identity_json, provider_turns_json, forked_json, handoff_pending, switch_generation, chat)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(thread_id) DO UPDATE SET
             host = excluded.host,
             harness = excluded.harness,
@@ -1868,7 +1876,8 @@ async fn upsert_thread_on(
             claimed_json = excluded.claimed_json,
             forked_json = excluded.forked_json,
             handoff_pending = excluded.handoff_pending,
-            switch_generation = excluded.switch_generation",
+            switch_generation = excluded.switch_generation,
+            chat = excluded.chat",
     )
     .bind(meta.thread_id.as_str())
     .bind(meta.host.as_str())
@@ -1900,6 +1909,7 @@ async fn upsert_thread_on(
     .bind(forked_json)
     .bind(meta.handoff_pending as i64)
     .bind(meta.switch_generation as i64)
+    .bind(meta.chat as i64)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -2070,7 +2080,7 @@ impl Journal for SqliteJournal {
 
     async fn list_threads(&self) -> Result<Vec<ThreadMeta>, JournalError> {
         let rows = sqlx::query(
-            "SELECT thread_id, host, harness, title, title_source, workspace_path, model, created_at, usage_json, resume_id, runtime_mode, reasoning_effort, fast, model_fast_json, advertised_models_json, worktree_json, parent_thread_id, subagent_id, agent_id, agent_fingerprint, parked_json, queued_json, claimed_json, imported_json, rewind_json, worktree_identity_json, provider_turns_json, forked_json, handoff_pending, switch_generation
+            "SELECT thread_id, host, harness, title, title_source, workspace_path, model, created_at, usage_json, resume_id, runtime_mode, reasoning_effort, fast, model_fast_json, advertised_models_json, worktree_json, parent_thread_id, subagent_id, agent_id, agent_fingerprint, parked_json, queued_json, claimed_json, imported_json, rewind_json, worktree_identity_json, provider_turns_json, forked_json, handoff_pending, switch_generation, chat
              FROM daemon_threads ORDER BY created_at ASC",
         )
         .fetch_all(&self.pool)
@@ -2155,6 +2165,7 @@ impl Journal for SqliteJournal {
                     .and_then(|json| serde_json::from_str(&json).ok()),
                 handoff_pending: row.try_get::<i64, _>("handoff_pending")? != 0,
                 switch_generation: row.try_get::<i64, _>("switch_generation").unwrap_or(0) as u64,
+                chat: row.try_get::<i64, _>("chat").unwrap_or(0) != 0,
             });
         }
         Ok(metas)
@@ -3880,6 +3891,7 @@ mod tests {
             forked_from: None,
             handoff_pending: false,
             switch_generation: 0,
+            chat: false,
         }
     }
 
@@ -3927,6 +3939,7 @@ mod tests {
             queue_revision: 0,
             active_turn_id: None,
             steer: false,
+            chat: false,
         }
     }
 

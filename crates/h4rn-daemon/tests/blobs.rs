@@ -463,6 +463,8 @@ async fn thread_messages_carry_attachment_metadata_and_materialise_a_path() {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect("create thread");

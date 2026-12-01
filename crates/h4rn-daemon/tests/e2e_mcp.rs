@@ -267,6 +267,8 @@ async fn real_harness_calls_h4rn_echo(harness: HarnessKind) {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
         })
         .await
         .expect("create thread");

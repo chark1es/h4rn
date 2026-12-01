@@ -334,6 +334,12 @@ pub struct NewThread {
     pub fast: bool,
     /// Worktree creation intent.
     pub worktree: Option<WorktreeRequest>,
+    /// Start a new worktree branch from the remote's default branch, fetched
+    /// first. Ignored without a worktree (T3 Code's `startFromOrigin`).
+    pub start_from_origin: bool,
+    /// A chat: no project, its own new folder under the chats folder. The
+    /// daemon picks the folder; `workspace_path` is ignored.
+    pub chat: bool,
 }
 
 /// Removes a just-created thread worktree unless the thread was created.
@@ -629,6 +635,10 @@ pub enum ManagerError {
     /// The request is malformed.
     #[error("{0}")]
     InvalidRequest(String),
+    /// A worktree was asked to start from the remote's default branch and
+    /// the remote is missing or could not be reached; nothing was created.
+    #[error("{0}")]
+    OriginUnavailable(String),
     /// A thread was created with a blank model. h4rn never chooses one on
     /// the person's behalf.
     #[error("Choose a model")]
@@ -672,6 +682,11 @@ impl ManagerError {
                 ProtoErrorCode::InvalidRequest,
                 message,
                 "Fix the request payload and retry",
+            ),
+            Self::OriginUnavailable(message) => ProtoError::new(
+                ProtoErrorCode::OriginUnavailable,
+                message,
+                "Try again when the remote can be reached, or start from the local branch instead; nothing was created",
             ),
             Self::ModelRequired => ProtoError::new(
                 ProtoErrorCode::InvalidRequest,
@@ -3087,6 +3102,7 @@ impl ThreadRecord {
                 .map(|imported| imported.source.harness()),
             agent_id: self.meta.agent_id.clone(),
             title: self.meta.title.clone(),
+            chat: self.meta.chat,
             workspace_path: self.meta.workspace_path.clone(),
             project_path: self
                 .meta
@@ -5504,6 +5520,56 @@ impl ThreadManager {
                 self.inner.local_host
             )));
         }
+        // A chat has no project: it gets its own new, empty folder under the
+        // chats folder, whatever workspace the client sent. The folder is
+        // removed again (only while still empty) if the create fails below.
+        let chat_folder = if request.chat {
+            if request
+                .worktree
+                .as_ref()
+                .is_some_and(|worktree| worktree.is_requested())
+            {
+                return Err(ManagerError::InvalidRequest(
+                    "a chat has no project, so it cannot run in a worktree".into(),
+                ));
+            }
+            if request.harness == HarnessKind::Acp
+                && request.agent_id.as_deref().is_some_and(|agent_id| {
+                    self.inner
+                        .harnesses
+                        .get(HarnessKind::Acp)
+                        .is_some_and(|harness| harness.instance_fixes_workspace(agent_id))
+                })
+            {
+                return Err(ManagerError::InvalidRequest(
+                    "this agent always runs in its own configured folder, so it cannot start a chat; start it in a project instead".into(),
+                ));
+            }
+            let root = crate::chats::chats_root().ok_or_else(|| {
+                ManagerError::Internal("this host has no home folder to keep chats in".into())
+            })?;
+            let prompt = request.prompt.clone();
+            let folder = tokio::task::spawn_blocking(move || {
+                crate::chats::create_chat_folder(&root, &prompt)
+            })
+            .await
+            .map_err(|error| {
+                ManagerError::Internal(format!("the chat setup task failed: {error}"))
+            })?
+            .map_err(|error| {
+                ManagerError::Internal(format!("could not create the chat's folder: {error}"))
+            })?;
+            let guard = crate::chats::ChatFolderGuard::new(folder.clone());
+            request.workspace_path = folder
+                .to_str()
+                .ok_or_else(|| {
+                    ManagerError::Internal("the chat folder's path is not valid UTF-8".into())
+                })?
+                .to_owned();
+            Some(guard)
+        } else {
+            None
+        };
         if request.workspace_path.trim().is_empty()
             || !std::path::Path::new(&request.workspace_path).is_absolute()
         {
@@ -5547,10 +5613,22 @@ impl ThreadManager {
                 ));
             };
             worktree_admission = Some(creator.admit().map_err(ManagerError::Conflict)?);
+            let base = if request.start_from_origin {
+                crate::worktrees::create::WorktreeBase::Origin
+            } else {
+                crate::worktrees::create::WorktreeBase::Head
+            };
             let created = creator
-                .create_for_thread(&request.workspace_path, worktree, &request.prompt)
+                .create_for_thread_from(&request.workspace_path, worktree, &request.prompt, base)
                 .await
-                .map_err(ManagerError::InvalidRequest)?;
+                .map_err(|error| match error {
+                    crate::worktrees::create::CreateError::OriginUnavailable(message) => {
+                        ManagerError::OriginUnavailable(message)
+                    }
+                    crate::worktrees::create::CreateError::Failed(message) => {
+                        ManagerError::InvalidRequest(message)
+                    }
+                })?;
             // The guard exists before the path conversion below, so a checkout
             // whose path cannot be carried as UTF-8 is rolled back too.
             let guard = WorktreeRollback(Some(created));
@@ -5610,6 +5688,7 @@ impl ThreadManager {
             forked_from: None,
             handoff_pending: false,
             switch_generation: 0,
+            chat: request.chat,
         };
         meta.worktree_identity =
             crate::worktrees::git::linked_identity(std::path::Path::new(&meta.workspace_path));
@@ -5720,6 +5799,9 @@ impl ThreadManager {
         worktree_keep_pause::before_keep(thread_id.as_str()).await;
         worktree_guard.keep();
         drop(worktree_admission.take());
+        if let Some(folder) = chat_folder {
+            folder.keep();
+        }
 
         if title_eligible {
             self.inner
@@ -5820,6 +5902,7 @@ impl ThreadManager {
             // prompt is delivered.
             handoff_pending: !native_resume,
             switch_generation: 0,
+            chat: false,
         };
         let mut state = ThreadState::new(created_at);
         state.last_activity = last_active;
@@ -6160,6 +6243,8 @@ impl ThreadManager {
             // flag when its copy is abandoned.
             handoff_pending: !native_fork,
             switch_generation: 0,
+            // A fork runs in its source's folder, so a chat's fork is a chat too.
+            chat: meta.chat,
         };
         let mut state = ThreadState::new(created_at);
         state.last_activity = last_active;
@@ -19640,6 +19725,46 @@ mod tests {
         dir
     }
 
+    /// Starting from origin in a repository with no remote is refused with
+    /// its own error code, so the client can offer a local start instead, and
+    /// no thread, checkout or branch is made.
+    #[tokio::test]
+    async fn a_start_from_origin_without_a_remote_is_refused_cleanly() {
+        let repo = worktree_repo();
+        let data = tempfile::tempdir().expect("data");
+        let manager = open_test_manager(FakeHarness::new(), HostId::new("host_test")).await;
+        manager.set_worktree_creator(Arc::new(crate::worktrees::create::WorktreeCreator::new(
+            data.path().to_path_buf(),
+            Arc::new(crate::worktrees::settings::WorktreeSettingsStore::in_memory()),
+        )));
+        let mut request = new_thread(HostId::new("host_test"), repo.path(), "From origin");
+        request.worktree = Some(h4rn_protocol::WorktreeRequest::Generated(true));
+        request.start_from_origin = true;
+        let error = manager
+            .create_thread(request)
+            .await
+            .expect_err("there is no remote");
+        assert!(
+            matches!(error, ManagerError::OriginUnavailable(ref message) if message.contains("no remote")),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.into_proto().code,
+            h4rn_protocol::ProtoErrorCode::OriginUnavailable
+        );
+        assert!(
+            manager
+                .list_threads(&ThreadFilter::default())
+                .await
+                .is_empty()
+        );
+        assert!(
+            crate::worktrees::git::list_worktrees(repo.path())
+                .expect("worktrees")
+                .is_empty()
+        );
+    }
+
     /// A failure after the checkout exists removes the checkout and the branch
     /// h4rn made, and does the git work off the async runtime.
     #[tokio::test]
@@ -20473,6 +20598,8 @@ mod tests {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
         }
     }
 
@@ -20742,6 +20869,60 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    /// A chat has no project: it runs in its own new folder under the chats
+    /// folder, whatever workspace the client sent, and stays a chat after a
+    /// restart. A chat never gets a worktree.
+    #[tokio::test]
+    async fn a_chat_runs_in_its_own_new_folder() {
+        let chats = tempfile::tempdir().expect("chats");
+        let root = chats.path().join("h4rn").join("chats");
+        crate::chats::test_root::set(Some(root.clone()));
+        let host = HostId::new("host_test");
+        let journal = Arc::new(SqliteJournal::in_memory().await.expect("journal"));
+        let manager = ThreadManager::open(
+            Arc::clone(&journal) as Arc<dyn Journal>,
+            Arc::new(StaticHarnessCatalog::with(Arc::new(FakeHarness::new()))),
+            host.clone(),
+            ThreadManagerOptions {
+                tick_interval: Duration::from_secs(3600),
+                ..ThreadManagerOptions::default()
+            },
+            None,
+        )
+        .await
+        .expect("manager");
+
+        let mut worktree = new_thread(host.clone(), std::path::Path::new(""), "a chat");
+        worktree.chat = true;
+        worktree.worktree = Some(h4rn_protocol::WorktreeRequest::Generated(true));
+        let error = manager
+            .create_thread(worktree)
+            .await
+            .expect_err("a chat cannot use a worktree");
+        assert!(
+            matches!(error, ManagerError::InvalidRequest(ref message) if message.contains("worktree")),
+            "{error:?}"
+        );
+        assert!(!root.exists(), "nothing was made for the refused chat");
+
+        let mut request = new_thread(
+            host.clone(),
+            std::path::Path::new(""),
+            "Plan a trip to Kyoto",
+        );
+        request.chat = true;
+        let created = manager.create_thread(request).await.expect("create");
+        let folder = root.join("plan-a-trip-to-kyoto");
+        assert!(created.summary.chat);
+        assert_eq!(created.summary.workspace_path, folder.display().to_string());
+        assert!(folder.is_dir());
+
+        let journal: Arc<dyn Journal> = journal;
+        let stored = persisted_meta(&journal, &created.thread_id).await;
+        assert!(stored.chat, "the chat flag survives a restart");
+        crate::chats::test_root::set(None);
     }
 
     /// Shutdown waits for a rollback that has already started, instead of
@@ -21389,6 +21570,8 @@ mod tests {
                 reasoning_effort: None,
                 fast: false,
                 worktree: None,
+                start_from_origin: false,
+                chat: false,
             })
             .await
             .expect("create");
