@@ -1,9 +1,10 @@
 import { useEffect } from "react";
 import { openGuestShare } from "@/features/guest/guestStore";
-import { threadsForTab } from "@/lib/inbox";
+import { getThreadSettings } from "@/features/threads/settings";
+import { inboxForState, isSettled, isSnoozed, visibleInboxOrder } from "@/lib/inbox";
 import { type CommandId, chordFromEvent, commandSpec, matchCommand } from "@/lib/keybindings";
+import { canSnooze } from "@/lib/snooze";
 import {
-  acknowledgeThread,
   getState,
   interruptThread,
   navigate,
@@ -15,18 +16,19 @@ import {
   requestFilesFocus,
   respondApproval,
   setPanelTab,
-  setTab,
-  setThreadTab,
   setUi,
   snoozeThread,
   steerOldestQueued,
   togglePanel,
   togglePin,
+  toggleSettle,
   toggleSidebar,
   toggleTerminal,
   toggleTheme,
   toggleView,
+  wakeThread,
 } from "@/lib/store/appStore";
+import { releaseUndoShortcut, undoClaimsShortcut, undoLatestThreadAction } from "@/lib/threadUndo";
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -49,7 +51,12 @@ function openThreadRoute(state: State): string | null {
 }
 
 function stepThread(state: State, direction: 1 | -1): boolean {
-  const visible = threadsForTab(state, state.ui.tab, Date.now());
+  const settings = getThreadSettings();
+  const parts = inboxForState(state, Date.now(), {
+    workingSection: settings.workingSection,
+    groupByProject: settings.groupByProject,
+  });
+  const visible = visibleInboxOrder(parts, settings.openSections, state.ui.selectedThreadId);
   if (visible.length === 0) return false;
   const currentId = openThreadRoute(state) ?? state.ui.selectedThreadId;
   const index = visible.findIndex((thread) => thread.thread_id === currentId);
@@ -105,15 +112,6 @@ export function runCommand(id: CommandId, state: State = getState()): boolean {
     case "nav.tools":
       navigate({ kind: "placeholder", surface: "library", path: "/library" });
       return true;
-    case "tab.working":
-      setTab("working");
-      return true;
-    case "tab.done":
-      setTab("done");
-      return true;
-    case "tab.settled":
-      setTab("settled");
-      return true;
     case "thread.next":
       return stepThread(state, 1);
     case "thread.previous":
@@ -146,27 +144,27 @@ export function runCommand(id: CommandId, state: State = getState()): boolean {
       );
       return true;
     case "thread.settle":
-      if (!thread || thread.tab === "settled") return false;
-      void setThreadTab(thread.thread_id, "settled");
-      return true;
-    case "thread.acknowledge":
-      if (thread?.tab !== "done") return false;
-      void acknowledgeThread(thread.thread_id);
+      // T3's Settle shortcut: settles an unsettled thread, un-settles a settled one.
+      if (!thread) return false;
+      toggleSettle(thread.thread_id);
       return true;
     case "thread.snooze":
       if (!thread) return false;
+      if (isSnoozed(thread, Date.now())) {
+        void wakeThread(thread.thread_id);
+        return true;
+      }
+      if (!canSnooze(thread)) return false;
       void snoozeThread(thread.thread_id, new Date(Date.now() + 3_600_000).toISOString());
       return true;
     case "thread.pin":
       if (!thread) return false;
-      void togglePin(thread.thread_id);
+      togglePin(thread.thread_id);
       return true;
-    case "thread.reopen":
-      if (thread?.tab !== "settled") return false;
-      void setThreadTab(thread.thread_id, "done");
-      return true;
+    case "thread.undo":
+      return undoLatestThreadAction();
     case "guest.share":
-      if (!thread || thread.tab === "settled") return false;
+      if (!thread || isSettled(thread)) return false;
       openGuestShare(thread.thread_id);
       return true;
     case "composer.attach":
@@ -243,10 +241,15 @@ export function useKeyboardShortcuts(): void {
       if (state.ui.recordingShortcut) return;
 
       const chord = chordFromEvent(event);
-      if (!chord) return;
-      const id = matchCommand(chord);
+      const id = chord ? matchCommand(chord) : null;
+      // Any other key hands mod+z back to text fields (T3's Undo notice owns
+      // it only until the person types or presses something else).
+      if (id !== "thread.undo" && !["Meta", "Control", "Shift", "Alt"].includes(event.key)) {
+        releaseUndoShortcut();
+      }
       if (!id) return;
       if (isTypingTarget(event.target) && !commandSpec(id).inInputs) return;
+      if (id === "thread.undo" && isTypingTarget(event.target) && !undoClaimsShortcut()) return;
       if (runCommand(id, state)) event.preventDefault();
     };
 

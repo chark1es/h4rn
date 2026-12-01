@@ -5,6 +5,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HostSummary, ThreadSummary } from "@/gen";
 
+const actions = vi.hoisted(() => ({
+  settleThread: vi.fn(async () => true),
+  unsettleThread: vi.fn(async () => true),
+  wakeThread: vi.fn(async () => true),
+}));
+
+vi.mock("@/lib/store/appStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/store/appStore")>()),
+  ...actions,
+}));
+
 import { ThreadRow } from "./ThreadRow";
 
 function summary(branch: string | null): ThreadSummary {
@@ -57,15 +68,9 @@ function renderRow(branch: string | null) {
     <ThreadRow
       thread={summary(branch)}
       host={undefined}
-      index={0}
       selected={false}
       now={Date.parse("2026-01-01T00:00:00.000Z")}
       onOpen={vi.fn()}
-      onAcknowledge={vi.fn()}
-      onSettle={vi.fn()}
-      onReopen={vi.fn()}
-      onPin={vi.fn()}
-      onSnooze={vi.fn()}
     />,
   );
 }
@@ -143,19 +148,7 @@ describe("ThreadRow", () => {
 
   it("shows Request in the sidebar while a guest message waits", () => {
     render(
-      <ThreadRow
-        thread={thread}
-        host={host}
-        index={0}
-        selected={false}
-        now={Date.now()}
-        onOpen={vi.fn()}
-        onAcknowledge={vi.fn()}
-        onSettle={vi.fn()}
-        onReopen={vi.fn()}
-        onPin={vi.fn()}
-        onSnooze={vi.fn()}
-      />,
+      <ThreadRow thread={thread} host={host} selected={false} now={Date.now()} onOpen={vi.fn()} />,
     );
     expect(screen.getByText("Request")).toBeTruthy();
     expect(screen.getByRole("option", { name: /Fix the flaky auth test/ })).toBeTruthy();
@@ -166,15 +159,9 @@ describe("ThreadRow", () => {
       <ThreadRow
         thread={{ ...thread, agent_state: "awaiting_approval" }}
         host={host}
-        index={0}
         selected={false}
         now={Date.now()}
         onOpen={vi.fn()}
-        onAcknowledge={vi.fn()}
-        onSettle={vi.fn()}
-        onReopen={vi.fn()}
-        onPin={vi.fn()}
-        onSnooze={vi.fn()}
       />,
     );
     expect(screen.getByText("Needs approval")).toBeTruthy();
@@ -182,26 +169,22 @@ describe("ThreadRow", () => {
 });
 
 describe("ThreadRow actions", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
 
-  function renderRow(onAcknowledge = vi.fn()) {
+  function renderRow(patch: Partial<ThreadSummary> = {}) {
     render(
       <ThreadRow
-        thread={{ ...thread, tab: "done", agent_state: "done" }}
+        thread={{ ...thread, tab: "done", agent_state: "done", section: "active", ...patch }}
         host={host}
-        index={0}
         selected
         tabStop
-        now={Date.now()}
+        now={Date.parse("2026-11-23T10:00:00Z")}
         onOpen={vi.fn()}
-        onAcknowledge={onAcknowledge}
-        onSettle={vi.fn()}
-        onReopen={vi.fn()}
-        onPin={vi.fn()}
-        onSnooze={vi.fn()}
       />,
     );
-    return onAcknowledge;
   }
 
   it("keeps buttons out of the option", () => {
@@ -211,19 +194,47 @@ describe("ThreadRow actions", () => {
     expect(screen.getByRole("button", { name: /Actions for/ }).tabIndex).toBe(0);
   });
 
+  it("offers Settle on hover for an active thread", async () => {
+    renderRow();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Settle Fix the flaky auth test" }));
+    });
+    expect(actions.settleThread).toHaveBeenCalledWith("th_1");
+  });
+
+  it("offers Un-settle on a settled thread and Wake on a snoozed one", async () => {
+    renderRow({ settled_override: "settled", section: "settled" });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Un-settle Fix the flaky auth test" }));
+    });
+    expect(actions.unsettleThread).toHaveBeenCalledWith("th_1");
+    cleanup();
+    renderRow({ snoozed_until: "2999-01-01T00:00:00Z", section: "snoozed" });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Wake Fix the flaky auth test" }));
+    });
+    expect(actions.wakeThread).toHaveBeenCalledWith("th_1");
+  });
+
+  it("marks a pinned row with a pin", () => {
+    renderRow({ pinned: true, section: "pinned" });
+    expect(screen.getByRole("img", { name: "Pinned" })).toBeTruthy();
+  });
+
   it("opens the row menu from the keyboard's context menu key and runs an item", async () => {
-    const onAcknowledge = renderRow();
+    renderRow();
     const option = screen.getByRole("option");
     option.focus();
     await act(async () => {
       // Browsers turn Shift+F10 and the menu key into a contextmenu event on the focused element.
       fireEvent.contextMenu(option);
     });
-    const item = screen.getByRole("menuitem", { name: "Acknowledge" });
-    expect(item.getAttribute("aria-keyshortcuts")).toMatch(/Alt\+A$/);
+    expect(screen.queryByRole("menuitem", { name: /Acknowledge/ })).toBeNull();
+    const item = screen.getByRole("menuitem", { name: /Settle thread/ });
+    expect(item.getAttribute("aria-keyshortcuts")).toMatch(/Shift\+S$/);
     await act(async () => {
       fireEvent.click(item);
     });
-    expect(onAcknowledge).toHaveBeenCalledTimes(1);
+    expect(actions.settleThread).toHaveBeenCalledWith("th_1");
   });
 });

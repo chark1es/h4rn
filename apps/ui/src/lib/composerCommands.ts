@@ -14,6 +14,7 @@
 import type { ThreadSummary } from "@/gen";
 import type { CommandSearchItem } from "@/lib/composerMenu";
 import { i18n } from "@/lib/i18n";
+import { isWorking } from "@/lib/inbox";
 import type { PhonePanelTab } from "@/lib/phonePanels";
 import {
   interruptThread,
@@ -59,7 +60,7 @@ export function composerCommands(
     else setPanelTab(tab);
   };
 
-  if (summary.tab === "working") {
+  if (isWorking(summary)) {
     commands.push({
       id: "thread.stop",
       label: i18n.t("composer:commands.stop.label"),

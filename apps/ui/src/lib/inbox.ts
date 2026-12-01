@@ -285,6 +285,25 @@ export function settledTail(
   return visible;
 }
 
+/**
+ * The rows the list shows, in order: Pinned, Active, then each folding
+ * section's rows while it is open (and the open thread while it is closed).
+ * Next and Previous thread walk this.
+ */
+export function visibleInboxOrder(
+  parts: InboxPartition,
+  open: Record<ShelfSection, boolean>,
+  selectedId: string | null,
+): ThreadSummary[] {
+  return [
+    ...parts.pinned,
+    ...parts.active,
+    ...shelfRows(parts.working, open.working, selectedId),
+    ...shelfRows(parts.snoozed, open.snoozed, selectedId),
+    ...shelfRows(parts.settled, open.settled, selectedId),
+  ];
+}
+
 /** Every thread in list order (Pinned, Active, Working, Snoozed, Settled). */
 export function inboxOrder(parts: InboxPartition): ThreadSummary[] {
   return SECTION_ORDER.flatMap((section) => parts[section]);

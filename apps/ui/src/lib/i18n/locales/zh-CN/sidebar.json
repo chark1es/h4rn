@@ -197,5 +197,10 @@
     "tomorrow": "明天",
     "nextWeek": "下周",
     "nextWeekday": "下{{day}}"
+  },
+  "unpinConfirm": {
+    "title": "取消置顶“{{title}}”？",
+    "titleUntitled": "取消置顶这个对话？",
+    "body": "它会从“已置顶”移到“活跃”。几秒内可以撤消。"
   }
 }

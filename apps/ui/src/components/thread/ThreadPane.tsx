@@ -12,6 +12,7 @@ import { useIsPhone } from "@/hooks/use-media-query";
 import { glyphForAgentState } from "@/lib/agent";
 import { harnessLabel } from "@/lib/entities";
 import { absoluteTime } from "@/lib/format";
+import { isWorking } from "@/lib/inbox";
 import { onPhonePanel } from "@/lib/phonePanels";
 import {
   ensureThread,
@@ -257,7 +258,7 @@ export function ThreadPane({ threadId }: { threadId: string }) {
         stale={stale}
       />
 
-      {loaded && offline && summary.tab === "working" ? (
+      {loaded && offline && isWorking(summary) ? (
         <div
           className="q-banner wrap"
           style={{ margin: "12px auto 0", maxWidth: 656, width: "calc(100% - 64px)" }}

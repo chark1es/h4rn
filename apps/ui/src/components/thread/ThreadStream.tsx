@@ -9,6 +9,7 @@ import { useIsPhone } from "@/hooks/use-media-query";
 import { harnessLabel } from "@/lib/entities";
 import { absoluteTime, formatCost, formatTokens } from "@/lib/format";
 import { formatDuration } from "@/lib/i18n";
+import { isSettled, isWorking } from "@/lib/inbox";
 import { useApp } from "@/lib/store/appStore";
 import type { MessageItem, PendingMessage, StreamTurn } from "@/lib/store/projection";
 import { isRealTurn } from "@/lib/store/projection";
@@ -62,7 +63,8 @@ function PendingTurn({ message }: { message: PendingMessage }) {
  */
 export function ThreadReceipt({ summary, turns }: { summary: ThreadSummary; turns: StreamTurn[] }) {
   const { t } = useTranslation("thread");
-  if (summary.tab !== "done" || summary.agent_state !== "done") return null;
+  // Only a finished turn on a thread that is neither working nor settled.
+  if (isWorking(summary) || isSettled(summary) || summary.agent_state !== "done") return null;
   // A switch divider is not a turn the agent wrote: it must neither make a
   // conversation look imported nor hide that it was.
   const written = turns.filter(isRealTurn);

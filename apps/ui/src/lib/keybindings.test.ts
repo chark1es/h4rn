@@ -105,7 +105,9 @@ describe("keybindings", () => {
     expect(bindingFor("thread.permissions")).toBe("mod+shift+a");
     const chord = chordFromEvent(press("KeyA", "A", { shiftKey: true }));
     expect(chord && matchCommand(chord)).toBe("thread.permissions");
-    // Acknowledge moved off the chord the permission picker owns.
-    expect(bindingFor("thread.acknowledge")).toBe("mod+alt+a");
+    // T3's thread shortcuts: settle toggles, pin toggles, mod+z undoes.
+    expect(bindingFor("thread.settle")).toBe("mod+shift+s");
+    expect(bindingFor("thread.pin")).toBe("mod+alt+p");
+    expect(bindingFor("thread.undo")).toBe("mod+z");
   });
 });

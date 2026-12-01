@@ -69,7 +69,6 @@ const mock = vi.hoisted(() => {
 
 vi.mock("@/lib/store/appStore", () => ({
   useApp: (selector: (state: unknown) => unknown) => selector(mock.state),
-  acknowledgeThread: vi.fn(),
   closePalette: mock.closePalette,
   openLinkPullRequest: mock.openLinkPullRequest,
   getClient: mock.getClient,
@@ -83,10 +82,13 @@ vi.mock("@/lib/store/appStore", () => ({
   requestSearchFocus: vi.fn(),
   respondApproval: vi.fn(),
   setPanelTab: vi.fn(),
-  setTab: vi.fn(),
-  setThreadTab: vi.fn(),
+  setThreadAutoSettle: vi.fn(),
+  snoozeThread: vi.fn(),
+  threadLifecycleSupported: () => true,
   togglePanel: vi.fn(),
   togglePin: vi.fn(),
+  toggleSettle: vi.fn(),
+  wakeThread: vi.fn(),
   toggleSidebar: vi.fn(),
   toggleTerminal: vi.fn(),
   toggleTheme: vi.fn(),

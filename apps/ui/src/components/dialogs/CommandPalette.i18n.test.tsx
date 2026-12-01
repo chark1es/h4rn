@@ -122,8 +122,7 @@ describe("command palette in another language", () => {
     );
     expect(screen.getByText("Navegación")).toBeTruthy();
     // One name per command, shared with Settings → Shortcuts.
-    expect(commandName("tab.working")).toBe("Mostrar «En curso»");
-    expect(screen.getByText("Mostrar «En curso»")).toBeTruthy();
+    expect(commandName("thread.settle")).toBe("Resolver o reabrir el hilo");
     expect(screen.getByText("Resolver el hilo")).toBeTruthy();
     expect(screen.getByText("Abrir api en el IDE")).toBeTruthy();
     expect(screen.queryByText("Show Working")).toBeNull();
@@ -143,8 +142,8 @@ describe("command palette in another language", () => {
     expect(rows()[0]).toContain("Resolver el hilo");
     search("archive");
     expect(rows().some((row) => row.includes("Resolver el hilo"))).toBe(true);
-    search("Show Working");
-    expect(rows()[0]).toContain("Mostrar «En curso»");
+    search("snooze");
+    expect(rows()[0]).toContain("Posponer una hora");
   });
 
   it("matches Spanish without accents and Chinese and Japanese by their words", async () => {

@@ -37,8 +37,8 @@ describe("Keyboard shortcuts dialog", () => {
     expect(screen.getByRole("button", { name: "Ajustes → Atajos" })).toBeTruthy();
     const groups = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
     expect(groups).toEqual(["General", "Navegación", "Hilo", "Paneles", "Mientras escribes"]);
-    expect(screen.getByText("Mostrar «En curso»")).toBeTruthy();
+    expect(screen.getByText("Resolver o reabrir el hilo")).toBeTruthy();
     expect(screen.getByText("Nueva línea")).toBeTruthy();
-    expect(screen.queryByText("Show Working")).toBeNull();
+    expect(screen.queryByText("Settle or un-settle thread")).toBeNull();
   });
 });

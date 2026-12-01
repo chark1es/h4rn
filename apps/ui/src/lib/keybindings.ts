@@ -29,9 +29,6 @@ export type CommandId =
   | "nav.issues"
   | "nav.usage"
   | "nav.tools"
-  | "tab.working"
-  | "tab.done"
-  | "tab.settled"
   | "thread.next"
   | "thread.previous"
   | "thread.reply"
@@ -42,10 +39,9 @@ export type CommandId =
   | "turn.next"
   | "turn.previous"
   | "thread.settle"
-  | "thread.acknowledge"
   | "thread.snooze"
   | "thread.pin"
-  | "thread.reopen"
+  | "thread.undo"
   | "guest.share"
   | "terminal.toggle"
   | "panel.changes"
@@ -133,9 +129,6 @@ export const COMMANDS: readonly CommandSpec[] = [
     binding: "mod+shift+m",
     inInputs: true,
   },
-  { id: "tab.working", group: "Navigate", binding: "mod+1", inInputs: true },
-  { id: "tab.done", group: "Navigate", binding: "mod+2", inInputs: true },
-  { id: "tab.settled", group: "Navigate", binding: "mod+3", inInputs: true },
   {
     id: "thread.next",
     group: "Navigate",
@@ -192,12 +185,6 @@ export const COMMANDS: readonly CommandSpec[] = [
     inInputs: true,
   },
   {
-    id: "thread.acknowledge",
-    group: "Thread",
-    binding: "mod+alt+a",
-    inInputs: true,
-  },
-  {
     id: "thread.snooze",
     group: "Thread",
     binding: "mod+alt+s",
@@ -216,9 +203,11 @@ export const COMMANDS: readonly CommandSpec[] = [
     inInputs: true,
   },
   {
-    id: "thread.reopen",
+    // T3's thread.undo: right after an action it works even in a text field,
+    // until another key is pressed; the handler leaves the key alone otherwise.
+    id: "thread.undo",
     group: "Thread",
-    binding: "mod+alt+u",
+    binding: "mod+z",
     inInputs: true,
   },
   {

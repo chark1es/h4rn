@@ -18,13 +18,12 @@
       "previous": "前のスレッド",
       "reply": "コンポーザーにフォーカス",
       "permissions": "スレッドの権限",
-      "settle": "スレッドを整理",
-      "acknowledge": "確認（完了）",
-      "snooze": "1 時間スヌーズ",
-      "pin": "「作業中」に残す",
-      "reopen": "整理済みのスレッドを再び開く",
+      "settle": "スレッドを整理／整理を解除",
+      "snooze": "1 時間スヌーズ／スヌーズを解除",
+      "pin": "スレッドをピン留め／ピン留めを外す",
       "steerQueuedMessage": "キュー内で最も古いメッセージをステア",
-      "editQueuedMessage": "キュー内で最新のメッセージを編集"
+      "editQueuedMessage": "キュー内で最新のメッセージを編集",
+      "undo": "直前のスレッド操作を元に戻す"
     },
     "settings": {
       "open": "設定"
@@ -38,11 +37,6 @@
       "issues": "Issue へ移動",
       "usage": "使用量へ移動",
       "tools": "MCP サーバーとスキルへ移動"
-    },
-    "tab": {
-      "working": "「作業中」を表示",
-      "done": "「完了」を表示",
-      "settled": "「整理済み」を表示"
     },
     "approval": {
       "approve": "保留中の操作を承認",
@@ -90,7 +84,7 @@
       "switchHarness": "harness を切り替え…",
       "linkPullRequest": "プルリクエストをリンク…",
       "fork": "最新のターンからフォーク",
-      "unpin": "「作業中」から外す",
+      "unpin": "ピン留めを外す",
       "searchThreads": "スレッドを検索…",
       "pairDevice": "デバイスをペアリング…",
       "hosts": "ホスト",
@@ -103,7 +97,14 @@
       "showSidebar": "サイドバーを表示",
       "hideSidebar": "サイドバーを隠す",
       "copyLink": "スレッドのリンクをコピー",
-      "reconnect": "デーモンに再接続"
+      "reconnect": "デーモンに再接続",
+      "pin": "スレッドをピン留め",
+      "settle": "スレッドを整理",
+      "unsettle": "整理を解除",
+      "wake": "スヌーズを解除",
+      "autoSettleNever": "このスレッドを自動整理しない",
+      "autoSettleFollow": "このスレッドを設定どおり自動整理する",
+      "snooze": "1 時間スヌーズ"
     },
     "footer": {
       "move": "選択",

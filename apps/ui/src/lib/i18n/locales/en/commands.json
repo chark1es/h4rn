@@ -18,13 +18,12 @@
       "previous": "Previous thread",
       "reply": "Focus the composer",
       "permissions": "Thread permissions",
-      "settle": "Settle thread",
-      "acknowledge": "Acknowledge (Done)",
-      "snooze": "Snooze for an hour",
-      "pin": "Keep in Working",
-      "reopen": "Reopen a settled thread",
+      "settle": "Settle or un-settle thread",
+      "snooze": "Snooze for an hour, or wake",
+      "pin": "Pin or unpin thread",
       "steerQueuedMessage": "Steer the oldest queued message",
-      "editQueuedMessage": "Edit the newest queued message"
+      "editQueuedMessage": "Edit the newest queued message",
+      "undo": "Undo the last thread action"
     },
     "settings": {
       "open": "Settings"
@@ -38,11 +37,6 @@
       "issues": "Go to issues",
       "usage": "Go to usage",
       "tools": "Go to MCP servers and skills"
-    },
-    "tab": {
-      "working": "Show Working",
-      "done": "Show Done",
-      "settled": "Show Settled"
     },
     "approval": {
       "approve": "Approve pending action",
@@ -90,7 +84,7 @@
       "switchHarness": "Switch harness…",
       "linkPullRequest": "Link pull request…",
       "fork": "Fork from latest turn",
-      "unpin": "Unpin from Working",
+      "unpin": "Unpin thread",
       "searchThreads": "Search threads…",
       "pairDevice": "Pair a device…",
       "hosts": "Hosts",
@@ -103,7 +97,14 @@
       "showSidebar": "Show sidebar",
       "hideSidebar": "Hide sidebar",
       "copyLink": "Copy thread link",
-      "reconnect": "Reconnect to the daemon"
+      "reconnect": "Reconnect to the daemon",
+      "pin": "Pin thread",
+      "settle": "Settle thread",
+      "unsettle": "Un-settle thread",
+      "wake": "Wake thread",
+      "autoSettleNever": "Never auto-settle this thread",
+      "autoSettleFollow": "Auto-settle this thread by the settings",
+      "snooze": "Snooze for an hour"
     },
     "footer": {
       "move": "Move",

@@ -188,12 +188,12 @@
     "showMore_other": "Mostrar {{count, number}} más"
   },
   "menu": {
-    "pin": "Fijar hilo",
-    "unpin": "Desfijar hilo",
-    "settle": "Resolver hilo",
-    "unsettle": "Reabrir hilo",
+    "pin": "Fijar el hilo",
+    "unpin": "Desfijar el hilo",
+    "settle": "Resolver el hilo",
+    "unsettle": "Reabrir el hilo",
     "snooze": "Posponer",
-    "wake": "Reactivar hilo",
+    "wake": "Reactivar el hilo",
     "autoSettle": "Resolución automática",
     "autoSettleFollow": "Seguir los ajustes",
     "autoSettleNever": "Nunca",
@@ -215,5 +215,10 @@
     "tomorrow": "Mañana",
     "nextWeek": "La próxima semana",
     "nextWeekday": "El próximo {{day}}"
+  },
+  "unpinConfirm": {
+    "title": "¿Desfijar «{{title}}»?",
+    "titleUntitled": "¿Desfijar este hilo?",
+    "body": "Pasará de «Fijados» a «Activos». Puedes deshacerlo durante unos segundos."
   }
 }

@@ -1,7 +1,4 @@
 import {
-  AlarmClockIcon,
-  ArchiveIcon,
-  CheckCheckIcon,
   ChevronLeftIcon,
   FileDiffIcon,
   GitBranchIcon,
@@ -10,9 +7,7 @@ import {
   MoreHorizontalIcon,
   PanelRightIcon,
   PencilIcon,
-  PinIcon,
   ServerIcon,
-  Share2Icon,
   SquareCodeIcon,
   SquareIcon,
   SunMoonIcon,
@@ -23,17 +18,16 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AgentGlyph } from "@/components/agent/AgentGlyph";
 import { EntityAvatar } from "@/components/agent/EntityAvatar";
+import { ThreadMenuItems } from "@/components/inbox/ThreadMenu";
 import { SidebarReveal } from "@/components/shell/Sidebar";
 import { GitActionsDialog } from "@/components/thread/GitActionsDialog";
 import { RenameThreadDialog } from "@/components/thread/RenameThreadDialog";
 import { ThreadForkLine } from "@/components/thread/ThreadForkLine";
-import { ShortcutCaps } from "@/components/ui/kbd";
 import {
   Menu,
   MenuContent,
   MenuFooter,
   MenuGroup,
-  MenuGroupLabel,
   MenuItem,
   MenuSeparator,
   MenuTrigger,
@@ -41,7 +35,6 @@ import {
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { CollapsedLabelTip, Tip, TruncatedText } from "@/components/ui/tooltip";
 import { ThreadPullRequestBadge } from "@/features/forge/ThreadPullRequestBadge";
-import { openGuestShare } from "@/features/guest/guestStore";
 import { useThreadSettings } from "@/features/threads/settings";
 import type { HostSummary, ThreadSummary } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
@@ -51,19 +44,16 @@ import { harnessSeed, machineSeed, threadHarnessLabel } from "@/lib/entities";
 import { latestForkableTurn } from "@/lib/fork";
 import { absoluteDateTime } from "@/lib/format";
 import { formatRelativeTime } from "@/lib/i18n";
+import { isSettled, isWorking } from "@/lib/inbox";
 import { titleWithShortcut } from "@/lib/keybindings";
 import {
-  acknowledgeThread,
   forkThread,
   interruptThread,
   navigate,
   panelFits,
   pushToast,
-  setThreadTab,
   setView,
-  snoozeThread,
   togglePanel,
-  togglePin,
   toggleTheme,
   useApp,
 } from "@/lib/store/appStore";
@@ -170,7 +160,7 @@ export function ThreadHeader({
   const [renaming, setRenaming] = useState(false);
   const [gitOpen, setGitOpen] = useState(false);
   const hostOnline = host?.online ?? false;
-  const working = summary.tab === "working";
+  const working = isWorking(summary);
   const turns = useApp((state) => state.logs[summary.thread_id]?.turns ?? NO_TURNS);
   const forkTurn = latestForkableTurn(turns);
   const threadSettings = useThreadSettings();
@@ -188,7 +178,7 @@ export function ThreadHeader({
   const isPhone = useIsPhone();
   const hostName = host?.name ?? summary.host;
   const stateLabel =
-    summary.tab === "done" && summary.agent_state === "done"
+    !isSettled(summary) && summary.agent_state === "done"
       ? t("header.doneAge", {
           when: formatRelativeTime(summary.last_activity, Date.now(), {
             numeric: "auto",
@@ -207,15 +197,9 @@ export function ThreadHeader({
         />
       </MenuTrigger>
       <MenuContent align="end" className="min-w-56">
+        <ThreadMenuItems thread={summary} shortcuts label={t("header.thread")} />
+        <MenuSeparator />
         <MenuGroup>
-          <MenuGroupLabel>{t("header.thread")}</MenuGroupLabel>
-          <MenuItem
-            icon={<PinIcon />}
-            command="thread.pin"
-            onSelect={() => void togglePin(summary.thread_id)}
-          >
-            {summary.pinned ? t("header.menu.unpin") : t("header.menu.keep")}
-          </MenuItem>
           <MenuItem icon={<PencilIcon />} onSelect={() => setRenaming(true)}>
             {t("header.menu.rename")}
           </MenuItem>
@@ -231,39 +215,8 @@ export function ThreadHeader({
           <MenuItem icon={<GitBranchIcon />} onSelect={() => setGitOpen(true)}>
             {t("header.menu.git")}
           </MenuItem>
-          <MenuItem
-            icon={<CheckCheckIcon />}
-            onSelect={() => void setThreadTab(summary.thread_id, "done")}
-          >
-            {t("header.menu.moveToDone")}
-          </MenuItem>
-          <MenuItem
-            icon={<ArchiveIcon />}
-            command="thread.settle"
-            onSelect={() => void setThreadTab(summary.thread_id, "settled")}
-          >
-            {t("header.menu.settleNow")}
-          </MenuItem>
-          <MenuItem
-            icon={<AlarmClockIcon />}
-            command="thread.snooze"
-            onSelect={() =>
-              void snoozeThread(summary.thread_id, new Date(Date.now() + 3_600_000).toISOString())
-            }
-          >
-            {t("header.menu.snoozeHour")}
-          </MenuItem>
         </MenuGroup>
         <MenuSeparator />
-        {summary.tab !== "settled" ? (
-          <MenuItem
-            icon={<Share2Icon />}
-            command="guest.share"
-            onSelect={() => openGuestShare(summary.thread_id)}
-          >
-            {t("header.menu.share")}
-          </MenuItem>
-        ) : null}
         <MenuItem
           icon={<LinkIcon />}
           onSelect={() => {
@@ -444,27 +397,6 @@ export function ThreadHeader({
               <span className="q-clabel">{t("header.stop")}</span>
             </button>
           </CollapsedLabelTip>
-        ) : null}
-
-        {summary.tab === "done" ? (
-          <>
-            <button
-              type="button"
-              className="q-btn secondary"
-              onClick={() =>
-                void snoozeThread(summary.thread_id, new Date(Date.now() + 3_600_000).toISOString())
-              }
-            >
-              {t("header.snooze")}
-            </button>
-            <button
-              type="button"
-              className="q-btn primary"
-              onClick={() => void acknowledgeThread(summary.thread_id)}
-            >
-              {t("header.acknowledge")} <ShortcutCaps command="thread.acknowledge" />
-            </button>
-          </>
         ) : null}
 
         {threadMenu}
