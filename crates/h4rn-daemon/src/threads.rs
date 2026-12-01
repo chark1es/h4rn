@@ -13307,15 +13307,23 @@ impl Inner {
             // runs. Like a model change a running turn deferred, its levels
             // are not this thread's: they are not published, and a level is
             // checked against the chosen model until the next start.
+            // The saved model is satisfied when the session runs it, or when
+            // both name the agent's default alias (in any spelling it
+            // accepts): the session then runs whatever that alias resolves to.
+            let satisfied = |started: &str, saved: &str| {
+                controls.as_ref().is_some_and(|controls| {
+                    controls
+                        .current_model
+                        .as_deref()
+                        .is_some_and(|current| current.eq_ignore_ascii_case(saved.trim()))
+                        || (is_default_model(controls, saved)
+                            && is_default_model(controls, started))
+                })
+            };
             if record.meta.harness == HarnessKind::Acp
-                && record
-                    .session_settings
-                    .as_ref()
-                    .is_some_and(|started| started.model != record.meta.model)
-                && controls
-                    .as_ref()
-                    .and_then(|controls| controls.current_model.as_deref())
-                    != Some(record.meta.model.as_str())
+                && let Some(started) = record.session_settings.as_ref()
+                && started.model != record.meta.model
+                && !satisfied(&started.model, &record.meta.model)
             {
                 record.model_change_pending = true;
                 record.advertised_efforts = None;
@@ -35234,6 +35242,92 @@ mod tests {
         wait_for_efforts(&manager, &thread_id, &["minimal"]).await;
         completion.release();
         wait_for_idle(&manager, &thread_id).await;
+    }
+
+    #[tokio::test]
+    async fn an_acp_session_running_the_saved_model_is_not_pending() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            // The agent reports running m-2, whatever it was started with.
+            .with_restored_model("m-2")
+            .with_start_gate();
+        let (harness, sessions) = harness.with_session_count();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "m-1".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("a model chosen during startup is recorded");
+        gate.release();
+        wait_for_idle(&manager, &thread_id).await;
+
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(summary.reasoning_efforts_reported);
+        assert_eq!(summary.reasoning_efforts, vec!["low", "high"]);
+    }
+
+    #[tokio::test]
+    async fn an_acp_session_already_on_the_saved_model_is_not_pending() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, gate) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_start_gate();
+        let (harness, sessions) = harness.with_session_count();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        assert!(
+            wait_until(|| sessions.get() == 1).await,
+            "the startup has begun"
+        );
+        // Another spelling of the same default alias, chosen during startup.
+        manager
+            .set_thread_model(&thread_id, "DEFAULT".into())
+            .await
+            .expect("a model chosen during startup is recorded");
+        gate.release();
+        wait_for_idle(&manager, &thread_id).await;
+
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(
+            summary.reasoning_efforts_reported,
+            "the session runs the agent's default, so its levels are this thread's"
+        );
+        assert_eq!(summary.reasoning_efforts, vec!["low", "high"]);
     }
 
     #[tokio::test]
