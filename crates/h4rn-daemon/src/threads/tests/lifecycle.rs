@@ -545,6 +545,72 @@ async fn visiting_clears_unread_and_writes_nothing_twice() {
     manager.shutdown().await;
 }
 
+/// Settling a woken snooze acknowledges the wake, as T3's settle marks the
+/// wake time visited: a run that finished while it slept is no longer unread,
+/// while one that finished after the wake still is.
+#[tokio::test]
+async fn settling_a_woken_snooze_marks_the_wake_seen() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let clock = Arc::new(ManualClock::new());
+    let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::in_memory().await.expect("journal"));
+    let manager = open_test_manager_with_clock(
+        FakeHarness::new(),
+        host.clone(),
+        journal,
+        Some(Arc::clone(&clock) as Arc<dyn Clock>),
+    )
+    .await;
+    let mut events = manager.subscribe();
+
+    let slept = finished_thread(&manager, &mut events, workspace.path(), &host, "slept").await;
+    let until = manager.now() + chrono::TimeDelta::hours(1);
+    manager.snooze(&slept, Some(until)).await.expect("snooze");
+    clock.advance(chrono::TimeDelta::hours(2));
+    assert!(
+        manager
+            .thread_summary(&slept)
+            .await
+            .expect("summary")
+            .unread
+    );
+    let settled = manager.settle_thread(&slept).await.expect("settle");
+    assert!(!settled.unread, "the wake was seen with the settle");
+    let state = state_of(&manager, &slept).await;
+    assert_eq!(
+        state.last_visited_at,
+        Some(until),
+        "visited at the wake time"
+    );
+    assert_eq!(
+        state.last_event_at,
+        manager.now(),
+        "the settle is still the last event"
+    );
+
+    // A run that finishes after the wake stays unread through the settle.
+    let later = finished_thread(&manager, &mut events, workspace.path(), &host, "later").await;
+    let until = manager.now() + chrono::TimeDelta::hours(1);
+    manager.snooze(&later, Some(until)).await.expect("snooze");
+    clock.advance(chrono::TimeDelta::hours(2));
+    manager
+        .send_automatic_message(&later, "scheduled".into(), Vec::new(), None, None)
+        .await
+        .expect("automatic send");
+    assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+    let settled = manager.settle_thread(&later).await.expect("settle");
+    assert!(settled.unread, "the run after the wake is still unread");
+    assert_eq!(
+        state_of(&manager, &later).await.last_visited_at,
+        Some(until)
+    );
+
+    // A thread that was never snoozed records no visit, as before.
+    let plain = finished_thread(&manager, &mut events, workspace.path(), &host, "plain").await;
+    assert!(manager.settle_thread(&plain).await.expect("settle").unread);
+    manager.shutdown().await;
+}
+
 /// An old client's move to Settled marks the thread seen even when the
 /// thread is already settled: a settle by hand or by the sweep records no
 /// visit, so the settled thread can still be unread.

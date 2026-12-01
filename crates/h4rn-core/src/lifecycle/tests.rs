@@ -1017,6 +1017,40 @@ fn unread_comes_from_visits() {
     assert!(is_unread(&again));
 }
 
+#[test]
+fn a_snooze_wakes_at_its_time_or_at_the_hand_that_raised_it() {
+    let snoozed = state_after(&[ThreadEvent::Snooze {
+        until: Some(at(100)),
+        at: at(10),
+    }]);
+    assert_eq!(woke_at(&snoozed, at(50)), None, "still asleep");
+    assert_eq!(woke_at(&snoozed, at(100)), Some(at(100)));
+    assert_eq!(woke_at(&snoozed, at(500)), Some(at(100)));
+
+    let mut failed = snoozed.clone();
+    failed.pending_failure = true;
+    failed.failure_at = Some(at(40));
+    assert_eq!(
+        woke_at(&failed, at(50)),
+        Some(at(40)),
+        "woken early by the failure"
+    );
+
+    let mut asked = snoozed.clone();
+    asked.pending_question = true;
+    asked.question_asked_at = Some(at(45));
+    asked.pending_failure = true;
+    asked.failure_at = Some(at(40));
+    assert_eq!(woke_at(&asked, at(50)), Some(at(45)), "the later hand");
+
+    let woken = snoozed.apply(&ThreadEvent::Wake { at: at(60) });
+    assert_eq!(
+        woke_at(&woken, at(500)),
+        None,
+        "an explicit wake leaves no snooze"
+    );
+}
+
 // ---- Legacy replay ----------------------------------------------------------
 
 #[test]

@@ -9091,6 +9091,19 @@ impl ThreadManager {
                     });
                 }
             }
+            // Settling a woken snooze acknowledges the wake, as T3 marks the
+            // wake time visited: what finished while it slept is no longer
+            // unread, and anything after the wake still is. Read before the
+            // settle, which clears the snooze.
+            if !legacy
+                && let Some(woke) = h4rn_core::woke_at(&record.state, now)
+                && record
+                    .state
+                    .last_visited_at
+                    .is_none_or(|visited| visited < woke)
+            {
+                domain.push(ThreadEvent::Visited { at: woke.min(now) });
+            }
             domain.push(ThreadEvent::Settled {
                 settled_at: now,
                 auto: false,
