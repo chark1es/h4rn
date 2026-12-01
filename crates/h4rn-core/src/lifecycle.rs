@@ -1100,7 +1100,7 @@ pub fn needs_close_confirmation(
 /// Whether any automatic settling is on (T3's `autoSettlementConfigured`):
 /// with inactivity at Never and "settle on merge" off, nothing settles on
 /// its own, not even a closed PR.
-fn auto_settlement_enabled(settings: &ThreadLifecycleSettings) -> bool {
+pub fn auto_settlement_enabled(settings: &ThreadLifecycleSettings) -> bool {
     settings.settle_on_merge || settings.auto_settle_after_days.is_some()
 }
 

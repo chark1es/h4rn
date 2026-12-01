@@ -2130,3 +2130,82 @@ async fn a_pull_request_decision_is_made_again_under_the_lock() {
     assert!(hook.seen().is_empty());
     manager.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_kept_thread_past_the_inactivity_horizon_still_settles_from_a_later_merge() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    manager
+        .set_thread_lifecycle_settings(h4rn_protocol::ThreadLifecycleSettings {
+            auto_settle_after_days: Some(1),
+            keep_pull_requests: true,
+            ..Default::default()
+        })
+        .await
+        .expect("settings");
+    let links = Arc::new(PullRequestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let mut events = manager.subscribe();
+    let merged = finished_thread(&manager, &mut events, workspace.path(), &host, "merge").await;
+    let closed = finished_thread(&manager, &mut events, workspace.path(), &host, "close").await;
+    links.set(&merged, h4rn_core::PullRequestOutcome::NotEnded);
+    // Idle well past the horizon: "keep threads with a pull request" is all
+    // that holds them, and a sweep in between found nothing new.
+    clock.advance(chrono::TimeDelta::days(3));
+    let ended = clock.now() - chrono::TimeDelta::hours(1);
+    let stale_read = clock.now() - chrono::TimeDelta::minutes(30);
+    links.set(&closed, closed_at(ended, stale_read));
+    sweep_and_read(&manager).await;
+    assert!(
+        !state_of(&manager, &merged).await.is_settled(),
+        "still open"
+    );
+
+    // A later read finds the merge, and the cached close is read again.
+    clock.advance(chrono::TimeDelta::minutes(15));
+    links.after_read(&merged, merged_at(clock.now()));
+    links.after_read(&closed, closed_at(ended, clock.now()));
+    sweep_and_read(&manager).await;
+    assert!(
+        links.reads().contains(&(closed.as_str().to_owned(), true)),
+        "the stale close was confirmed"
+    );
+    assert!(
+        state_of(&manager, &merged).await.is_settled(),
+        "the merge settled the kept thread"
+    );
+    assert!(
+        state_of(&manager, &closed).await.is_settled(),
+        "the confirmed close settled the kept thread"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_sweep_does_not_read_a_watched_thread() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let host = HostId::new("host_test");
+    let (manager, clock) = clocked_manager(&host).await;
+    let links = Arc::new(PullRequestLinks::default());
+    manager.set_link_facts_source(Arc::clone(&links) as Arc<dyn LinkFactsSource>);
+    let mut events = manager.subscribe();
+    let watched = finished_thread(&manager, &mut events, workspace.path(), &host, "watch").await;
+    links.facts.lock().unwrap().insert(
+        watched.as_str().to_owned(),
+        h4rn_core::LinkFacts {
+            has_link: true,
+            watched: true,
+            pull_request: h4rn_core::PullRequestOutcome::NotEnded,
+        },
+    );
+    clock.advance(chrono::TimeDelta::minutes(5));
+
+    sweep_and_read(&manager).await;
+    assert!(
+        links.reads().is_empty(),
+        "a watch already polls the pull request"
+    );
+    assert!(!state_of(&manager, &watched).await.is_settled());
+    manager.shutdown().await;
+}

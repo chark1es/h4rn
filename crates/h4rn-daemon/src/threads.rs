@@ -18211,11 +18211,12 @@ impl Inner {
     /// then, so a message, pin, explicit un-settle, a setting changed to
     /// Never or a watch started while the sweep ran always wins.
     ///
-    /// The sweep never reads a forge. For a thread that is ready to settle
-    /// but for its links, it asks a background task to read the links that
-    /// have not ended (at the link source's slow cadence) or a close that
-    /// needs confirming; when that task learns something, it asks for
-    /// another sweep.
+    /// The sweep never reads a forge. For every top-level candidate (not
+    /// pinned, not Never, nothing pending, no watch), however long it has
+    /// been idle, it asks a background task to read the links that have not
+    /// ended (at the link source's slow cadence) or a close that needs
+    /// confirming; when that task learns something, it asks for another
+    /// sweep.
     async fn sweep_settlement(self: &Arc<Self>) {
         let mut refresh: Vec<(ThreadId, bool)> = Vec::new();
         let handles: Vec<(String, ThreadHandle)> = {
@@ -18285,60 +18286,48 @@ impl Inner {
                 None => false,
             };
             // A cheap check first, so links are read only for a thread that
-            // would otherwise settle.
-            let (maybe, candidate, settings) = {
+            // is a candidate at all: not pinned, not Never, nothing pending.
+            let (child_ready, candidate, settings) = {
                 let settings = self.lifecycle_settings_store().get().await;
                 let record = handle.lock().await;
                 let now = self.now();
-                let maybe = if child_of_settled {
-                    h4rn_core::is_auto_settlement_candidate(
-                        &record.state,
-                        h4rn_core::LinkFacts::default(),
-                        now,
-                    )
-                } else {
-                    h4rn_core::resolve_auto_settlement_at(
-                        &record.state,
-                        h4rn_core::LinkFacts::default(),
-                        now,
-                        &settings,
-                    )
-                    .is_some()
-                };
-                // Ready to settle but for its links: not pinned, not Never,
-                // nothing pending, no watch. Only such a thread's pull
-                // requests are ever read for settling.
-                let pull_request_candidate = !maybe
-                    && !child_of_settled
-                    && (settings.settle_on_merge || settings.auto_settle_after_days.is_some())
-                    && h4rn_core::is_auto_settlement_candidate(
-                        &record.state,
-                        h4rn_core::LinkFacts::default(),
-                        now,
-                    );
-                let candidate = pull_request_candidate.then(|| record.state.clone());
-                (maybe, candidate, settings)
+                let ready = h4rn_core::is_auto_settlement_candidate(
+                    &record.state,
+                    h4rn_core::LinkFacts::default(),
+                    now,
+                );
+                // A top-level thread's links are read from candidacy alone,
+                // never from what default link facts would decide: past the
+                // inactivity horizon with "keep threads with a pull request"
+                // on, only a fresh read can find the merge that settles it.
+                let candidate =
+                    (ready && !child_of_settled && h4rn_core::auto_settlement_enabled(&settings))
+                        .then(|| record.state.clone());
+                (child_of_settled && ready, candidate, settings)
             };
             if let Some(state) = candidate {
                 // The link facts are a journal read, made with no record
                 // lock held; the locked decision below reads them again.
-                let Some(source) = self.link_facts.get() else {
-                    continue;
-                };
-                let facts = source.link_facts(&thread_id).await;
-                if !facts.has_link {
+                let facts = self.link_facts(&thread_id).await;
+                let now = self.now();
+                // A watched thread is not a candidate: its pull request is
+                // already polled, and the watch holds settlement.
+                if !h4rn_core::is_auto_settlement_candidate(&state, facts, now) {
                     continue;
                 }
-                let now = self.now();
-                let confirm = h4rn_core::needs_close_confirmation(&state, facts, now, &settings);
-                if confirm || matches!(facts.pull_request, h4rn_core::PullRequestOutcome::NotEnded)
-                {
-                    refresh.push((thread_id.clone(), confirm));
+                if facts.has_link {
+                    let confirm =
+                        h4rn_core::needs_close_confirmation(&state, facts, now, &settings);
+                    if confirm
+                        || matches!(facts.pull_request, h4rn_core::PullRequestOutcome::NotEnded)
+                    {
+                        refresh.push((thread_id.clone(), confirm));
+                    }
                 }
                 if h4rn_core::resolve_auto_settlement_at(&state, facts, now, &settings).is_none() {
                     continue;
                 }
-            } else if !maybe {
+            } else if !child_ready {
                 continue;
             }
             #[cfg(test)]
