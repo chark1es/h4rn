@@ -7103,6 +7103,18 @@ button.q-upd-notes:hover {
   width: auto;
   min-width: 8rem;
 }
+/* A count of a few digits (days, an amount) is a compact field, its digits
+   at the trailing edge beside the unit after it, not a box across the column.
+   Doubled class so it outranks the stretch rules here and in the narrow
+   settings block. */
+.q-input.q-input-num,
+.q-field .ctl > .q-input.q-input-num.q-input-num {
+  flex: none;
+  width: calc(5ch + 22px);
+  min-width: 0;
+  max-width: none;
+  text-align: end;
+}
 @media (max-width: 639px) {
   .q-field:has(> .lab + .ctl) {
     display: flex;

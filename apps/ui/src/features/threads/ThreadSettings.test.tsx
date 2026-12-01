@@ -65,6 +65,9 @@ describe("Settings → Threads → Auto-settle", () => {
       name: "Days before settling",
     })) as HTMLInputElement;
     expect(days.value).toBe("7");
+    // A compact field beside "days", not a box across the control column.
+    expect(days.classList.contains("q-input-num")).toBe(true);
+    expect(days.style.width).toBe("");
 
     fireEvent.change(days, { target: { value: "14" } });
     await act(async () => {

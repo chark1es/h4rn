@@ -337,7 +337,7 @@ function DurationFields({
   return (
     <>
       <input
-        className="q-input q-num"
+        className="q-input q-num q-input-num"
         type="number"
         inputMode="numeric"
         min={1}
