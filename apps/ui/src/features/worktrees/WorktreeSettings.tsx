@@ -3,6 +3,7 @@ import { Trans, useTranslation } from "react-i18next";
 
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { RefreshButton } from "@/components/common/RefreshButton";
+import { ManagedFolderSettings } from "@/features/projects/ManagedFolderSettings";
 import type { TrackedWorktree } from "@/gen";
 import { tildePath } from "@/lib/format";
 import { useApp } from "@/lib/store/appStore";
@@ -265,6 +266,9 @@ export function WorktreeSettings() {
           </button>
         </div>
       </div>
+
+      {/* The other folder h4rn manages on this machine: where clones go. */}
+      <ManagedFolderSettings />
 
       {page.kind === "groups" && inUse.length > 0 ? (
         <div className="q-group">

@@ -194,7 +194,7 @@ describe("AddProjectDialog clone", () => {
 
     const bar = screen.getByRole("progressbar", { name: "Cloning linux" });
     expect(bar.getAttribute("aria-valuenow")).toBe("36");
-    expect(screen.getByText("Receiving objects · 45% · 1.2 GB received · 25 MB/s")).toBeDefined();
+    expect(screen.getByText("Receiving objects · 1.2 GB received · 25 MB/s")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Cancel clone" }));
     expect(clones.cancelClone).toHaveBeenCalledWith("cln_1");
     expect(screen.getByRole("button", { name: "Continue in background" })).toBeDefined();

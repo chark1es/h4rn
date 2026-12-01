@@ -79,10 +79,10 @@ beforeEach(() => {
 
 describe("clone progress words", () => {
   it("formats sizes in binary units without trailing zeros", () => {
-    expect(formatBytes(512)).toBe("512 B");
-    expect(formatBytes(26_214_400)).toBe("25 MB");
-    expect(formatBytes(1_288_490_189)).toBe("1.2 GB");
-    expect(formatBytes(157_286_400)).toBe("150 MB");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(26_214_400)).toBe("25 MB");
+    expect(formatBytes(1_288_490_189)).toBe("1.2 GB");
+    expect(formatBytes(157_286_400)).toBe("150 MB");
   });
 
   it("names the stage, then the amounts", () => {
@@ -92,11 +92,15 @@ describe("clone progress words", () => {
         clone({
           stage: "receiving",
           stage_percent: 12,
+          percent: 9,
           received_bytes: 157_286_400,
           bytes_per_second: 26_214_400,
         }),
       ),
-    ).toBe("Receiving objects · 12% · 150 MB received · 25 MB/s");
+    ).toBe("Receiving objects · 150 MB received · 25 MB/s");
+    expect(cloneProgressText(clone({ stage: "counting", stage_percent: 38 }))).toBe(
+      "Counting objects · 38%",
+    );
     // A quiet server before the download reads as waiting, not stalled.
     expect(cloneProgressText(clone({ stage: "counting", stalled: true }))).toBe(
       "Waiting for the server",
@@ -112,7 +116,7 @@ describe("clone progress words", () => {
           stalled: true,
         }),
       ),
-    ).toBe("Receiving objects · 150 MB received · No data for a while");
+    ).toBe("Receiving objects · 150 MB received · No data for a while");
   });
 });
 
@@ -145,11 +149,12 @@ describe("background clones", () => {
   });
 
   it("shows a running clone in a toast with Cancel while the dialog is closed", async () => {
-    applyClone(clone({ stage: "receiving", stage_percent: 5 }));
+    applyClone(clone({ stage: "receiving", stage_percent: 5, percent: 4 }));
     expect(toasts.progressToast).toHaveBeenCalledTimes(1);
     const [, input] = toasts.progressToast.mock.calls[0] ?? [];
     expect(input.title).toBe("Cloning api");
-    expect(input.description).toBe("Receiving objects · 5%");
+    // The toast has no bar, so it carries the whole clone's percent.
+    expect(input.description).toBe("Receiving objects · 4%");
     request.mockResolvedValueOnce({
       type: "project_clone",
       clone: clone({ state: "cancelled" }),

@@ -392,32 +392,38 @@ export function AddProjectDialog() {
           </DialogDescription>
         </DialogHeader>
         <DialogBody>
-          <RadioGroup
-            className="q-addp-modes"
-            aria-label={t("addProject.howTo")}
-            value={mode}
-            onValueChange={(value) => {
-              const next = MODES.find((option) => option.value === value);
-              if (!next) return;
-              setMode(next.value);
-              setProblem(null);
-            }}
-          >
-            {MODES.map((option) => (
-              <Radio
-                key={option.value}
-                value={option.value}
-                className="q-addp-mode outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
-              >
-                <option.icon className="q-icon" strokeWidth={1.5} aria-hidden />
-                <span className="q-addp-mode-t">{t(`addProject.modes.${option.value}.label`)}</span>
-                <span className="q-addp-mode-s">{t(`addProject.modes.${option.value}.hint`)}</span>
-                {mode === option.value ? (
-                  <CheckIcon className="q-icon s14 tick" strokeWidth={2} aria-hidden />
-                ) : null}
-              </Radio>
-            ))}
-          </RadioGroup>
+          {showingClone ? null : (
+            <RadioGroup
+              className="q-addp-modes"
+              aria-label={t("addProject.howTo")}
+              value={mode}
+              onValueChange={(value) => {
+                const next = MODES.find((option) => option.value === value);
+                if (!next) return;
+                setMode(next.value);
+                setProblem(null);
+              }}
+            >
+              {MODES.map((option) => (
+                <Radio
+                  key={option.value}
+                  value={option.value}
+                  className="q-addp-mode outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <option.icon className="q-icon" strokeWidth={1.5} aria-hidden />
+                  <span className="q-addp-mode-t">
+                    {t(`addProject.modes.${option.value}.label`)}
+                  </span>
+                  <span className="q-addp-mode-s">
+                    {t(`addProject.modes.${option.value}.hint`)}
+                  </span>
+                  {mode === option.value ? (
+                    <CheckIcon className="q-icon s14 tick" strokeWidth={2} aria-hidden />
+                  ) : null}
+                </Radio>
+              ))}
+            </RadioGroup>
+          )}
 
           {mode === "import" ? (
             <ImportPanel />

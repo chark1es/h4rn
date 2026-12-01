@@ -100,18 +100,26 @@ export function formatBytes(bytes: number): string {
   const number = new Intl.NumberFormat(i18n.language, {
     maximumFractionDigits: digits,
   }).format(value);
-  return `${number} ${units[unit]}`;
+  // A non-breaking space keeps "400 MB" on one line in a narrow toast.
+  return `${number}\u00a0${units[unit]}`;
 }
 
-/** What the clone is doing now, in words: the stage, then amounts. */
-export function cloneProgressText(clone: ProjectClone): string {
+/**
+ * What the clone is doing now, in words: the stage, then amounts. Where no
+ * bar shows the whole clone's percent (a toast), `overall` puts it in words.
+ */
+export function cloneProgressText(clone: ProjectClone, overall = false): string {
   const stalled = clone.stalled;
   const stage =
     stalled && (clone.stage === "connecting" || clone.stage === "counting")
       ? i18n.t("dialogs:addProject.clone.waiting")
       : i18n.t(`dialogs:addProject.clone.stage.${clone.stage}`);
   const parts = [stage];
-  if (clone.stage_percent !== null && !stalled) {
+  // Once the whole clone has a percent the bar shows it; the stage's own
+  // percent beside it would read as a contradiction.
+  if (overall && clone.percent !== null) {
+    parts.push(i18n.t("dialogs:addProject.clone.percent", { percent: clone.percent }));
+  } else if (clone.stage_percent !== null && clone.percent === null && !stalled) {
     parts.push(i18n.t("dialogs:addProject.clone.percent", { percent: clone.stage_percent }));
   }
   if (clone.received_bytes !== null) {
@@ -223,7 +231,7 @@ function syncToast(clone: ProjectClone): void {
   if (clone.state !== "running" || dialogShows(clone.clone_id)) return;
   progressToast(toastId(clone.clone_id), {
     title: i18n.t("dialogs:addProject.clone.toastTitle", { name: cloneName(clone) }),
-    description: cloneProgressText(clone),
+    description: cloneProgressText(clone, true),
     action: {
       label: i18n.t("dialogs:addProject.clone.cancel"),
       onClick: () => void cancelClone(clone.clone_id),
