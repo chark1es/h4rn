@@ -17,6 +17,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # CI's debug builds are thrown away, so skip debug info: it is most of the
+  # link time for the ~70 test binaries and most of the size of their caches.
+  # Panic messages still carry file:line. Release builds are unaffected.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
 
 # Rust caches are saved only from main (`save-if` below). Pull requests restore
 # main's entries but never write their own, so a busy week of PRs cannot evict
@@ -24,7 +29,7 @@ env:
 
 jobs:
   # Skips jobs a pull request cannot affect: a UI change runs no Rust, Windows,
-  # Postgres, wasm, bindings, Android or iOS job, and a Rust change runs the UI
+  # Postgres, wasm, Android or iOS job, and a Rust change runs the UI
   # job only when it changes the generated bindings or wasm under apps/ui/src/gen.
   # Pushes run every job. Detection fails open: if the diff cannot be read,
   # every gate is `true` and everything runs. A change to this file runs
@@ -70,6 +75,9 @@ jobs:
               - 'rust-toolchain.toml'
               - 'rustfmt.toml'
               - '.cargo/**'
+              - '.config/nextest.toml'
+              # Embedded by h4rn-daemon's service installer (include_str!).
+              - 'packaging/daemon/**'
             # h4rn-protocol generates apps/ui/src/gen; a hand edit there must
             # fail the check as well.
             bindings:
@@ -183,11 +191,14 @@ jobs:
   # nextest runs every test binary's tests in one parallel pool instead of one
   # binary after another. It runs the same unit and integration tests as
   # `cargo test --workspace` (and skips the same `#[ignore]`d ones), but not
-  # doctests, so those run with `cargo test --doc` after it.
+  # doctests, so those run with `cargo test --doc` after it. Its `ci` profile
+  # (.config/nextest.toml) kills a test that hangs. The suite also regenerates
+  # the TypeScript bindings, so this job checks them too; the `bindings` gate
+  # covers every Rust change plus hand edits under apps/ui/src/gen.
   rust-test:
-    name: Rust test
+    name: Rust test and bindings
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.bindings != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -195,8 +206,8 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache: false
-      # Saved from main under `debug`; bindings and connect-postgres build a
-      # subset of the same debug test build and restore this entry.
+      # Saved from main under `debug`; connect-postgres builds a subset of the
+      # same debug test build and restores this entry.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: debug
@@ -204,8 +215,19 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.151
-      - run: cargo nextest run --workspace --locked --no-fail-fast
+      - run: cargo nextest run --workspace --locked --profile ci
       - run: cargo test --workspace --locked --doc
+      # h4rn-protocol's `bindings` test, which nextest just ran, regenerates
+      # apps/ui/src/gen. Any change it left behind means the committed
+      # bindings are stale (what scripts/check-bindings.sh checks locally).
+      - name: TypeScript bindings are current
+        run: |
+          if [ -n "$(git status --porcelain -- apps/ui/src/gen)" ]; then
+            git status --short -- apps/ui/src/gen
+            git diff --stat -- apps/ui/src/gen
+            echo "::error::Generated TypeScript bindings are out of date. Run 'cargo test -p h4rn-protocol' and commit the result."
+            exit 1
+          fi
 
   # The close path's Windows fallback (a cloned console handle) only runs on
   # Windows, so its unit tests get their own job instead of the Linux suite.
@@ -228,24 +250,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p h4rn-daemon --lib terminal::session
-
-  bindings:
-    name: TypeScript bindings are current
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.bindings != 'false' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          cache: false
-      # rust-test's debug build; restored only, so it never saves a copy.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: debug
-          save-if: false
-      - run: ./scripts/check-bindings.sh
 
   wasm:
     name: Browser transport wasm is current
@@ -327,7 +331,7 @@ jobs:
       - run: cargo test -p h4rn-daemon --test relay_ci -- --ignored --test-threads=1
 
   tauri-desktop:
-    name: Tauri desktop crate checks and tests
+    name: Tauri desktop crate tests
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.desktop != 'false' }}
     runs-on: ubuntu-24.04
@@ -347,7 +351,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+      # `cargo test` compiles the library and binary too, so it also covers
+      # what a separate `cargo check` would.
       - run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
       # The mobile shell's Rust (preview store, secret commands, push status)
       # keeps its unit tests out of reach of the Android and iOS jobs, which
@@ -519,7 +524,6 @@ jobs:
       - rust-clippy
       - rust-test
       - rust-windows-terminal
-      - bindings
       - wasm
       - ui
       - connect-postgres
@@ -543,10 +547,9 @@ jobs:
             | {
                 "rust-fmt": "rust",
                 "rust-clippy": "rust",
-                "rust-test": "rust",
+                "rust-test": "bindings",
                 "rust-windows-terminal": "rust",
                 "connect-postgres": "rust",
-                "bindings": "bindings",
                 "wasm": "wasm",
                 "ui": "ui",
                 "tauri-desktop": "desktop",
