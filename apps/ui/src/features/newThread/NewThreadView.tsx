@@ -11,8 +11,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChipSelect } from "@/components/common/ChipSelect";
-import { HarnessPicker } from "@/components/thread/HarnessPicker";
+import { CompactPicker } from "@/components/thread/CompactPicker";
 import { PermissionPicker } from "@/components/thread/PermissionPicker";
 import { Button } from "@/components/ui/button";
 import { ENTER, Kbd, MOD } from "@/components/ui/kbd";
@@ -560,15 +559,18 @@ export function NewThreadView() {
     </Tip>
   );
 
+  // The host sits with the branch toolbar, in the composer controls' style.
   const hostChip =
     onlineHosts.length > 0 ? (
-      <ChipSelect
-        id="new-thread-host"
-        size="chip"
+      <CompactPicker
+        kind="host"
         label={t("fields.host")}
         placeholder={t("fields.noOnlineHosts")}
         value={host}
-        options={hostOptions}
+        groups={[{ key: "hosts", label: t("fields.host"), options: hostOptions }]}
+        side="top"
+        align="start"
+        triggerClassName="q-model -ms-1.5"
         onChange={(value) => {
           if (value === "") return;
           const nextHost = hosts[value];
@@ -602,7 +604,8 @@ export function NewThreadView() {
         isPhone && "flex-1 overflow-x-auto [scrollbar-width:none] [&>*]:shrink-0",
       )}
     >
-      <HarnessPicker
+      <CompactPicker
+        kind="harness"
         label={t("fields.harness")}
         placeholder={t("newThread.noHarness")}
         value={harnessValue === harness && !harnessChoices.includes(harness) ? "" : harnessValue}

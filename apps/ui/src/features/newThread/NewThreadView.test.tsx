@@ -315,18 +315,18 @@ describe("NewThreadView drafts", () => {
     mock.state.localHostId = null;
 
     render(<NewThreadView />);
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Host: alpha" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Host: alpha" })).toBeTruthy());
 
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Host: alpha" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Host: alpha" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    const option = await screen.findByRole("option", { name: /beta/ });
+    const option = await screen.findByRole("menuitemradio", { name: /beta/ });
     fireEvent.click(option);
 
     await waitFor(() => expect(textarea().value).toBe("for beta"));
-    expect(screen.getByRole("combobox", { name: "Host: beta" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Host: beta" })).toBeTruthy();
   });
 
   it("does not offer a host switched off in Connect", async () => {
@@ -337,15 +337,15 @@ describe("NewThreadView drafts", () => {
     mock.state.localHostId = null;
 
     render(<NewThreadView />);
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Host: alpha" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Host: alpha" })).toBeTruthy());
 
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Host: alpha" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Host: alpha" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    await screen.findByRole("option", { name: /alpha/ });
-    expect(screen.queryByRole("option", { name: /beta/ })).toBeNull();
+    await screen.findByRole("menuitemradio", { name: /alpha/ });
+    expect(screen.queryByRole("menuitemradio", { name: /beta/ })).toBeNull();
   });
 
   it("rebinds a chosen host that stops being eligible", async () => {
@@ -356,14 +356,14 @@ describe("NewThreadView drafts", () => {
     mock.state.localHostId = null;
 
     const view = render(<NewThreadView />);
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Host: alpha" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Host: alpha" })).toBeTruthy());
 
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Host: alpha" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Host: alpha" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /beta/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /beta/ }));
     await waitFor(() => expect(textarea().value).toBe("for beta"));
 
     // The user's chosen host is gone; the dialog falls back to the default.
@@ -371,7 +371,7 @@ describe("NewThreadView drafts", () => {
     view.rerender(<NewThreadView />);
 
     await waitFor(() => expect(textarea().value).toBe("for alpha"));
-    expect(screen.getByRole("combobox", { name: "Host: alpha" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Host: alpha" })).toBeTruthy();
   });
 
   it("rebinds to the daemon's own host when it arrives before the user picks one", async () => {
@@ -382,7 +382,7 @@ describe("NewThreadView drafts", () => {
 
     const view = render(<NewThreadView />);
     await waitFor(() => expect(textarea().value).toBe(""));
-    expect(screen.getByRole("combobox", { name: "Host: alpha" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Host: alpha" })).toBeTruthy();
 
     mock.state.hosts = {
       host_remote: host("host_remote", "alpha"),
@@ -392,7 +392,7 @@ describe("NewThreadView drafts", () => {
     view.rerender(<NewThreadView />);
 
     await waitFor(() => expect(textarea().value).toBe("local draft"));
-    expect(screen.getByRole("combobox", { name: "Host: zulu" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Host: zulu" })).toBeTruthy();
   });
 
   it("does nothing on Cmd+Enter before a host resolves", () => {
@@ -1110,13 +1110,13 @@ describe("NewThreadView drafts", () => {
     await waitFor(() => expect(modelValue()).toBe("default"));
     await chooseModel("model-d");
 
-    // ChipSelect fires onChange even for the row that is already selected.
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Host: atlas" }), {
+    // Picking the row that is already selected must change nothing.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Host: atlas" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /atlas/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /atlas/ }));
 
     await waitFor(() => expect(modelValue()).toBe("model-d"));
   });
@@ -1175,12 +1175,12 @@ describe("NewThreadView drafts", () => {
 
     // Picking the host that is already bound changes nothing, even though its
     // first detected harness is Claude Code.
-    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Host: atlas" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Host: atlas" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    fireEvent.click(await screen.findByRole("option", { name: /atlas/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /atlas/ }));
 
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Harness: Codex" })).toBeTruthy(),

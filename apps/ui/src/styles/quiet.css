@@ -3242,7 +3242,7 @@
   box-shadow: inset 0 0 0 1px var(--line);
   overflow: hidden;
 }
-.q-start-list > li + li {
+.q-start-item + .q-start-item {
   border-top: 1px solid var(--line);
 }
 .q-start-row {

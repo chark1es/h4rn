@@ -163,7 +163,7 @@ function StartRow({
   onClick: () => void;
 }) {
   return (
-    <li>
+    <li className="q-start-item">
       <button type="button" className="q-start-row" disabled={disabled} onClick={onClick}>
         <span className="q-start-icon">{icon}</span>
         <span className="q-start-label">{label}</span>

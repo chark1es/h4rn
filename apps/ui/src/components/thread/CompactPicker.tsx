@@ -12,30 +12,37 @@ import {
 } from "@/components/ui/menu";
 import { cn } from "@/lib/utils";
 
-/** One harness or configured agent the picker offers. */
-export type HarnessPickerOption = { value: string; label: string };
+/** One choice: a harness, a configured agent, a host. */
+export type CompactPickerOption = {
+  value: string;
+  label: string;
+  /** Shown but not choosable, with `hint` saying why. */
+  disabled?: boolean;
+  hint?: string;
+};
 
-/** A titled run of options: the built-in harnesses, then configured agents. */
-export type HarnessPickerGroup = { key: string; label: string; options: HarnessPickerOption[] };
+/** A titled run of options, such as the built-in harnesses, then configured agents. */
+export type CompactPickerGroup = { key: string; label: string; options: CompactPickerOption[] };
 
 /**
- * The new-thread composer's harness control, in the same compact style as the
- * model, effort and permission triggers beside it: the harness's name, and a
- * short menu of what this host detected, grouped (built-in harnesses, then
- * configured ACP agents).
+ * A single choice in the same compact style as the composer's model, effort
+ * and permission triggers: the chosen option's name, and a short menu of the
+ * options in titled groups. The new-thread draft uses it for the harness
+ * (built-in harnesses, then configured ACP agents) and the host.
  */
-export function HarnessPicker({
+export function CompactPicker({
   groups,
   value,
   onChange,
   label,
   placeholder,
+  kind,
   align = "end",
   side = "top",
   disabled = false,
   triggerClassName = "q-model",
 }: {
-  groups: readonly HarnessPickerGroup[];
+  groups: readonly CompactPickerGroup[];
   /** The chosen option's value; "" when none. */
   value: string;
   onChange: (value: string) => void;
@@ -43,6 +50,8 @@ export function HarnessPicker({
   label: string;
   /** Shown while nothing is chosen (nothing detected yet). */
   placeholder: string;
+  /** Names the control for styling and tests: `data-picker="<kind>"`. */
+  kind: string;
   align?: "start" | "end";
   side?: "top" | "bottom";
   disabled?: boolean;
@@ -60,7 +69,7 @@ export function HarnessPicker({
         disabled={disabled || offered.length === 0}
         aria-label={`${label}: ${text}`}
         title={text}
-        data-harness-trigger=""
+        data-picker={kind}
       >
         <span className={cn("min-w-0 truncate", !shown && "text-muted-foreground")}>{text}</span>
         <ChevronDownIcon
@@ -80,9 +89,16 @@ export function HarnessPicker({
                   key={option.value}
                   value={option.value}
                   label={option.label}
+                  disabled={option.disabled}
+                  title={option.hint}
                   closeOnSelect
                 >
                   <span className="truncate">{option.label}</span>
+                  {option.hint ? (
+                    <span className="ms-auto truncate ps-3 text-xs text-muted-foreground">
+                      {option.hint}
+                    </span>
+                  ) : null}
                 </MenuRadioItem>
               ))}
             </Fragment>

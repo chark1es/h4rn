@@ -2457,7 +2457,8 @@ class MockDaemon {
         const id = `thr_new_${++this.created}`;
         const turnId = uid("turn");
         const now = Date.now();
-        // A chat gets its own folder under the chats folder, as the daemon does.
+        // A chat gets its own folder in the managed folder's chats folder, as
+        // the daemon does.
         const slug =
           body.prompt
             .toLowerCase()
@@ -2465,7 +2466,9 @@ class MockDaemon {
             .filter(Boolean)
             .slice(0, 5)
             .join("-") || "chat";
-        const workspacePath = body.chat ? `/home/you/h4rn/chats/${slug}` : body.workspace_path;
+        const workspacePath = body.chat
+          ? `${this.managedRoot ?? "/home/you/h4rn"}/chats/${slug}`
+          : body.workspace_path;
         const thread: ThreadSummary = {
           thread_id: id,
           parent_thread_id: null,
