@@ -543,6 +543,13 @@ pub struct ThreadSummary {
     /// here rather than guessing.
     #[serde(default)]
     pub reasoning_efforts: Vec<String>,
+    /// Whether a live session reported its effort catalogue.
+    ///
+    /// When true, `reasoning_efforts` is that catalogue even when it is empty
+    /// (the session offers no level). When false, or from an older daemon, no
+    /// live session has described one yet.
+    #[serde(default)]
+    pub reasoning_efforts_reported: bool,
     /// Model ids the last session advertised.
     ///
     /// Kept with the thread, including across a daemon restart, so a thread
@@ -681,16 +688,6 @@ pub struct ThreadSummary {
     /// this is true and a turn is running.
     #[serde(default)]
     pub steer: bool,
-    // Whether a live session reported its effort catalogue. When true,
-    // `reasoning_efforts` is that catalogue even when it is empty (the session
-    // offers no level); when false, or from an older daemon, no live session
-    // has described one yet.
-    //
-    // A plain comment, kept last: ts-rs writes a doc comment's field with a
-    // trailing space before it, which `git diff --check` reports.
-    #[allow(missing_docs)]
-    #[serde(default)]
-    pub reasoning_efforts_reported: bool,
 }
 
 /// The ADR-056 lifecycle facts of one thread, flattened into
