@@ -123,9 +123,22 @@ function ShelfHeading({
   );
 }
 
-/** The Pinned and Active boundary, shown only while a thread is dragged (T3). */
+/**
+ * The Pinned and Active boundary, shown only while a thread is dragged (T3).
+ * With no pins, Pinned is the list's top edge: a line there takes the
+ * accent when a drop would pin.
+ */
 function DragBoundary({ view }: { view: DragView }) {
   const { t } = useTranslation("sidebar");
+  if (!view.labels.pins) {
+    return (
+      <div
+        className="q-drag-edge"
+        aria-hidden
+        {...(view.target === "pinned" ? { "data-target": "" } : {})}
+      />
+    );
+  }
   return (
     <div className="q-drag-bound" style={{ top: view.labels.active }} aria-hidden>
       <span className="q-drag-label" {...(view.target === "pinned" ? { "data-target": "" } : {})}>

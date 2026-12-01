@@ -43,8 +43,12 @@ import {
 
 /** How far the pointer moves before a press becomes a drag (T3's activation distance). */
 const DRAG_DISTANCE = 4;
-/** When there are no pins, the top edge this deep pins (T3's "drag to the top edge"). */
-const PIN_EDGE = 8;
+/**
+ * When there are no pins, a dragged row whose centre comes within this much
+ * of the list's top pins (T3's "drag to the top edge"); just below it, the
+ * row goes to the top of Active.
+ */
+const PIN_EDGE = 12;
 /** Auto-scroll starts this close to the list's top or bottom. */
 const SCROLL_EDGE = 40;
 
@@ -55,8 +59,11 @@ export type DragView = {
   target: ThreadSection | null;
   /** The verb a drop into another section shows on the row. */
   verb: DropVerb | null;
-  /** Where the boundary labels sit, in the list's own coordinates. */
-  labels: { pinned: number; active: number };
+  /**
+   * Where the Pinned/Active boundary sits, in the list's own coordinates,
+   * and whether Pinned holds any rows (with none, the top edge pins).
+   */
+  labels: { active: number; pins: boolean };
 };
 
 export type SweepAction = "settle" | "unsettle" | "wake";
@@ -195,7 +202,10 @@ export function useThreadDrag(input: {
     if (!source) return;
     const pointer = contentY(scroller, current.clientY);
     const delta = pointer - current.startContentY;
-    current.row.style.transform = `translateY(${delta}px)`;
+    // The row never leaves the top of the list, so it is never clipped; the
+    // drop still follows the pointer, so the top edge stays reachable.
+    const shown = Math.max(delta, current.rootTop - source.top);
+    current.row.style.transform = `translateY(${shown}px)`;
     const { items, parts, activeTimeOrdered, threads } = latest.current;
     const draggedIndex = current.measured.findIndex((entry) => entry.id === current.key);
     const slot = slotAt(
@@ -235,9 +245,11 @@ export function useThreadDrag(input: {
       !(target.section === "active" && activeTimeOrdered);
     let insertion = source.top;
     if (keepsPlace) {
+      // The first real element at or after the slot is where the gap opens;
+      // the Pinned markers are lines, not elements, and can sit below it.
       const rest = current.measured.filter((entry) => entry.id !== current.key);
-      const after = rest[slot];
-      const last = rest.at(-1);
+      const after = rest.slice(slot).find((entry) => entry.height > 0);
+      const last = rest.filter((entry) => entry.height > 0).at(-1);
       insertion = after ? after.top : last ? last.top + last.height : source.top;
     }
     for (const { element, top } of current.slides) {
@@ -258,7 +270,7 @@ export function useThreadDrag(input: {
         from: current.from,
         target: valid ? section : null,
         verb,
-        labels: { pinned: 0, active: pinnedLine - current.rootTop },
+        labels: { active: pinnedLine - current.rootTop, pins: parts.pinned.length > 0 },
       };
       setView(current.view);
     }

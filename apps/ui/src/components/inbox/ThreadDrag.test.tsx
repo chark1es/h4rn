@@ -193,6 +193,9 @@ describe("dragging a thread in the sidebar", () => {
     expect(row("a3")?.textContent).toContain("Pin");
     // The boundary labels show only while dragging; Pinned takes the accent.
     expect(document.querySelector(".q-drag-label[data-target]")?.textContent).toBe("Pinned");
+    // The rows from the drop point down to the dragged row's old place slide down.
+    expect(row("p1")?.style.transform).toBe(`translateY(${ROW}px)`);
+    expect(row("a1")?.style.transform).toBe(`translateY(${ROW}px)`);
     release(5);
     expect(actions.dropThread).toHaveBeenCalledTimes(1);
     const [id, plan, section] = actions.dropThread.mock.calls[0] as unknown as [
@@ -282,6 +285,56 @@ describe("dragging a thread in the sidebar", () => {
     moveTo(125);
     release(125);
     expect(actions.dropThread).not.toHaveBeenCalled();
+  });
+});
+
+describe("dragging with no pins", () => {
+  it("pins at the top edge, opening the gap above the first row", () => {
+    const state = getState();
+    const unpinned = threads.map((entry) =>
+      entry.thread_id === "p1" ? thread("p1", { active_order_key: "b" }) : entry,
+    );
+    store.setState({
+      ...state,
+      threadLifecycle: 2,
+      dropOverlay: null,
+      threads: Object.fromEntries(unpinned.map((entry) => [entry.thread_id, entry])),
+    });
+    const parts = partitionThreads(unpinned, { now: Date.now(), workingSection: false });
+    render(
+      <div className="q-scroll">
+        <ThreadSections
+          variant="side"
+          parts={parts}
+          hosts={{}}
+          selectedId={null}
+          revealId={null}
+          now={Date.now()}
+          showHost={false}
+        />
+      </div>,
+    );
+    // Layout: p1 0–30, a1 30–60, a2 60–90, a3 90–120 (all Active).
+    press(row("a2") as HTMLElement, 75);
+    moveTo(5);
+    expect(document.querySelector(".q-drag-edge[data-target]")).not.toBeNull();
+    expect(row("p1")?.style.transform).toBe(`translateY(${ROW}px)`);
+    // The row stops at the list's top rather than leaving it.
+    expect(row("a2")?.style.transform).toBe("translateY(-60px)");
+    release(5);
+    expect(actions.dropThread.mock.calls[0]?.[2]).toBe("pinned");
+    // Just below the edge (12 px), above the first row's centre, goes to the
+    // top of Active instead.
+    press(row("a2") as HTMLElement, 75);
+    moveTo(14);
+    expect(document.querySelector(".q-drag-edge[data-target]")).toBeNull();
+    release(14);
+    const [, plan] = actions.dropThread.mock.calls[1] as unknown as [
+      string,
+      { kind: string; order: string[] },
+    ];
+    expect(plan).toMatchObject({ kind: "move-active" });
+    expect(plan.order[0]).toBe("a2");
   });
 });
 

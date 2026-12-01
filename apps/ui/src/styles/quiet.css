@@ -7480,6 +7480,20 @@ button.q-upd-notes:hover {
   border-top: 1px solid var(--line-2);
   pointer-events: none;
 }
+.q-drag-edge {
+  position: absolute;
+  top: -2px;
+  right: 4px;
+  left: 4px;
+  z-index: 4;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--line-2);
+  pointer-events: none;
+}
+.q-drag-edge[data-target] {
+  background: var(--accent);
+}
 .q-drag-label {
   display: inline-flex;
   align-items: center;
