@@ -1205,7 +1205,9 @@ struct LevelReconcile {
 }
 
 /// What one configured ACP agent's live session reported about it,
-/// remembered on its thread so a detach does not forget it.
+/// remembered on its thread so a detach does not forget it. `revision` is the
+/// daemon's own record of which configuration launched that session, not
+/// something the session reported.
 #[derive(Clone, Debug)]
 struct AgentFacts {
     /// The agent instance these facts describe.
@@ -1214,7 +1216,8 @@ struct AgentFacts {
     resumes: bool,
     /// The model ids that mean the agent's own default to that session.
     default_models: Vec<String>,
-    /// The agent configuration these were reported under. An edit makes them
+    /// The agent configuration revision the session was launched under, read
+    /// with the command snapshot (daemon metadata). An edit makes the facts
     /// stale: the edited command may not resume, or name its default alike.
     revision: Option<u64>,
 }
@@ -4387,9 +4390,11 @@ impl ThreadRecord {
     /// session; a live one on the default reports its own levels instead.
     ///
     /// Whether the agent resumes is what its live sessions reported, else its
-    /// probe, read now (so a restored thread answers too). An agent never
-    /// probed is treated as resuming: guessing it starts afresh would offer
-    /// levels the resumed session may refuse.
+    /// probe, read now (so a restored thread answers too). Facts a session
+    /// reported under an older configuration revision of the agent (it was
+    /// edited since) are ignored, so the probe answers. An agent never probed
+    /// is treated as resuming: guessing it starts afresh would offer levels
+    /// the resumed session may refuse.
     fn default_levels_unknown(&self) -> bool {
         if self.meta.harness != HarnessKind::Acp || self.meta.resume_id.is_none() {
             return false;
