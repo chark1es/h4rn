@@ -5,6 +5,12 @@
 //! already holds all three (the account's devices, machines, hosts and the
 //! advertised addresses). The refresh is triggered by relay events (snapshot,
 //! presence, pairing, revocation) rather than a timer.
+//!
+//! The same machine list carries each host's account-wide switch (ADR-057).
+//! A machine whose main host is switched off is not a peer, a switched-off
+//! daemon has no peers, and this daemon's own switches are handed to its host
+//! inventory. Connect pushes a presence event when a switch changes, which
+//! wakes this loop.
 
 use std::sync::Arc;
 
@@ -12,7 +18,7 @@ use h4rn_protocol::{ConnectDeviceKind, HostId, MachineSummary};
 use h4rn_transport::keys::KEY_LEN;
 
 use super::{ConnectClient, DeviceRegistry};
-use crate::hosts::host_id_for;
+use crate::hosts::{HostInventory, host_id_for};
 use crate::mcp_peers::{Peer, PeerDirectory};
 
 /// Source name under which connect reports peers.
@@ -23,22 +29,30 @@ pub async fn run_peer_sync(
     client: Arc<ConnectClient>,
     peers: Arc<PeerDirectory>,
     devices: Arc<DeviceRegistry>,
+    hosts: Arc<HostInventory>,
 ) {
     // `notify_one` stores a permit, so the first pass runs immediately.
     devices.topology().notify_one();
     loop {
         devices.topology().notified().await;
-        match refresh(&client).await {
+        match refresh(&client, &hosts).await {
             Ok(found) => peers.replace_source(SOURCE, found),
             Err(error) => tracing::debug!(%error, "could not refresh peer daemons from connect"),
         }
     }
 }
 
-async fn refresh(client: &ConnectClient) -> anyhow::Result<Vec<Peer>> {
+async fn refresh(client: &ConnectClient, hosts: &HostInventory) -> anyhow::Result<Vec<Peer>> {
     let me = client.me().await?;
     let machines = client.machines().await?;
     let own = client.machine_id();
+    if let Some(mine) = own
+        .as_deref()
+        .and_then(|own| machines.iter().find(|machine| machine.id == own))
+        && hosts.apply_switches(&mine.hosts)
+    {
+        tracing::info!("host switches changed in connect");
+    }
     Ok(peers_from(&me, &machines, own.as_deref()))
 }
 
@@ -55,6 +69,14 @@ fn peers_from(
     machines: &[h4rn_protocol::MachineSummary],
     own: Option<&str>,
 ) -> Vec<Peer> {
+    // A switched-off daemon shares with no one and uses no one's shares; the
+    // relay refuses its peer sessions too.
+    if own
+        .and_then(|own| machines.iter().find(|machine| machine.id == own))
+        .is_some_and(|machine| !machine.main_host_enabled())
+    {
+        return Vec::new();
+    }
     let mut peers = Vec::new();
     for device in &me.devices {
         if device.kind != ConnectDeviceKind::Daemon || device.revoked_at.is_some() {
@@ -76,6 +98,9 @@ fn peers_from(
         let Some(machine) = machines.iter().find(|machine| machine.id == machine_id) else {
             continue;
         };
+        if !machine.main_host_enabled() {
+            continue;
+        }
         let relay = machine
             .addresses
             .iter()
@@ -221,5 +246,82 @@ mod tests {
         assert_eq!(peer.endpoints, ["192.168.1.9:7000"]);
         assert_eq!(peer.noise_public, [7; KEY_LEN]);
         assert!(peer.online);
+    }
+
+    fn me_with_daemons(daemons: &[(&str, &str, u8)]) -> ConnectMeResponse {
+        ConnectMeResponse {
+            user: ConnectUser {
+                id: "user_1".into(),
+                email: None,
+                display_name: None,
+                avatar_url: None,
+            },
+            devices: daemons
+                .iter()
+                .map(|(id, machine, key)| {
+                    device(
+                        id,
+                        ConnectDeviceKind::Daemon,
+                        machine,
+                        [*key; KEY_LEN],
+                        false,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn with_main_host(
+        mut machine: h4rn_protocol::MachineSummary,
+        enabled: bool,
+    ) -> h4rn_protocol::MachineSummary {
+        machine.hosts = vec![
+            h4rn_protocol::MachineHost {
+                id: format!("{}-host", machine.id),
+                name: machine.name.clone(),
+                kind: h4rn_protocol::MachineHostKind::Host,
+                distro: None,
+                enabled,
+            },
+            // A distro's own switch never decides whether the machine is a peer.
+            h4rn_protocol::MachineHost {
+                id: format!("{}-wsl", machine.id),
+                name: "Ubuntu".into(),
+                kind: h4rn_protocol::MachineHostKind::Wsl,
+                distro: Some("Ubuntu".into()),
+                enabled: !enabled,
+            },
+        ];
+        machine
+    }
+
+    #[test]
+    fn a_switched_off_machine_is_not_a_peer() {
+        let me = me_with_daemons(&[
+            ("dev_a", "machine_a", 1),
+            ("dev_b", "machine_b", 2),
+            ("dev_c", "machine_c", 3),
+        ]);
+        let machines = vec![
+            with_main_host(machine("machine_a", true, &[]), true),
+            with_main_host(machine("machine_b", true, &["10.0.0.2:7000"]), false),
+            with_main_host(machine("machine_c", true, &["10.0.0.3:7000"]), true),
+        ];
+        let peers = peers_from(&me, &machines, Some("machine_a"));
+        let ids: Vec<_> = peers
+            .iter()
+            .filter_map(|peer| peer.machine_id.as_deref())
+            .collect();
+        assert_eq!(ids, ["machine_c"], "machine_b is switched off");
+    }
+
+    #[test]
+    fn a_switched_off_daemon_has_no_peers() {
+        let me = me_with_daemons(&[("dev_a", "machine_a", 1), ("dev_c", "machine_c", 3)]);
+        let machines = vec![
+            with_main_host(machine("machine_a", true, &[]), false),
+            with_main_host(machine("machine_c", true, &["10.0.0.3:7000"]), true),
+        ];
+        assert!(peers_from(&me, &machines, Some("machine_a")).is_empty());
     }
 }

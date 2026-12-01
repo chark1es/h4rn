@@ -41,4 +41,11 @@ latency_ms: number | null,
  * Physical path carrying the session (`direct`, `tailscale`, `relay`).
  * Filled by the client from `TransportStatus`; the daemon reports `None`.
  */
-path: TransportPathKind | null, };
+path: TransportPathKind | null, 
+/**
+ * Whether the account owner left this host switched on in Connect
+ * (ADR-057). The daemon never drops its own host from the list, so a
+ * disabled local host is reported with `false` and clients hide it. An
+ * older daemon does not send the field, so a missing value reads as on.
+ */
+enabled: boolean, };

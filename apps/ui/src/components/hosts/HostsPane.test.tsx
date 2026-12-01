@@ -47,6 +47,34 @@ function presenceLine(): string {
 }
 
 describe("Hosts pane", () => {
+  it("leaves out a host switched off in Connect", () => {
+    const now = new Date().toISOString();
+    mock.state.hosts = {
+      atlas: {
+        host_id: "atlas",
+        name: "atlas",
+        platform: "linux",
+        online: true,
+        harnesses: [],
+        last_seen: now,
+        enabled: true,
+      },
+      ubuntu: {
+        host_id: "ubuntu",
+        name: "Ubuntu",
+        platform: "wsl:Ubuntu",
+        online: true,
+        harnesses: [],
+        last_seen: now,
+        enabled: false,
+      },
+    };
+    render(<HostsPane />);
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("atlas");
+  });
+
   it("says when an offline host was last seen as a whole phrase", () => {
     offlineHost(3 * HOUR + 60_000);
     render(<HostsPane />);

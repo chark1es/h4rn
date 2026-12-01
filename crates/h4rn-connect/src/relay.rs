@@ -360,6 +360,38 @@ impl RelayHub {
         }
     }
 
+    /// Ends every session to a machine, and every peer session its daemon
+    /// opened, telling both ends. Used when the machine is switched off
+    /// (ADR-057); its daemon stays connected for presence and its host list.
+    pub async fn close_machine_sessions(&self, machine_id: Uuid, daemon: Option<Uuid>) {
+        let closed: Vec<Session> = {
+            let mut sessions = self.sessions.write().await;
+            let ids: Vec<String> = sessions
+                .iter()
+                .filter(|(_, session)| {
+                    session.machine_id == machine_id
+                        || daemon.is_some_and(|daemon| session.client_device_id == daemon)
+                })
+                .map(|(conn_id, _)| conn_id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|conn_id| sessions.remove(&conn_id))
+                .collect()
+        };
+        for session in closed {
+            for device in [session.client_device_id, session.daemon_device_id] {
+                let _ = self
+                    .send(
+                        device,
+                        RelayServerEvent::Frame {
+                            frame: RelayFrame::close(session.conn_id.clone()),
+                        },
+                    )
+                    .await;
+            }
+        }
+    }
+
     /// Whether a daemon is connected.
     pub async fn online(&self, device_id: Uuid) -> bool {
         self.peers.read().await.contains_key(&device_id)
@@ -1307,6 +1339,25 @@ async fn dispatch(
                     ));
                 }
             }
+            // A switched-off machine takes no sessions, from a person's device
+            // or a peer daemon, and a switched-off daemon opens none (ADR-057).
+            // Checked after ownership, so another account learns nothing.
+            if !state.store.machine_enabled(machine_id).await? {
+                return Err(AppError::forbidden_hint(
+                    "host_disabled",
+                    "the machine's host is switched off",
+                    "Turn the host back on in Settings → Hosts.",
+                ));
+            }
+            if is_daemon
+                && let Some(own) = authed.device.machine_id
+                && !state.store.machine_enabled(own).await?
+            {
+                return Err(AppError::forbidden(
+                    "host_disabled",
+                    "this machine's host is switched off",
+                ));
+            }
             let daemon_device_id = machine.daemon_device_id.ok_or_else(|| {
                 AppError::unavailable("daemon_missing", "the machine has no daemon")
             })?;
@@ -1380,7 +1431,17 @@ async fn dispatch(
             // may wake a phone. A client device's frame is ignored rather than
             // treated as an alert for an account it may share.
             if let Some(activity) = activity_payload(&authed.device.kind, &frame.payload)? {
-                state.alerts.ingest(authed.user.id, activity).await;
+                // An alert names a thread, not a host, so Connect can only tie
+                // it to the daemon's machine: a machine whose main host is
+                // switched off wakes no phone. The daemon itself drops alerts
+                // for threads on a switched-off WSL distribution (ADR-057).
+                let muted = match authed.device.machine_id {
+                    Some(machine_id) => !state.store.machine_enabled(machine_id).await?,
+                    None => false,
+                };
+                if !muted {
+                    state.alerts.ingest(authed.user.id, activity).await;
+                }
             }
             Ok(())
         }

@@ -101,6 +101,7 @@ const host: HostSummary = {
   harnesses: [],
   latency_ms: null,
   path: null,
+  enabled: true,
 };
 
 const thread: ThreadSummary = {

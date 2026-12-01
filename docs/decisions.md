@@ -2870,3 +2870,105 @@ order key, as in T3; moving it is a pin reorder. `Hello` reports
 that understands them. **Downgrading is unsupported**: an older daemon cannot
 decode the new event types in the log.
 
+
+## ADR-057: Each host has an account-wide on/off switch, stored on Connect
+
+**Status:** Accepted
+
+A person with several machines, some of them Windows boxes with WSL
+distributions, wants to stop using one for a while without signing it out or
+uninstalling anything. Every host now has its own switch, WSL distributions
+included (ADR-019). The switch belongs to the account, not to a browser: it is
+stored on Connect, so the desktop, the web build and the phone all show the
+same answer, and a change on one reaches the others on their next machine-list
+read (each signed-in page re-reads it every 30 seconds while it is in view and
+whenever it regains focus).
+
+**Where it lives.** A daemon replaces its host list every few seconds, and
+`machine_hosts` rows used to be deleted and re-inserted with fresh ids on each
+report, so a flag on the row would not survive. The switch lives in its own
+table, `machine_host_settings`, keyed by machine id and host name (the pair
+`machine_hosts` already keeps unique). A host that leaves a report and later
+comes back is still off. Host rows are now updated in place, so a host keeps
+its id while it stays listed, and the report order is kept in an `ordinal`
+column. Migration `0010_host_enabled.sql` adds both. `MachineHost` and
+`HostSummary` carry `enabled`, which reads as `true` when an older Connect or
+daemon leaves it out.
+
+**Who may switch.** `PUT /v1/machines/{id}/hosts/{host_id}/enabled` with
+`{ "enabled": bool }`. Any signed-in device of the account owner may call it;
+pairing scopes do not narrow it, because it is an account setting rather than
+an action on the machine. A daemon may not. Another account's machine answers
+`404 machine_not_found`, the same as a machine that does not exist, and a host
+id that is not one of the machine's rows answers `404 host_not_found`.
+
+**The main host.** A machine's main host is the daemon's own host: its first
+`kind = host` row, or, for a daemon that runs inside WSL and so reports itself
+as a distribution, its first row. Only the main host decides whether a machine
+can be reached. Switching it off does not switch off the machine's
+distributions, and switching a distribution off leaves the machine reachable;
+each switch keeps its own state. While the main host is off, though, nothing
+can reach the machine's distributions either, since they are reached through
+its daemon, so menus leave them out until it is back on.
+
+**What a switched-off host does.**
+
+1. *It leaves the host menus.* The sidebar's host menu, its online count, the
+   host pickers (New thread, Delegate, MCP sharing) and the hosts pane leave it
+   out. Settings → Hosts & devices still lists it, muted and marked Disabled,
+   with its switch, so it can be switched back on. Disabled is its own state,
+   not offline. A signed-out or local-only session has no Connect and shows no
+   switch.
+2. *Nothing connects to it.* The client refuses to switch to a machine whose
+   main host is off, and leaves the machine it is connected to (the same clean
+   disconnect as Disconnect) when it learns the main host went off, whether
+   this device or another one switched it. A saved choice is not resumed.
+   Switching off the connected machine's main host asks first. Connect refuses
+   to open a relay session to such a machine, from a person's device or a peer
+   daemon, with `host_disabled` (the client words it in the reader's
+   language), refuses peer sessions a switched-off daemon tries to open, and
+   closes the sessions already open when the main host goes off.
+3. *Its alerts are muted.* An alert names a thread, not a host, so Connect can
+   tie it only to the daemon's machine: it sends no phone alert for any thread
+   on a machine whose main host is off. The daemon knows each thread's host,
+   so it also stops publishing alerts for threads on a switched-off WSL
+   distribution. The browser's own host-offline notices leave switched-off
+   hosts out too.
+4. *The daemon stops using it.* Peer discovery skips a machine whose main
+   host is off, and a switched-off daemon has no peers, so there is no
+   cross-machine MCP or delegation to or from it. Connect refuses skill sync
+   from a switched-off daemon. The daemon drops a switched-off distribution
+   from the host list it gives clients (`hello`, `list_hosts`) but still
+   reports it to Connect, so it can be switched on again. It never drops its
+   own host, since a client needs it to talk to the daemon at all; it marks it
+   `enabled: false` and clients hide it. Connect pushes a presence event when
+   a switch changes, which wakes the daemon's peer refresh at once; when that
+   refresh changes the daemon's host list, the daemon sends every connected
+   client the new list as a transient `hosts_changed` event, so pickers on
+   every device follow the switch without a reconnect.
+
+**One answer per device.** The pickers do not wait for the daemon: the client
+applies Connect's switches for the machine it is connected to over the
+daemon's host list (matching a host by its kind and name, as the daemon does),
+so a switch hides a host at once and a daemon that has not caught up cannot
+offer it. Machine-list reads can overlap, so each is numbered and remembers
+how many switches this device had changed when it started; an answer older
+than one already applied, or one that started before this device's own
+change, is dropped instead of putting the old state back. The client leaves
+the connected machine only once Connect has confirmed its main host is off,
+so a switch that fails and rolls back never costs the session.
+
+**Starting up.** The app reconnects to the machine it last used before it has
+read Connect's machine list, and a LAN or tailnet path could reach a machine
+switched off while the app was closed. So the client asks before every dial
+of a saved machine, and the first answer waits for the first machine read (at
+most six seconds). When Connect cannot be reached, the client goes by the last
+switches it saw, kept on the device: a machine it last knew to be off is not
+dialed, and any other machine is, because a direct path is meant to keep
+working while Connect is down. Signing out forgets that list.
+
+The daemon does not refuse a direct (LAN or tailnet) session to itself while
+its main host is off: the desktop app talks to its own daemon that way, and
+refusing it would leave nothing on that machine able to switch the host back
+on. The client-side refusal and the relay refusal cover connecting from
+elsewhere.

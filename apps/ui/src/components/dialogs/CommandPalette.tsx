@@ -53,6 +53,7 @@ import { openGuestShare } from "@/features/guest/guestStore";
 import { glyphForThread, isTurnRunning } from "@/lib/agent";
 import { harnessLabel } from "@/lib/entities";
 import { latestForkableTurn } from "@/lib/fork";
+import { hostEnabled } from "@/lib/host-switch";
 import { type englishResources, formatList, i18n } from "@/lib/i18n";
 import { isWorking } from "@/lib/inbox";
 import { type CommandId, commandName } from "@/lib/keybindings";
@@ -248,7 +249,13 @@ export function CommandPalette() {
     english: english(`palette.items.${key}`),
   });
 
-  const hostNames = [...new Set(Object.values(hosts).map((host) => host.name))].slice(0, 3);
+  const hostNames = [
+    ...new Set(
+      Object.values(hosts)
+        .filter(hostEnabled)
+        .map((host) => host.name),
+    ),
+  ].slice(0, 3);
 
   const go = (path: string, surface: "settings" | "library" | "usage" | "issues" | "pulls") =>
     close(() => navigate({ kind: "placeholder", surface, path }));

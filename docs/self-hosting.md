@@ -255,6 +255,15 @@ LAN, tailnet when Tailscale is up, and `relay:<public base URL>` last. The
 daemon republishes them on startup and on new `h4rnd login`. Addresses are
 metadata; nothing about the relay payload is stored.
 
+`PUT /v1/machines/{id}/hosts/{host_id}/enabled` with `{ "enabled": false }`
+switches one host off for the whole account (ADR-057); any signed-in device of
+the owner may call it, a daemon may not, and another account's machine answers
+`404`. The switch is kept in `machine_host_settings`, by machine and host name,
+so the daemon's regular host reports never reset it. A machine whose main host
+is off gets no relay sessions (`host_disabled`), sends no phone alerts and takes
+no part in skill sync or peer discovery. Apply migration `0010_host_enabled.sql`
+by upgrading the relay: every existing host starts switched on.
+
 ## 5. Tests
 
 Hermetic unit and router tests:

@@ -466,9 +466,18 @@
     "reachable": "Reachable",
     "online": "Online",
     "offline": "Offline",
+    "disabled": "Disabled",
     "connecting": "Connecting…",
     "disconnect": "Disconnect",
     "connect": "Connect",
+    "switch": {
+      "label": "{{name}} enabled",
+      "confirmTitle": "Disable {{name}}?",
+      "confirmBody": "You’ll be disconnected from it. It stays disabled on every device signed in to this account until you enable it again.",
+      "confirm": "Disable",
+      "enableFailed": "Couldn’t enable {{name}}.",
+      "disableFailed": "Couldn’t disable {{name}}."
+    },
     "loadingHosts": "Loading hosts…",
     "noHostsYet": "No hosts answer yet. Start the daemon, or connect a remote machine above.",
     "noneInstalled": "None installed",
@@ -487,7 +496,8 @@
       "connection": "Connection",
       "presence": "Presence",
       "harnesses": "Harnesses",
-      "latency": "Latency"
+      "latency": "Latency",
+      "enabled": "Enabled"
     }
   },
   "network": {

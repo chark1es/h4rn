@@ -163,7 +163,16 @@ pub struct HostRow {
     pub kind: String,
     /// WSL distro.
     pub distro: Option<String>,
+    /// The account-wide switch from `machine_host_settings` (ADR-057).
+    pub enabled: bool,
 }
+
+/// The columns [`HostRow`] reads, joined with the host's switch. A host with
+/// no settings row has never been switched off.
+const HOST_COLUMNS: &str = "h.id, h.machine_id, h.name, h.kind, h.distro,
+     COALESCE(s.enabled, TRUE) AS enabled
+     FROM machine_hosts h
+     LEFT JOIN machine_host_settings s ON s.machine_id = h.machine_id AND s.name = h.name";
 
 impl HostRow {
     /// The wire representation.
@@ -177,8 +186,19 @@ impl HostRow {
                 MachineHostKind::Host
             },
             distro: self.distro.clone(),
+            enabled: self.enabled,
         }
     }
+}
+
+/// The machine's main host: the daemon's own host, which is the first
+/// `kind = host` row, or the first row for a daemon that runs inside WSL and
+/// so reports itself as a distribution (ADR-057).
+pub fn main_host(hosts: &[HostRow]) -> Option<&HostRow> {
+    hosts
+        .iter()
+        .find(|host| host.kind == "host")
+        .or_else(|| hosts.first())
 }
 
 /// A session row.
@@ -1232,47 +1252,103 @@ impl Store {
         self.addresses(machine_id).await
     }
 
-    /// Hosts of a machine.
+    /// Hosts of a machine, in the order the daemon reported them.
     pub async fn hosts(&self, machine_id: Uuid) -> Result<Vec<HostRow>> {
-        Ok(sqlx::query_as::<_, HostRow>(
-            "SELECT id, machine_id, name, kind, distro FROM machine_hosts
-             WHERE machine_id = $1 ORDER BY created_at ASC",
-        )
+        Ok(sqlx::query_as::<_, HostRow>(&format!(
+            "SELECT {HOST_COLUMNS}
+             WHERE h.machine_id = $1 ORDER BY h.ordinal ASC, h.created_at ASC, h.id ASC"
+        ))
         .bind(machine_id)
         .fetch_all(&self.pool)
         .await?)
     }
 
     /// Replaces the host list for a machine (daemons report WSL distros here).
+    ///
+    /// Hosts that are still listed keep their row and id; only the ones that
+    /// left are deleted. The on/off switch lives in `machine_host_settings`,
+    /// keyed by name, so neither a report nor a host that leaves and returns
+    /// touches it (ADR-057).
     pub async fn replace_hosts(
         &self,
         machine_id: Uuid,
         hosts: &[(String, MachineHostKind, Option<String>)],
     ) -> Result<Vec<HostRow>> {
+        let names: Vec<String> = hosts.iter().map(|(name, _, _)| name.clone()).collect();
         let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM machine_hosts WHERE machine_id = $1")
+        sqlx::query("DELETE FROM machine_hosts WHERE machine_id = $1 AND NOT (name = ANY($2))")
             .bind(machine_id)
+            .bind(&names)
             .execute(&mut *tx)
             .await?;
-        for (name, kind, distro) in hosts {
+        for (ordinal, (name, kind, distro)) in hosts.iter().enumerate() {
             let kind = match kind {
                 MachineHostKind::Host => "host",
                 MachineHostKind::Wsl => "wsl",
             };
             sqlx::query(
-                "INSERT INTO machine_hosts (id, machine_id, name, kind, distro)
-                 VALUES ($1, $2, $3, $4, $5)",
+                "INSERT INTO machine_hosts (id, machine_id, name, kind, distro, ordinal)
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (machine_id, name) DO UPDATE
+                 SET kind = EXCLUDED.kind, distro = EXCLUDED.distro,
+                     ordinal = EXCLUDED.ordinal",
             )
             .bind(Uuid::now_v7())
             .bind(machine_id)
             .bind(name)
             .bind(kind)
             .bind(distro)
+            .bind(i32::try_from(ordinal).unwrap_or(i32::MAX))
             .execute(&mut *tx)
             .await?;
         }
         tx.commit().await?;
         self.hosts(machine_id).await
+    }
+
+    /// Switches one host of a machine on or off (ADR-057).
+    ///
+    /// The caller has already checked that the machine is on the caller's
+    /// account. A host id that is not one of this machine's rows is
+    /// `host_not_found`, never a write against another machine.
+    pub async fn set_host_enabled(
+        &self,
+        machine_id: Uuid,
+        host_id: Uuid,
+        enabled: bool,
+    ) -> Result<HostRow> {
+        let name: String =
+            sqlx::query_scalar("SELECT name FROM machine_hosts WHERE id = $1 AND machine_id = $2")
+                .bind(host_id)
+                .bind(machine_id)
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or_else(|| {
+                    AppError::not_found("host_not_found", "the machine has no such host")
+                })?;
+        sqlx::query(
+            "INSERT INTO machine_host_settings (machine_id, name, enabled, updated_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (machine_id, name) DO UPDATE
+             SET enabled = EXCLUDED.enabled, updated_at = now()",
+        )
+        .bind(machine_id)
+        .bind(&name)
+        .bind(enabled)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query_as::<_, HostRow>(&format!("SELECT {HOST_COLUMNS} WHERE h.id = $1"))
+            .bind(host_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("host_not_found", "the machine has no such host"))
+    }
+
+    /// Whether a machine's main host is switched on. A machine with no hosts
+    /// listed yet has nothing switched off.
+    pub async fn machine_enabled(&self, machine_id: Uuid) -> Result<bool> {
+        let hosts = self.hosts(machine_id).await?;
+        Ok(main_host(&hosts).is_none_or(|host| host.enabled))
     }
 
     /// Creates a pairing with a fresh single-use short code.

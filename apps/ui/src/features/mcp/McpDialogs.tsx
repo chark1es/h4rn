@@ -28,6 +28,7 @@ import type {
   McpTransportView,
 } from "@/gen";
 import { HARNESS_LABELS } from "@/lib/entities";
+import { hostEnabled } from "@/lib/host-switch";
 import { formatNumber } from "@/lib/i18n";
 import { useApp } from "@/lib/store/appStore";
 import { type ConflictChoice, conflictResolution } from "./labels";
@@ -641,7 +642,7 @@ export function McpShareDialog({
   const choices = useMemo(
     () =>
       Object.values(hosts)
-        .filter((host) => host.host_id !== localHost)
+        .filter((host) => host.host_id !== localHost && hostEnabled(host))
         .sort((left, right) => left.name.localeCompare(right.name)),
     [hosts, localHost],
   );

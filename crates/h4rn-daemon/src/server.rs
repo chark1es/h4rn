@@ -1493,7 +1493,7 @@ impl Connection {
                                 .as_ref()
                                 .and_then(|remote| remote.machine_id()),
                             local_host: self.state.hosts.local_id(),
-                            hosts: self.state.hosts.summaries(),
+                            hosts: self.state.hosts.client_summaries(),
                             daemon_timezone: crate::schedules::daemon_timezone().1,
                             thread_lifecycle: h4rn_protocol::THREAD_LIFECYCLE,
                         })
@@ -1548,7 +1548,7 @@ impl Connection {
                     }
                 }
                 ClientRequest::ListHosts => Ok(ResponseBody::Hosts {
-                    hosts: self.state.hosts.summaries(),
+                    hosts: self.state.hosts.client_summaries(),
                 }),
                 ClientRequest::ListThreads { filter } => Ok(ResponseBody::Threads {
                     threads: self.state.manager.list_threads(&filter).await,

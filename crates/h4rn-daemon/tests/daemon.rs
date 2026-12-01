@@ -45,6 +45,8 @@ struct TestDaemon {
     _dir: Option<tempfile::TempDir>,
     shutdown: Option<oneshot::Sender<()>>,
     task: JoinHandle<anyhow::Result<()>>,
+    /// The running daemon's host inventory, where the harness kept it.
+    hosts: Option<Arc<h4rn_daemon::hosts::HostInventory>>,
 }
 
 impl TestDaemon {
@@ -206,6 +208,7 @@ async fn boot_at(
         .expect("token exists");
     let bound = daemon.bind().await.expect("bind daemon");
     let addr = bound.local_addr();
+    let hosts = bound.host_inventory();
     let (shutdown, rx) = oneshot::channel();
     let task = tokio::spawn(async move {
         bound
@@ -221,6 +224,7 @@ async fn boot_at(
         _dir: owned,
         shutdown: Some(shutdown),
         task,
+        hosts: Some(hosts),
     }
 }
 
@@ -947,6 +951,69 @@ async fn a_large_plain_replay_arrives_in_one_response() {
     daemon.stop().await;
 }
 
+/// A host switched off in Connect reaches every connected client as a new
+/// host list (ADR-057), without a reconnect or a `ListHosts` poll.
+#[tokio::test]
+async fn a_host_switch_pushes_the_new_host_list_to_connected_clients() {
+    let daemon = boot().await;
+    let inventory = daemon.hosts.clone().expect("boot keeps the inventory");
+    let local = inventory.local_id();
+    let own = inventory
+        .client_summaries()
+        .into_iter()
+        .find(|host| host.host_id == local)
+        .expect("the local host is listed");
+    let name = own.name;
+    // A daemon running inside WSL reports its own host as a distribution.
+    let kind = if own.platform.starts_with("wsl:") {
+        h4rn_protocol::MachineHostKind::Wsl
+    } else {
+        h4rn_protocol::MachineHostKind::Host
+    };
+
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+    client
+        .request(ClientRequest::Subscribe {
+            topics: vec![Topic::Hosts],
+            since_seq: None,
+        })
+        .await
+        .expect("subscribe");
+
+    let switch = |enabled: bool| {
+        vec![h4rn_protocol::MachineHost {
+            id: "connect-host-id".into(),
+            name: name.clone(),
+            kind,
+            distro: None,
+            enabled,
+        }]
+    };
+    let listed = |event: &Event| match event {
+        Event::HostsChanged { hosts } => hosts
+            .iter()
+            .find(|host| host.host_id == local)
+            .map(|host| host.enabled),
+        _ => None,
+    };
+
+    assert!(inventory.apply_switches(&switch(false)));
+    let (_, event) = client
+        .wait_event(|event| matches!(event, Event::HostsChanged { .. }))
+        .await;
+    // The daemon's own host stays listed, marked off, so the client hides it.
+    assert_eq!(listed(&event), Some(false), "{event:?}");
+
+    assert!(inventory.apply_switches(&switch(true)));
+    let (_, event) = client
+        .wait_event(|event| matches!(event, Event::HostsChanged { .. }))
+        .await;
+    assert_eq!(listed(&event), Some(true), "{event:?}");
+
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn subscribe_answers_with_the_journal_head_it_served() {
     let daemon = boot().await;
@@ -1551,6 +1618,7 @@ async fn restored_threads_replay_after_a_daemon_restart() {
         _dir: None,
         shutdown: Some(shutdown),
         task,
+        hosts: None,
     };
 
     let host = host_id_for(&first_daemon).await;
@@ -1587,6 +1655,7 @@ async fn restored_threads_replay_after_a_daemon_restart() {
         _dir: None,
         shutdown: Some(shutdown),
         task,
+        hosts: None,
     };
 
     let mut client = Client::connect(&second_daemon).await;
@@ -3880,6 +3949,7 @@ async fn a_restart_rehydrates_the_summary_resume_target() {
         _dir: None,
         shutdown: Some(shutdown),
         task,
+        hosts: None,
     };
 
     let mut client = Client::connect(&second).await;
@@ -5771,6 +5841,7 @@ async fn boot_with_forge_account(forge_base: &str) -> (TestDaemon, tempfile::Tem
             _dir: None,
             shutdown: Some(shutdown),
             task,
+            hosts: None,
         },
         dir,
     )

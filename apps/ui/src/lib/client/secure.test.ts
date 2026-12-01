@@ -314,3 +314,83 @@ describe("device identity", () => {
     expect(a).toBe(b);
   });
 });
+
+describe("secure transport admission (ADR-057)", () => {
+  async function withFakeSockets(run: () => Promise<void>): Promise<void> {
+    FakeSocket.opened.length = 0;
+    FakeSocket.instances.length = 0;
+    const previous = globalThis.WebSocket;
+    Object.defineProperty(globalThis, "WebSocket", {
+      value: FakeSocket,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      await run();
+    } finally {
+      Object.defineProperty(globalThis, "WebSocket", {
+        value: previous,
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+
+  const remote = {
+    daemonPublic: "aa".repeat(32),
+    paths: [{ kind: "direct" as const, endpoint: "ws://192.168.1.20:47800/secure" }],
+    machineId: "machine",
+    sessionKey: "test.session.admit",
+  };
+  const context = { url: "ws://daemon.test:47800/secure", token: null, attempt: 0 };
+
+  it("never dials a machine that is switched off, not even on a direct path", async () => {
+    await withFakeSockets(async () => {
+      const frames: Array<{ code: number; error?: { kind: string } }> = [];
+      const mint = vi.fn(async () => "wss://relay.invalid/minted");
+      const transport = createSecureTransportFactory({
+        remote,
+        admit: async () => false,
+        mintRelayUrl: mint,
+      })(context);
+      transport.connect({
+        onOpen: () => undefined,
+        onMessage: () => undefined,
+        onClose: (frame) => frames.push(frame),
+        onError: () => undefined,
+      });
+      await waitFor(() => frames.length === 1);
+
+      expect(frames[0]?.error).toEqual({ kind: "relayHostDisabled" });
+      expect(FakeSocket.opened).toEqual([]);
+      expect(mint).not.toHaveBeenCalled();
+    });
+  });
+
+  it("waits for the answer before opening any path", async () => {
+    await withFakeSockets(async () => {
+      let admit: (ok: boolean) => void = () => undefined;
+      const transport = createSecureTransportFactory({
+        remote,
+        admit: () =>
+          new Promise<boolean>((resolve) => {
+            admit = resolve;
+          }),
+        mintRelayUrl: async () => null,
+      })(context);
+      transport.connect({
+        onOpen: () => undefined,
+        onMessage: () => undefined,
+        onClose: () => undefined,
+        onError: () => undefined,
+      });
+      await flush();
+      expect(FakeSocket.opened).toEqual([]);
+
+      admit(true);
+      await waitFor(() => FakeSocket.opened.length === 1);
+      expect(FakeSocket.opened).toEqual(["ws://192.168.1.20:47800/secure"]);
+      transport.close();
+    });
+  });
+});

@@ -1342,6 +1342,17 @@ pub enum Event {
         /// New snapshot, including the aggregate state.
         checks: crate::forge::ForgeChecks,
     },
+    /// The daemon's host list changed: a host was switched on or off for the
+    /// account (ADR-057).
+    ///
+    /// Transient like [`Event::FsChanged`]. It carries the whole list, as
+    /// [`crate::ClientRequest::ListHosts`] would answer it, so a client
+    /// replaces its hosts rather than patching them. A client that missed it
+    /// gets the same list from the next `hello` or `ListHosts`.
+    HostsChanged {
+        /// Every host this daemon offers, as `ListHosts` returns them.
+        hosts: Vec<HostSummary>,
+    },
     /// The skill registry or one installed copy changed.
     ///
     /// Transient like [`Event::FsChanged`]: a client re-lists instead of

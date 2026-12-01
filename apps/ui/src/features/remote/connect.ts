@@ -19,6 +19,7 @@ import type {
   DeviceRegistration,
   LoginCompleteResponse,
   LoginStartResponse,
+  MachineHost,
   MachineSummary,
   PairingClaimResponse,
   PairingCreateResponse,
@@ -527,6 +528,15 @@ export class ConnectClient {
       supported: true,
       machines: (await response.json()) as MachineSummary[],
     };
+  }
+
+  /** Switches one host of a machine on or off for the whole account (ADR-057). */
+  async setHostEnabled(machineId: string, hostId: string, enabled: boolean): Promise<MachineHost> {
+    return this.authorizedJson<MachineHost>(
+      "PUT",
+      `/v1/machines/${encodeURIComponent(machineId)}/hosts/${encodeURIComponent(hostId)}/enabled`,
+      { enabled },
+    );
   }
 
   async devices(): Promise<ConnectDevice[]> {

@@ -13,6 +13,16 @@ All notable changes to h4rn are recorded here. The format follows
   New thread dialog and the composer, for the model those levels describe. A model whose CLI says
   it has no effort control offers none.
 
+- **Turn any host off, on every device at once.** Settings → Hosts & devices has a switch on
+  each host, WSL distributions included. A host you turn off leaves the host menu, its online
+  count and the host pickers; Settings still lists it as Disabled so you can turn it back on.
+  Nothing connects to a machine whose main host is off: h4rn disconnects from it (after asking,
+  if it is the one you are using), the relay refuses new sessions, and it is not resumed on the
+  next start, even over the LAN and even when Connect can't be reached (h4rn then goes by the
+  last switches it saw). Every open device's pickers follow a switch at once. Its phone alerts stop, and other machines stop sharing MCP servers and skills with
+  it. The switch is saved on your Connect account, so the desktop app, the browser and the phone
+  all agree. Self-hosters: upgrading the relay applies migration `0010_host_enabled.sql`.
+
 ### Fixed
 
 - **An ACP agent's effort levels stay current.** When switching an agent's model, mode or level

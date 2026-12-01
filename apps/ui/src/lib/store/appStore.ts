@@ -29,6 +29,7 @@ import { createClientFromEnv, readBootConfig } from "@/lib/client/config";
 import { toProtoError } from "@/lib/client/errors";
 import type { ConnectionSnapshot, EventEnvelope } from "@/lib/client/types";
 import { drafts, moveLocalThreadDraft } from "@/lib/drafts";
+import { type HostSwitches, onHostSwitchNews, withConnectSwitches } from "@/lib/host-switch";
 import { i18n } from "@/lib/i18n";
 import { joinSentences } from "@/lib/i18n/sentences";
 import { isLegacySummary, isSettled } from "@/lib/inbox";
@@ -204,7 +205,16 @@ export type ThreadQueue = {
 
 export type AppState = {
   connection: ConnectionSnapshot;
+  /**
+   * The hosts to offer: the daemon's list with Connect's switches applied
+   * (ADR-057), so a host switched off anywhere drops out of every picker at
+   * once. Written only through `withConnectSwitches`.
+   */
   hosts: Record<HostId, HostSummary>;
+  /** The host list exactly as the daemon last sent it. */
+  daemonHosts: HostSummary[];
+  /** Connect's host switches per machine id, from the remote store. */
+  hostSwitches: Record<string, HostSwitches>;
   threads: Record<ThreadId, ThreadSummary>;
   /**
    * Journal sequence of the newest summary this client has applied per thread.
@@ -272,6 +282,8 @@ function createInitialState(): AppState {
       error: null,
     },
     hosts: {},
+    daemonHosts: [],
+    hostSwitches: {},
     threads: {},
     threadSeqs: {},
     queues: {},
@@ -885,11 +897,10 @@ export function startConnection(): void {
   });
 
   app.onReady((info) => {
-    const hosts = Object.fromEntries(info.hosts.map((host) => [host.host_id, host]));
     const state = getState();
     setState({
       ...state,
-      hosts,
+      ...hostsFrom(state, info.hosts, info.daemonMachineId),
       serverVersion: info.serverVersion,
       localHostId: info.localHostId,
       daemonTimezone: info.daemonTimezone || null,
@@ -1150,6 +1161,11 @@ function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
 /** Folds one server event into a state; exposed for tests. */
 export function applyEvent(state: AppState, envelope: EventEnvelope): AppState {
   const { event } = envelope;
+
+  // A host was switched on or off (ADR-057); the daemon sends its whole list.
+  if (event.type === "hosts_changed") {
+    return { ...state, ...hostsFrom(state, event.hosts, state.daemonMachineId) };
+  }
 
   if (event.type === "thread_upserted") {
     const { type: _type, ...summary } = event;
@@ -2578,11 +2594,48 @@ export async function refreshHosts(): Promise<void> {
     const response = await getClient().request({ type: "list_hosts" });
     if (response.type !== "hosts") return;
     const state = getState();
-    setState({
-      ...state,
-      hosts: Object.fromEntries(response.hosts.map((host) => [host.host_id, host])),
-    });
+    setState({ ...state, ...hostsFrom(state, response.hosts, state.daemonMachineId) });
   } catch {
     // Presence is refreshed again on reconnect.
   }
+}
+
+/** A new daemon host list, with Connect's switches for that daemon applied. */
+function hostsFrom(
+  state: Pick<AppState, "hostSwitches">,
+  daemonHosts: HostSummary[],
+  machineId: string | null,
+): Pick<AppState, "hosts" | "daemonHosts"> {
+  return {
+    daemonHosts,
+    hosts: withConnectSwitches(
+      daemonHosts,
+      machineId === null ? undefined : state.hostSwitches[machineId],
+    ),
+  };
+}
+
+onHostSwitchNews((news) => {
+  if (news.kind === "switches") {
+    setConnectHostSwitches(news.switches);
+  } else if (client && started) {
+    void refreshHosts();
+  }
+});
+
+/**
+ * Takes Connect's host switches for every machine on the account (ADR-057).
+ *
+ * The remote store calls this whenever its machine list changes, from this
+ * device's own toggle or a re-read after one made elsewhere. The hosts on
+ * offer follow at once, before the daemon has caught up with the change.
+ */
+export function setConnectHostSwitches(hostSwitches: Record<string, HostSwitches>): void {
+  const state = getState();
+  if (JSON.stringify(state.hostSwitches) === JSON.stringify(hostSwitches)) return;
+  setState({
+    ...state,
+    hostSwitches,
+    ...hostsFrom({ hostSwitches }, state.daemonHosts, state.daemonMachineId),
+  });
 }
