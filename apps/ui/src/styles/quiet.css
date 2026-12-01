@@ -7191,3 +7191,116 @@ button.q-upd-notes:hover {
     flex: 1 1 100%;
   }
 }
+
+/* Thread sections (ADR-056): one list in T3's order. Pinned and Active carry
+   no heading; Working, Snoozed and Settled fold away under a quiet heading
+   and sit at the bottom of the list while it is short, as in T3. */
+.q-inbox {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.q-inbox-pinned + .q-inbox-active {
+  margin-top: 6px;
+}
+.q-shelves {
+  margin-top: auto;
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.q-shelf {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-3);
+  text-align: left;
+  transition: background var(--duration-micro);
+}
+.q-shelf:hover {
+  background: var(--hover);
+  color: var(--fg-2);
+}
+.q-shelf .ct {
+  font-weight: 400;
+}
+.q-shelf .grow {
+  flex: 1;
+}
+.q-shelf .chev {
+  flex: none;
+  transition: transform var(--duration-popup) var(--ease-enter);
+}
+.q-shelf[aria-expanded="false"] .chev {
+  transform: rotate(-90deg);
+}
+.q-shelf-more {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px 0 34px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--fg-3);
+  text-align: left;
+}
+.q-shelf-more:hover {
+  background: var(--hover);
+  color: var(--fg-2);
+}
+.q-row-pin {
+  flex: none;
+  color: var(--fg-3);
+}
+.q-row:hover .q-row-pin,
+.q-row:has(.q-row-tools :focus-visible) .q-row-pin,
+.q-row:has(.q-row-tools [data-open]) .q-row-pin {
+  visibility: hidden;
+}
+.q-ph-pg .q-row-pin {
+  width: 14px;
+  height: 14px;
+}
+/* Phone: the same headings at phone size, in thumb reach. */
+.q-ph-shelf {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 16px 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg-3);
+  text-align: left;
+}
+.q-ph-shelf .ct {
+  font-weight: 400;
+}
+.q-ph-shelf .grow {
+  flex: 1;
+}
+.q-ph-shelf .chev {
+  transition: transform var(--duration-popup) var(--ease-enter);
+}
+.q-ph-shelf[aria-expanded="false"] .chev {
+  transform: rotate(-90deg);
+}
+.q-ph-shelf-more {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px 0 48px;
+  font-size: 14px;
+  color: var(--fg-3);
+  text-align: left;
+}

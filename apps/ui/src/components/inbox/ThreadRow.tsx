@@ -1,67 +1,54 @@
 import {
-  AlarmClockIcon,
-  ArchiveIcon,
-  CheckIcon,
+  AlarmClockOffIcon,
+  CircleCheckIcon,
   GitBranchIcon,
   MoreHorizontalIcon,
   PinIcon,
-  PlayIcon,
   RotateCcwIcon,
-  Share2Icon,
-  SunriseIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { AgentGlyph } from "@/components/agent/AgentGlyph";
-import {
-  Menu,
-  MenuContent,
-  MenuContextTrigger,
-  MenuGroup,
-  MenuGroupLabel,
-  MenuItem,
-  MenuSeparator,
-  MenuTrigger,
-} from "@/components/ui/menu";
+import { ThreadMenuItems } from "@/components/inbox/ThreadMenu";
+import { snoozeWakeLabel } from "@/components/shell/snoozeWake";
+import { Menu, MenuContent, MenuContextTrigger, MenuTrigger } from "@/components/ui/menu";
 import { Tip } from "@/components/ui/tooltip";
-import { openGuestShare } from "@/features/guest/guestStore";
 import type { HostSummary, ThreadSummary } from "@/gen";
 import { glyphForThread } from "@/lib/agent";
 import { harnessLabel } from "@/lib/entities";
 import { absoluteTime, tokensPerSecond } from "@/lib/format";
 import { formatAge, formatNumber } from "@/lib/i18n";
 import type enSidebar from "@/lib/i18n/locales/en/sidebar.json";
+import { isSettled, isSnoozed } from "@/lib/inbox";
 import type { CommandId } from "@/lib/keybindings";
+import {
+  settleThread,
+  threadLifecycleSupported,
+  unsettleThread,
+  useApp,
+  wakeThread,
+} from "@/lib/store/appStore";
+import { threadMenuModel } from "@/lib/threadMenu";
 import { cn } from "@/lib/utils";
 
 type ThreadRowProps = {
   thread: ThreadSummary;
   host: HostSummary | undefined;
-  index: number;
   selected: boolean;
   tabStop?: boolean;
   resumeAt?: string | null;
   now: number;
-  compact?: boolean;
+  /**
+   * Line two's lead: the project in the one-list sidebar, or nothing under a
+   * project folder (whose header already names it). The host follows when
+   * threads span more than one host.
+   */
+  context?: string | null;
+  /** Show the host on line two (threads span more than one host). */
+  showHost?: boolean;
   onOpen: () => void;
-  onAcknowledge: () => void;
-  onSettle: () => void;
-  onReopen: () => void;
-  onPin: () => void;
-  onSnooze: (until: string | null) => void;
   onFocus?: () => void;
 };
-
-function snoozeUntil(hours: number): string {
-  return new Date(Date.now() + hours * 3_600_000).toISOString();
-}
-
-function tomorrowMorning(): string {
-  const date = new Date();
-  date.setDate(date.getDate() + 1);
-  date.setHours(9, 0, 0, 0);
-  return date.toISOString();
-}
 
 type StatusKey = keyof typeof enSidebar.row.status;
 
@@ -90,10 +77,10 @@ function statusFor(thread: ThreadSummary): { key: StatusKey; tone: string; rate?
         ? { key: "limitedNeedsYou", tone: "warn" }
         : { key: "limited", tone: "warn" };
     case "done":
-      if (thread.tab === "settled") return { key: "settled", tone: "" };
-      return thread.unread ? { key: "unread", tone: "" } : { key: "done", tone: "" };
+      if (isSettled(thread)) return { key: "settled", tone: "" };
+      return thread.unread ? { key: "unread", tone: "you" } : { key: "done", tone: "" };
     case "idle":
-      return { key: thread.tab === "settled" ? "settled" : "idle", tone: "" };
+      return { key: isSettled(thread) ? "settled" : "idle", tone: "" };
     case "running_tool": {
       const rate = tokensPerSecond(thread.usage.tps);
       return rate === "—"
@@ -118,33 +105,62 @@ export function ThreadRow({
   tabStop = false,
   resumeAt = null,
   now,
-  compact = false,
+  context = null,
+  showHost = false,
   onOpen,
-  onAcknowledge,
-  onSettle,
-  onReopen,
-  onPin,
-  onSnooze,
   onFocus,
 }: ThreadRowProps) {
   const { t } = useTranslation("sidebar");
+  const lifecycle = useApp((state) => threadLifecycleSupported(state));
   const hostOnline = host?.online ?? false;
   const glyph = glyphForThread(thread, hostOnline);
   const status = statusFor(thread);
   const limited = thread.agent_state === "scheduled" || thread.agent_state === "rate_limited";
-  const statusText =
-    resumeAt && limited
+  const snoozed = isSnoozed(thread, now);
+  const statusText = snoozed
+    ? snoozeWakeLabel(thread.snoozed_until, now)
+    : resumeAt && limited
       ? t("row.resumes", { time: absoluteTime(resumeAt) })
       : t(`row.status.${status.key}`, { rate: status.rate });
-  const isDone = thread.tab === "done";
-  const isSettled = thread.tab === "settled";
-  const needsResume = isDone && thread.needs_attention;
+  const model = threadMenuModel(thread, { now, lifecycle });
+  const meta = [
+    context,
+    showHost ? (host?.name ?? thread.host) : null,
+    harnessLabel(thread.harness),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const shortcut = (command: CommandId) => (selected ? command : undefined);
+  const rowAction =
+    model.rowAction === "wake"
+      ? {
+          label: t("menu.wake"),
+          title: t("row.wakeTitle", { title: thread.title }),
+          icon: AlarmClockOffIcon,
+          command: "thread.snooze" as const,
+          run: () => void wakeThread(thread.thread_id),
+        }
+      : model.rowAction === "unsettle"
+        ? {
+            label: t("menu.unsettle"),
+            title: t("row.unsettleTitle", { title: thread.title }),
+            icon: RotateCcwIcon,
+            command: "thread.settle" as const,
+            run: () => void unsettleThread(thread.thread_id),
+          }
+        : {
+            label: t("menu.settle"),
+            title: t("row.settleTitle", { title: thread.title }),
+            icon: CircleCheckIcon,
+            command: "thread.settle" as const,
+            run: () => void settleThread(thread.thread_id),
+          };
+  const RowActionIcon = rowAction.icon;
 
   return (
     <Menu>
-      <div className={cn("q-row", selected && "sel", isSettled && "dim")}>
+      <div className={cn("q-row", selected && "sel", isSettled(thread) && "dim")}>
         <MenuContextTrigger
           role="option"
           aria-selected={selected}
@@ -168,38 +184,40 @@ export function ThreadRow({
               <span className="q-row-title" title={thread.title}>
                 {thread.title}
               </span>
+              {thread.pinned ? (
+                <PinIcon
+                  className="q-icon s12 q-row-pin"
+                  strokeWidth={1.5}
+                  role="img"
+                  aria-label={t("row.pinned")}
+                />
+              ) : null}
               <span className="q-row-time q-num">{formatAge(thread.last_activity, now)}</span>
             </span>
             <span className="q-row-l2">
-              <span className="q-row-meta">
-                {compact
-                  ? harnessLabel(thread.harness)
-                  : `${host?.name ?? thread.host} · ${harnessLabel(thread.harness)}`}
-              </span>
+              <span className="q-row-meta">{meta}</span>
               {thread.branch ? (
                 <span className="q-row-branch" title={thread.branch}>
                   <GitBranchIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
                   <span className="q-mono">{thread.branch}</span>
                 </span>
               ) : null}
-              <span className={cn("q-row-status", status.tone)}>{statusText}</span>
+              <span className={cn("q-row-status", !snoozed && status.tone)}>{statusText}</span>
             </span>
           </span>
         </MenuContextTrigger>
         <span className="q-row-tools">
-          {isDone ? (
-            <Tip label={t("row.acknowledge")} command={shortcut("thread.acknowledge")}>
-              <button
-                type="button"
-                className="q-ibtn hit-area"
-                aria-label={t("row.acknowledgeTitle", { title: thread.title })}
-                tabIndex={tabStop ? 0 : -1}
-                onClick={onAcknowledge}
-              >
-                <CheckIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-              </button>
-            </Tip>
-          ) : null}
+          <Tip label={rowAction.label} command={shortcut(rowAction.command)}>
+            <button
+              type="button"
+              className="q-ibtn hit-area"
+              aria-label={rowAction.title}
+              tabIndex={tabStop ? 0 : -1}
+              onClick={rowAction.run}
+            >
+              <RowActionIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+            </button>
+          </Tip>
           <MenuTrigger
             aria-label={t("row.actionsFor", { title: thread.title })}
             className="q-ibtn hit-area"
@@ -210,76 +228,14 @@ export function ThreadRow({
         </span>
       </div>
       <MenuContent align="end" className="min-w-56">
-        <MenuGroup>
-          <MenuGroupLabel>
-            {t("row.harnessOn", {
-              harness: harnessLabel(thread.harness),
-              host: host?.name ?? thread.host,
-            })}
-          </MenuGroupLabel>
-          <MenuItem icon={<PinIcon />} command={shortcut("thread.pin")} onSelect={onPin}>
-            {thread.pinned ? t("row.unpin") : t("row.keep")}
-          </MenuItem>
-          {needsResume ? (
-            <MenuItem icon={<PlayIcon />} onSelect={onReopen}>
-              {t("row.resumeNow")}
-            </MenuItem>
-          ) : null}
-          {isDone ? (
-            <MenuItem
-              icon={<CheckIcon />}
-              command={shortcut("thread.acknowledge")}
-              onSelect={onAcknowledge}
-            >
-              {t("row.acknowledge")}
-            </MenuItem>
-          ) : null}
-          {isSettled ? (
-            <MenuItem
-              icon={<RotateCcwIcon />}
-              command={shortcut("thread.reopen")}
-              onSelect={onReopen}
-            >
-              {t("row.reopen")}
-            </MenuItem>
-          ) : (
-            <MenuItem
-              icon={<ArchiveIcon />}
-              command={shortcut("thread.settle")}
-              onSelect={onSettle}
-            >
-              {t("row.settleNow")}
-            </MenuItem>
-          )}
-        </MenuGroup>
-        <MenuSeparator />
-        <MenuGroup>
-          <MenuItem
-            icon={<AlarmClockIcon />}
-            command={shortcut("thread.snooze")}
-            onSelect={() => onSnooze(snoozeUntil(1))}
-          >
-            {t("row.snoozeHours", { count: 1 })}
-          </MenuItem>
-          <MenuItem icon={<AlarmClockIcon />} onSelect={() => onSnooze(snoozeUntil(3))}>
-            {t("row.snoozeHours", { count: 3 })}
-          </MenuItem>
-          <MenuItem icon={<SunriseIcon />} onSelect={() => onSnooze(tomorrowMorning())}>
-            {t("row.snoozeTomorrow")}
-          </MenuItem>
-        </MenuGroup>
-        {!isSettled ? (
-          <>
-            <MenuSeparator />
-            <MenuItem
-              icon={<Share2Icon />}
-              command={shortcut("guest.share")}
-              onSelect={() => openGuestShare(thread.thread_id)}
-            >
-              {t("row.share")}
-            </MenuItem>
-          </>
-        ) : null}
+        <ThreadMenuItems
+          thread={thread}
+          shortcuts={selected}
+          label={t("row.harnessOn", {
+            harness: harnessLabel(thread.harness),
+            host: host?.name ?? thread.host,
+          })}
+        />
       </MenuContent>
     </Menu>
   );

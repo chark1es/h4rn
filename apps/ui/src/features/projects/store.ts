@@ -264,7 +264,7 @@ export function moveProject(keys: string[], moved: string, before: string | null
 export type SidebarProject = ProjectGroup & {
   /** The registered project, when the daemon has one for this folder. */
   project: Project | null;
-  /** Every thread in the folder, before the tab filter, for activity sorting. */
+  /** The folder's latest activity across all its threads, for activity sorting. */
   lastActivity: number;
 };
 
@@ -278,8 +278,11 @@ export function shortPath(path: string, home?: string | null): string {
 }
 
 /**
- * Builds the sidebar's project groups: every folder with a visible thread,
- * plus registered projects that have no threads yet, sorted by preference.
+ * Builds the sidebar's project folders (grouping by project, T3's "boring
+ * sidebar"): every folder with an Active thread, plus registered projects
+ * that have no threads yet, sorted by preference. `visible` comes already in
+ * section order (Active by the last send, as T3's folders list it), which a
+ * folder keeps unless threads are sorted by name.
  */
 export function sidebarProjects(input: {
   visible: ThreadSummary[];
@@ -338,14 +341,12 @@ export function sidebarProjects(input: {
     group.project ? Date.parse(group.project.created_at) || 0 : group.lastActivity;
 
   const list = [...groups.values()];
-  for (const group of list) {
-    group.threads.sort(
-      prefs.threadSort === "name"
-        ? (left, right) => left.title.localeCompare(right.title, undefined, { sensitivity: "base" })
-        : (left, right) =>
-            Number(right.pinned) - Number(left.pinned) ||
-            Date.parse(right.last_activity) - Date.parse(left.last_activity),
-    );
+  if (prefs.threadSort === "name") {
+    for (const group of list) {
+      group.threads.sort((left, right) =>
+        left.title.localeCompare(right.title, undefined, { sensitivity: "base" }),
+      );
+    }
   }
   switch (prefs.projectSort) {
     case "name":

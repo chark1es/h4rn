@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ThreadRow } from "@/components/inbox/ThreadRow";
+import { ThreadRows } from "@/components/inbox/ThreadSections";
 import {
   Menu,
   MenuContent,
@@ -28,14 +28,9 @@ import { monogram } from "@/lib/grouping";
 import { formatNumber } from "@/lib/i18n";
 import { needsAttention } from "@/lib/inbox";
 import {
-  acknowledgeThread,
   openAddProject,
   openNewThread,
-  openThread,
   pushToast,
-  setThreadTab,
-  snoozeThread,
-  togglePin,
   toggleProject,
   useApp,
 } from "@/lib/store/appStore";
@@ -317,27 +312,14 @@ export function ProjectGroupSection({
           </button>
         </div>
       ) : (
-        <div className="q-rows">
-          {group.threads.map((thread) => (
-            <ThreadRow
-              key={thread.thread_id}
-              thread={thread}
-              host={hosts[thread.host]}
-              index={0}
-              compact
-              selected={selectedId === thread.thread_id}
-              tabStop={selectedId === thread.thread_id}
-              resumeAt={thread.resume_at ?? thread.limit?.reset_at ?? null}
-              now={now}
-              onOpen={() => openThread(thread.thread_id)}
-              onAcknowledge={() => void acknowledgeThread(thread.thread_id)}
-              onSettle={() => void setThreadTab(thread.thread_id, "settled")}
-              onReopen={() => void setThreadTab(thread.thread_id, "done")}
-              onPin={() => void togglePin(thread.thread_id)}
-              onSnooze={(until) => void snoozeThread(thread.thread_id, until)}
-            />
-          ))}
-        </div>
+        <ThreadRows
+          threads={group.threads}
+          hosts={hosts}
+          selectedId={selectedId}
+          now={now}
+          withProject={false}
+          showHost={false}
+        />
       )}
     </section>
   );

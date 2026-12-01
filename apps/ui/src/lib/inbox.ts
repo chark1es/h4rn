@@ -62,9 +62,7 @@ export function isLegacySummary(thread: ThreadSummary): boolean {
 
 /** The stored settlement says Settled (or, on an older daemon, the Settled tab). */
 export function isSettled(thread: ThreadSummary): boolean {
-  return isLegacySummary(thread)
-    ? thread.tab === "settled"
-    : thread.settled_override === "settled";
+  return isLegacySummary(thread) ? thread.tab === "settled" : thread.settled_override === "settled";
 }
 
 /** The daemon's Working predicate, including its 2-second exit grace. */

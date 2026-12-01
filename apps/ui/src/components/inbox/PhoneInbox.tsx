@@ -1,44 +1,45 @@
-import { ChevronDownIcon, ClockIcon, FolderPlusIcon, SquarePenIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ChevronDownIcon, FolderPlusIcon, SquarePenIcon } from "lucide-react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
-import { StateTabs } from "@/components/inbox/StateTabs";
-import { ThreadRow } from "@/components/inbox/ThreadRow";
+import { ThreadRows, ThreadSections } from "@/components/inbox/ThreadSections";
 import { PhoneLargeTitle } from "@/components/shell/PhoneNav";
+import { useThreadSettings } from "@/features/threads/settings";
 import { useNow } from "@/hooks/use-now";
 import { groupThreads, monogram } from "@/lib/grouping";
 import { formatNumber } from "@/lib/i18n";
-import { needsAttention, snoozedThreads, tabCounts, threadsForTab } from "@/lib/inbox";
-import {
-  acknowledgeThread,
-  openNewThread,
-  openThread,
-  setTab,
-  setThreadTab,
-  snoozeThread,
-  togglePin,
-  toggleProject,
-  useApp,
-} from "@/lib/store/appStore";
+import { inboxForState, needsAttention } from "@/lib/inbox";
+import { openNewThread, toggleProject, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
 
 /**
- * Phone inbox: the same project grouping as the desktop sidebar, folded into
- * the narrow stacked navigation. Threads are the only content; the desktop
- * footer destinations live in the tab bar.
+ * Phone inbox: the same sections as the desktop sidebar (T3's Pinned,
+ * Active, Working, Snoozed and Settled), folded into the narrow stacked
+ * navigation. With "Group by project" on, Active threads sit in project
+ * folders. The desktop footer destinations live in the tab bar.
  */
 export function PhoneInbox() {
   const { t } = useTranslation(["sidebar", "common"]);
   const state = useApp((s) => s);
+  const settings = useThreadSettings();
   const now = useNow();
-  const [snoozedOpen, setSnoozedOpen] = useState(false);
-  const tab = state.ui.tab;
   const loading = state.loadingThreads;
-  const counts = useMemo(() => tabCounts(state, now), [state, now]);
-  const visible = useMemo(() => threadsForTab(state, tab, now), [state, tab, now]);
-  const groups = useMemo(() => groupThreads(visible), [visible]);
-  const snoozed = useMemo(() => snoozedThreads(state, now), [state, now]);
+  const grouped = settings.groupByProject;
+  const parts = useMemo(
+    () =>
+      inboxForState(state, now, {
+        workingSection: settings.workingSection,
+        groupByProject: grouped,
+      }),
+    [state, now, settings.workingSection, grouped],
+  );
+  const groups = useMemo(() => (grouped ? groupThreads(parts.active) : []), [grouped, parts]);
+  const showHost = useMemo(
+    () => new Set(Object.values(state.threads).map((thread) => thread.host)).size > 1,
+    [state.threads],
+  );
   const allEmpty = Object.keys(state.threads).length === 0 && !loading;
+  const selectedId = state.ui.selectedThreadId;
 
   return (
     <>
@@ -55,11 +56,6 @@ export function PhoneInbox() {
           </button>
         }
       />
-      {allEmpty ? null : (
-        <div className="q-ph-seg">
-          <StateTabs tab={tab} counts={counts} loading={loading} onSelect={setTab} />
-        </div>
-      )}
       <div className="q-ph-body">
         {loading && Object.keys(state.threads).length === 0 ? (
           <div className="q-ph-pg" role="status" aria-busy="true" aria-label={t("loadingThreads")}>
@@ -84,90 +80,74 @@ export function PhoneInbox() {
               {t("empty.addProject")}
             </button>
           </div>
-        ) : groups.length === 0 ? (
-          <div className="q-empty q-side-empty" style={{ paddingTop: 24 }}>
-            <h3>{t(`empty.${tab}`)}</h3>
-            <p>{t("empty.stateBody")}</p>
-          </div>
         ) : (
-          groups.map((group) => {
-            const closed = state.ui.layout.closedProjects[group.key] === true;
-            const you = group.threads.some((thread) => needsAttention(thread, now));
-            return (
-              <section
-                key={group.key}
-                className="q-ph-pg"
-                aria-label={t("projects.groupLabel", { name: group.name, host: group.host })}
-              >
-                <button
-                  type="button"
-                  className="q-ph-pg-h"
-                  aria-expanded={!closed}
-                  onClick={() => toggleProject(group.key)}
-                >
-                  <span className="q-pmono" aria-hidden="true">
-                    {monogram(group.name)}
-                  </span>
-                  <span className="nm">{group.name}</span>
-                  <span className="hn">{state.hosts[group.host]?.name ?? group.host}</span>
-                  <span className="grow" />
-                  {closed ? (
-                    <>
-                      {you ? (
-                        <span
-                          className="q-dot you"
-                          role="img"
-                          aria-label={t("projects.needsYou")}
-                        />
-                      ) : null}
-                      <span className="ct q-num">{formatNumber(group.threads.length)}</span>
-                    </>
-                  ) : null}
-                  <ChevronDownIcon
-                    className={cn("chev q-icon", closed && "closed")}
-                    strokeWidth={1.5}
-                    aria-hidden
-                  />
-                </button>
-                {closed ? null : (
-                  <div className="q-rows">
-                    {group.threads.map((thread) => (
-                      <ThreadRow
-                        key={thread.thread_id}
-                        thread={thread}
-                        host={state.hosts[thread.host]}
-                        index={0}
-                        compact
-                        selected={state.ui.selectedThreadId === thread.thread_id}
-                        tabStop={state.ui.selectedThreadId === thread.thread_id}
-                        resumeAt={thread.resume_at ?? thread.limit?.reset_at ?? null}
-                        now={now}
-                        onOpen={() => openThread(thread.thread_id)}
-                        onAcknowledge={() => void acknowledgeThread(thread.thread_id)}
-                        onSettle={() => void setThreadTab(thread.thread_id, "settled")}
-                        onReopen={() => void setThreadTab(thread.thread_id, "done")}
-                        onPin={() => void togglePin(thread.thread_id)}
-                        onSnooze={(until) => void snoozeThread(thread.thread_id, until)}
-                      />
-                    ))}
-                  </div>
-                )}
-              </section>
-            );
-          })
+          <ThreadSections
+            variant="phone"
+            parts={parts}
+            hosts={state.hosts}
+            selectedId={selectedId}
+            now={now}
+            showHost={showHost}
+            folders={
+              grouped
+                ? groups.map((group) => {
+                    const closed = state.ui.layout.closedProjects[group.key] === true;
+                    const you = group.threads.some((thread) => needsAttention(thread, now));
+                    return (
+                      <section
+                        key={group.key}
+                        aria-label={t("projects.groupLabel", {
+                          name: group.name,
+                          host: state.hosts[group.host]?.name ?? group.host,
+                        })}
+                      >
+                        <button
+                          type="button"
+                          className="q-ph-pg-h"
+                          aria-expanded={!closed}
+                          onClick={() => toggleProject(group.key)}
+                        >
+                          <span className="q-pmono" aria-hidden="true">
+                            {monogram(group.name)}
+                          </span>
+                          <span className="nm">{group.name}</span>
+                          <span className="hn">{state.hosts[group.host]?.name ?? group.host}</span>
+                          <span className="grow" />
+                          {closed ? (
+                            <>
+                              {you ? (
+                                <span
+                                  className="q-dot you"
+                                  role="img"
+                                  aria-label={t("projects.needsYou")}
+                                />
+                              ) : null}
+                              <span className="ct q-num">{formatNumber(group.threads.length)}</span>
+                            </>
+                          ) : null}
+                          <ChevronDownIcon
+                            className={cn("chev q-icon", closed && "closed")}
+                            strokeWidth={1.5}
+                            aria-hidden
+                          />
+                        </button>
+                        {closed ? null : (
+                          <ThreadRows
+                            threads={group.threads}
+                            hosts={state.hosts}
+                            selectedId={selectedId}
+                            now={now}
+                            withProject={false}
+                            showHost={false}
+                          />
+                        )}
+                      </section>
+                    );
+                  })
+                : undefined
+            }
+          />
         )}
-        {tab === "working" && snoozed.length > 0 ? (
-          <button
-            type="button"
-            className="q-snoozed"
-            aria-expanded={snoozedOpen}
-            onClick={() => setSnoozedOpen((value) => !value)}
-          >
-            <ClockIcon className="q-icon" strokeWidth={1.5} aria-hidden />
-            <span>{t("snoozed.title")}</span>
-            <span className="q-num q-faint">{formatNumber(snoozed.length)}</span>
-          </button>
-        ) : null}
         <div className="h-4" />
       </div>
     </>

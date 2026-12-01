@@ -1,0 +1,162 @@
+/**
+ * Snooze menu choices, ported from T3 Code's `threadSettled.ts`
+ * (`resolveSnoozePreset`, `resolveSnoozePresets`, `pickSnoozePreset`).
+ *
+ * The presets are T3's defaults: in 1 hour, in 3 hours, this evening at 18:00,
+ * tomorrow at 9:00 and next Monday at 9:00. Configurable presets and a custom
+ * time come later. Words are not built here: each choice names a catalogue
+ * key (`sidebar:snooze.*`) and the menu words it.
+ */
+import type { ThreadSummary } from "@/gen";
+
+export type SnoozePresetSetting =
+  | { kind: "after"; minutes: number }
+  | {
+      kind: "at";
+      day: "today" | "tomorrow" | keyof typeof WEEKDAY_INDEX;
+      /** Local `HH:MM`. */
+      time: string;
+    };
+
+const WEEKDAY_INDEX = {
+  sunday: 0,
+  monday: 1,
+  tuesday: 2,
+  wednesday: 3,
+  thursday: 4,
+  friday: 5,
+  saturday: 6,
+} as const;
+
+export const DEFAULT_SNOOZE_PRESETS: readonly SnoozePresetSetting[] = [
+  { kind: "after", minutes: 60 },
+  { kind: "after", minutes: 180 },
+  { kind: "at", day: "today", time: "18:00" },
+  { kind: "at", day: "tomorrow", time: "09:00" },
+  { kind: "at", day: "monday", time: "09:00" },
+];
+
+/** How a choice is worded: a catalogue key and, for durations, a count. */
+export type SnoozeLabel =
+  | { key: "inMinutes" | "inHours" | "inDays"; count: number }
+  | { key: "thisMorning" | "thisAfternoon" | "thisEvening" | "tomorrow" | "nextWeek" }
+  | { key: "weekday"; weekday: Date; next: boolean };
+
+export type SnoozePreset = {
+  id: string;
+  label: SnoozeLabel;
+  /** When it wakes. */
+  wake: Date;
+  /** Whether the time shown beside it should name the day too. */
+  showDay: boolean;
+};
+
+export function snoozePresetId(setting: SnoozePresetSetting): string {
+  return setting.kind === "after"
+    ? `after:${setting.minutes}`
+    : `at:${setting.day}:${setting.time}`;
+}
+
+// Calendar days, not 24-hour steps: a DST day is 23 or 25 hours long.
+function addDays(base: Date, days: number): Date {
+  const next = new Date(base.getTime());
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
+function durationLabel(minutes: number): SnoozeLabel {
+  if (minutes % (24 * 60) === 0) return { key: "inDays", count: minutes / (24 * 60) };
+  if (minutes % 60 === 0) return { key: "inHours", count: minutes / 60 };
+  return { key: "inMinutes", count: minutes };
+}
+
+function daysAhead(setting: Extract<SnoozePresetSetting, { kind: "at" }>, now: Date): number {
+  if (setting.day === "today") return 0;
+  if (setting.day === "tomorrow") return 1;
+  return (WEEKDAY_INDEX[setting.day] - now.getDay() + 7) % 7 || 7;
+}
+
+/** Labels follow the real day gap, so a Monday option on a Sunday reads "Tomorrow". */
+function atLabel(
+  setting: Extract<SnoozePresetSetting, { kind: "at" }>,
+  ahead: number,
+  wake: Date,
+): SnoozeLabel {
+  if (ahead === 0) {
+    const hour = Number(setting.time.slice(0, 2));
+    return { key: hour < 12 ? "thisMorning" : hour < 17 ? "thisAfternoon" : "thisEvening" };
+  }
+  if (ahead === 1) return { key: "tomorrow" };
+  if (setting.day === "monday") return { key: "nextWeek" };
+  return { key: "weekday", weekday: wake, next: ahead === 7 };
+}
+
+export function resolveSnoozePreset(setting: SnoozePresetSetting, now: Date): SnoozePreset | null {
+  if (setting.kind === "after") {
+    const wake = new Date(now.getTime() + setting.minutes * 60_000);
+    return {
+      id: snoozePresetId(setting),
+      label: durationLabel(setting.minutes),
+      wake,
+      showDay: wake.toDateString() !== now.toDateString(),
+    };
+  }
+  const ahead = daysAhead(setting, now);
+  const wake = addDays(now, ahead);
+  wake.setHours(Number(setting.time.slice(0, 2)), Number(setting.time.slice(3)), 0, 0);
+  // A today option whose time has passed is left out until tomorrow.
+  if (wake.getTime() <= now.getTime()) return null;
+  // "Next week" does not name the wake day, so its time shows the day.
+  const namesDay = !(ahead > 1 && setting.day === "monday");
+  return {
+    id: snoozePresetId(setting),
+    label: atLabel(setting, ahead, wake),
+    wake,
+    showDay: !namesDay && wake.toDateString() !== now.toDateString(),
+  };
+}
+
+/** The snooze menu: soonest first, one row per wake minute. */
+export function resolveSnoozePresets(
+  now: Date,
+  presets: readonly SnoozePresetSetting[] = DEFAULT_SNOOZE_PRESETS,
+): SnoozePreset[] {
+  const minute = (preset: SnoozePreset) => Math.floor(preset.wake.getTime() / 60_000);
+  const seen = new Set<number>();
+  return presets
+    .flatMap((setting) => resolveSnoozePreset(setting, now) ?? [])
+    .sort((a, b) => minute(a) - minute(b))
+    .filter((preset) => {
+      if (seen.has(minute(preset))) return false;
+      seen.add(minute(preset));
+      return true;
+    });
+}
+
+/**
+ * A choice as picked. A duration starts when it is picked, not when the menu
+ * opened; a set time keeps the wake the menu showed.
+ */
+export function pickSnoozePreset(
+  shown: readonly SnoozePreset[],
+  id: string,
+  now: Date,
+  presets: readonly SnoozePresetSetting[] = DEFAULT_SNOOZE_PRESETS,
+): SnoozePreset | undefined {
+  const original = shown.find((preset) => preset.id === id);
+  const ahead = original && original.wake.getTime() > now.getTime() ? original : undefined;
+  const duration = presets.find(
+    (candidate) => candidate.kind === "after" && snoozePresetId(candidate) === id,
+  );
+  return (duration && resolveSnoozePreset(duration, now)) ?? ahead;
+}
+
+/**
+ * Whether a snooze would be accepted. The daemon refuses while a guest
+ * message waits or a turn is about to start (T3's `canSnooze`); an approval
+ * is refused there too, but a question is not, and the summary's
+ * `awaiting_approval` covers both, so that refusal is left to the daemon.
+ */
+export function canSnooze(thread: ThreadSummary): boolean {
+  return (thread.pending_guest_requests ?? 0) === 0 && thread.agent_state !== "queued";
+}
