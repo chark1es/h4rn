@@ -322,7 +322,7 @@ describe("dragging with no pins", () => {
     // The row stops at the list's top rather than leaving it.
     expect(row("a2")?.style.transform).toBe("translateY(-60px)");
     release(5);
-    expect(actions.dropThread.mock.calls[0]?.[2]).toBe("pinned");
+    expect((actions.dropThread.mock.calls[0] as unknown[] | undefined)?.[2]).toBe("pinned");
     // Just below the edge (12 px), above the first row's centre, goes to the
     // top of Active instead.
     press(row("a2") as HTMLElement, 75);
