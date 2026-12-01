@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/menu";
 import { openGuestShare } from "@/features/guest/guestStore";
 import type { ThreadSummary } from "@/gen";
+import { useIsPhone } from "@/hooks/use-media-query";
 import { useNow } from "@/hooks/use-now";
 import { formatDateTime } from "@/lib/i18n";
 import type { CommandId } from "@/lib/keybindings";
@@ -96,6 +97,36 @@ export function ThreadMenuItems({
   const snoozeLabel = useSnoozeLabel();
   const shortcut = (command: CommandId) => (shortcuts ? command : undefined);
   const id = thread.thread_id;
+  const inline = useIsPhone();
+  const snoozeItems = presets.map((preset, index) => (
+    <MenuItem
+      key={preset.id}
+      trailing={snoozeWhen(preset)}
+      disabled={model.snoozeDisabled}
+      command={index === 0 && preset.id === "after:60" ? shortcut("thread.snooze") : undefined}
+      onSelect={() => {
+        const picked = pickSnoozePreset(presets, preset.id, new Date());
+        if (picked) void snoozeThread(id, picked.wake.toISOString());
+      }}
+    >
+      {snoozeLabel(preset)}
+    </MenuItem>
+  ));
+  const autoSettleItems = (
+    <MenuRadioGroup
+      value={model.autoSettle ?? "follow"}
+      onValueChange={(value: "follow" | "never") => {
+        if (value !== model.autoSettle) void setThreadAutoSettle(id, value === "follow");
+      }}
+    >
+      <MenuRadioItem value="follow" closeOnSelect>
+        {t("menu.autoSettleFollow")}
+      </MenuRadioItem>
+      <MenuRadioItem value="never" closeOnSelect>
+        {t("menu.autoSettleNever")}
+      </MenuRadioItem>
+    </MenuRadioGroup>
+  );
 
   return (
     <>
@@ -143,51 +174,41 @@ export function ThreadMenuItems({
           >
             {t("menu.wake")}
           </MenuItem>
-        ) : (
+        ) : inline ? null : (
           <MenuSub>
             <MenuSubTrigger icon={<AlarmClockIcon />} disabled={model.snoozeDisabled}>
               {t("menu.snooze")}
             </MenuSubTrigger>
-            <MenuSubContent className="min-w-52">
-              {presets.map((preset, index) => (
-                <MenuItem
-                  key={preset.id}
-                  trailing={snoozeWhen(preset)}
-                  command={
-                    index === 0 && preset.id === "after:60" ? shortcut("thread.snooze") : undefined
-                  }
-                  onSelect={() => {
-                    const picked = pickSnoozePreset(presets, preset.id, new Date());
-                    if (picked) void snoozeThread(id, picked.wake.toISOString());
-                  }}
-                >
-                  {snoozeLabel(preset)}
-                </MenuItem>
-              ))}
-            </MenuSubContent>
+            <MenuSubContent className="min-w-52">{snoozeItems}</MenuSubContent>
           </MenuSub>
         )}
-        {model.autoSettle ? (
+        {model.autoSettle && !inline ? (
           <MenuSub>
             <MenuSubTrigger icon={<TimerIcon />}>{t("menu.autoSettle")}</MenuSubTrigger>
-            <MenuSubContent className="min-w-48">
-              <MenuRadioGroup
-                value={model.autoSettle}
-                onValueChange={(value: "follow" | "never") => {
-                  if (value !== model.autoSettle) void setThreadAutoSettle(id, value === "follow");
-                }}
-              >
-                <MenuRadioItem value="follow" closeOnSelect>
-                  {t("menu.autoSettleFollow")}
-                </MenuRadioItem>
-                <MenuRadioItem value="never" closeOnSelect>
-                  {t("menu.autoSettleNever")}
-                </MenuRadioItem>
-              </MenuRadioGroup>
-            </MenuSubContent>
+            <MenuSubContent className="min-w-48">{autoSettleItems}</MenuSubContent>
           </MenuSub>
         ) : null}
       </MenuGroup>
+      {/* A phone has no room beside the menu for a submenu, so the choices
+          sit in the menu itself under their own headings. */}
+      {inline && model.snooze === "snooze" ? (
+        <>
+          <MenuSeparator />
+          <MenuGroup>
+            <MenuGroupLabel>{t("menu.snooze")}</MenuGroupLabel>
+            {model.snoozeDisabled ? null : snoozeItems}
+          </MenuGroup>
+        </>
+      ) : null}
+      {inline && model.autoSettle ? (
+        <>
+          <MenuSeparator />
+          <MenuGroup>
+            <MenuGroupLabel>{t("menu.autoSettle")}</MenuGroupLabel>
+            {autoSettleItems}
+          </MenuGroup>
+        </>
+      ) : null}
       {model.share ? (
         <>
           <MenuSeparator />
