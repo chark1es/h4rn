@@ -3049,3 +3049,55 @@ its main host is off: the desktop app talks to its own daemon that way, and
 refusing it would leave nothing on that machine able to switch the host back
 on. The client-side refusal and the relay refusal cover connecting from
 elsewhere.
+
+## ADR-058: Clones run in the background, into an h4rn-managed folder
+
+**Status:** Accepted
+
+Adding a project by cloning used to be one `add_project` request that
+answered when `git clone --quiet` finished. The app gives every request 10
+seconds, so any clone longer than that showed an error while git kept going
+on the host, and the daemon itself stopped git after 15 minutes however fast
+it was still downloading. The person saw a spinner, then a false failure.
+
+**Background jobs.** `start_project_clone` answers at once with the clone's
+first snapshot (`ProjectClone`) and the daemon runs `git clone --progress` as
+a background job, as T3 Code's clone tracker does. git's stderr redraws its
+progress with bare carriage returns; every `\r` or `\n` ends a line, and the
+stage lines (remote counting and compressing, receiving with bytes and speed,
+resolving deltas, updating files) are parsed into a stage, a stage percent,
+bytes received and bytes per second (`GIT_PROGRESS_DELAY=0` and `LANGUAGE=C`
+keep that output immediate and in English). The whole clone's percent weights
+receiving as 80%, resolving 12% and checkout 8%; the remote's own counting
+has no share. Snapshots go out as transient `project_clone_event` frames, at
+most one every 250 ms per clone plus every stage change, and their forwarder
+skips rather than disconnects a client that falls behind, since each frame
+replaces the last. A client that reconnects reads `list_project_clones`;
+ended clones stay listed for ten minutes. The old `add_project` clone source
+still works and uses the same runner.
+
+**Stalls, not deadlines.** There is no total time limit. git printing nothing
+for 20 seconds marks the clone stalled (the app says "Waiting for the server"
+before the download starts, as a big repository can take that long to pack,
+and drops the last speed during it); nothing for 5 minutes stops it.
+
+**Cancel.** git runs in its own process group (on Windows, `taskkill /T`), so
+`cancel_project_clone` also stops the transport helper and index-pack. The
+daemon then removes the folder the clone wrote into; a folder that was there
+before (empty) is left empty. The request waits up to 15 seconds for that and
+answers with the final snapshot. A failed or stalled clone is cleaned up the
+same way.
+
+**The managed folder.** Clones without an explicit parent go into one folder,
+`~/h4rn` unless the person sets another (`get_project_settings`,
+`set_project_settings`; stored in `projects.json`). `ProjectService::
+managed_root` is the one place that answers it, so other h4rn-owned folders
+(such as a chat's working folder) can live under it. The destination is
+`<root>/<repository>`. A folder that already holds the same repository (its
+`origin` compares equal after reducing HTTPS, SSH and scp-style URLs to
+`host/owner/repo`) is registered as a project instead of failing; a folder
+holding anything else falls back to `<repository>-<owner>` unless the person
+typed the folder name, which is never changed behind their back. Two clones
+into one folder are refused while the first runs. The URL a snapshot carries
+has any credentials removed.
+

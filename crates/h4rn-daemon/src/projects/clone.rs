@@ -76,7 +76,7 @@ impl CloneFailure {
 
 fn describe(after: Duration) -> String {
     let seconds = after.as_secs();
-    if seconds >= 60 && seconds.is_multiple_of(60) {
+    if seconds >= 60 && seconds % 60 == 0 {
         let minutes = seconds / 60;
         format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
     } else {
