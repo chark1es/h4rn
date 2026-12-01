@@ -35375,6 +35375,13 @@ mod tests {
     /// stored resume id, then reopens the manager on the same journal with
     /// `probe` installed. Returns the reopened manager and the thread.
     async fn reopened_resumable_default_thread(probe: AgentProbe) -> (ThreadManager, ThreadId) {
+        reopened_default_thread_with(Arc::new(probe)).await
+    }
+
+    /// [`reopened_resumable_default_thread`] with any agent source installed.
+    async fn reopened_default_thread_with(
+        source: Arc<dyn ReportedEfforts>,
+    ) -> (ThreadManager, ThreadId) {
         let workspace = tempfile::tempdir().expect("tempdir");
         let journal: Arc<dyn Journal> =
             Arc::new(SqliteJournal::in_memory().await.expect("journal"));
@@ -35399,7 +35406,7 @@ mod tests {
         drop(first);
 
         let restarted = open_test_manager_with_journal(fake(), host, journal).await;
-        restarted.set_reported_efforts(Arc::new(probe));
+        restarted.set_reported_efforts(source);
         (restarted, created.thread_id)
     }
 
@@ -35422,6 +35429,83 @@ mod tests {
             .await
             .expect_err("the default's levels are unknown on a resuming agent");
         assert!(refused.to_string().contains("resumes"), "{refused}");
+        manager.shutdown().await;
+    }
+
+    /// One configured agent `demo` as the agent list stores it after a probe.
+    struct ProbedAgent(Option<bool>);
+
+    #[async_trait::async_trait]
+    impl crate::harness_models::AgentModelSource for ProbedAgent {
+        fn agents(&self) -> Vec<crate::harness_models::AgentSnapshot> {
+            vec![crate::harness_models::AgentSnapshot {
+                id: "demo".into(),
+                installed: true,
+                models: vec![h4rn_protocol::AcpAgentModel {
+                    id: "m-1".into(),
+                    name: "M1".into(),
+                }],
+                efforts: vec!["low".into(), "high".into()],
+                resumes: self.0,
+                fingerprint: "demo-v1".into(),
+            }]
+        }
+
+        async fn probe(&self, _id: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn subscribe(&self) -> tokio::sync::broadcast::Receiver<()> {
+            tokio::sync::broadcast::channel(1).1
+        }
+    }
+
+    /// The daemon's real model service over a probed agent, as the thread
+    /// manager's agent source.
+    fn model_service_over(resumes: Option<bool>) -> Arc<dyn ReportedEfforts> {
+        Arc::new(crate::harness_models::HarnessModelService::new(
+            Arc::new(StaticHarnessCatalog::with(Arc::new(FakeHarness::new()))),
+            None,
+            Some(Arc::new(ProbedAgent(resumes))),
+            None,
+        ))
+    }
+
+    #[tokio::test]
+    async fn the_probed_capability_reaches_the_threads_decision() {
+        // The probe found the agent resumes: the default's levels are unknown.
+        let (manager, thread_id) =
+            reopened_default_thread_with(model_service_over(Some(true))).await;
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(summary.reasoning_efforts_reported);
+        assert!(summary.reasoning_efforts.is_empty());
+        assert!(
+            manager
+                .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+                .await
+                .is_err()
+        );
+        manager.shutdown().await;
+
+        // The probe found it starts afresh: the default's probed levels stand,
+        // so the picker falls back to them and a level is saved.
+        let (manager, thread_id) =
+            reopened_default_thread_with(model_service_over(Some(false))).await;
+        let summary = manager
+            .get_thread(&thread_id, 0)
+            .await
+            .expect("summary")
+            .summary;
+        assert!(!summary.reasoning_efforts_reported);
+        let summary = manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect("an agent that starts afresh runs its default");
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
         manager.shutdown().await;
     }
 
