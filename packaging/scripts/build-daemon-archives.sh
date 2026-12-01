@@ -59,7 +59,7 @@ Install and manage the per-user background service:
     ./h4rnd service logs
 
 The same unit/plist/task is in contrib/ if you prefer to install it by hand.
-Update a release build with `./h4rnd update` (it refuses an unsigned build).
+Update a release build with \`./h4rnd update\` (it refuses an unsigned build).
 
 The data directory defaults to the platform application-data directory; use
 --data-dir or H4RN_DATA_DIR to override it.

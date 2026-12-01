@@ -5,33 +5,238 @@ on:
     branches: [main, dev]
   pull_request:
 
+permissions:
+  contents: read
+
+# A pull request keeps one run: a new push cancels the one in progress. Pushes
+# are grouped by commit, so a run on main is never cancelled by a later push.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # CI's debug builds are thrown away, so skip debug info: it is most of the
+  # link time for the ~70 test binaries and most of the size of their caches.
+  # Panic messages still carry file:line. Release builds are unaffected.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+
+# Rust caches are saved only from main (`save-if` below). Pull requests restore
+# main's entries but never write their own, so a busy week of PRs cannot evict
+# the caches every PR and every release starts from.
 
 jobs:
-  rust:
-    name: Rust (fmt, clippy, test)
+  # Skips jobs a pull request cannot affect: a UI change runs no Rust, Windows,
+  # Postgres, wasm, Android or iOS job, and a Rust change runs the UI
+  # job only when it changes the generated bindings or wasm under apps/ui/src/gen.
+  # Pushes run every job. Detection fails open: if the diff cannot be read,
+  # every gate is `true` and everything runs. A change to this file runs
+  # everything too. The `Check` job at the end of the file passes only when
+  # every job passed or was skipped because its gate was `false`.
+  changes:
+    name: Changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.gate.outputs.rust }}
+      bindings: ${{ steps.gate.outputs.bindings }}
+      wasm: ${{ steps.gate.outputs.wasm }}
+      ui: ${{ steps.gate.outputs.ui }}
+      desktop: ${{ steps.gate.outputs.desktop }}
+      android: ${{ steps.gate.outputs.android }}
+      ios: ${{ steps.gate.outputs.ios }}
+      packaging: ${{ steps.gate.outputs.packaging }}
+      docker: ${{ steps.gate.outputs.docker }}
+    steps:
+      # On pull_request the filter lists the PR's files through the API, so no
+      # checkout is needed.
+      - name: Match the changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
+        with:
+          filters: |
+            ci: &ci
+              - '.github/workflows/ci.yml'
+            # The root workspace (crates/*) and everything that changes how it
+            # compiles. rust-toolchain.toml also pins the toolchain the desktop
+            # and mobile workspaces build with.
+            rust: &rust
+              - *ci
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'rustfmt.toml'
+              - '.cargo/**'
+              - '.config/nextest.toml'
+              # Embedded by h4rn-daemon's service installer (include_str!).
+              - 'packaging/daemon/**'
+            # h4rn-protocol generates apps/ui/src/gen; a hand edit there must
+            # fail the check as well.
+            bindings:
+              - *rust
+              - 'apps/ui/src/gen/**'
+              - 'scripts/check-bindings.sh'
+            wasm:
+              - *rust
+              - 'apps/ui/src/gen/transport-wasm/**'
+              - 'scripts/wasm.sh'
+            # apps/ui is one bun workspace member; any manifest or the lockfile
+            # can change what `bun install --frozen-lockfile` resolves for it.
+            js: &js
+              - 'package.json'
+              - 'bun.lock'
+              - 'apps/*/package.json'
+            ui:
+              - *ci
+              - *js
+              - 'apps/ui/**'
+            # The desktop and mobile shells are their own Cargo workspaces with
+            # no path dependency on crates/*; tauri-desktop tests both.
+            desktop:
+              - *ci
+              - 'apps/desktop/**'
+              - 'apps/mobile/**'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+            android:
+              - *ci
+              - *js
+              - 'apps/mobile/**'
+              - 'scripts/mobile-android.sh'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+            ios:
+              - *ci
+              - *js
+              - 'apps/mobile/**'
+              - 'scripts/mobile-ios-notifications.sh'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+            # Helm, the shell scripts it syntax-checks, and actionlint over every
+            # workflow.
+            packaging:
+              - *ci
+              - '.github/**'
+              - 'packaging/**'
+              - 'scripts/**'
+            # Everything deploy/Dockerfile copies, plus the Dockerfile itself.
+            docker:
+              - *ci
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'rustfmt.toml'
+              - 'deploy/Dockerfile'
+              - '.dockerignore'
+      - name: Resolve the job gates
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          OUTCOME: ${{ steps.filter.outcome }}
+          FILTERS: ${{ toJSON(steps.filter.outputs) }}
+        run: |
+          for gate in rust bindings wasm ui desktop android ios packaging docker; do
+            value=true
+            if [[ "${EVENT}" == "pull_request" && "${OUTCOME}" == "success" ]]; then
+              value="$(jq -r --arg gate "${gate}" '.[$gate] // "true"' <<<"${FILTERS}")"
+            fi
+            # Anything but an explicit `false` runs the job.
+            [[ "${value}" == "false" ]] || value=true
+            echo "${gate}=${value}" >>"${GITHUB_OUTPUT}"
+            echo "${gate}: ${value}"
+          done
+
+  # fmt, clippy and the test suite run side by side on their own runners rather
+  # than one after another in one job.
+  rust-fmt:
+    name: Rust fmt
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          components: clippy,rustfmt
-      - uses: Swatinem/rust-cache@v2
+          components: rustfmt
+          cache: false
       - run: cargo fmt --all --check
+
+  rust-clippy:
+    name: Rust clippy
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: clippy
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+
+  # nextest runs every test binary's tests in one parallel pool instead of one
+  # binary after another. It runs the same unit and integration tests as
+  # `cargo test --workspace` (and skips the same `#[ignore]`d ones), but not
+  # doctests, so those run with `cargo test --doc` after it. Its `ci` profile
+  # (.config/nextest.toml) kills a test that hangs. The suite also regenerates
+  # the TypeScript bindings, so this job checks them too; the `bindings` gate
+  # covers every Rust change plus hand edits under apps/ui/src/gen.
+  rust-test:
+    name: Rust test and bindings
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.bindings != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      # Saved from main under `debug`; connect-postgres builds a subset of the
+      # same debug test build and restores this entry.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: debug
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest@0.9.151
+      - run: cargo nextest run --workspace --locked --profile ci
+      - run: cargo test --workspace --locked --doc
+      # h4rn-protocol's `bindings` test, which nextest just ran, regenerates
+      # apps/ui/src/gen. Any change it left behind means the committed
+      # bindings are stale (what scripts/check-bindings.sh checks locally).
+      - name: TypeScript bindings are current
+        run: |
+          if [ -n "$(git status --porcelain -- apps/ui/src/gen)" ]; then
+            git status --short -- apps/ui/src/gen
+            git diff --stat -- apps/ui/src/gen
+            echo "::error::Generated TypeScript bindings are out of date. Run 'cargo test -p h4rn-protocol' and commit the result."
+            exit 1
+          fi
 
   # The close path's Windows fallback (a cloned console handle) only runs on
   # Windows, so its unit tests get their own job instead of the Linux suite.
   rust-windows-terminal:
     name: Windows terminal close
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: windows-latest
+    timeout-minutes: 40
     env:
       # Keep the Windows-only close path warning-free; a warning here would
       # otherwise only surface as a failure on this job.
@@ -39,34 +244,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p h4rn-daemon --lib terminal::session
-
-  bindings:
-    name: TypeScript bindings are current
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - uses: Swatinem/rust-cache@v2
-      - run: ./scripts/check-bindings.sh
 
   wasm:
     name: Browser transport wasm is current
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.wasm != 'false' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           target: wasm32-unknown-unknown
+          cache: false
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install the pinned wasm-bindgen CLI
         run: cargo install wasm-bindgen-cli --version "$(scripts/wasm.sh version)" --locked
       - run: scripts/wasm.sh check
 
   ui:
     name: UI (typecheck, lint, test, build)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.ui != 'false' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -80,7 +289,10 @@ jobs:
 
   connect-postgres:
     name: Connect Postgres integration tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -100,7 +312,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      # rust-test's debug build; restored only, so it never saves a copy.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: debug
+          save-if: false
       # The `#[ignore]`d suites that need only Postgres. The OrbitID-backed
       # suites (`orbitid`, and the daemon `remote` test) cannot run here; see
       # docs/release.md.
@@ -113,21 +331,28 @@ jobs:
       - run: cargo test -p h4rn-daemon --test relay_ci -- --ignored --test-threads=1
 
   tauri-desktop:
-    name: Tauri desktop crate checks and tests
+    name: Tauri desktop crate tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.desktop != 'false' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             apps/desktop/src-tauri
             apps/mobile/src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+      # `cargo test` compiles the library and binary too, so it also covers
+      # what a separate `cargo check` would.
       - run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
       # The mobile shell's Rust (preview store, secret commands, push status)
       # keeps its unit tests out of reach of the Android and iOS jobs, which
@@ -138,13 +363,19 @@ jobs:
 
   mobile-android:
     name: Android APKs build and unit tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.android != 'false' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/mobile/src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -184,13 +415,19 @@ jobs:
 
   mobile-ios:
     name: iOS simulator build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.ios != 'false' }}
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/mobile/src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -210,7 +447,10 @@ jobs:
 
   packaging:
     name: Packaging config (Helm, actionlint, scripts)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.packaging != 'false' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
@@ -242,14 +482,21 @@ jobs:
               YAML.load_file(path)
             end
           '
+      - name: Release manifests render from per-architecture DMGs
+        run: bash packaging/scripts/test-release-scripts.sh
       - name: actionlint
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest -color
 
+  # Runs beside the Rust jobs instead of after them. On main it writes the
+  # amd64 layer cache the release workflow's amd64 relay leg reads (same
+  # scope), so a tag on a commit main already built reuses its layers.
   docker:
     name: Docker image builds
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docker != 'false' }}
     runs-on: ubuntu-latest
-    needs: [rust, ui]
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -259,5 +506,61 @@ jobs:
           file: deploy/Dockerfile
           push: false
           tags: h4rn/connect:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=connect-amd64
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=connect-amd64' || '' }}
+
+  # Branch protection requires this job by its name, `Check`. It fails when any
+  # other job fails, is cancelled, or is skipped although `changes` said it was
+  # needed, so adding or splitting jobs needs no ruleset change: add every new
+  # job to `needs` and to the gate map below. `always()` rather than
+  # `!cancelled()`: a skipped required check counts as passing, so a cancelled
+  # run must still produce a failing `Check`.
+  check:
+    name: Check
+    if: ${{ always() }}
+    needs:
+      - changes
+      - rust-fmt
+      - rust-clippy
+      - rust-test
+      - rust-windows-terminal
+      - wasm
+      - ui
+      - connect-postgres
+      - tauri-desktop
+      - mobile-android
+      - mobile-ios
+      - packaging
+      - docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "${RESULTS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # A job may be skipped only when the gate it runs behind is `false`.
+          # `changes` itself has no gate and must succeed.
+          echo "${RESULTS}" | jq -e '
+            .changes.outputs as $gates
+            | {
+                "rust-fmt": "rust",
+                "rust-clippy": "rust",
+                "rust-test": "bindings",
+                "rust-windows-terminal": "rust",
+                "connect-postgres": "rust",
+                "wasm": "wasm",
+                "ui": "ui",
+                "tauri-desktop": "desktop",
+                "mobile-android": "android",
+                "mobile-ios": "ios",
+                "packaging": "packaging",
+                "docker": "docker"
+              } as $gate_of
+            | all(to_entries[];
+                .value.result == "success"
+                or (.value.result == "skipped"
+                  and ($gate_of[.key] != null)
+                  and ($gates[$gate_of[.key]] == "false")))
+          ' >/dev/null

@@ -6,6 +6,14 @@ every target, attaches artifacts and checksums to a GitHub release, and pushes
 the multi-arch relay image. Package-manager manifests are generated but **not**
 published; a maintainer submits them by hand.
 
+Only a pushed tag publishes. The same workflow runs as a **dry run** on a pull
+request that changes it, `deploy/Dockerfile` or `packaging/`, and from
+**Run workflow** (`workflow_dispatch`): it builds the whole matrix unsigned
+(no secret reaches a dry run, whichever branch it runs from), builds both relay
+image architectures without pushing, renders the package manifests and
+`SHA256SUMS` from the bundles, and keeps them as the `release-dry-run` workflow
+artifact. It creates no release and pushes, uploads or submits nothing.
+
 The workflow and the scripts under [`packaging/`](../packaging/README.md) are the
 only release machinery. Nothing here needs a local toolchain except for the
 verification builds in §8.
@@ -14,9 +22,11 @@ verification builds in §8.
 
 | Target | Artifacts |
 |---|---|
-| Windows (`x86_64-pc-windows-msvc`) | `h4rn_<version>_x64_en-US.msi`, `h4rn_<version>_x64-setup.exe` (NSIS), updater `.sig`/`latest.json` when signing is configured |
-| macOS (`universal-apple-darwin`) | `h4rn_<version>_universal.dmg` and the `.app` inside it, updater artifacts |
-| Linux (`x86_64-unknown-linux-gnu`) | `h4rn_<version>_amd64.AppImage`, `h4rn_<version>_amd64.deb`, updater artifacts |
+| Windows (`x86_64-pc-windows-msvc`) | `h4rn_<version>_x64_en-US.msi`, `h4rn_<version>_x64-setup.exe` (NSIS), updater `.sig` files when signing is configured |
+| macOS Apple silicon (`aarch64-apple-darwin`) | `h4rn_<version>_aarch64.dmg`, updater bundle `h4rn_aarch64.app.tar.gz` (+ `.sig`) |
+| macOS Intel (`x86_64-apple-darwin`) | `h4rn_<version>_x64.dmg`, updater bundle `h4rn_x64.app.tar.gz` (+ `.sig`) |
+| Linux (`x86_64-unknown-linux-gnu`) | `h4rn_<version>_amd64.AppImage`, `h4rn_<version>_amd64.deb`, updater `.sig` files |
+| Updater manifest | `latest.json` naming every platform's signed bundle, when signing is configured (not on pre-releases) |
 | Daemon Linux glibc | `h4rnd-v<version>-x86_64-unknown-linux-gnu.tar.gz` |
 | Daemon Linux arm64 | `h4rnd-v<version>-aarch64-unknown-linux-gnu.tar.gz` |
 | Daemon Linux musl | `h4rnd-v<version>-x86_64-unknown-linux-musl.tar.gz` (static) |
@@ -27,6 +37,21 @@ verification builds in §8.
 | Relay image | `ghcr.io/<owner>/h4rn-connect:<version>`, `:latest` and `:sha-<commit>` for `linux/amd64` and `linux/arm64` |
 | Manifests | `packaging-manifests.tar.gz` with winget, Homebrew cask and AUR files |
 | Checksums | `SHA256SUMS` covering every other asset, plus `SHA256SUMS.sig` when the updater key is set |
+
+macOS desktop bundles were one universal DMG up to 1.2.0 and are now one per
+architecture, each signed and notarised by its own job. Installed universal
+apps keep updating: they look up `darwin-aarch64` or `darwin-x86_64` in
+`latest.json` and move to that architecture's bundle. The standalone daemon
+stays universal: two jobs build the halves in parallel and a third lipos them
+into the same `universal-apple-darwin` archive `h4rnd update` downloads.
+
+The publish job writes `latest.json` once, from every platform's `.sig`
+(`packaging/scripts/generate-latest-json.sh`), in the format `tauri-action`
+writes, with tag-specific download URLs. It fails if any of `darwin-aarch64`,
+`darwin-x86_64`, `windows-x86_64` or `linux-x86_64` has no signed bundle, so a
+release cannot strand one platform's installs. (The desktop jobs used to
+rewrite `latest.json` one after another, which two macOS jobs finishing
+together could race.)
 
 Each `h4rnd` archive also contains `README.txt` and the platform service files
 (`contrib/h4rnd.service` for systemd, `contrib/dev.h4rn.h4rnd.plist` for
@@ -41,6 +66,21 @@ but refuses to self-update.
 Draft releases are created first, so a failed matrix leaves a draft rather than
 a half-public release. `publish` only flips the release to public after desktop,
 daemon, Android, iOS and relay-image jobs succeed.
+
+### Build time
+
+The jobs run in parallel; the macOS desktop and daemon builds are split per
+architecture, and the relay image builds each architecture natively
+(`ubuntu-24.04` and `ubuntu-24.04-arm`, no QEMU), pushes it by digest, and a
+merge job tags the multi-arch index. Release jobs restore Rust caches that
+[`release-cache.yml`](../.github/workflows/release-cache.yml) saves from main
+(a tag can only read its own and the default branch's caches); the relay legs
+restore layer caches written on main by CI (amd64) and `release-cache.yml`
+(arm64). `release-cache.yml` runs when the manifests, lock files or toolchain
+change on main, weekly, and by hand. The version-bump merge triggers it, so
+tagging after that run finishes gives the fastest release; tagging sooner only
+means more compiling. Release jobs never save caches, and no h4rn crate is ever
+cached, so nothing carrying a version or the updater key is reused.
 
 ## 2. Versioning and tagging
 
@@ -60,6 +100,24 @@ daemon, Android, iOS and relay-image jobs succeed.
 The workflow rejects tags that are not `v<semver>` (pre-release suffixes such as
 `-rc.1` are allowed). `H4RN_VERSION` for daemon archives comes from the tag, not
 from `Cargo.toml`, so the two must still agree for the desktop bundles.
+
+### Pre-release tags
+
+A tag with a semver pre-release suffix (`v1.2.1-rc.1`) is a safe end-to-end
+test of the real pipeline. It builds and signs everything a release does and
+publishes a GitHub **pre-release** that is never marked latest, so:
+
+- the relay image gets `:<version>` and `:sha-<commit>` only, never `:latest`;
+- no `latest.json` is attached (it is generated and kept as the
+  `updater-manifest` workflow artifact instead), and the updater endpoint
+  `releases/latest/download/latest.json` keeps serving the last stable release;
+- `h4rnd update` keeps resolving the last stable release.
+
+It does attach the desktop bundles, daemon archives, APK/AAB, manifests and a
+signed `SHA256SUMS` to the pre-release, and, when their secrets are set,
+uploads the AAB to the Play **internal** track and the IPA to TestFlight, as a
+release does. Delete the pre-release and its tag afterwards if it should not
+stay listed.
 
 ## 3. Update signing (Tauri updater)
 
@@ -334,8 +392,8 @@ builds stay unsigned. `WINDOWS_TIMESTAMP_URL` overrides the timestamp server.
 
 `tauri-action` uses `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
 `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`, `APPLE_ID`/`APPLE_PASSWORD` or the
-`APPLE_API_*` triple to sign and notarise the universal bundle. Without them the
-DMG is ad-hoc/unsigned and Gatekeeper warns.
+`APPLE_API_*` triple to sign and notarise each architecture's bundle in its own
+job. Without them the DMGs are ad-hoc/unsigned and Gatekeeper warns.
 
 ### Android
 
@@ -363,9 +421,11 @@ app (see [mobile-notifications.md](mobile-notifications.md#the-notification-serv
 
 ## 6. Relay image and chart
 
-`connect-image` uses Buildx/QEMU to build `deploy/Dockerfile` for
-`linux/amd64,linux/arm64`, logs in to GHCR with `GITHUB_TOKEN`, and pushes the
-version, `latest` and `sha-<commit>` tags. The workflow needs
+`connect-image` builds `deploy/Dockerfile` once per architecture on a native
+runner (`linux/amd64` on `ubuntu-24.04`, `linux/arm64` on `ubuntu-24.04-arm`)
+and pushes each image by digest; `connect-image-merge` then logs in to GHCR with
+`GITHUB_TOKEN` and creates the multi-arch manifest with the version, `latest`
+and `sha-<commit>` tags (`latest` is skipped for a pre-release). The jobs need
 `packages: write` (already set) and the package must allow the repository to
 publish it on first push.
 
@@ -402,8 +462,9 @@ release artifacts and writes `packaging-out/`:
 
 - `winget/manifests/h/H4rn/h4rn/<version>/` — three-file manifest for a
   `microsoft/winget-pkgs` PR. It points at the MSI URL and hash.
-- `homebrew/h4rn.rb` — cask for a tap or `homebrew-cask` PR. It points at the
-  DMG and hash.
+- `homebrew/h4rn.rb` — cask for a tap or `homebrew-cask` PR. It uses `arch`
+  to pick `h4rn_<version>_aarch64.dmg` or `h4rn_<version>_x64.dmg`, with a
+  hash for each.
 - `aur/PKGBUILD` and `.SRCINFO` — `h4rn-bin`, which repackages the x86_64
   `.deb` (desktop app plus bundled `h4rnd`). x86_64 only.
 
@@ -416,7 +477,8 @@ fork/branch and open the PR (or `git push` the AUR repo).
 These reproduce CI steps without publishing anything:
 
 ```sh
-# Formatting, lints and tests (required before a release PR)
+# Formatting, lints and tests (required before a release PR). CI runs the
+# suite with cargo-nextest (same tests), then `cargo test --doc`.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -443,6 +505,8 @@ helm template h4rn packaging/helm/h4rn-connect \
   --set postgres.auth.password=test >/dev/null
 actionlint
 bash -n packaging/scripts/*.sh scripts/mobile-android.sh
+# Manifests and latest.json from per-architecture asset names
+packaging/scripts/test-release-scripts.sh
 
 # Compose rendering (requires the mandatory env values)
 docker compose -f deploy/docker-compose.yml config >/dev/null
@@ -473,16 +537,22 @@ Both need Docker and an OrbitID image (`H4RN_ORBITID_SOURCE`, default `$HOME/.t3
    and `cargo test --workspace` pass.
 2. Versions agree everywhere listed in §2; `CHANGELOG.md` has the section.
 3. `actionlint` and `helm lint` pass locally, or the PR's `packaging` CI job is
-   green.
+   green. If the release PR changed the release workflow or `packaging/`, its
+   **Release** dry run is green too.
 4. Required secrets from §4 are present; the updater key is backed up.
-5. Push the tag. Watch the draft release until every matrix job is green.
+5. For the fastest run, wait for the **Release cache** run on the merge commit.
+   Push the tag. Watch the draft release until every matrix job is green.
+   (A `v<version>-rc.N` tag first is a full rehearsal that moves no `latest`;
+   see §2.)
 6. Download `SHA256SUMS` and one artifact per platform; verify with
    `sha256sum -c` / `shasum -a 256 -c`, and verify `SHA256SUMS.sig` when the
    updater key is configured.
 7. Confirm the relay image manifest lists both architectures:
    `docker buildx imagetools inspect ghcr.io/<owner>/h4rn-connect:<version>`.
-8. Confirm `latest.json` points at this version if the updater is enabled, and
-   that a previous install offers the update.
+8. Confirm `latest.json` points at this version if the updater is enabled, lists
+   `darwin-aarch64`, `darwin-x86_64`, `windows-x86_64` and `linux-x86_64`, and
+   that a previous install (including a universal macOS install) offers the
+   update.
 9. Submit the generated winget, Homebrew and AUR manifests from
    `packaging-out/` (or the release asset) as separate PRs.
 

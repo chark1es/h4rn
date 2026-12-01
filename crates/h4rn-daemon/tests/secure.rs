@@ -612,26 +612,38 @@ async fn a_large_queue_stays_out_of_the_summary_and_comes_in_pages() {
     }
 
     // The summary that counts them stays small: the rows are not inside it.
+    // Under load its upsert can land while a `SendMessage` still waits for its
+    // answer, and `request` sets such events aside in `pending`, so look there
+    // before reading more frames. The deadline turns a summary that never
+    // counts all six into a failure instead of an endless read.
     // (The transport chunks an oversized frame, so the frame size alone would
     // not catch a summary that carried the queue; this measures the summary.)
-    let counted = loop {
-        let text = client.read_raw_text().await;
-        let frame: ServerFrame = serde_json::from_str(&text).expect("parse ServerFrame");
-        if let ServerFrame::Event {
-            event: Event::ThreadUpserted(summary),
-            ..
-        } = frame
-            && summary.thread_id == thread_id
-        {
-            assert!(
-                text.len() < 16 * 1024,
-                "a summary of {} bytes carries far more than counts",
-                text.len()
-            );
-            break summary;
+    let counted = tokio::time::timeout(SECURE_WAIT, async {
+        loop {
+            let event = match client.pending.pop_front() {
+                Some((_, event)) => event,
+                None => match client.read_frame().await {
+                    ServerFrame::Event { event, .. } => event,
+                    _ => continue,
+                },
+            };
+            if let Event::ThreadUpserted(summary) = event
+                && summary.thread_id == thread_id
+                && summary.queued_count == 6
+            {
+                break summary;
+            }
         }
-    };
-    assert_eq!(counted.queued_count, 6, "every message is counted");
+    })
+    .await
+    .expect("a thread summary counts every queued message");
+    let size = serde_json::to_vec(&counted)
+        .expect("serialize the summary")
+        .len();
+    assert!(
+        size < 16 * 1024,
+        "a summary of {size} bytes carries far more than counts"
+    );
 
     // The queue comes back in bounded pages, never all at once.
     let mut offset = 0;

@@ -54,18 +54,19 @@ sha256_of() {
 }
 
 MSI="$(find_artifact '*.msi')"
-DMG="$(find_artifact '*.dmg')"
+# macOS ships one DMG per architecture; the cask picks one with `arch`.
+DMG_AARCH64="$(find_artifact "h4rn_${VERSION}_aarch64.dmg")"
+DMG_X64="$(find_artifact "h4rn_${VERSION}_x64.dmg")"
 DEB="$(find_artifact '*_amd64.deb' || find_artifact '*.deb')"
 MSI_NAME="$(basename "${MSI}")"
-DMG_NAME="$(basename "${DMG}")"
 DEB_NAME="$(basename "${DEB}")"
 
 export H4RN_VERSION="${VERSION}"
 export H4RN_BASE_URL="https://github.com/chark1es/h4rn/releases/download/v${VERSION}"
 export H4RN_MSI_NAME="${MSI_NAME}"
 export H4RN_MSI_SHA256="$(sha256_of "${MSI}")"
-export H4RN_DMG_NAME="${DMG_NAME}"
-export H4RN_DMG_SHA256="$(sha256_of "${DMG}")"
+export H4RN_DMG_SHA256_AARCH64="$(sha256_of "${DMG_AARCH64}")"
+export H4RN_DMG_SHA256_X64="$(sha256_of "${DMG_X64}")"
 export H4RN_DEB_NAME="${DEB_NAME}"
 export H4RN_DEB_SHA256="$(sha256_of "${DEB}")"
 export H4RN_TEMPLATES="${ROOT}/packaging"
@@ -74,6 +75,7 @@ export H4RN_OUT="${OUT}"
 python3 - <<'PY'
 import os
 import pathlib
+import re
 
 version = os.environ["H4RN_VERSION"]
 base = os.environ["H4RN_BASE_URL"]
@@ -84,8 +86,8 @@ values = {
     "__VERSION__": version,
     "__MSI_URL__": f"{base}/{os.environ['H4RN_MSI_NAME']}",
     "__MSI_SHA256__": os.environ["H4RN_MSI_SHA256"],
-    "__DMG_NAME__": os.environ["H4RN_DMG_NAME"],
-    "__DMG_SHA256__": os.environ["H4RN_DMG_SHA256"],
+    "__DMG_SHA256_AARCH64__": os.environ["H4RN_DMG_SHA256_AARCH64"],
+    "__DMG_SHA256_X64__": os.environ["H4RN_DMG_SHA256_X64"],
     "__DEB_SHA256_X86_64__": os.environ["H4RN_DEB_SHA256"],
 }
 
@@ -94,6 +96,11 @@ def render(source: pathlib.Path, destination: pathlib.Path) -> None:
     text = source.read_text(encoding="utf-8")
     for key, value in values.items():
         text = text.replace(key, value)
+    # A placeholder the values above do not fill means the template and this
+    # script disagree; refuse rather than write a manifest that cannot work.
+    leftover = sorted(set(re.findall(r"__[A-Z][A-Z0-9_]*__", text)))
+    if leftover:
+        raise SystemExit(f"error: {source} still has {', '.join(leftover)} after rendering")
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(text, encoding="utf-8")
 
