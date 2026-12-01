@@ -7260,6 +7260,19 @@ button.q-upd-notes:hover {
   flex: none;
   color: var(--fg-3);
 }
+/* Outside a project folder, line 2 leads with the project, so it can run
+   long: the meta ellipsizes after the branch has given way, and the status
+   word always keeps its room. */
+.q-inbox .q-row-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.q-inbox .q-row-branch {
+  flex-shrink: 100;
+}
+.q-inbox .q-row-status {
+  white-space: nowrap;
+}
 .q-row:hover .q-row-pin,
 .q-row:has(.q-row-tools :focus-visible) .q-row-pin,
 .q-row:has(.q-row-tools [data-open]) .q-row-pin {

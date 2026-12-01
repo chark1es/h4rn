@@ -49,7 +49,7 @@ import {
 } from "@/components/ui/command";
 import { ESC, Kbd, KbdGroup } from "@/components/ui/kbd";
 import { openGuestShare } from "@/features/guest/guestStore";
-import { glyphForThread } from "@/lib/agent";
+import { glyphForThread, isTurnRunning } from "@/lib/agent";
 import { harnessLabel } from "@/lib/entities";
 import { latestForkableTurn } from "@/lib/fork";
 import { type englishResources, formatList, i18n } from "@/lib/i18n";
@@ -391,7 +391,7 @@ export function CommandPalette() {
               }),
             ]
           : []),
-        ...(isWorking(current)
+        ...(isWorking(current) || isTurnRunning(current)
           ? [
               paletteRow({
                 key: "interrupt",

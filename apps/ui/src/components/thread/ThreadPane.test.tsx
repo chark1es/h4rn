@@ -67,6 +67,7 @@ const mock = vi.hoisted(() => {
     openInIde: vi.fn(),
     openThread: vi.fn(),
     sendMessage: vi.fn(),
+    visitThread: vi.fn(),
   };
 });
 
@@ -86,6 +87,7 @@ vi.mock("@/lib/store/appStore", () => ({
   openInIde: mock.openInIde,
   openThread: mock.openThread,
   sendMessage: mock.sendMessage,
+  visitThread: mock.visitThread,
   rewindRefusal: () => null,
   filesRewindAvailable: () => false,
   planRewind: vi.fn(async () => ({
@@ -241,5 +243,23 @@ describe("ThreadPane phone / commands", () => {
       ),
     );
     expect(mock.setPanelTab).not.toHaveBeenCalled();
+  });
+});
+
+describe("ThreadPane visits", () => {
+  afterEach(() => {
+    mock.state.threads.thread_ui.unread = false;
+    mock.visitThread.mockReset();
+  });
+
+  it("records a visit while an unread thread is open, as T3 keeps it seen", () => {
+    mock.state.threads.thread_ui.unread = true;
+    render(<ThreadPane threadId="thread_ui" />);
+    expect(mock.visitThread).toHaveBeenCalledWith("thread_ui");
+  });
+
+  it("sends nothing for a thread that is already read", () => {
+    render(<ThreadPane threadId="thread_ui" />);
+    expect(mock.visitThread).not.toHaveBeenCalled();
   });
 });

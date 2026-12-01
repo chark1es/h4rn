@@ -12,6 +12,7 @@
  * typing an English word still finds a command in any language.
  */
 import type { ThreadSummary } from "@/gen";
+import { isTurnRunning } from "@/lib/agent";
 import type { CommandSearchItem } from "@/lib/composerMenu";
 import { i18n } from "@/lib/i18n";
 import { isWorking } from "@/lib/inbox";
@@ -60,7 +61,7 @@ export function composerCommands(
     else setPanelTab(tab);
   };
 
-  if (isWorking(summary)) {
+  if (isWorking(summary) || isTurnRunning(summary)) {
     commands.push({
       id: "thread.stop",
       label: i18n.t("composer:commands.stop.label"),

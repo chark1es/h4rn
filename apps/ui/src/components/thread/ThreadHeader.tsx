@@ -39,7 +39,7 @@ import { useThreadSettings } from "@/features/threads/settings";
 import type { HostSummary, ThreadSummary } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
 import { useViewportWidth } from "@/hooks/use-viewport-width";
-import { glyphForThread } from "@/lib/agent";
+import { glyphForThread, isTurnRunning } from "@/lib/agent";
 import { harnessSeed, machineSeed, threadHarnessLabel } from "@/lib/entities";
 import { latestForkableTurn } from "@/lib/fork";
 import { absoluteDateTime } from "@/lib/format";
@@ -160,7 +160,9 @@ export function ThreadHeader({
   const [renaming, setRenaming] = useState(false);
   const [gitOpen, setGitOpen] = useState(false);
   const hostOnline = host?.online ?? false;
-  const working = isWorking(summary);
+  // Stop applies while a turn runs, including one waiting on an approval,
+  // which T3's Working predicate leaves out (the hand is raised).
+  const working = isWorking(summary) || isTurnRunning(summary);
   const turns = useApp((state) => state.logs[summary.thread_id]?.turns ?? NO_TURNS);
   const forkTurn = latestForkableTurn(turns);
   const threadSettings = useThreadSettings();
