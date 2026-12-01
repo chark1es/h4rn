@@ -2859,9 +2859,12 @@ them) that hold **only a final outcome**. An open PR is never cached as
 open, and a read that finds a PR open again clears the row. Merged is
 final and never read again. Closed can be reopened, so a close settles a
 thread only from a read in the last two minutes; an older cached close is
-read again first. The sweep itself never reads a forge: for a thread that
-is ready to settle but for its links (not pinned, not Never, nothing
-pending, no watch) it asks one background task to read the links that have
+read again first. A cached end time is never later than the read that first
+saw the end, and never moves later while the PR stays ended, because
+Bitbucket's fallback time moves with every later comment. The sweep itself
+never reads a forge: for every top-level candidate (not pinned, not Never,
+nothing pending, no watch), however long it has been idle, it asks one
+background task to read the links that have
 not ended, at most once per PR every ten minutes (shared by every thread
 linking it), with a doubling wait after failures (up to six hours) and the
 forge's own wait on a rate limit; the open-or-not result of those reads is

@@ -104,6 +104,10 @@ pub struct PrLinkOutcome {
 impl PrLinkOutcome {
     /// The outcome a fresh read shows, or `None` while the PR is open or a
     /// draft.
+    ///
+    /// An end time is never later than the read that saw it: a forge with no
+    /// merge or close time reports its last update instead, and that moves
+    /// with every later comment or branch deletion (docs/forges.md).
     pub fn from_summary(summary: &ForgePrSummary, checked_at: DateTime<Utc>) -> Option<Self> {
         let state = match summary.state {
             ForgePrState::Merged => PrLinkEnd::Merged,
@@ -112,10 +116,33 @@ impl PrLinkOutcome {
         };
         Some(Self {
             state,
-            merged_at: summary.merged_at,
-            closed_at: summary.closed_at,
+            merged_at: summary.merged_at.map(|at| at.min(checked_at)),
+            closed_at: summary.closed_at.map(|at| at.min(checked_at)),
             checked_at,
         })
+    }
+
+    /// This fresh read, keeping the earlier end times of a cached outcome
+    /// with the same state.
+    ///
+    /// The end time of a PR that stayed merged or closed never moves later,
+    /// so a fallback time that a comment after the merge pushed past the
+    /// person's last message cannot settle their thread. A reopen in between
+    /// cleared the cache, so a second close gets its own time.
+    pub fn keeping_earlier_end(self, cached: Option<&Self>) -> Self {
+        let Some(cached) = cached.filter(|cached| cached.state == self.state) else {
+            return self;
+        };
+        let earlier =
+            |cached: Option<DateTime<Utc>>, fresh: Option<DateTime<Utc>>| match (cached, fresh) {
+                (Some(cached), Some(fresh)) => Some(cached.min(fresh)),
+                (cached, fresh) => cached.or(fresh),
+            };
+        Self {
+            merged_at: earlier(cached.merged_at, self.merged_at),
+            closed_at: earlier(cached.closed_at, self.closed_at),
+            ..self
+        }
     }
 
     /// When the PR ended: the merge time for a merged PR, the close time for
@@ -706,11 +733,19 @@ impl PrLinkService {
             linked_at: now,
             outcome: None,
         };
+        let cached = self
+            .journal
+            .pr_links_for_thread(thread_id)
+            .await?
+            .into_iter()
+            .find(|row| row.repo == *repo && row.number == number)
+            .and_then(|row| row.outcome);
         self.journal.upsert_pr_link(&record).await?;
         // The read just made is the truth about how the PR ended: a PR linked
         // after it merged is recorded as such (and so never settles the
         // thread), and a re-link of a reopened PR clears an old close.
-        record.outcome = PrLinkOutcome::from_summary(&pr.summary, now);
+        record.outcome = PrLinkOutcome::from_summary(&pr.summary, now)
+            .map(|fresh| fresh.keeping_earlier_end(cached.as_ref()));
         self.journal
             .set_pr_link_outcome(thread_id, repo, number, record.outcome.as_ref())
             .await?;
@@ -812,7 +847,9 @@ impl PrLinkService {
     }
 
     /// Records how a PR ended (or that it is open again) on every thread
-    /// that links it, so one read serves them all.
+    /// that links it, so one read serves them all. A row that already had
+    /// the same end keeps its earlier end time
+    /// ([`PrLinkOutcome::keeping_earlier_end`]).
     async fn store_outcome(
         &self,
         repo: &ForgeRepoRef,
@@ -827,9 +864,10 @@ impl PrLinkService {
             }
         };
         for row in rows {
+            let outcome = outcome.map(|fresh| fresh.keeping_earlier_end(row.outcome.as_ref()));
             if let Err(error) = self
                 .journal
-                .set_pr_link_outcome(&row.thread_id, repo, number, outcome)
+                .set_pr_link_outcome(&row.thread_id, repo, number, outcome.as_ref())
                 .await
             {
                 tracing::warn!(%error, number, "could not cache a pull request's outcome");
@@ -3906,6 +3944,54 @@ mod tests {
         assert_eq!(outcome_of(&service, &thread_id).await, None);
         let facts = crate::threads::LinkFactsSource::link_facts(&*service, &thread_id).await;
         assert_eq!(facts.pull_request, h4rn_core::PullRequestOutcome::NotEnded);
+    }
+
+    #[tokio::test]
+    async fn a_fallback_end_time_never_moves_past_the_first_read_that_saw_the_end() {
+        let (service, source, _sink) = service().await;
+        let thread_id = thread("th_fallback");
+        link_at(&service, &thread_id, at(0)).await;
+        // Bitbucket reports no decline time, so the close time is its last
+        // update; the forge clock here even runs ahead of the read.
+        set_pr(&source, ForgePrState::Closed, Some(at(55)));
+        service
+            .refresh_pull_requests(&thread_id, at(50), false)
+            .await;
+        let first = outcome_of(&service, &thread_id).await.expect("closed");
+        assert_eq!(first.closed_at, Some(at(50)), "capped at the read");
+
+        // A comment after the close moves the fallback time later; the
+        // confirming read keeps the earlier one.
+        set_pr(
+            &source,
+            ForgePrState::Closed,
+            Some(at(50) + chrono::TimeDelta::minutes(4)),
+        );
+        let later = at(50) + chrono::TimeDelta::minutes(5);
+        assert!(service.refresh_pull_requests(&thread_id, later, true).await);
+        assert_eq!(source.get_pr_calls(), 2);
+        let confirmed = outcome_of(&service, &thread_id).await.expect("closed");
+        assert_eq!(confirmed.closed_at, Some(at(50)), "never moved later");
+        assert_eq!(confirmed.checked_at, later, "the read itself is new");
+
+        // A reopen clears it, so the next close gets its own time.
+        set_pr(&source, ForgePrState::Open, None);
+        let reopened = later + chrono::TimeDelta::minutes(5);
+        service
+            .refresh_pull_requests(&thread_id, reopened, true)
+            .await;
+        assert_eq!(outcome_of(&service, &thread_id).await, None);
+        let closed_again = reopened + chrono::TimeDelta::minutes(20);
+        set_pr(&source, ForgePrState::Closed, Some(closed_again));
+        service
+            .refresh_pull_requests(&thread_id, closed_again, false)
+            .await;
+        assert_eq!(
+            outcome_of(&service, &thread_id)
+                .await
+                .and_then(|outcome| outcome.closed_at),
+            Some(closed_again)
+        );
     }
 
     #[tokio::test]

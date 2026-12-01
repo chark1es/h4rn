@@ -625,8 +625,18 @@ one. Bitbucket Cloud reports neither, so a merged or declined PR there falls
 back to `updated_on`, its last change. Any forge falls back to the last update
 the same way when the time is missing. An open or draft PR has neither time.
 
-The auto-settle sweep reads a linked PR only for a thread that is otherwise
-ready to settle (not pinned, not set to Never, nothing pending, no watch),
+A fallback time moves: a comment or a branch deletion after the merge changes
+`updated_on`, and a PR that merged before the person's last message could then
+look as if it merged after it. So the daemon never caches an end time later
+than the read that first saw the PR ended, and while the PR stays merged or
+closed a later read never moves the cached time later; it only moves
+`checked_at`. A read that finds the PR open clears the row, so a close after a
+reopen gets its own time. This applies to every forge, since a forge with real
+times never reports one later than the read anyway.
+
+The auto-settle sweep reads a linked PR only for a thread that is a candidate
+to settle (not pinned, not set to Never, nothing pending, no watch), however
+long it has been idle,
 from a background task rather than the sweep itself, at most once every ten
 minutes per PR, shared by every thread that links it. A failed read waits ten
 minutes, then twenty, doubling up to six hours; a rate limit waits at least
