@@ -2867,9 +2867,24 @@ the auto-settle rules, and every device's menus list the same ones. The
 client resolves them in its own time zone when a menu opens. The field is
 optional on the wire: a save that leaves it out (a client from before it)
 keeps the stored list, and a settings file from before it reads as T3's five
-defaults. Moving and arranging threads needs no protocol change: drags and
-Move up/down send the existing pin, unpin, settle, un-settle, wake and
-`ReorderPinnedThread` / `ReorderActiveThread` requests in T3's order.
+defaults.
+
+**A drag is one request (`thread_lifecycle: 3`).** T3 applies a drop as up
+to three commands in a row (for example unpin, then a key in Active), so a
+refusal after the first leaves the move half done. h4rn sends each drop,
+and Move up/down, as a single request instead: `UnpinThread`,
+`UnsettleThread` and a wake (`Snooze` with `until: null`) take an optional
+`placement` in Active (its key and the neighbours' new keys), and
+`PinThread`, `ReorderPinnedThread` and `ReorderActiveThread` take optional
+`section_keys` for the neighbours a re-spread drop rewrites. The daemon checks
+every key and neighbour before writing, applies the moved thread's change
+(unpin, un-settle, wake and key) in one journal write, then the neighbours'
+keys; a neighbour that left the section in between keeps its place. With
+`section_keys`, a pin's `order_key` also moves a thread that is already
+pinned. The fields default to absent, so older clients are unchanged; a
+client offers dragging, Move up/down and Arrange threads only to a daemon
+that reports 3, and the menu asks a `2` daemon to be updated. Version 3 also
+marks the stored snooze options.
 
 **Compatibility.** The summary keeps `tab` as a legacy projection (Working if
 working, Settled if settled, otherwise Done), `pinned` and `unread`;
@@ -2878,7 +2893,7 @@ the new commands (Settled settles without the preconditions and marks the
 thread visited, even one that was already settled, Done sets the explicit Active override unless it is already
 there, Working pins or unpins). Pinning an already-pinned thread keeps its
 order key, as in T3; moving it is a pin reorder. `Hello` reports
-`thread_lifecycle: 2`, so a new client sends the new requests only to a daemon
+`thread_lifecycle: 2` (3 since the one-request drag above), so a new client sends the new requests only to a daemon
 that understands them. **Downgrading is unsupported**: an older daemon cannot
 decode the new event types in the log.
 
