@@ -104,7 +104,7 @@
       "wake": "スヌーズを解除",
       "autoSettleNever": "このスレッドを自動整理しない",
       "autoSettleFollow": "このスレッドを設定どおり自動整理する",
-      "snooze": "1 時間スヌーズ"
+      "snooze": "スヌーズ：{{choice}}"
     },
     "footer": {
       "move": "選択",

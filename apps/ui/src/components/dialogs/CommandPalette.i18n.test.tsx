@@ -143,7 +143,7 @@ describe("command palette in another language", () => {
     search("archive");
     expect(rows().some((row) => row.includes("Resolver el hilo"))).toBe(true);
     search("snooze");
-    expect(rows()[0]).toContain("Posponer una hora");
+    expect(rows()[0]).toContain("Posponer: En 1 hora");
   });
 
   it("matches Spanish without accents and Chinese and Japanese by their words", async () => {

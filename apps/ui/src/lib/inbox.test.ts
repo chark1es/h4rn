@@ -17,6 +17,7 @@ import {
   sortSettled,
   sortWorkingBySend,
   threadSection,
+  visibleInboxOrder,
 } from "./inbox";
 import { orderKeyBetween, topOfRunOrderKey } from "./orderKey";
 import type { AppState, ThreadFilterState } from "./store/appStore";
@@ -503,5 +504,39 @@ describe("shelfRows and settledTail", () => {
   it("shows the first rows of Settled, plus the open thread further down", () => {
     expect(ids(settledTail(list, 1, null))).toEqual(["a"]);
     expect(ids(settledTail(list, 1, "c"))).toEqual(["a", "c"]);
+  });
+});
+
+describe("visibleInboxOrder", () => {
+  const parts = {
+    pinned: [stored({ thread_id: "p" })],
+    active: [stored({ thread_id: "a1" }), stored({ thread_id: "a2" })],
+    working: [stored({ thread_id: "w" })],
+    snoozed: [stored({ thread_id: "z" })],
+    settled: ["s1", "s2", "s3", "s4"].map((thread_id) => stored({ thread_id })),
+  };
+  const allOpen = { working: true, snoozed: true, settled: true };
+
+  it("walks only the rows the list renders: closed sections show only the open thread", () => {
+    const closed = { working: false, snoozed: false, settled: false };
+    expect(
+      ids(visibleInboxOrder(parts, { open: closed, selectedId: "z", settledCount: 2 })),
+    ).toEqual(["p", "a1", "a2", "z"]);
+  });
+
+  it("stops Settled at its Show more tail, keeping the open thread further down", () => {
+    expect(
+      ids(visibleInboxOrder(parts, { open: allOpen, selectedId: null, settledCount: 2 })),
+    ).toEqual(["p", "a1", "a2", "w", "z", "s1", "s2"]);
+    expect(
+      ids(visibleInboxOrder(parts, { open: allOpen, selectedId: "s4", settledCount: 2 })),
+    ).toEqual(["p", "a1", "a2", "w", "z", "s1", "s2", "s4"]);
+  });
+
+  it("walks project folders in folder order in place of Active", () => {
+    const folders = [[stored({ thread_id: "a2" })], [], [stored({ thread_id: "a1" })]];
+    expect(
+      ids(visibleInboxOrder(parts, { open: allOpen, selectedId: null, settledCount: 0, folders })),
+    ).toEqual(["p", "a2", "a1", "w", "z"]);
   });
 });

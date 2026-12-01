@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ThreadSummary } from "@/gen";
 
-import { sidebarProjects } from "./store";
+import { folderRows, sidebarProjects } from "./store";
 
 function thread(
   overrides: Partial<ThreadSummary> & Pick<ThreadSummary, "thread_id" | "workspace_path">,
@@ -85,5 +85,80 @@ describe("sidebar projects", () => {
     });
 
     expect(groups.map((group) => group.name).sort()).toEqual(["api", "docs"]);
+  });
+});
+
+describe("sidebar projects with no Active thread", () => {
+  const prefs = { projectSort: "activity", threadSort: "activity", order: [] } as const;
+  const project = (name: string, created_at = "2026-11-01T00:00:00Z") => ({
+    id: `proj_${name}`,
+    host: "host_local",
+    path: `/code/${name}`,
+    name,
+    created_at,
+    git: true,
+  });
+
+  it("keeps a registered project's folder when its only thread is pinned above the folders", () => {
+    const pinned = thread({
+      thread_id: "th_pinned",
+      workspace_path: "/code/api",
+      pinned: true,
+      last_activity: "2026-11-25T10:00:00Z",
+    });
+    const other = thread({
+      thread_id: "th_docs",
+      workspace_path: "/code/docs",
+      last_activity: "2026-11-20T10:00:00Z",
+    });
+
+    const groups = sidebarProjects({
+      // Pinned sits above the folders, so only the docs thread is Active.
+      visible: [other],
+      all: [pinned, other],
+      projects: [project("api"), project("docs")],
+      prefs: { ...prefs, order: [] },
+    });
+
+    expect(groups.map((group) => group.name)).toEqual(["api", "docs"]);
+    const api = groups[0];
+    expect(api?.threads).toEqual([]);
+    expect(api?.project?.name).toBe("api");
+    // Sorted by its threads' latest activity, wherever they sit now.
+    expect(api?.lastActivity).toBe(Date.parse("2026-11-25T10:00:00Z"));
+  });
+
+  it("drops a folder that is not a registered project once no thread of it is Active", () => {
+    const settled = thread({ thread_id: "th_old", workspace_path: "/code/scratch" });
+    expect(
+      sidebarProjects({
+        visible: [],
+        all: [settled],
+        projects: [],
+        prefs: { ...prefs, order: [] },
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("folderRows", () => {
+  it("lists each folder's rows in order, and none for a closed folder", () => {
+    const a = thread({ thread_id: "th_a", workspace_path: "/code/a" });
+    const b = thread({ thread_id: "th_b", workspace_path: "/code/b" });
+    const groups = sidebarProjects({
+      visible: [a, b],
+      all: [a, b],
+      projects: [],
+      prefs: { projectSort: "name", threadSort: "activity", order: [] },
+    });
+    expect(folderRows(groups, {}).map((rows) => rows.map((row) => row.thread_id))).toEqual([
+      ["th_a"],
+      ["th_b"],
+    ]);
+    expect(
+      folderRows(groups, { "host_local\u0000/code/a": true }).map((rows) =>
+        rows.map((row) => row.thread_id),
+      ),
+    ).toEqual([[], ["th_b"]]);
   });
 });

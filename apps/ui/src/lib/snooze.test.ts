@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { pickSnoozePreset, resolveSnoozePreset, resolveSnoozePresets } from "./snooze";
+import type { ThreadSummary } from "@/gen";
+import {
+  canSnooze,
+  hasQueuedTurnStart,
+  pickSnoozePreset,
+  resolveSnoozePreset,
+  resolveSnoozePresets,
+} from "./snooze";
 
 // Local dates: the presets follow the person's own calendar.
 const at = (year: number, month: number, day: number, hour: number, minute = 0) =>
@@ -65,5 +72,59 @@ describe("pickSnoozePreset", () => {
     const shown = resolveSnoozePresets(at(2026, 12, 2, 14));
     const picked = pickSnoozePreset(shown, "at:tomorrow:09:00", at(2026, 12, 2, 14, 5));
     expect(picked?.wake).toEqual(at(2026, 12, 3, 9));
+  });
+});
+
+describe("canSnooze", () => {
+  const NOW = Date.parse("2026-01-01T12:00:00.000Z");
+  const summary = (patch: Partial<ThreadSummary>) =>
+    ({
+      agent_state: "idle",
+      pending_guest_requests: 0,
+      queued_count: 0,
+      ...patch,
+    }) as ThreadSummary;
+
+  it("lets an idle or running thread snooze, as T3 does", () => {
+    expect(canSnooze(summary({}), NOW)).toBe(true);
+    expect(
+      canSnooze(
+        summary({
+          agent_state: "thinking",
+          last_user_message_at: "2026-01-01T11:59:00.000Z",
+          last_turn_requested_at: "2026-01-01T11:59:00.000Z",
+        }),
+        NOW,
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses a waiting guest message and a queued turn", () => {
+    expect(canSnooze(summary({ pending_guest_requests: 2 }), NOW)).toBe(false);
+    expect(canSnooze(summary({ agent_state: "queued" }), NOW)).toBe(false);
+  });
+
+  it("refuses a message typed during a turn for two minutes, as the daemon does", () => {
+    const queued = summary({
+      agent_state: "thinking",
+      queued_count: 1,
+      last_turn_requested_at: "2026-01-01T11:58:00.000Z",
+      last_user_message_at: "2026-01-01T11:59:00.000Z",
+    });
+    expect(hasQueuedTurnStart(queued, NOW)).toBe(true);
+    expect(canSnooze(queued, NOW)).toBe(false);
+    expect(canSnooze(queued, NOW + 61_000)).toBe(true);
+  });
+
+  it("counts a message as delivered once a turn was requested or completed after it", () => {
+    expect(
+      hasQueuedTurnStart(
+        summary({
+          last_user_message_at: "2026-01-01T11:59:00.000Z",
+          last_turn_completed_at: "2026-01-01T11:59:30.000Z",
+        }),
+        NOW,
+      ),
+    ).toBe(false);
   });
 });

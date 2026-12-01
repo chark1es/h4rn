@@ -37,6 +37,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useState } from
 import { useTranslation } from "react-i18next";
 
 import { AgentGlyph } from "@/components/agent/AgentGlyph";
+import { snoozeLabelText, snoozeWhen } from "@/components/inbox/snoozeText";
 import {
   Command,
   CommandDialog,
@@ -56,6 +57,7 @@ import { type englishResources, formatList, i18n } from "@/lib/i18n";
 import { isWorking } from "@/lib/inbox";
 import { type CommandId, commandName } from "@/lib/keybindings";
 import { paletteScore } from "@/lib/palette";
+import { pickSnoozePreset, resolveSnoozePresets } from "@/lib/snooze";
 import {
   closePalette,
   forkThread,
@@ -92,6 +94,7 @@ type PaletteItemKey = keyof (typeof englishResources)["commands"]["palette"]["it
 
 /** English text for a palette row, searched alongside the shown name. */
 const english = i18n.getFixedT("en", "commands");
+const englishSidebar = i18n.getFixedT("en", "sidebar");
 
 function projectName(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
@@ -134,6 +137,7 @@ function paletteRow({
   synonyms,
   command,
   icon,
+  trailing,
   disabled,
   opensDialog,
   onSelect,
@@ -141,8 +145,9 @@ function paletteRow({
   key: string;
   row: RowName;
   synonyms: string;
-  command?: CommandId;
+  command?: CommandId | undefined;
   icon?: ReactNode;
+  trailing?: ReactNode;
   disabled?: boolean;
   opensDialog?: boolean;
   onSelect: () => void;
@@ -153,6 +158,7 @@ function paletteRow({
     keywords: [row.english, synonyms],
     label: opensDialog ? `${row.name}…` : row.name,
     icon,
+    trailing,
     command,
     disabled,
     onSelect,
@@ -196,6 +202,7 @@ export function CommandPalette() {
       : null,
   );
   const { t } = useTranslation("commands");
+  const { t: sidebarT } = useTranslation("sidebar");
   const [query, setQuery] = useState("");
   const [controller] = useState(createCommandController);
 
@@ -206,7 +213,9 @@ export function CommandPalette() {
   );
   const forkTurn = latestForkableTurn(currentTurns);
   const lifecycle = useApp((state) => threadLifecycleSupported(state));
-  const currentMenu = current ? threadMenuModel(current, { now: Date.now(), lifecycle }) : null;
+  const now = Date.now();
+  const currentMenu = current ? threadMenuModel(current, { now, lifecycle }) : null;
+  const snoozePresets = resolveSnoozePresets(new Date(now));
 
   // Reset the filter each time the palette opens so it always starts at the
   // prototype's short list rather than a stale search.
@@ -348,28 +357,40 @@ export function CommandPalette() {
           command: "thread.settle",
           onSelect: () => close(() => toggleSettle(current.thread_id)),
         }),
-        paletteRow({
-          key: "snooze",
-          row: currentMenu?.snooze === "wake" ? item("wake") : item("snooze"),
-          synonyms: "snooze later wake",
-          icon:
-            currentMenu?.snooze === "wake" ? (
-              <AlarmClockOffIcon aria-hidden />
-            ) : (
-              <AlarmClockIcon aria-hidden />
-            ),
-          disabled: currentMenu?.snoozeDisabled ?? false,
-          command: "thread.snooze",
-          onSelect: () =>
-            close(() =>
-              currentMenu?.snooze === "wake"
-                ? void wakeThread(current.thread_id)
-                : void snoozeThread(
-                    current.thread_id,
-                    new Date(Date.now() + 3_600_000).toISOString(),
-                  ),
-            ),
-        }),
+        // Snooze offers T3's presets, as the thread menu does; Wake replaces
+        // them while the thread is snoozed.
+        ...(currentMenu?.snooze === "wake"
+          ? [
+              paletteRow({
+                key: "wake",
+                row: item("wake"),
+                synonyms: "wake unsnooze snooze",
+                icon: <AlarmClockOffIcon aria-hidden />,
+                command: "thread.snooze",
+                onSelect: () => close(() => void wakeThread(current.thread_id)),
+              }),
+            ]
+          : snoozePresets.map((preset, index) =>
+              paletteRow({
+                key: `snooze:${preset.id}`,
+                row: {
+                  name: t("palette.items.snooze", { choice: snoozeLabelText(sidebarT, preset) }),
+                  english: english("palette.items.snooze", {
+                    choice: snoozeLabelText(englishSidebar, preset),
+                  }),
+                },
+                synonyms: "snooze later remind",
+                icon: <AlarmClockIcon aria-hidden />,
+                trailing: snoozeWhen(preset),
+                disabled: currentMenu?.snoozeDisabled ?? false,
+                command: index === 0 && preset.id === "after:60" ? "thread.snooze" : undefined,
+                onSelect: () =>
+                  close(() => {
+                    const picked = pickSnoozePreset(snoozePresets, preset.id, new Date());
+                    if (picked) void snoozeThread(current.thread_id, picked.wake.toISOString());
+                  }),
+              }),
+            )),
         ...(currentMenu?.autoSettle
           ? [
               paletteRow({

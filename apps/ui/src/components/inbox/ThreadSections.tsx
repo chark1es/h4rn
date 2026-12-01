@@ -1,19 +1,18 @@
 import { ChevronDownIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ThreadRow } from "@/components/inbox/ThreadRow";
 import { toggleSection, useThreadSettings } from "@/features/threads/settings";
+import { showMoreSettled, useSettledTailCount } from "@/features/threads/settledTail";
 import type { HostSummary, ThreadSummary } from "@/gen";
 import { projectName } from "@/lib/grouping";
 import { formatNumber } from "@/lib/i18n";
 import {
   type InboxPartition,
-  SETTLED_TAIL_INITIAL,
   SETTLED_TAIL_PAGE,
   type ShelfSection,
-  settledTail,
+  settledShown as settledRows,
   shelfRows,
 } from "@/lib/inbox";
 import { openThread } from "@/lib/store/appStore";
@@ -133,7 +132,7 @@ export function ThreadSections({
   const { t } = useTranslation("sidebar");
   const settings = useThreadSettings();
   const open = settings.openSections;
-  const [settledCount, setSettledCount] = useState(SETTLED_TAIL_INITIAL);
+  const settledCount = useSettledTailCount();
   const rows = (threads: ThreadSummary[], className?: string) => (
     <ThreadRows
       threads={threads}
@@ -146,9 +145,7 @@ export function ThreadSections({
       {...(className ? { className } : {})}
     />
   );
-  const settledShown = open.settled
-    ? settledTail(parts.settled, settledCount, selectedId)
-    : shelfRows(parts.settled, false, selectedId);
+  const settledShown = settledRows(parts.settled, open.settled, settledCount, selectedId);
   const hiddenSettled = open.settled ? Math.max(0, parts.settled.length - settledShown.length) : 0;
 
   return (
@@ -190,7 +187,7 @@ export function ThreadSections({
             <button
               type="button"
               className={variant === "phone" ? "q-ph-shelf-more" : "q-shelf-more"}
-              onClick={() => setSettledCount((count) => count + SETTLED_TAIL_PAGE)}
+              onClick={showMoreSettled}
             >
               {t("sections.showMore", { count: Math.min(hiddenSettled, SETTLED_TAIL_PAGE) })}
             </button>

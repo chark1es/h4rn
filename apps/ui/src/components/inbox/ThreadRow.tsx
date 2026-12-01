@@ -132,31 +132,34 @@ export function ThreadRow({
     .join(" · ");
 
   const shortcut = (command: CommandId) => (selected ? command : undefined);
+  // No hover action while the daemon would refuse it (a running turn).
   const rowAction =
-    model.rowAction === "wake"
-      ? {
-          label: t("menu.wake"),
-          title: t("row.wakeTitle", { title: thread.title }),
-          icon: AlarmClockOffIcon,
-          command: "thread.snooze" as const,
-          run: () => void wakeThread(thread.thread_id),
-        }
-      : model.rowAction === "unsettle"
+    model.rowAction === null
+      ? null
+      : model.rowAction === "wake"
         ? {
-            label: t("menu.unsettle"),
-            title: t("row.unsettleTitle", { title: thread.title }),
-            icon: RotateCcwIcon,
-            command: "thread.settle" as const,
-            run: () => void unsettleThread(thread.thread_id),
+            label: t("menu.wake"),
+            title: t("row.wakeTitle", { title: thread.title }),
+            icon: AlarmClockOffIcon,
+            command: "thread.snooze" as const,
+            run: () => void wakeThread(thread.thread_id),
           }
-        : {
-            label: t("menu.settle"),
-            title: t("row.settleTitle", { title: thread.title }),
-            icon: CircleCheckIcon,
-            command: "thread.settle" as const,
-            run: () => void settleThread(thread.thread_id),
-          };
-  const RowActionIcon = rowAction.icon;
+        : model.rowAction === "unsettle"
+          ? {
+              label: t("menu.unsettle"),
+              title: t("row.unsettleTitle", { title: thread.title }),
+              icon: RotateCcwIcon,
+              command: "thread.settle" as const,
+              run: () => void unsettleThread(thread.thread_id),
+            }
+          : {
+              label: t("menu.settle"),
+              title: t("row.settleTitle", { title: thread.title }),
+              icon: CircleCheckIcon,
+              command: "thread.settle" as const,
+              run: () => void settleThread(thread.thread_id),
+            };
+  const RowActionIcon = rowAction?.icon;
 
   return (
     <Menu>
@@ -207,17 +210,19 @@ export function ThreadRow({
           </span>
         </MenuContextTrigger>
         <span className="q-row-tools">
-          <Tip label={rowAction.label} command={shortcut(rowAction.command)}>
-            <button
-              type="button"
-              className="q-ibtn hit-area"
-              aria-label={rowAction.title}
-              tabIndex={tabStop ? 0 : -1}
-              onClick={rowAction.run}
-            >
-              <RowActionIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-            </button>
-          </Tip>
+          {rowAction && RowActionIcon ? (
+            <Tip label={rowAction.label} command={shortcut(rowAction.command)}>
+              <button
+                type="button"
+                className="q-ibtn hit-area"
+                aria-label={rowAction.title}
+                tabIndex={tabStop ? 0 : -1}
+                onClick={rowAction.run}
+              >
+                <RowActionIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+              </button>
+            </Tip>
+          ) : null}
           <MenuTrigger
             aria-label={t("row.actionsFor", { title: thread.title })}
             className="q-ibtn hit-area"

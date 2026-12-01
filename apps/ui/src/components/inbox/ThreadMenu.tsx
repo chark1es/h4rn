@@ -27,9 +27,8 @@ import { openGuestShare } from "@/features/guest/guestStore";
 import type { ThreadSummary } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
 import { useNow } from "@/hooks/use-now";
-import { formatDateTime } from "@/lib/i18n";
 import type { CommandId } from "@/lib/keybindings";
-import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@/lib/snooze";
+import { pickSnoozePreset, resolveSnoozePresets } from "@/lib/snooze";
 import {
   pinThread,
   requestUnpin,
@@ -42,36 +41,7 @@ import {
   wakeThread,
 } from "@/lib/store/appStore";
 import { threadMenuModel } from "@/lib/threadMenu";
-
-/** A snooze choice as the menu words it ("Tomorrow", "In 3 hours"). */
-export function useSnoozeLabel(): (preset: SnoozePreset) => string {
-  const { t } = useTranslation("sidebar");
-  return (preset) => {
-    const label = preset.label;
-    switch (label.key) {
-      case "inMinutes":
-      case "inHours":
-      case "inDays":
-        return t(`snooze.${label.key}`, { count: label.count });
-      case "weekday": {
-        const day = formatDateTime(label.weekday, { weekday: "long" });
-        return label.next ? t("snooze.nextWeekday", { day }) : day;
-      }
-      default:
-        return t(`snooze.${label.key}`);
-    }
-  };
-}
-
-/** When a snooze choice wakes, beside its label ("18:00", "Mon 09:00"). */
-export function snoozeWhen(preset: SnoozePreset): string {
-  return formatDateTime(
-    preset.wake,
-    preset.showDay
-      ? { weekday: "short", hour: "2-digit", minute: "2-digit" }
-      : { hour: "2-digit", minute: "2-digit" },
-  );
-}
+import { snoozeWhen, useSnoozeLabel } from "./snoozeText";
 
 /**
  * The lifecycle part of a thread's menu, shared by the row menu, its
@@ -174,7 +144,15 @@ export function ThreadMenuItems({
           >
             {t("menu.wake")}
           </MenuItem>
-        ) : inline ? null : (
+        ) : inline ? (
+          // A phone lists the choices below; while snoozing would be refused
+          // there are none, so one disabled row says Snooze is unavailable.
+          model.snoozeDisabled ? (
+            <MenuItem icon={<AlarmClockIcon />} disabled>
+              {t("menu.snooze")}
+            </MenuItem>
+          ) : null
+        ) : (
           <MenuSub>
             <MenuSubTrigger icon={<AlarmClockIcon />} disabled={model.snoozeDisabled}>
               {t("menu.snooze")}
@@ -191,12 +169,12 @@ export function ThreadMenuItems({
       </MenuGroup>
       {/* A phone has no room beside the menu for a submenu, so the choices
           sit in the menu itself under their own headings. */}
-      {inline && model.snooze === "snooze" ? (
+      {inline && model.snooze === "snooze" && !model.snoozeDisabled ? (
         <>
           <MenuSeparator />
           <MenuGroup>
             <MenuGroupLabel>{t("menu.snooze")}</MenuGroupLabel>
-            {model.snoozeDisabled ? null : snoozeItems}
+            {snoozeItems}
           </MenuGroup>
         </>
       ) : null}

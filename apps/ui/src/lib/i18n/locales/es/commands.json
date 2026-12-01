@@ -104,7 +104,7 @@
       "wake": "Reactivar el hilo",
       "autoSettleNever": "No resolver nunca este hilo automáticamente",
       "autoSettleFollow": "Resolver este hilo según los ajustes",
-      "snooze": "Posponer una hora"
+      "snooze": "Posponer: {{choice}}"
     },
     "footer": {
       "move": "Mover",

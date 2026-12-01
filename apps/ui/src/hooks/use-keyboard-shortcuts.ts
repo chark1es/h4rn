@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { openGuestShare } from "@/features/guest/guestStore";
+import { folderRows, getProjectsState, sidebarProjects } from "@/features/projects/store";
 import { getThreadSettings } from "@/features/threads/settings";
+import { getSettledTailCount } from "@/features/threads/settledTail";
 import { inboxForState, isSettled, isSnoozed, visibleInboxOrder } from "@/lib/inbox";
 import { type CommandId, chordFromEvent, commandSpec, matchCommand } from "@/lib/keybindings";
 import { canSnooze } from "@/lib/snooze";
@@ -50,13 +52,35 @@ function openThreadRoute(state: State): string | null {
   return route.kind === "thread" ? route.threadId : null;
 }
 
-function stepThread(state: State, direction: 1 | -1): boolean {
+/** The rows the sidebar renders, in its order (closed sections, folders and the Settled tail cut). */
+export function renderedThreadOrder(state: State, now: number = Date.now()) {
   const settings = getThreadSettings();
-  const parts = inboxForState(state, Date.now(), {
+  const parts = inboxForState(state, now, {
     workingSection: settings.workingSection,
     groupByProject: settings.groupByProject,
   });
-  const visible = visibleInboxOrder(parts, settings.openSections, state.ui.selectedThreadId);
+  const projects = getProjectsState();
+  const folders = settings.groupByProject
+    ? folderRows(
+        sidebarProjects({
+          visible: parts.active,
+          all: Object.values(state.threads),
+          projects: projects.projects,
+          prefs: projects.prefs,
+        }),
+        state.ui.layout.closedProjects,
+      )
+    : undefined;
+  return visibleInboxOrder(parts, {
+    open: settings.openSections,
+    selectedId: state.ui.selectedThreadId,
+    settledCount: getSettledTailCount(),
+    folders,
+  });
+}
+
+function stepThread(state: State, direction: 1 | -1): boolean {
+  const visible = renderedThreadOrder(state);
   if (visible.length === 0) return false;
   const currentId = openThreadRoute(state) ?? state.ui.selectedThreadId;
   const index = visible.findIndex((thread) => thread.thread_id === currentId);
@@ -154,7 +178,7 @@ export function runCommand(id: CommandId, state: State = getState()): boolean {
         void wakeThread(thread.thread_id);
         return true;
       }
-      if (!canSnooze(thread)) return false;
+      if (!canSnooze(thread, Date.now())) return false;
       void snoozeThread(thread.thread_id, new Date(Date.now() + 3_600_000).toISOString());
       return true;
     case "thread.pin":
@@ -206,9 +230,32 @@ export function runCommand(id: CommandId, state: State = getState()): boolean {
   }
 }
 
+const MODIFIER_KEYS = new Set(["Meta", "Control", "Shift", "Alt"]);
+
 /** Global keyboard map. Every command is a Cmd/Ctrl chord (see `lib/keybindings`). */
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
+    // The key whose press ran an Undo; its auto-repeats are swallowed so a
+    // held mod+z cannot fall through to a text field's own undo (T3 Code).
+    let heldUndoKey: string | null = null;
+
+    // Capture phase, before a field can handle the key itself: any key other
+    // than mod+z hands mod+z back to text fields (the Undo notice owns it only
+    // until the person types or presses something else).
+    const onKeyDownCapture = (event: KeyboardEvent) => {
+      if (event.repeat) {
+        if (heldUndoKey !== null && event.code === heldUndoKey) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
+      if (MODIFIER_KEYS.has(event.key)) return;
+      heldUndoKey = null;
+      const chord = chordFromEvent(event);
+      if ((chord ? matchCommand(chord) : null) !== "thread.undo") releaseUndoShortcut();
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       const state = getState();
@@ -242,18 +289,26 @@ export function useKeyboardShortcuts(): void {
 
       const chord = chordFromEvent(event);
       const id = chord ? matchCommand(chord) : null;
-      // Any other key hands mod+z back to text fields (T3's Undo notice owns
-      // it only until the person types or presses something else).
-      if (id !== "thread.undo" && !["Meta", "Control", "Shift", "Alt"].includes(event.key)) {
-        releaseUndoShortcut();
-      }
       if (!id) return;
       if (isTypingTarget(event.target) && !commandSpec(id).inInputs) return;
       if (id === "thread.undo" && isTypingTarget(event.target) && !undoClaimsShortcut()) return;
-      if (runCommand(id, state)) event.preventDefault();
+      if (runCommand(id, state)) {
+        event.preventDefault();
+        if (id === "thread.undo") heldUndoKey = event.code;
+      }
     };
 
+    // A paste from a menu, dictation or a drop edits text without a key
+    // press, and must hand mod+z back to the field all the same (T3 Code).
+    const onInput = () => releaseUndoShortcut();
+
+    window.addEventListener("keydown", onKeyDownCapture, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("input", onInput, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDownCapture, true);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("input", onInput, true);
+    };
   }, []);
 }

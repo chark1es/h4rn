@@ -104,7 +104,7 @@
       "wake": "取消稍后提醒",
       "autoSettleNever": "此对话从不自动了结",
       "autoSettleFollow": "此对话按设置自动了结",
-      "snooze": "一小时后提醒"
+      "snooze": "稍后提醒：{{choice}}"
     },
     "footer": {
       "move": "移动",

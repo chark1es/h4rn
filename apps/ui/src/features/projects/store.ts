@@ -261,6 +261,17 @@ export function moveProject(keys: string[], moved: string, before: string | null
 // Sidebar groups
 // ---------------------------------------------------------------------------
 
+/**
+ * The rows the folders show, folder by folder: a closed folder shows none.
+ * Next and Previous thread walk these in place of the Active list.
+ */
+export function folderRows(
+  groups: readonly SidebarProject[],
+  closed: Readonly<Record<string, boolean>>,
+): ThreadSummary[][] {
+  return groups.map((group) => (closed[group.key] === true ? [] : group.threads));
+}
+
 export type SidebarProject = ProjectGroup & {
   /** The registered project, when the daemon has one for this folder. */
   project: Project | null;
@@ -279,8 +290,12 @@ export function shortPath(path: string, home?: string | null): string {
 
 /**
  * Builds the sidebar's project folders (grouping by project, T3's "boring
- * sidebar"): every folder with an Active thread, plus registered projects
- * that have no threads yet, sorted by preference. `visible` comes already in
+ * sidebar"): every folder with an Active thread, plus every registered
+ * project, sorted by preference. A registered project keeps its folder (its
+ * menu and "New thread here") even when none of its threads is Active, for
+ * example when its only thread is pinned above the folders or settled below
+ * them: T3 keeps a folder for a project it is told to keep, and h4rn keeps
+ * the ones the person added. `visible` comes already in
  * section order (Active by the last send, as T3's folders list it), which a
  * folder keeps unless threads are sorted by name.
  */
@@ -322,14 +337,16 @@ export function sidebarProjects(input: {
     group.threads.push(thread);
   }
   for (const [key, project] of registered) {
-    if (groups.has(key) || activity.has(key)) continue;
+    if (groups.has(key)) continue;
     groups.set(key, {
       key,
       name: project.name,
       host: project.host,
       threads: [],
       project,
-      lastActivity: Date.parse(project.created_at) || 0,
+      // Its threads' latest activity, wherever they sit now; a project with
+      // no threads at all sorts by when it was added.
+      lastActivity: activity.get(key) ?? (Date.parse(project.created_at) || 0),
     });
   }
 

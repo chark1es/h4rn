@@ -287,22 +287,46 @@ export function settledTail(
   return visible;
 }
 
-/**
- * The rows the list shows, in order: Pinned, Active, then each folding
- * section's rows while it is open (and the open thread while it is closed).
- * Next and Previous thread walk this.
- */
-export function visibleInboxOrder(
-  parts: InboxPartition,
-  open: Record<ShelfSection, boolean>,
+/** What the list currently shows beyond the partition itself. */
+export type InboxView = {
+  /** Which folding sections are open. */
+  open: Record<ShelfSection, boolean>;
+  /** The open (or selected) thread, which a closed section still shows. */
+  selectedId: string | null;
+  /** How many Settled rows the "Show more" tail shows. */
+  settledCount: number;
+  /**
+   * With "Group by project" on, each folder's shown rows in folder order;
+   * they replace Active, and a closed folder contributes none.
+   */
+  folders?: ReadonlyArray<readonly ThreadSummary[]> | undefined;
+};
+
+/** The Settled rows the shelf shows: its tail while open, else only the open thread. */
+export function settledShown(
+  threads: readonly ThreadSummary[],
+  open: boolean,
+  count: number,
   selectedId: string | null,
 ): ThreadSummary[] {
+  return open ? settledTail(threads, count, selectedId) : shelfRows(threads, false, selectedId);
+}
+
+/**
+ * The rows the list renders, in order, as T3's `orderedThreads`: Pinned,
+ * Active (or the open folders' rows), then each folding section's rows while
+ * it is open (and the open thread while it is closed), with Settled cut at
+ * its "Show more" tail. Next and Previous thread walk this, so they never
+ * land on a row the person cannot see.
+ */
+export function visibleInboxOrder(parts: InboxPartition, view: InboxView): ThreadSummary[] {
+  const { open, selectedId } = view;
   return [
     ...parts.pinned,
-    ...parts.active,
+    ...(view.folders ? view.folders.flat() : parts.active),
     ...shelfRows(parts.working, open.working, selectedId),
     ...shelfRows(parts.snoozed, open.snoozed, selectedId),
-    ...shelfRows(parts.settled, open.settled, selectedId),
+    ...settledShown(parts.settled, open.settled, view.settledCount, selectedId),
   ];
 }
 

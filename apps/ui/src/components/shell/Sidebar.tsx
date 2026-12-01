@@ -69,7 +69,7 @@ import { loadSkills, useSkills } from "@/features/skills/store";
 import { useThreadSettings } from "@/features/threads/settings";
 import { SidebarUpdatePill } from "@/features/updates/SidebarUpdatePill";
 
-import { useNow } from "@/hooks/use-now";
+import { useInboxNow, useNow } from "@/hooks/use-now";
 import { errorWords } from "@/lib/client/errors";
 import { harnessLabel, machineSeed } from "@/lib/entities";
 import { absoluteTime } from "@/lib/format";
@@ -589,7 +589,7 @@ function OfflineNotice({
 function useNeedsYouCount(): number {
   const threads = useApp((state) => state.threads);
   const approvals = useMcp((state) => state.approvals);
-  const now = useNow();
+  const now = useInboxNow(Object.values(threads));
   return useMemo(
     () =>
       Object.values(threads).filter(
@@ -612,7 +612,8 @@ function ThreadsSidebar() {
   const connection = useApp((state) => state.connection);
   const state = useApp((s) => s);
   const settings = useThreadSettings();
-  const now = useNow();
+  // Advances the moment a snooze wakes, so the thread leaves Snoozed on time.
+  const now = useInboxNow(Object.values(threads));
   const rows = useHostRows();
   const stored = useRemote((state) => state.active);
 

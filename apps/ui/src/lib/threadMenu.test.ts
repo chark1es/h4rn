@@ -86,15 +86,56 @@ describe("threadMenuModel", () => {
     expect(snoozed.snoozeDisabled).toBe(false);
   });
 
-  it("still lets a working thread be settled; the daemon says why when it refuses", () => {
+  it("keeps Settle in a working thread's menu but drops the hover Settle the daemon would refuse", () => {
     const working = model({ working: true, section: "working", agent_state: "thinking" });
     expect(working.settle).toBe("settle");
-    expect(working.rowAction).toBe("settle");
+    expect(working.rowAction).toBeNull();
+    // Waiting on an approval or a question, or queued: refused too.
+    expect(model({ agent_state: "awaiting_approval" }).rowAction).toBeNull();
+    expect(model({ agent_state: "queued" }).rowAction).toBeNull();
+    expect(
+      model({ active_turn_id: "turn_1" as NonNullable<ThreadSummary["active_turn_id"]> }).rowAction,
+    ).toBeNull();
+  });
+
+  it("offers the hover Settle on a turn paused by a usage limit, which may settle", () => {
+    const paused = model({
+      agent_state: "rate_limited",
+      active_turn_id: "turn_1" as NonNullable<ThreadSummary["active_turn_id"]>,
+    });
+    expect(paused.rowAction).toBe("settle");
+  });
+
+  it("offers the hover Settle on an older daemon, which moves tabs and refuses none", () => {
+    const {
+      section: _section,
+      working: _working,
+      ...legacy
+    } = thread({
+      tab: "working",
+      agent_state: "thinking",
+    });
+    expect(threadMenuModel(legacy, { now: NOW, lifecycle: false }).rowAction).toBe("settle");
   });
 
   it("disables Snooze while a guest message waits or a turn is queued", () => {
     expect(model({ pending_guest_requests: 1 }).snoozeDisabled).toBe(true);
     expect(model({ agent_state: "queued" }).snoozeDisabled).toBe(true);
+  });
+
+  it("disables Snooze while a message typed during a turn waits in the queue", () => {
+    const queuedBehindTurn = {
+      working: true,
+      agent_state: "thinking" as const,
+      queued_count: 1,
+      last_turn_requested_at: "2026-01-01T11:58:00.000Z",
+      last_user_message_at: "2026-01-01T11:59:30.000Z",
+    };
+    expect(model(queuedBehindTurn).snoozeDisabled).toBe(true);
+    // The daemon's two-minute bound: an older waiting message no longer blocks it.
+    expect(
+      model({ ...queuedBehindTurn, last_user_message_at: "2026-01-01T11:57:59.000Z" }),
+    ).toMatchObject({ snoozeDisabled: false });
   });
 
   it("checks Never when the thread opted out of auto-settle", () => {

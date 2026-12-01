@@ -1,0 +1,138 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { reloadThreadSettings, toggleSection } from "@/features/threads/settings";
+import { resetSettledTail, showMoreSettled } from "@/features/threads/settledTail";
+import type { ThreadSummary } from "@/gen";
+import { getState, store } from "@/lib/store/appStore";
+import { beginUndoClaim, resetThreadUndo, showUndoNotice } from "@/lib/threadUndo";
+import { renderedThreadOrder, runCommand, useKeyboardShortcuts } from "./use-keyboard-shortcuts";
+
+function Shortcuts() {
+  useKeyboardShortcuts();
+  return <textarea aria-label="composer" />;
+}
+
+const modZ = { key: "z", code: "KeyZ", ctrlKey: true };
+
+function settleWithUndo() {
+  const undo = vi.fn(async () => true);
+  showUndoNotice({ action: "settled", claim: beginUndoClaim("settle", "t1"), undo });
+  return undo;
+}
+
+afterEach(() => {
+  cleanup();
+  resetThreadUndo();
+});
+
+describe("mod+z after a thread action", () => {
+  it("undoes the action from inside a text field right after it", () => {
+    const { getByLabelText } = render(<Shortcuts />);
+    const undo = settleWithUndo();
+    fireEvent.keyDown(getByLabelText("composer"), modZ);
+    expect(undo).toHaveBeenCalledTimes(1);
+  });
+
+  it("is the field's own undo again after a paste or dictation, which press no key", () => {
+    const { getByLabelText } = render(<Shortcuts />);
+    const field = getByLabelText("composer");
+    const undo = settleWithUndo();
+    fireEvent.input(field, { target: { value: "pasted text" } });
+    const press = fireEvent.keyDown(field, modZ);
+    expect(undo).not.toHaveBeenCalled();
+    // Left alone, so the browser undoes the paste.
+    expect(press).toBe(true);
+  });
+
+  it("is released by a key the field handles itself and stops there", () => {
+    const { getByLabelText } = render(<Shortcuts />);
+    const field = getByLabelText("composer");
+    // The composer handles Enter and stops it reaching window.
+    field.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") event.stopPropagation();
+    });
+    const undo = settleWithUndo();
+    fireEvent.keyDown(field, { key: "Enter", code: "Enter" });
+    fireEvent.keyDown(field, modZ);
+    expect(undo).not.toHaveBeenCalled();
+  });
+
+  it("swallows a held mod+z's repeats so they cannot reach the field's own undo", () => {
+    const { getByLabelText } = render(<Shortcuts />);
+    const field = getByLabelText("composer");
+    const undo = settleWithUndo();
+    fireEvent.keyDown(field, modZ);
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(fireEvent.keyDown(field, { ...modZ, repeat: true })).toBe(false);
+  });
+});
+
+function row(id: string, patch: Partial<ThreadSummary>): ThreadSummary {
+  return {
+    thread_id: id,
+    host: "host_a",
+    harness: "claude_code",
+    title: id,
+    workspace_path: "/work/api",
+    pinned: false,
+    snoozed_until: null,
+    last_activity: "2026-01-01T10:00:00.000Z",
+    agent_state: "idle",
+    needs_attention: false,
+    unread: false,
+    tab: "done",
+    section: "active",
+    working: false,
+    ...patch,
+  } as ThreadSummary;
+}
+
+describe("Next and Previous thread", () => {
+  const settled = Array.from({ length: 12 }, (_, index) =>
+    row(`s${String(index).padStart(2, "0")}`, {
+      section: "settled",
+      tab: "settled",
+      settled_override: "settled",
+      // Newest first: s00 is the newest.
+      settled_at: new Date(Date.UTC(2026, 0, 1, 10, 59 - index)).toISOString(),
+    }),
+  );
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    reloadThreadSettings();
+    resetSettledTail();
+    const threads = [row("a1", {}), ...settled];
+    store.setState({
+      ...getState(),
+      threads: Object.fromEntries(threads.map((item) => [item.thread_id, item])),
+      ui: { ...getState().ui, route: { kind: "inbox" }, selectedThreadId: null, query: "" },
+    });
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+    reloadThreadSettings();
+    resetSettledTail();
+  });
+
+  it("skip a closed Settled shelf", () => {
+    expect(renderedThreadOrder(getState()).map((item) => item.thread_id)).toEqual(["a1"]);
+  });
+
+  it("stop at the Settled rows Show more has revealed", () => {
+    act(() => toggleSection("settled"));
+    const order = () => renderedThreadOrder(getState()).map((item) => item.thread_id);
+    expect(order()).toHaveLength(11);
+    expect(order().at(-1)).toBe("s09");
+
+    // From the last rendered row, Next stays put rather than opening a hidden one.
+    store.setState({ ...getState(), ui: { ...getState().ui, selectedThreadId: "s09" } });
+    runCommand("thread.next");
+    expect(getState().ui.route).toEqual({ kind: "inbox" });
+
+    act(() => showMoreSettled());
+    expect(order()).toHaveLength(13);
+  });
+});

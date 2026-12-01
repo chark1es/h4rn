@@ -6,7 +6,7 @@
  * palette all read this, so they never disagree.
  */
 import type { ThreadSummary } from "@/gen";
-import { isSettled, isSnoozed } from "@/lib/inbox";
+import { isSettled, isSnoozed, isWorking } from "@/lib/inbox";
 import { canSnooze } from "@/lib/snooze";
 
 export type ThreadMenuModel = {
@@ -23,8 +23,13 @@ export type ThreadMenuModel = {
   autoSettle: "follow" | "never" | null;
   /** Guest sharing is offered on threads that are not settled. */
   share: boolean;
-  /** The one action the row offers on hover, by section (T3's row action). */
-  rowAction: "settle" | "unsettle" | "wake";
+  /**
+   * The one action the row offers on hover, by section (T3's row action), or
+   * `null` while the daemon would refuse it: a settle is refused while a turn
+   * runs, is queued or waits on an approval or a question. The menu still
+   * offers Settle, so the person learns why from the daemon.
+   */
+  rowAction: "settle" | "unsettle" | "wake" | null;
 };
 
 export function threadMenuModel(
@@ -37,9 +42,31 @@ export function threadMenuModel(
     pin: thread.pinned ? "unpin" : "pin",
     settle: settled ? "unsettle" : "settle",
     snooze: snoozed ? "wake" : "snooze",
-    snoozeDisabled: !snoozed && !canSnooze(thread),
+    snoozeDisabled: !snoozed && !canSnooze(thread, options.now),
     autoSettle: options.lifecycle ? (thread.auto_settle_disabled_at ? "never" : "follow") : null,
     share: !settled,
-    rowAction: snoozed ? "wake" : settled ? "unsettle" : "settle",
+    rowAction: snoozed
+      ? "wake"
+      : settled
+        ? "unsettle"
+        : options.lifecycle && settleRefused(thread)
+          ? null
+          : "settle",
   };
+}
+
+/**
+ * Whether the daemon would refuse a manual settle now (its `settle_refusal`):
+ * a turn is working or queued, or an approval or a question waits. A turn
+ * paused by a usage limit may settle. An older daemon moves tabs instead and
+ * refuses none of these.
+ */
+export function settleRefused(thread: ThreadSummary): boolean {
+  const paused = thread.agent_state === "rate_limited" || thread.agent_state === "scheduled";
+  return (
+    isWorking(thread) ||
+    (thread.active_turn_id != null && !paused) ||
+    thread.agent_state === "queued" ||
+    thread.agent_state === "awaiting_approval"
+  );
 }

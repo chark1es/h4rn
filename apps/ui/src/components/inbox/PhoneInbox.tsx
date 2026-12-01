@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { ThreadRows, ThreadSections } from "@/components/inbox/ThreadSections";
 import { PhoneLargeTitle } from "@/components/shell/PhoneNav";
 import { useThreadSettings } from "@/features/threads/settings";
-import { useNow } from "@/hooks/use-now";
+import { useInboxNow } from "@/hooks/use-now";
 import { groupThreads, monogram } from "@/lib/grouping";
 import { formatNumber } from "@/lib/i18n";
 import { inboxForState, needsAttention } from "@/lib/inbox";
@@ -22,7 +22,8 @@ export function PhoneInbox() {
   const { t } = useTranslation(["sidebar", "common"]);
   const state = useApp((s) => s);
   const settings = useThreadSettings();
-  const now = useNow();
+  // Advances the moment a snooze wakes, so the thread leaves Snoozed on time.
+  const now = useInboxNow(Object.values(state.threads));
   const loading = state.loadingThreads;
   const grouped = settings.groupByProject;
   const parts = useMemo(

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HostSummary, ThreadSummary } from "@/gen";
+import { getState, store } from "@/lib/store/appStore";
 
 const actions = vi.hoisted(() => ({
   settleThread: vi.fn(async () => true),
@@ -236,5 +237,91 @@ describe("ThreadRow actions", () => {
       fireEvent.click(item);
     });
     expect(actions.settleThread).toHaveBeenCalledWith("th_1");
+  });
+});
+
+describe("ThreadRow on a daemon with thread lifecycle", () => {
+  let restorePhone: (() => void) | null = null;
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    restorePhone?.();
+    restorePhone = null;
+    store.setState({ ...getState(), threadLifecycle: 1 });
+  });
+
+  function phone(matches: boolean) {
+    const original = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: (query: string) => ({
+        matches: matches && query === "(max-width: 639px)",
+        media: query,
+        onchange: null,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        dispatchEvent: () => false,
+      }),
+    });
+    restorePhone = () =>
+      Object.defineProperty(window, "matchMedia", { writable: true, value: original });
+  }
+
+  function renderRow(patch: Partial<ThreadSummary>) {
+    store.setState({ ...getState(), threadLifecycle: 2 });
+    render(
+      <ThreadRow
+        thread={{
+          ...thread,
+          tab: "done",
+          agent_state: "done",
+          section: "active",
+          needs_attention: false,
+          pending_guest_requests: 0,
+          ...patch,
+        }}
+        host={host}
+        selected
+        tabStop
+        now={Date.parse("2026-11-23T10:00:00Z")}
+        onOpen={vi.fn()}
+      />,
+    );
+  }
+
+  it("has no hover Settle on a working row, but its menu still offers Settle", async () => {
+    renderRow({ working: true, section: "working", agent_state: "thinking" });
+    expect(screen.queryByRole("button", { name: "Settle Fix the flaky auth test" })).toBeNull();
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    expect(screen.getByRole("menuitem", { name: /Settle thread/ })).toBeTruthy();
+  });
+
+  it("on a phone, shows one disabled Snooze row and no empty Snooze heading when snoozing is refused", async () => {
+    phone(true);
+    renderRow({ pending_guest_requests: 1 });
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    // The only "Snooze" is the disabled row: no heading with nothing under it.
+    const words = screen.getAllByText("Snooze");
+    expect(words).toHaveLength(1);
+    const row = words[0]?.closest('[role="menuitem"]');
+    expect(row?.hasAttribute("data-disabled")).toBe(true);
+    expect(screen.queryByRole("menuitem", { name: /In 1 hour/ })).toBeNull();
+  });
+
+  it("on a phone, lists the snooze choices under their heading when snoozing is allowed", async () => {
+    phone(true);
+    renderRow({});
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByRole("option"));
+    });
+    const heading = screen.getByText("Snooze");
+    expect(heading.closest('[role="menuitem"]')).toBeNull();
+    expect(screen.getByRole("menuitem", { name: /In 1 hour/ })).toBeTruthy();
   });
 });

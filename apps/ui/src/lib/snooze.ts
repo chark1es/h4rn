@@ -151,12 +151,36 @@ export function pickSnoozePreset(
   return (duration && resolveSnoozePreset(duration, now)) ?? ahead;
 }
 
+/** T3's `QUEUED_TURN_START_GRACE_MS`: the daemon's `QUEUED_TURN_START_GRACE`. */
+export const QUEUED_TURN_START_GRACE_MS = 2 * 60_000;
+
+/**
+ * Whether a message the person sent is still waiting for its turn to start
+ * (T3's `hasQueuedTurnStart`, the daemon's `has_queued_turn_start`): a turn
+ * is queued, or a message arrived in the last two minutes and no turn was
+ * requested or completed after it. A message typed while a turn runs waits in
+ * the queue, so it counts too. Bounded both ways, so a skewed clock or a
+ * start that never came cannot hold it forever.
+ */
+export function hasQueuedTurnStart(thread: ThreadSummary, now: number): boolean {
+  if (thread.agent_state === "queued") return true;
+  if (!thread.last_user_message_at) return false;
+  const messageAt = Date.parse(thread.last_user_message_at);
+  if (!Number.isFinite(messageAt)) return false;
+  if (Math.abs(now - messageAt) > QUEUED_TURN_START_GRACE_MS) return false;
+  return [thread.last_turn_requested_at, thread.last_turn_completed_at].every((at) => {
+    const parsed = at ? Date.parse(at) : Number.NaN;
+    return !Number.isFinite(parsed) || parsed < messageAt;
+  });
+}
+
 /**
  * Whether a snooze would be accepted. The daemon refuses while a guest
- * message waits or a turn is about to start (T3's `canSnooze`); an approval
- * is refused there too, but a question is not, and the summary's
- * `awaiting_approval` covers both, so that refusal is left to the daemon.
+ * message waits or a turn is about to start, including a message queued
+ * behind a running turn (T3's `canSnooze`). It refuses an approval too but
+ * not a question, and the summary reports both as `awaiting_approval`, so
+ * that one refusal is left to the daemon.
  */
-export function canSnooze(thread: ThreadSummary): boolean {
-  return (thread.pending_guest_requests ?? 0) === 0 && thread.agent_state !== "queued";
+export function canSnooze(thread: ThreadSummary, now: number): boolean {
+  return (thread.pending_guest_requests ?? 0) === 0 && !hasQueuedTurnStart(thread, now);
 }

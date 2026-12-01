@@ -97,6 +97,7 @@ vi.mock("@/lib/store/appStore", () => ({
 
 vi.mock("@/hooks/use-media-query", () => ({ useIsPhone: () => false }));
 
+import { snoozeThread } from "@/lib/store/appStore";
 import { CommandPalette, rankGroups } from "./CommandPalette";
 
 beforeEach(() => {
@@ -123,6 +124,41 @@ describe("command palette: link pull request", () => {
     fireEvent.click(action);
 
     expect(mock.openLinkPullRequest).toHaveBeenCalled();
+  });
+});
+
+describe("command palette: snooze", () => {
+  it("offers T3's snooze presets, each with its wake time, as the thread menu does", () => {
+    vi.useFakeTimers();
+    // Wednesday 2026-12-02 14:00 local: every default preset is ahead.
+    vi.setSystemTime(new Date(2026, 11, 2, 14, 0, 0, 0));
+    try {
+      render(<CommandPalette />);
+      const snoozes = screen
+        .getAllByRole("option")
+        .map((option) => option.textContent ?? "")
+        .filter((text) => text.startsWith("Snooze: "));
+      const expected = [
+        "Snooze: In 1 hour",
+        "Snooze: In 3 hours",
+        "Snooze: This evening",
+        "Snooze: Tomorrow",
+        "Snooze: Next week",
+      ];
+      expect(snoozes).toHaveLength(expected.length);
+      // Each row shows its wake time, as the menu's do.
+      snoozes.forEach((text, index) => {
+        expect(text.startsWith(expected[index] ?? "")).toBe(true);
+        expect(text).toMatch(/\d{2}:\d{2}/);
+      });
+      fireEvent.click(screen.getByText("Snooze: Tomorrow"));
+      expect(snoozeThread).toHaveBeenCalledWith(
+        "th_1",
+        new Date(2026, 11, 3, 9, 0, 0, 0).toISOString(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
