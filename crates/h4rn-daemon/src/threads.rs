@@ -9982,8 +9982,12 @@ impl ThreadManager {
         #[cfg(test)]
         self.pause_settings_commit().await;
 
-        let (summary, parked) = {
+        let (summary, parked, refresh) = {
             let mut record = handle.lock().await;
+            // A pending model change this switch resolves: agent updates were
+            // not stored while it was pending, and this switch's snapshot was
+            // read before this lock, so the newest controls are read again.
+            let mut cleared_pending = false;
             // Apply only this request's field. Another settings request may
             // have recorded its own field while this one waited for the live
             // switch; writing this request's whole pre-await snapshot would
@@ -10034,6 +10038,7 @@ impl ThreadManager {
                 // update stored meanwhile wins.
                 if matches!(change, ThreadSettingsChange::Model(_)) {
                     // The session now runs the model the thread selects.
+                    cleared_pending = record.model_change_pending;
                     record.model_change_pending = false;
                 }
                 if let Some(controls) = switched_controls
@@ -10105,8 +10110,30 @@ impl ThreadManager {
                 None
             };
             let (summary, _) = self.inner.emit(&mut record, Vec::new(), Vec::new()).await?;
-            (summary, parked)
+            let refresh = if cleared_pending
+                && let (Some(generation), Some(live)) =
+                    (record.session.generation(), record.live_session().cloned())
+                && !record.controls_refresh_queued.swap(true, Ordering::SeqCst)
+            {
+                Some((
+                    generation,
+                    live,
+                    Arc::clone(&record.controls_refresh_queued),
+                ))
+            } else {
+                None
+            };
+            (summary, parked, refresh)
         };
+        if let Some((generation, live, queued)) = refresh {
+            let inner = Arc::clone(&self.inner);
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                inner
+                    .refresh_controls_when_free(handle, generation, live, queued)
+                    .await;
+            });
+        }
         if let Some(session) = parked
             && let Err(error) = session.lock().await.shutdown().await
         {
@@ -35139,6 +35166,74 @@ mod tests {
             })
             .next_back();
         assert_eq!(last_start, Some(None));
+    }
+
+    #[tokio::test]
+    async fn a_switch_resolving_a_pending_change_keeps_a_later_announcement() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (harness, _settings) = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
+            .with_default_model("default")
+            .with_session_settings();
+        let (harness, completion) = harness.with_later_completion_gate();
+        let (harness, injector) = harness.with_event_injector();
+        let (harness, efforts) = harness.with_session_efforts();
+        efforts.set(["low".to_string(), "high".to_string()]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        wait_for_idle(&manager, &thread_id).await;
+        manager
+            .set_thread_model(&thread_id, "m-2".into())
+            .await
+            .expect("switch to m-2 in place");
+        manager
+            .send_message(&thread_id, "long turn".into(), Vec::new())
+            .await
+            .expect("send");
+        manager
+            .set_thread_model(&thread_id, "default".into())
+            .await
+            .expect("the default alias waits for the next start");
+
+        // Switching to m-1 resolves the pending change in place; the agent
+        // announces new levels after the switch read its snapshot.
+        let commit = Arc::new(SettingsCommitPause::default());
+        *manager
+            .inner
+            .settings_commit_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(commit.clone());
+        let this = manager.clone();
+        let target = thread_id.clone();
+        let switch =
+            tokio::spawn(async move { this.set_thread_model(&target, "m-1".into()).await });
+        commit.switched.notified().await;
+        efforts.set_versioned(["minimal".to_string()], 9);
+        injector.emit(HarnessEvent::ControlsChanged);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        commit.commit.notify_one();
+        switch
+            .await
+            .expect("the settings task")
+            .expect("switch to m-1 in place");
+        *manager
+            .inner
+            .settings_commit_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
+        // The announcement is not lost to the older snapshot.
+        wait_for_efforts(&manager, &thread_id, &["minimal"]).await;
+        completion.release();
+        wait_for_idle(&manager, &thread_id).await;
     }
 
     #[tokio::test]
