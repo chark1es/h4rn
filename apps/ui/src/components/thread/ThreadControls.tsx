@@ -106,7 +106,6 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
           const next = model.trim();
           if (next && next !== summary.model) void setThreadModel(summary.thread_id, next);
         }}
-        triggerPrefix={`${t("controls.model")}: `}
         footer={
           <ModelStatus
             harness={summary.harness}

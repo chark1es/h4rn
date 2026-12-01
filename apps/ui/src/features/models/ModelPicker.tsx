@@ -221,7 +221,7 @@ export function ModelPicker({
   triggerLabel?: ReactNode;
   /** The trigger's tooltip; defaults to the model id. */
   triggerTitle?: string;
-  /** Hidden text read before the trigger's label, for screen readers. */
+  /** Hidden text read before the trigger's label; defaults to "<label>: ". */
   triggerPrefix?: string;
   triggerClassName?: string;
   /** Shown in the trigger while nothing is chosen. */
@@ -264,7 +264,8 @@ export function ModelPicker({
         title={triggerTitle ?? (value || placeholder)}
         data-model-picker-trigger=""
       >
-        {triggerPrefix ? <span className="sr-only">{triggerPrefix}</span> : null}
+        {/* The trigger names its control even before a model is chosen. */}
+        <span className="sr-only">{triggerPrefix ?? `${label}: `}</span>
         <span
           className={cn("min-w-0 truncate", !value && !triggerLabel && "text-muted-foreground")}
         >

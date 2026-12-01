@@ -146,7 +146,7 @@ export function PermissionPicker({
                   );
                 })}
               </MenuRadioGroupPrimitive>
-              <div className="min-h-9" aria-live="polite">
+              <div className="min-h-9" aria-hidden>
                 <div className="text-sm text-foreground">{modeLabel(shown)}</div>
                 <div className="text-xs text-muted-foreground">
                   {t(`controls.modeHints.${shown}`)}
