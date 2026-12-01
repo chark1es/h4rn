@@ -122,6 +122,13 @@ pub trait ReportedEfforts: Send + Sync {
         let _ = agent_id;
         None
     }
+
+    /// The configured agent's current configuration revision; it changes on
+    /// every edit. `None` when not tracked.
+    fn agent_revision(&self, agent_id: &str) -> Option<u64> {
+        let _ = agent_id;
+        None
+    }
 }
 
 /// A harness switch must check the target's own modes and efforts before it
@@ -1197,6 +1204,9 @@ struct AgentFacts {
     resumes: bool,
     /// The model ids that mean the agent's own default to that session.
     default_models: Vec<String>,
+    /// The agent configuration these were reported under. An edit makes them
+    /// stale: the edited command may not resume, or name its default alike.
+    revision: Option<u64>,
 }
 
 /// A harness session shared with the task that is writing to it.
@@ -4368,10 +4378,16 @@ impl ThreadRecord {
         let Some(agent_id) = self.meta.agent_id.as_deref() else {
             return false;
         };
+        // Facts a session reported under an older configuration of the agent
+        // say nothing about the edited one.
+        let revision = self
+            .efforts_source
+            .get()
+            .and_then(|source| source.agent_revision(agent_id));
         let facts = self
             .agent_facts
             .as_ref()
-            .filter(|facts| facts.agent_id == agent_id);
+            .filter(|facts| facts.agent_id == agent_id && facts.revision == revision);
         // The model check is cheap; only a thread on the default alias asks
         // whether the agent resumes.
         let on_default = h4rn_harness::models::is_default_placeholder(&self.meta.model)
@@ -13314,6 +13330,10 @@ impl Inner {
                 && record.meta.harness == HarnessKind::Acp
             {
                 record.agent_facts = Some(AgentFacts {
+                    revision: self
+                        .reported_efforts
+                        .get()
+                        .and_then(|source| source.agent_revision(&agent_id)),
                     agent_id,
                     resumes: controls.resumes,
                     default_models: controls.default_models.clone(),
@@ -35536,6 +35556,120 @@ mod tests {
                 .is_err()
         );
         manager.shutdown().await;
+    }
+
+    /// Agent `demo` as a test edits and re-probes it: its probed resume
+    /// answer and configuration revision change on demand.
+    struct EditableAgent {
+        levels: Vec<String>,
+        state: std::sync::Mutex<(Option<bool>, u64)>,
+    }
+
+    impl EditableAgent {
+        fn set(&self, resumes: Option<bool>, revision: u64) {
+            *self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = (resumes, revision);
+        }
+
+        fn get(&self) -> (Option<bool>, u64) {
+            *self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+    }
+
+    impl ReportedEfforts for EditableAgent {
+        fn reported_efforts(&self, _harness: HarnessKind, _model: &str) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn agent_reported_efforts(&self, agent_id: &str, model: &str) -> Vec<String> {
+            if agent_id == "demo" && h4rn_harness::models::is_default_placeholder(model) {
+                self.levels.clone()
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn agent_resumes(&self, agent_id: &str) -> Option<bool> {
+            (agent_id == "demo").then(|| self.get().0).flatten()
+        }
+
+        fn agent_revision(&self, agent_id: &str) -> Option<u64> {
+            (agent_id == "demo").then(|| self.get().1)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_edit_retires_what_its_old_sessions_reported() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let harness = FakeHarness::new()
+            .with_kind(HarnessKind::Acp)
+            .with_instance("demo")
+            .with_advertised_models(["m-1".to_string()])
+            .with_default_model("default")
+            .with_resumable_sessions();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let agent = Arc::new(EditableAgent {
+            levels: vec!["low".to_string(), "high".to_string()],
+            state: std::sync::Mutex::new((Some(true), 1)),
+        });
+        manager.set_reported_efforts(Arc::clone(&agent) as Arc<dyn ReportedEfforts>);
+        let mut request = new_thread(host, workspace.path(), "first");
+        request.harness = HarnessKind::Acp;
+        request.agent_id = Some("demo".into());
+        request.model = "default".into();
+        let created = manager.create_thread(request).await.expect("create");
+        let thread_id = created.thread_id.clone();
+        wait_for_idle(&manager, &thread_id).await;
+        // The session reported resuming under revision 1, then went away.
+        let handle = manager.inner.handle(&thread_id).await.expect("handle");
+        let detached = {
+            let mut record = handle.lock().await;
+            let generation = record.session.generation().expect("a live session");
+            record.detach_session(generation)
+        };
+        if let Some(session) = detached {
+            let _ = session.lock().await.shutdown().await;
+        }
+        let summary_of = || async {
+            manager
+                .get_thread(&thread_id, 0)
+                .await
+                .expect("summary")
+                .summary
+        };
+        assert!(
+            summary_of().await.reasoning_efforts_reported,
+            "levels hidden"
+        );
+
+        // Edited, not probed yet: the old session's `true` is stale, and an
+        // unprobed agent is treated as resuming, so the levels stay hidden.
+        // Chosen over trusting the stale answer either way: guessing wrong
+        // would offer levels a resumed session refuses.
+        agent.set(None, 2);
+        assert!(summary_of().await.reasoning_efforts_reported);
+        assert!(
+            manager
+                .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+                .await
+                .is_err()
+        );
+
+        // A fresh probe of the edited agent says it starts afresh: the
+        // default's levels are offered again and a pick is accepted.
+        agent.set(Some(false), 2);
+        assert!(!summary_of().await.reasoning_efforts_reported);
+        let summary = manager
+            .set_thread_reasoning_effort(&thread_id, Some("high".into()))
+            .await
+            .expect("the edited agent runs its default");
+        assert_eq!(summary.reasoning_effort.as_deref(), Some("high"));
     }
 
     #[tokio::test]

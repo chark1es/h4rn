@@ -83,6 +83,14 @@ pub trait AgentModelSource: Send + Sync {
         self.agents().into_iter().find(|agent| agent.id == id)
     }
 
+    /// Which configuration the agent has now: it changes on every edit, so a
+    /// fact remembered about an older configuration is known stale. `None`
+    /// when the source does not track it. Must stay cheap.
+    fn agent_revision(&self, id: &str) -> Option<u64> {
+        let _ = id;
+        None
+    }
+
     /// Whether the agent's last probe said it can load or resume a session;
     /// `None` when it was never probed. Must stay cheap: thread summaries ask
     /// on every update.
@@ -888,6 +896,12 @@ impl crate::threads::ReportedEfforts for HarnessModelService {
         self.agents
             .as_ref()
             .and_then(|agents| agents.agent_resumes(agent_id))
+    }
+
+    fn agent_revision(&self, agent_id: &str) -> Option<u64> {
+        self.agents
+            .as_ref()
+            .and_then(|agents| agents.agent_revision(agent_id))
     }
 }
 
