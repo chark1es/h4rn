@@ -94,6 +94,20 @@ function stubLayout() {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
   ) {
+    // The sidebar's scroll area: 200 wide, 600 tall, at the origin.
+    if (this.classList.contains("q-scroll")) {
+      return {
+        top: 0,
+        bottom: 600,
+        left: 0,
+        right: 200,
+        width: 200,
+        height: 600,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      };
+    }
     const top = topOf(this);
     const height = measured().includes(this) ? ROW : 0;
     return {
@@ -153,17 +167,17 @@ function press(element: Element, clientY: number) {
   });
 }
 
-function moveTo(clientY: number) {
+function moveTo(clientY: number, clientX = 10) {
   act(() => {
     window.dispatchEvent(
-      new PointerEvent("pointermove", { pointerId: 1, clientX: 10, clientY, cancelable: true }),
+      new PointerEvent("pointermove", { pointerId: 1, clientX, clientY, cancelable: true }),
     );
   });
 }
 
-function release(clientY: number) {
+function release(clientY: number, clientX = 10) {
   act(() => {
-    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, clientX: 10, clientY }));
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, clientX, clientY }));
   });
 }
 
@@ -249,6 +263,92 @@ describe("dragging a thread in the sidebar", () => {
     expect(row("a3")?.classList.contains("lifted")).toBe(false);
     expect(row("a3")?.style.transform).toBe("");
     expect(row("a2")?.style.transform).toBe("");
+    release(60);
+    expect(actions.dropThread).not.toHaveBeenCalled();
+  });
+
+  it("has no target beside the list, and a release there drops nothing", () => {
+    renderList();
+    press(row("a3") as HTMLElement, 105);
+    moveTo(5);
+    expect(row("a3")?.textContent).toContain("Pin");
+    // Out to the right of the sidebar: the target, badge and gap clear.
+    moveTo(5, 400);
+    expect(row("a3")?.classList.contains("lifted")).toBe(true);
+    expect(row("a3")?.querySelector(".q-row-verb")).toBeNull();
+    expect(document.querySelector("[data-drop-target], .q-drag-label[data-target]")).toBeNull();
+    expect(row("p1")?.style.transform).toBe("");
+    release(5, 400);
+    expect(actions.dropThread).not.toHaveBeenCalled();
+    expect(document.querySelector(".lifted")).toBeNull();
+  });
+
+  it.each([
+    ["beside the list", 60, 400],
+    ["below the list", 700, 10],
+  ])("checks the release point too: a release %s drops nothing", (_label, y, x) => {
+    renderList();
+    press(row("a3") as HTMLElement, 105);
+    moveTo(60);
+    // The last move had a target; the release itself is outside.
+    release(y, x);
+    expect(actions.dropThread).not.toHaveBeenCalled();
+    expect(row("a2")?.style.transform).toBe("");
+  });
+
+  it.each([
+    ["the window losing focus", () => window.dispatchEvent(new Event("blur"))],
+    [
+      "the page being hidden",
+      () => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "hidden",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      },
+    ],
+    [
+      "pointercancel",
+      () => window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1 })),
+    ],
+  ])("cancels a drag on %s and puts every row back", (_label, exit) => {
+    renderList();
+    press(row("a3") as HTMLElement, 105);
+    moveTo(60);
+    expect(row("a2")?.style.transform).toBe(`translateY(${ROW}px)`);
+    act(() => exit());
+    expect(document.querySelector(".lifted")).toBeNull();
+    expect(row("a2")?.style.transform).toBe("");
+    expect(row("a3")?.style.transform).toBe("");
+    release(60);
+    expect(actions.dropThread).not.toHaveBeenCalled();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+  });
+
+  it("ends a drag when the list unmounts: no listener or frame is left", () => {
+    let next = 0;
+    const pending = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      next += 1;
+      pending.set(next, callback);
+      return next;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => pending.delete(id));
+    const removed = vi.spyOn(window, "removeEventListener");
+    const view = renderList();
+    press(row("a3") as HTMLElement, 105);
+    moveTo(60);
+    expect(pending.size).toBe(1);
+    view.unmount();
+    // The auto-scroll frame was cancelled, not left to ask for the next one.
+    expect(pending.size).toBe(0);
+    for (const type of ["pointermove", "pointerup", "pointercancel", "keydown", "blur"]) {
+      expect(removed.mock.calls.some(([name]) => name === type)).toBe(true);
+    }
     release(60);
     expect(actions.dropThread).not.toHaveBeenCalled();
   });
@@ -369,6 +469,42 @@ describe("range action", () => {
       "a3",
     ]);
     expect(document.querySelector(".swept")).toBeNull();
+  });
+
+  const startSweep = () => {
+    const settle = row("a1")?.querySelector<HTMLElement>(".q-row-tools button");
+    fireEvent.pointerDown(settle as HTMLElement, {
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 190,
+      clientY: 45,
+    });
+    moveTo(100);
+    expect(document.querySelectorAll(".swept")).toHaveLength(3);
+  };
+
+  it("the window losing focus cancels a sweep", () => {
+    renderList();
+    startSweep();
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(document.querySelector(".swept")).toBeNull();
+    release(100);
+    expect(actions.settleThread).not.toHaveBeenCalled();
+  });
+
+  it("unmounting ends a sweep and lets go of its listeners", () => {
+    const removed = vi.spyOn(window, "removeEventListener");
+    const view = renderList();
+    startSweep();
+    view.unmount();
+    for (const type of ["pointermove", "pointerup", "keydown", "blur"]) {
+      expect(removed.mock.calls.some(([name]) => name === type)).toBe(true);
+    }
+    release(100);
+    expect(actions.settleThread).not.toHaveBeenCalled();
   });
 
   it("Escape cancels a sweep", () => {

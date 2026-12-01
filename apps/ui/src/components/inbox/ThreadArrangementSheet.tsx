@@ -14,6 +14,7 @@ import { closeArrange, useArrangeOpen } from "@/features/threads/arrange";
 import { useThreadSettings } from "@/features/threads/settings";
 import type { ThreadSummary } from "@/gen";
 import { useInboxNow } from "@/hooks/use-now";
+import { type DragSession, startDragSession } from "@/lib/dragSession";
 import { formatNumber } from "@/lib/i18n";
 import {
   isSettled,
@@ -118,6 +119,7 @@ type Drag = {
   frame: number | null;
   destination: Destination | null;
   plan: DropPlan | null;
+  exit: DragSession | null;
 };
 
 function clearArrangeSlides(list: HTMLElement | null): void {
@@ -159,7 +161,6 @@ function ArrangementSheet() {
   } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<Drag | null>(null);
-  const listeners = useRef<(() => void) | null>(null);
 
   // Working threads stay in Active here, as in T3's sheet.
   const parts = partitionThreads(Object.values(allThreads).map(withDrop(overlay)), {
@@ -191,7 +192,8 @@ function ArrangementSheet() {
   useLayoutEffect(() => {
     if (preview === null) clearArrangeSlides(listRef.current);
   }, [preview]);
-  useEffect(() => () => listeners.current?.(), []);
+  // Unmounting (the sheet closed) ends a drag: listeners, auto-scroll, card.
+  useEffect(() => () => drag.current?.exit?.cancel(), []);
 
   const plan = (thread: ThreadSummary, source: Section, destination: Destination) =>
     planArrangeMove({ thread, source, destination, sections, activeTimeOrdered: workingSection });
@@ -261,10 +263,10 @@ function ArrangementSheet() {
   }
 
   function finish(current: Drag, commit: boolean) {
-    listeners.current?.();
-    listeners.current = null;
-    drag.current = null;
+    current.exit?.stop();
+    if (drag.current === current) drag.current = null;
     if (current.frame !== null) cancelAnimationFrame(current.frame);
+    current.frame = null;
     if (!current.started) return;
     const destination = current.destination;
     if (commit && current.plan && destination) {
@@ -308,10 +310,10 @@ function ArrangementSheet() {
       frame: null,
       destination: null,
       plan: null,
+      exit: null,
     };
     drag.current = current;
     const move = (moved: PointerEvent) => {
-      if (moved.pointerId !== current.pointerId) return;
       current.clientY = moved.clientY;
       if (!current.started) {
         if (Math.abs(moved.clientY - current.startY) < DRAG_DISTANCE) return;
@@ -341,28 +343,14 @@ function ArrangementSheet() {
       moved.preventDefault();
       update(current);
     };
-    const up = (released: PointerEvent) => {
-      if (released.pointerId === current.pointerId) finish(current, true);
-    };
-    const cancel = (cancelled: PointerEvent) => {
-      if (cancelled.pointerId === current.pointerId) finish(current, false);
-    };
-    const key = (pressed: KeyboardEvent) => {
-      if (pressed.key !== "Escape" || !current.started) return;
-      pressed.preventDefault();
-      pressed.stopPropagation();
-      finish(current, false);
-    };
-    window.addEventListener("pointermove", move, { passive: false });
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", cancel);
-    window.addEventListener("keydown", key, { capture: true });
-    listeners.current = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", cancel);
-      window.removeEventListener("keydown", key, { capture: true });
-    };
+    current.exit = startDragSession({
+      pointerId: current.pointerId,
+      target: event.currentTarget,
+      onMove: move,
+      onRelease: () => finish(current, true),
+      onCancel: () => finish(current, false),
+      escapes: () => current.started,
+    });
   }
 
   /** The handle's keyboard alternative: arrows move it one place in its section. */
@@ -392,6 +380,10 @@ function ArrangementSheet() {
   return (
     <Sheet
       defaultOpen
+      onOpenChange={(next) => {
+        // Dismissing the sheet mid-drag drops nothing.
+        if (!next) drag.current?.exit?.cancel();
+      }}
       onOpenChangeComplete={(next) => {
         if (!next) closeArrange();
       }}

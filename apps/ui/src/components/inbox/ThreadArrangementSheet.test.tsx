@@ -259,6 +259,77 @@ describe("Arrange threads sheet", () => {
     expect(document.querySelector(".q-arrange-card")).toBeNull();
   });
 
+  it.each([
+    ["the window losing focus", () => window.dispatchEvent(new Event("blur"))],
+    [
+      "the app being hidden",
+      () => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "hidden",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      },
+    ],
+    [
+      "the handle losing the pointer",
+      () =>
+        screen
+          .getByRole("button", { name: "Move “Thread a2”" })
+          .dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 7 })),
+    ],
+    ["the sheet being dismissed", () => fireEvent.click(screen.getByText("Done"))],
+    ["the sheet unmounting", () => closeArrange()],
+  ])("cancels a drag on %s, with nothing left running", (_label, exit) => {
+    // Frames run when the test says. The sheet's own reveal finishes within
+    // a few hundred; a live auto-scroll asks for another after every one.
+    let next = 0;
+    const pending = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      next += 1;
+      pending.set(next, callback);
+      return next;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => pending.delete(id));
+    const runFrames = () => {
+      for (let round = 0; round < 1000 && pending.size > 0; round += 1) {
+        const batch = [...pending.values()];
+        pending.clear();
+        for (const callback of batch) callback(0);
+      }
+      return pending.size;
+    };
+    render(<ThreadArrangementSheet />);
+    act(() => openArrange());
+    const handle = screen.getByRole("button", { name: "Move “Thread a2”" });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 7, pointerType: "touch", clientY: 225 });
+    act(() => {
+      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientY: 90 }));
+    });
+    expect(document.querySelector(".q-arrange-card")).not.toBeNull();
+    act(() => exit());
+    // The lifted card, the gap and the auto-scroll frame are gone.
+    expect(document.querySelector(".q-arrange-card")).toBeNull();
+    expect(document.querySelector(".q-arrange-row.lifted")).toBeNull();
+    act(() => {
+      expect(runFrames()).toBe(0);
+    });
+    for (const row of document.querySelectorAll<HTMLElement>("[data-arrange-row]")) {
+      expect(row.style.transform).toBe("");
+    }
+    // Nothing still listens: a later move or release does nothing.
+    act(() => {
+      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientY: 60 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7, clientY: 60 }));
+    });
+    expect(document.querySelector(".q-arrange-card")).toBeNull();
+    expect(actions.dropThread).not.toHaveBeenCalled();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+  });
+
   it("moves with the arrow keys on a handle", () => {
     render(<ThreadArrangementSheet />);
     act(() => openArrange());

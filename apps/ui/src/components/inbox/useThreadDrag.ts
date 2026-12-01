@@ -15,7 +15,10 @@
  * Positions are measured once when a drag starts, in the scroll container's
  * content coordinates, so scrolling during the drag only moves the pointer.
  * Rows slide by inline transforms, so a pointer move never re-renders React;
- * only a change of target section or verb does.
+ * only a change of target section or verb does. A pointer outside the list
+ * (beside it or above or below it) has no target, so releasing there does
+ * nothing. Every exit but a release (Escape, blur, a hidden page, a lost
+ * pointer, unmounting) cancels, through the shared drag session.
  */
 import {
   type PointerEvent as ReactPointerEvent,
@@ -27,6 +30,7 @@ import {
 } from "react";
 
 import type { ThreadSection, ThreadSummary } from "@/gen";
+import { type DragSession, startDragSession } from "@/lib/dragSession";
 import type { InboxPartition } from "@/lib/inbox";
 import { dropInFlight, dropThread } from "@/lib/store/appStore";
 import {
@@ -93,8 +97,10 @@ type Session = {
   measured: Measured[];
   slides: Array<{ element: HTMLElement; top: number }>;
   source: Measured | null;
+  clientX: number;
   clientY: number;
   frame: number | null;
+  exit: DragSession | null;
   plan: ReturnType<typeof planDrop> | null;
   dropSection: "pinned" | "active" | "settled" | null;
   view: DragView | null;
@@ -110,6 +116,17 @@ function elementTop(scroller: HTMLElement, element: Element): number {
 
 function scrollerOf(root: HTMLElement): HTMLElement {
   return (root.closest(".q-scroll") as HTMLElement | null) ?? root.parentElement ?? root;
+}
+
+/** Whether a pointer is over the list's visible area (T3's drop needs a target under it). */
+function overList(scroller: HTMLElement, clientX: number, clientY: number): boolean {
+  const bounds = scroller.getBoundingClientRect();
+  return (
+    clientX >= bounds.left &&
+    clientX <= bounds.right &&
+    clientY >= bounds.top &&
+    clientY <= bounds.bottom
+  );
 }
 
 /** Swallows the click a drag's release would otherwise send to the row. */
@@ -138,7 +155,7 @@ export function useThreadDrag(input: {
   const latest = useRef(input);
   latest.current = input;
   const session = useRef<Session | null>(null);
-  const cleanup = useRef<(() => void) | null>(null);
+  const sweepSession = useRef<DragSession | null>(null);
 
   const clearSlides = (current: Session) => {
     for (const { element } of current.slides) element.style.transform = "";
@@ -156,7 +173,14 @@ export function useThreadDrag(input: {
     }
   }, [view]);
 
-  useEffect(() => () => cleanup.current?.(), []);
+  // Unmounting ends any drag or sweep: listeners, auto-scroll and transforms.
+  useEffect(
+    () => () => {
+      session.current?.exit?.cancel();
+      sweepSession.current?.cancel();
+    },
+    [],
+  );
 
   function measure(current: Session, root: HTMLElement): void {
     const { scroller } = current;
@@ -213,7 +237,9 @@ export function useThreadDrag(input: {
       draggedIndex,
       source.center + delta,
     );
-    const target = resolveDropTarget(items, current.key, slot);
+    const target = overList(scroller, current.clientX, current.clientY)
+      ? resolveDropTarget(items, current.key, slot)
+      : null;
     const thread = threads[current.key];
     const plan =
       target && thread
@@ -298,10 +324,10 @@ export function useThreadDrag(input: {
   }
 
   function end(current: Session, commit: boolean): void {
-    cleanup.current?.();
-    cleanup.current = null;
-    session.current = null;
+    current.exit?.stop();
+    if (session.current === current) session.current = null;
     if (current.frame !== null) cancelAnimationFrame(current.frame);
+    current.frame = null;
     if (!current.started) return;
     swallowNextClick();
     const plan = current.plan;
@@ -318,7 +344,7 @@ export function useThreadDrag(input: {
 
   function listen(current: Session): void {
     const move = (event: PointerEvent) => {
-      if (event.pointerId !== current.pointerId) return;
+      current.clientX = event.clientX;
       current.clientY = event.clientY;
       if (!current.started) {
         if (
@@ -338,31 +364,22 @@ export function useThreadDrag(input: {
       event.preventDefault();
       update(current);
     };
-    const up = (event: PointerEvent) => {
-      if (event.pointerId === current.pointerId) end(current, true);
-    };
-    const cancel = (event: PointerEvent) => {
-      if (event.pointerId === current.pointerId) end(current, false);
-    };
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || !current.started) return;
-      event.preventDefault();
-      event.stopPropagation();
-      end(current, false);
-    };
-    const blur = () => end(current, false);
-    window.addEventListener("pointermove", move, { passive: false });
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", cancel);
-    window.addEventListener("keydown", key, { capture: true });
-    window.addEventListener("blur", blur);
-    cleanup.current = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", cancel);
-      window.removeEventListener("keydown", key, { capture: true });
-      window.removeEventListener("blur", blur);
-    };
+    current.exit = startDragSession({
+      pointerId: current.pointerId,
+      target: current.row,
+      onMove: move,
+      onRelease: (event) => {
+        // The drop goes where the pointer is released, which may be outside.
+        if (current.started) {
+          current.clientX = event.clientX;
+          current.clientY = event.clientY;
+          update(current);
+        }
+        end(current, true);
+      },
+      onCancel: () => end(current, false),
+      escapes: () => current.started,
+    });
   }
 
   /** The row's `onPointerDown`: a press that moves far enough becomes a drag. */
@@ -375,7 +392,7 @@ export function useThreadDrag(input: {
     if (event.button !== 0 || event.pointerType === "touch") return;
     // Working rows stay put, as in T3; the row's own buttons keep their press.
     if (section === "working") return;
-    if ((event.target as Element).closest("button:not([role='option']), [data-drag-ignore]")) {
+    if ((event.target as Element).closest("button:not([role='option'])")) {
       return;
     }
     const root = latest.current.rootRef.current;
@@ -395,8 +412,10 @@ export function useThreadDrag(input: {
       measured: [],
       slides: [],
       source: null,
+      clientX: event.clientX,
       clientY: event.clientY,
       frame: null,
+      exit: null,
       plan: null,
       dropSection: null,
       view: null,
@@ -439,17 +458,13 @@ export function useThreadDrag(input: {
       return key;
     };
     const finish = (commit: boolean) => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", cancel);
-      window.removeEventListener("keydown", key, { capture: true });
+      if (sweepSession.current === exit) sweepSession.current = null;
       if (!started) return;
       swallowNextClick();
       setSweep(null);
       if (commit && keys.length > 0) latest.current.onSweep(action, keys);
     };
     const move = (moved: PointerEvent) => {
-      if (moved.pointerId !== pointerId) return;
       if (!started) {
         if (Math.hypot(moved.clientX - startX, moved.clientY - startY) < DRAG_DISTANCE) return;
         started = true;
@@ -461,22 +476,16 @@ export function useThreadDrag(input: {
       keys = resolveSweepKeys(order, origin, target, canApply);
       setSweep({ action, keys: new Set(keys) });
     };
-    const up = (released: PointerEvent) => {
-      if (released.pointerId === pointerId) finish(true);
-    };
-    const cancel = (cancelled: PointerEvent) => {
-      if (cancelled.pointerId === pointerId) finish(false);
-    };
-    const key = (pressed: KeyboardEvent) => {
-      if (pressed.key !== "Escape" || !started) return;
-      pressed.preventDefault();
-      pressed.stopPropagation();
-      finish(false);
-    };
-    window.addEventListener("pointermove", move, { passive: false });
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", cancel);
-    window.addEventListener("keydown", key, { capture: true });
+    sweepSession.current?.cancel();
+    const exit = startDragSession({
+      pointerId,
+      target: event.currentTarget,
+      onMove: move,
+      onRelease: () => finish(true),
+      onCancel: () => finish(false),
+      escapes: () => started,
+    });
+    sweepSession.current = exit;
   }
 
   return { view, sweep, onRowPointerDown, onSweepPointerDown };
