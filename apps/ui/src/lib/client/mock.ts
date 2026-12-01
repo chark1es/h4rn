@@ -2380,7 +2380,7 @@ class MockDaemon {
           local_host: "atlas",
           hosts: this.hosts,
           daemon_timezone: "Europe/Berlin",
-          thread_lifecycle: 3,
+          thread_lifecycle: 4,
         });
         return;
       case "list_hosts":

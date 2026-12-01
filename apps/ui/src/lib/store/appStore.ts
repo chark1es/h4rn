@@ -1440,6 +1440,15 @@ export function threadArrangeSupported(state: AppState = getState()): boolean {
   return state.threadLifecycle >= 3;
 }
 
+/**
+ * Whether the daemon settles threads from their linked pull requests
+ * (`thread_lifecycle` 4). An older one stores "settle on merge" but never acts
+ * on it, so the switch stays off and cannot be changed there.
+ */
+export function threadPullRequestSettleSupported(state: AppState = getState()): boolean {
+  return state.threadLifecycle >= 4;
+}
+
 /** The thread as an Undo plan reads it, from its summary before the action. */
 function undoState(summary: ThreadSummary | undefined): UndoThreadState | null {
   if (!summary) return null;

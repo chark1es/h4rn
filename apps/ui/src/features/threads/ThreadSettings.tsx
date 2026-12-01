@@ -21,7 +21,11 @@ import {
 } from "@/features/threads/settings";
 import type { RuntimeMode } from "@/gen";
 import { errorWords } from "@/lib/client/errors";
-import { threadLifecycleSupported, useApp } from "@/lib/store/appStore";
+import {
+  threadLifecycleSupported,
+  threadPullRequestSettleSupported,
+  useApp,
+} from "@/lib/store/appStore";
 import { MODE_CHOICES } from "@/lib/threadControls";
 
 /**
@@ -126,6 +130,7 @@ function AutoSettleDays({
 export function AutoSettleSettings() {
   const { t } = useTranslation(["settings", "common"]);
   const lifecycle = useLifecycleDaemon();
+  const settlesFromPullRequests = useApp((state) => threadPullRequestSettleSupported(state));
   const connection = useApp((state) => state.connection.status);
   const { settings, loading, saving, error } = useLifecycleSettings();
 
@@ -221,12 +226,24 @@ export function AutoSettleSettings() {
       <div className="q-field">
         <div className="lab">
           <div className="t">{t("threads.autoSettle.merged")}</div>
-          <div className="s">{t("threads.autoSettle.mergedHint")}</div>
+          <div className="s">
+            {settlesFromPullRequests
+              ? t("threads.autoSettle.mergedHint")
+              : t("threads.autoSettle.mergedUpdateDaemon")}
+          </div>
         </div>
         <div className="ctl">
-          {/* Not built yet: h4rn does not cache pull-request outcomes, so this
-              stays off and cannot be changed rather than claiming to work. */}
-          <Switch checked={false} disabled aria-label={t("threads.autoSettle.merged")} />
+          {/* An older daemon stores the choice but never acts on it, so there
+              the switch stays off and cannot be changed rather than claiming
+              to work. */}
+          <Switch
+            checked={settlesFromPullRequests && settings.settle_on_merge}
+            aria-label={t("threads.autoSettle.merged")}
+            disabled={!settlesFromPullRequests || saving}
+            onCheckedChange={() =>
+              void saveLifecycleSettings({ settle_on_merge: !settings.settle_on_merge })
+            }
+          />
         </div>
       </div>
       <p className="q-field-note">{t("threads.autoSettle.note")}</p>

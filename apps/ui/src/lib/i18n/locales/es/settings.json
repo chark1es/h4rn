@@ -205,7 +205,8 @@
       "keepPullRequests": "Conservar los hilos con un pull request",
       "keepPullRequestsHint": "La inactividad no resuelve un hilo con un pull request vinculado.",
       "merged": "Resolver los hilos cuyo pull request se fusionó",
-      "mergedHint": "Todavía no está disponible: h4rn aún no sabe cuándo se fusiona un pull request vinculado.",
+      "mergedHint": "Un hilo se resuelve cuando su pull request vinculado se fusiona después de tu último mensaje. Un pull request cerrado lo resuelve en cualquier caso.",
+      "mergedUpdateDaemon": "Actualiza h4rn en esta máquina para resolver los hilos cuando su pull request se fusione.",
       "note": "Estas reglas se aplican en esta máquina cada minuto, aunque tus apps estén cerradas. Cambiarlas no devuelve los hilos que ya se resolvieron.",
       "updateDaemon": "Actualiza h4rn en esta máquina para cambiar la resolución automática. Mientras tanto, resuelve los hilos tras 24 horas de inactividad, como antes.",
       "failed": "No se pudieron cambiar las reglas de resolución automática"
