@@ -19,7 +19,8 @@
 import type { HarnessKind, HostId, ThreadSection, ThreadSummary } from "@/gen";
 import { harnessLabel, harnessSlug } from "@/lib/entities";
 import type { Route } from "@/lib/router";
-import type { AppState, ThreadFilterState } from "@/lib/store/appStore";
+import type { AppState, DropOverlay, ThreadFilterState } from "@/lib/store/appStore";
+import { withPlacement } from "@/lib/threadDrop";
 
 /** The five sections, in the order the list shows them. */
 export const SECTION_ORDER: readonly ThreadSection[] = [
@@ -259,6 +260,19 @@ export function partitionThreads(
   };
 }
 
+/**
+ * Shows a thread where a drag or move put it while the daemon applies it
+ * (the store's `dropOverlay`); only its placement fields change.
+ */
+export function withDrop(
+  overlay: DropOverlay | null | undefined,
+): (thread: ThreadSummary) => ThreadSummary {
+  return (thread) => {
+    const dropped = overlay?.threads[thread.thread_id];
+    return dropped ? withPlacement(thread, dropped) : thread;
+  };
+}
+
 /** The sidebar's layout preferences that change the partition. */
 export type InboxLayout = { workingSection: boolean; groupByProject: boolean };
 
@@ -268,11 +282,13 @@ export type InboxLayout = { workingSection: boolean; groupByProject: boolean };
  * the last send, as T3's grouped mode does.
  */
 export function inboxForState(state: AppState, now: number, layout: InboxLayout): InboxPartition {
-  const visible = Object.values(state.threads).filter(
-    (thread) =>
-      matchesQuery(thread, state.ui.query) &&
-      matchesFilter(thread, state.ui.filter, now, state.hosts[thread.host]?.name),
-  );
+  const visible = Object.values(state.threads)
+    .map(withDrop(state.dropOverlay))
+    .filter(
+      (thread) =>
+        matchesQuery(thread, state.ui.query) &&
+        matchesFilter(thread, state.ui.filter, now, state.hosts[thread.host]?.name),
+    );
   return partitionThreads(visible, {
     now,
     workingSection: layout.workingSection && !layout.groupByProject,

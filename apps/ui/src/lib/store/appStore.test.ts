@@ -30,19 +30,23 @@ import { H4rnRequestError, protoError } from "@/lib/client/errors";
 import type { EventEnvelope } from "@/lib/client/types";
 import { drafts, flushDrafts, readThreadDraft } from "@/lib/drafts";
 import { setLocalePreference } from "@/lib/i18n";
-import { threadSection } from "@/lib/inbox";
+import { inboxForState, threadSection } from "@/lib/inbox";
+import { buildListItems, planDrop, resolveDropTarget } from "@/lib/threadDrop";
 import { resetThreadUndo, undoLatestThreadAction } from "@/lib/threadUndo";
 import { lastToast, shownToasts } from "@/test/toasts";
 import {
   applyEvent,
   createThread,
+  dropThread,
   editQueuedMessage,
   forkThread,
   getState,
   loadThread,
   loadThreadQueue,
   loadThreads,
+  moveContext,
   moveQueuedMessage,
+  moveThread,
   noticeRewindFallback,
   openThread,
   pinThread,
@@ -1330,5 +1334,192 @@ describe("a turn starting", () => {
     const next = started(idle);
     expect(next?.tab).toBe("working");
     expect(next?.working).toBeUndefined();
+  });
+});
+
+describe("dragging and moving threads (T3's drop and Move up/down)", () => {
+  const sent = () =>
+    fake.request.mock.calls.map((call) => call[0] as { type: string; [key: string]: unknown });
+  const flat = { workingSection: false, groupByProject: false };
+  const order = (section: "pinned" | "active") =>
+    inboxForState(getState(), Date.now(), flat)[section].map((thread) => thread.thread_id);
+
+  function seed(rows: Array<[string, Partial<ThreadSummary>]>, lifecycle = 2) {
+    const state = getState();
+    store.setState({
+      ...state,
+      threadLifecycle: lifecycle,
+      dropOverlay: null,
+      ui: {
+        ...state.ui,
+        query: "",
+        filter: { host: null, harness: null, needsAttention: false, unread: false },
+      },
+      threads: Object.fromEntries(
+        rows.map(([threadId, patch]) => [
+          threadId,
+          {
+            ...threadSummary({ threadId, host: "atlas" }),
+            section: "active",
+            created_at: "2026-01-01T00:00:00.000Z",
+            ...patch,
+          } as ThreadSummary,
+        ]),
+      ),
+    });
+  }
+
+  beforeEach(() => {
+    fake.response.current = { type: "ack" };
+    fake.request.mockClear();
+    fake.request.mockImplementation(async () => fake.response.current);
+    resetThreadUndo();
+    vi.stubGlobal("requestAnimationFrame", (callback: () => void) => setTimeout(callback, 0));
+    vi.stubGlobal("cancelAnimationFrame", (handle: ReturnType<typeof setTimeout>) =>
+      clearTimeout(handle),
+    );
+  });
+
+  afterEach(() => {
+    store.setState({ ...getState(), threadLifecycle: 1, dropOverlay: null });
+    resetThreadUndo();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows a reorder at once and keeps it until the summaries agree", async () => {
+    seed([
+      ["a", { active_order_key: "f" }],
+      ["b", { active_order_key: "m" }],
+      ["c", { active_order_key: "t" }],
+    ]);
+    expect(order("active")).toEqual(["a", "b", "c"]);
+    let answer: (() => void) | null = null;
+    fake.request.mockImplementation(
+      () => new Promise((resolve) => (answer = () => resolve({ type: "ack" }))),
+    );
+    const done = moveThread("c", "up", flat);
+    // Optimistic: c is above b before the daemon answers.
+    expect(order("active")).toEqual(["a", "c", "b"]);
+    const request = sent()[0];
+    expect(request).toMatchObject({ type: "reorder_active_thread", thread_id: "c" });
+    const key = request?.order_key as string;
+    expect(key > "f" && key < "m").toBe(true);
+    (answer as unknown as () => void)();
+    expect(await done).toBe(true);
+    // Answered, but the summary still has the old key: the overlay holds.
+    expect(getState().dropOverlay?.done).toBe(true);
+    expect(order("active")).toEqual(["a", "c", "b"]);
+    const state = getState();
+    store.setState({
+      ...state,
+      threads: {
+        ...state.threads,
+        c: { ...(state.threads.c as ThreadSummary), active_order_key: key },
+      },
+    });
+    expect(getState().dropOverlay).toBeNull();
+    expect(order("active")).toEqual(["a", "c", "b"]);
+  });
+
+  it("rolls back when the daemon refuses", async () => {
+    seed([
+      ["a", { active_order_key: "f" }],
+      ["b", { active_order_key: "m" }],
+    ]);
+    fake.request.mockImplementation(async () => {
+      throw new H4rnRequestError(protoError("invalid_request", "no"));
+    });
+    expect(await moveThread("b", "up", flat)).toBe(false);
+    expect(getState().dropOverlay).toBeNull();
+    expect(order("active")).toEqual(["a", "b"]);
+  });
+
+  it("pins at the drop position: the pin carries the key, then other keys", async () => {
+    seed([
+      ["p", { pinned: true, pinned_at: "2026-01-01T00:00:00Z", pin_order_key: "m" }],
+      ["a", { active_order_key: "f" }],
+    ]);
+    const items = buildListItems({ pinned: ["p"], active: ["a"], settled: [] });
+    // Slot 1: after the Pinned header, before p.
+    const target = resolveDropTarget(items, "a", 1);
+    expect(target?.section).toBe("pinned");
+    if (!target) return;
+    const plan = planDrop({
+      activeKey: "a",
+      activeSection: "active",
+      target,
+      pinnedOrder: ["p"],
+      pinnedKeysById: new Map([["p", "m"]]),
+      activeOrder: ["a"],
+      activeKeysById: new Map([["a", "f"]]),
+    });
+    expect(await dropThread("a", plan, "pinned")).toBe(true);
+    const [pin] = sent();
+    expect(pin).toMatchObject({ type: "pin_thread", thread_id: "a" });
+    expect((pin?.order_key as string) < "m").toBe(true);
+    expect(order("pinned")).toEqual(["a", "p"]);
+  });
+
+  it("unpins, un-settles or wakes before writing an Active key", async () => {
+    setConfirmUnpin(true);
+    seed([
+      ["p", { pinned: true, pin_order_key: "m", pinned_at: "2026-01-01T00:00:00Z" }],
+      ["a", { active_order_key: "f" }],
+    ]);
+    await dropThread(
+      "p",
+      {
+        kind: "move-active",
+        order: ["a", "p"],
+        assignments: [{ id: "p", orderKey: "q" }],
+        unpin: true,
+        unsettle: false,
+        unsnooze: false,
+      },
+      "active",
+    );
+    expect(sent().map((body) => body.type)).toEqual(["unpin_thread", "reorder_active_thread"]);
+    // No confirmation, even with confirm-unpin on: a drag never asks (T3).
+    expect(getState().ui.unpinConfirm).toBeNull();
+    setConfirmUnpin(false);
+  });
+
+  it("settles a thread dropped on Settled", async () => {
+    seed([["a", { active_order_key: "f" }]]);
+    expect(await dropThread("a", { kind: "settle" }, "settled")).toBe(true);
+    expect(sent()).toEqual([{ type: "settle_thread", thread_id: "a" }]);
+  });
+
+  it("offers Move up and Move down only where the section keeps an order", () => {
+    seed([
+      ["p1", { pinned: true, pin_order_key: "f", pinned_at: "2026-01-01T00:00:00Z" }],
+      ["p2", { pinned: true, pin_order_key: "m", pinned_at: "2026-01-01T00:00:00Z" }],
+      ["a", { active_order_key: "f" }],
+      ["s", { settled_override: "settled", section: "settled" }],
+    ]);
+    const now = Date.now();
+    expect(moveContext(getState(), "p2", now, flat)?.orderedIds).toEqual(["p1", "p2"]);
+    expect(moveContext(getState(), "a", now, flat)?.section).toBe("active");
+    // The Working section orders Active by return time; group-by-project by send.
+    expect(moveContext(getState(), "a", now, { ...flat, workingSection: true })).toBeNull();
+    expect(moveContext(getState(), "a", now, { ...flat, groupByProject: true })).toBeNull();
+    expect(moveContext(getState(), "p1", now, { ...flat, workingSection: true })?.section).toBe(
+      "pinned",
+    );
+    expect(moveContext(getState(), "s", now, flat)).toBeNull();
+  });
+
+  it("does nothing on a daemon older than ADR-056", async () => {
+    seed(
+      [
+        ["a", { active_order_key: "f" }],
+        ["b", { active_order_key: "m" }],
+      ],
+      1,
+    );
+    expect(moveContext(getState(), "b", Date.now(), flat)).toBeNull();
+    expect(await moveThread("b", "up", flat)).toBe(false);
+    expect(await dropThread("b", { kind: "settle" }, "settled")).toBe(false);
+    expect(sent()).toEqual([]);
   });
 });

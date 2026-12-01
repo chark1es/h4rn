@@ -246,6 +246,44 @@ export function planAssignments(plan: DropPlan, activeKey: string): OrderAssignm
   }
 }
 
+/** The summary fields a drop changes; the overlay shows these and nothing else. */
+export const PLACEMENT_FIELDS = [
+  "pinned",
+  "pinned_at",
+  "pin_order_key",
+  "active_order_key",
+  "settled_override",
+  "settled_at",
+  "unsettled_at",
+  "snoozed_until",
+  "snooze_until",
+  "snoozed_at",
+] as const satisfies ReadonlyArray<keyof ThreadSummary>;
+
+/** `live` with the placement a drop gave it in `dropped`; everything else stays live. */
+export function withPlacement(live: ThreadSummary, dropped: ThreadSummary): ThreadSummary {
+  const next: Record<string, unknown> = { ...live };
+  for (const field of PLACEMENT_FIELDS) {
+    if (field in dropped) next[field] = dropped[field];
+    else delete next[field];
+  }
+  return next as ThreadSummary;
+}
+
+/**
+ * Whether the daemon's summary shows what the drop expected: the same pin,
+ * keys, settlement and snooze. Times differ (the daemon stamps its own).
+ */
+export function placementAgrees(live: ThreadSummary, expected: ThreadSummary): boolean {
+  return (
+    live.pinned === expected.pinned &&
+    (live.pin_order_key ?? null) === (expected.pin_order_key ?? null) &&
+    (live.active_order_key ?? null) === (expected.active_order_key ?? null) &&
+    (live.settled_override === "settled") === (expected.settled_override === "settled") &&
+    (live.snoozed_until == null) === (expected.snoozed_until == null)
+  );
+}
+
 function without<T extends object, K extends keyof T>(value: T, keys: readonly K[]): Omit<T, K> {
   const copy = { ...value };
   for (const key of keys) delete copy[key];
