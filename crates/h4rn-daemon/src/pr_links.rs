@@ -2050,6 +2050,8 @@ mod tests {
             base_branch: "main".into(),
             head_sha: Some(head.into()),
             updated_at: at(1),
+            merged_at: None,
+            closed_at: None,
             web_url: "https://github.com/h4rn/api/pull/7".into(),
             checks: ForgeChecksState::Unknown,
             review: ForgeReviewState::Commented,

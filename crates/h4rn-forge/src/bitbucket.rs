@@ -34,7 +34,7 @@ use h4rn_protocol::{
 use serde_json::{Value, json};
 
 use crate::common::{
-    bitbucket_check_status, duration_ms, finish_checks, optional_text, parse_datetime,
+    bitbucket_check_status, duration_ms, end_times, finish_checks, optional_text, parse_datetime,
     parse_optional_datetime, split_message, text, validate_repo,
 };
 use crate::error::{ForgeError, Result};
@@ -738,19 +738,25 @@ fn links_html(value: &Value) -> Option<String> {
     optional_text(&value["links"]["html"], "href")
 }
 
-fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
+pub(crate) fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
     let number = value["id"].as_u64()? as u32;
     let updated_at = parse_datetime(&value["updated_on"], "updated_on").ok()?;
+    let state = pr_state(value);
+    // Bitbucket Cloud reports no merge or decline time, so an ended PR uses
+    // its last update, which a merge or decline sets.
+    let (merged_at, closed_at) = end_times(state, None, None, updated_at);
     Some(ForgePrSummary {
         repo: repo.clone(),
         number,
         title: text(value, "title"),
-        state: pr_state(value),
+        state,
         author: user_login(&value["author"]),
         head_branch: text(&value["source"]["branch"], "name"),
         base_branch: text(&value["destination"]["branch"], "name"),
         head_sha: optional_text(&value["source"]["commit"], "hash"),
         updated_at,
+        merged_at,
+        closed_at,
         web_url: links_html(value).unwrap_or_default(),
         checks: ForgeChecksState::Unknown,
         review: ForgeReviewState::Pending,

@@ -358,6 +358,18 @@ pub struct ForgePrSummary {
     pub head_sha: Option<String>,
     /// Last update on the forge.
     pub updated_at: DateTime<Utc>,
+    /// When the PR merged. Set only while the state is merged; a forge that
+    /// does not report the time (Bitbucket Cloud) falls back to `updated_at`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub merged_at: Option<DateTime<Utc>>,
+    /// When the PR was closed (declined or abandoned on some forges). Set
+    /// while the state is closed, and also on a merged PR when the forge
+    /// reports it; a closed PR whose forge gives no time falls back to
+    /// `updated_at`. A reopened PR has none.
+    #[serde(default)]
+    #[ts(optional)]
+    pub closed_at: Option<DateTime<Utc>>,
     /// Browser URL.
     pub web_url: String,
     /// Aggregate check state, when the list endpoint reports it.

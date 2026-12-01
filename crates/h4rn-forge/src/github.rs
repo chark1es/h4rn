@@ -21,8 +21,9 @@ use serde_json::{Value, json};
 use url::form_urlencoded;
 
 use crate::common::{
-    duration_ms, finish_checks, github_check_status, map_commit_gh_like, optional_text,
-    parse_datetime, parse_optional_datetime, text, validate_repo,
+    duration_ms, end_times, finish_checks, github_check_status, lenient_datetime,
+    map_commit_gh_like, optional_text, parse_datetime, parse_optional_datetime, text,
+    validate_repo,
 };
 use crate::error::{ForgeError, Result};
 use crate::http::{ForgeHttp, auth_header, next_link};
@@ -701,7 +702,7 @@ fn pr_state(value: &Value) -> ForgePrState {
     }
 }
 
-fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
+pub(crate) fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
     let number = value["number"].as_u64()? as u32;
     let title = text(value, "title");
     let author = text(&value["user"], "login");
@@ -710,16 +711,25 @@ fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> 
     let head_sha = optional_text(&value["head"], "sha");
     let updated_at = parse_datetime(&value["updated_at"], "updated_at").ok()?;
     let web_url = optional_text(value, "html_url").unwrap_or_default();
+    let state = pr_state(value);
+    let (merged_at, closed_at) = end_times(
+        state,
+        lenient_datetime(value, "merged_at"),
+        lenient_datetime(value, "closed_at"),
+        updated_at,
+    );
     Some(ForgePrSummary {
         repo: repo.clone(),
         number,
         title,
-        state: pr_state(value),
+        state,
         author,
         head_branch,
         base_branch,
         head_sha,
         updated_at,
+        merged_at,
+        closed_at,
         web_url,
         checks: ForgeChecksState::Unknown,
         review: ForgeReviewState::Pending,
@@ -727,26 +737,37 @@ fn map_pr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> 
     })
 }
 
-fn map_search_item(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
+pub(crate) fn map_search_item(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
     let number = value["number"].as_u64()? as u32;
     let updated_at = parse_datetime(&value["updated_at"], "updated_at").ok()?;
     let pull = &value["pull_request"];
+    let state = if value["draft"].as_bool().unwrap_or(false) {
+        ForgePrState::Draft
+    } else if value["state"].as_str() == Some("closed") {
+        ForgePrState::Closed
+    } else {
+        ForgePrState::Open
+    };
+    // Search reports a merge only as `pull_request.merged_at`; the state stays
+    // `closed`, so the close time is what a search row carries.
+    let (merged_at, closed_at) = end_times(
+        state,
+        None,
+        lenient_datetime(value, "closed_at"),
+        updated_at,
+    );
     Some(ForgePrSummary {
         repo: repo.clone(),
         number,
         title: text(value, "title"),
-        state: if value["draft"].as_bool().unwrap_or(false) {
-            ForgePrState::Draft
-        } else if value["state"].as_str() == Some("closed") {
-            ForgePrState::Closed
-        } else {
-            ForgePrState::Open
-        },
+        state,
         author: text(&value["user"], "login"),
         head_branch: String::new(),
         base_branch: String::new(),
         head_sha: None,
         updated_at,
+        merged_at,
+        closed_at,
         web_url: optional_text(value, "html_url")
             .or_else(|| optional_text(pull, "html_url"))
             .unwrap_or_default(),

@@ -19,6 +19,8 @@ mod bitbucket;
 mod common;
 pub mod context;
 mod diff;
+#[cfg(test)]
+mod end_times_tests;
 mod error;
 mod gitea;
 mod github;

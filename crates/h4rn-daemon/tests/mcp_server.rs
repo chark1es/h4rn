@@ -1329,6 +1329,8 @@ impl h4rn_daemon::pr_links::PrSource for MockSource {
                 base_branch: "main".into(),
                 head_sha: None,
                 updated_at: chrono::Utc::now(),
+                merged_at: None,
+                closed_at: None,
                 web_url: format!("{}/pull/{number}", repo.web_url()),
                 checks: h4rn_protocol::ForgeChecksState::Passing,
                 review: h4rn_protocol::ForgeReviewState::Pending,
@@ -3964,6 +3966,8 @@ mod watch_grant {
                     base_branch: "main".into(),
                     head_sha: Some(head_sha),
                     updated_at: chrono::Utc::now(),
+                    merged_at: None,
+                    closed_at: None,
                     web_url: format!("{}/pull/{number}", repo.web_url()),
                     checks: if failing > 0 {
                         h4rn_protocol::ForgeChecksState::Failing

@@ -22,8 +22,9 @@ use serde_json::{Value, json};
 use url::form_urlencoded;
 
 use crate::common::{
-    duration_ms, encode_project_path, finish_checks, gitlab_check_status, optional_text,
-    parse_datetime, parse_optional_datetime, split_message, text, validate_repo,
+    duration_ms, encode_project_path, end_times, finish_checks, gitlab_check_status,
+    lenient_datetime, optional_text, parse_datetime, parse_optional_datetime, split_message, text,
+    validate_repo,
 };
 use crate::error::{ForgeError, Result};
 use crate::http::{ForgeHttp, next_link};
@@ -628,7 +629,7 @@ fn urlencode(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
 }
 
-fn map_mr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
+pub(crate) fn map_mr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> {
     let number = value["iid"].as_u64()? as u32;
     let updated_at = parse_datetime(&value["updated_at"], "updated_at").ok()?;
     let draft = value["draft"].as_bool().unwrap_or(false);
@@ -641,6 +642,12 @@ fn map_mr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> 
     } else {
         ForgePrState::Open
     };
+    let (merged_at, closed_at) = end_times(
+        state,
+        lenient_datetime(value, "merged_at"),
+        lenient_datetime(value, "closed_at"),
+        updated_at,
+    );
     Some(ForgePrSummary {
         repo: repo.clone(),
         number,
@@ -651,6 +658,8 @@ fn map_mr_summary(repo: &ForgeRepoRef, value: &Value) -> Option<ForgePrSummary> 
         base_branch: text(value, "target_branch"),
         head_sha: optional_text(value, "sha"),
         updated_at,
+        merged_at,
+        closed_at,
         web_url: optional_text(value, "web_url").unwrap_or_default(),
         checks: ForgeChecksState::Unknown,
         review: ForgeReviewState::Pending,

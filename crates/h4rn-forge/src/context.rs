@@ -301,6 +301,8 @@ mod tests {
             base_branch: "main".into(),
             head_sha: Some("abcdef0123456789".into()),
             updated_at: Utc::now(),
+            merged_at: None,
+            closed_at: None,
             web_url: "https://github.com/acme/widget/pull/42".into(),
             checks: ForgeChecksState::Failing,
             review: ForgeReviewState::ChangesRequested,
