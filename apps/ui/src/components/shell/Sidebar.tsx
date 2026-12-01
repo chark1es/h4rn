@@ -16,6 +16,7 @@ import {
   GitPullRequestIcon,
   KeyRoundIcon,
   LogInIcon,
+  PanelLeftCloseIcon,
   PanelLeftIcon,
   PlugIcon,
   PlusIcon,
@@ -26,7 +27,7 @@ import {
   SquarePenIcon,
   WifiOffIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { AgentGlyph } from "@/components/agent/AgentGlyph";
 import { EntityAvatar } from "@/components/agent/EntityAvatar";
@@ -680,7 +681,7 @@ function ThreadsSidebar() {
           <span className="grow" />
           <Tip label={t("hide")} command="sidebar.toggle">
             <button type="button" className="q-ibtn" aria-label={t("hide")} onClick={toggleSidebar}>
-              <PanelLeftIcon className="q-icon" strokeWidth={1.5} aria-hidden />
+              <PanelLeftCloseIcon className="q-icon" strokeWidth={1.5} aria-hidden />
             </button>
           </Tip>
           <Tip label={t("newThread")} command="thread.new">
@@ -1040,14 +1041,55 @@ export function Sidebar() {
   return settingsMode ? <SettingsSidebar /> : <ThreadsSidebar />;
 }
 
-export function SidebarReveal() {
+/**
+ * How many headers show their own Show sidebar button right now. The thread
+ * and IDE headers carry one; every other page has none, so the shell shows
+ * the collapsed rail there instead (`SidebarRail`), and never both.
+ */
+let headerReveals = 0;
+const headerRevealListeners = new Set<() => void>();
+
+function subscribeHeaderReveals(listener: () => void): () => void {
+  headerRevealListeners.add(listener);
+  return () => headerRevealListeners.delete(listener);
+}
+
+function countHeaderReveal(delta: 1 | -1): void {
+  headerReveals += delta;
+  for (const listener of headerRevealListeners) listener();
+}
+
+function useHeaderRevealShown(): boolean {
+  return useSyncExternalStore(
+    subscribeHeaderReveals,
+    () => headerReveals > 0,
+    () => false,
+  );
+}
+
+/**
+ * The way back to a collapsed sidebar, with New thread beside it: inline at
+ * the start of a page header (`header`), or stacked in the collapsed rail
+ * (`rail`).
+ */
+export function SidebarReveal({ variant = "header" }: { variant?: "header" | "rail" }) {
   const { t } = useTranslation("sidebar");
   const layout = useApp((state) => state.ui.layout);
   const needsYou = useNeedsYouCount();
-  if (layout.sidebarOpen) return null;
+  const shown = !layout.sidebarOpen;
+  // Layout effect: the rail must give way before the first paint, or a
+  // header's button and the rail's would both flash on screen.
+  useLayoutEffect(() => {
+    if (variant !== "header" || !shown) return;
+    countHeaderReveal(1);
+    return () => countHeaderReveal(-1);
+  }, [variant, shown]);
+  if (!shown) return null;
+  const rail = variant === "rail";
+  const side = rail ? "right" : "bottom";
   return (
-    <div className="q-hd-l">
-      <Tip label={t("show")} command="sidebar.toggle">
+    <div className={rail ? "q-side-rail" : "q-hd-l"}>
+      <Tip label={t("show")} command="sidebar.toggle" side={side}>
         <button
           type="button"
           className="q-ibtn"
@@ -1058,7 +1100,7 @@ export function SidebarReveal() {
           {needsYou > 0 ? <span className="q-pip" aria-hidden="true" /> : null}
         </button>
       </Tip>
-      <Tip label={t("newThread")} command="thread.new">
+      <Tip label={t("newThread")} command="thread.new" side={side}>
         <button
           type="button"
           className="q-ibtn"
@@ -1068,7 +1110,20 @@ export function SidebarReveal() {
           <SquarePenIcon className="q-icon" strokeWidth={1.5} aria-hidden />
         </button>
       </Tip>
-      <span className="q-vsep" />
+      {rail ? null : <span className="q-vsep" />}
     </div>
   );
+}
+
+/**
+ * The collapsed sidebar's rail, on desktop pages whose header has no Show
+ * sidebar button of its own (the inbox, pull requests, issues, usage,
+ * settings, a thread still loading): without it a collapsed sidebar could
+ * only come back through the shortcut or the command palette.
+ */
+export function SidebarRail() {
+  const open = useApp((state) => state.ui.layout.sidebarOpen);
+  const headerShowsIt = useHeaderRevealShown();
+  if (open || headerShowsIt) return null;
+  return <SidebarReveal variant="rail" />;
 }

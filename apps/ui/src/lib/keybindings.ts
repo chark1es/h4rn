@@ -230,10 +230,13 @@ export const COMMANDS: readonly CommandSpec[] = [
     allowBareAlt: true,
   },
   {
+    // Works while typing, as in T3 Code: on the start screen the composer
+    // holds focus, and a collapsed sidebar must always come back. The
+    // terminal keeps Ctrl+B (xterm handles the key before it reaches here).
     id: "sidebar.toggle",
     group: "Panels",
     binding: "mod+b",
-    inInputs: false,
+    inInputs: true,
   },
   {
     id: "panel.toggle",
