@@ -360,14 +360,14 @@ pub struct ForgePrSummary {
     pub updated_at: DateTime<Utc>,
     /// When the PR merged. Set only while the state is merged; a forge that
     /// does not report the time (Bitbucket Cloud) falls back to `updated_at`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub merged_at: Option<DateTime<Utc>>,
     /// When the PR was closed (declined or abandoned on some forges). Set
     /// while the state is closed, and also on a merged PR when the forge
     /// reports it; a closed PR whose forge gives no time falls back to
     /// `updated_at`. A reopened PR has none.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub closed_at: Option<DateTime<Utc>>,
     /// Browser URL.
@@ -877,6 +877,51 @@ pub enum ForgeDeviceFlowStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr_end_times_are_left_out_when_absent_and_default_when_missing() {
+        let open = ForgePrSummary {
+            repo: ForgeRepoRef {
+                forge: ForgeKind::GitHub,
+                base_url: "https://github.com".into(),
+                owner: "owner".into(),
+                repo: "repo".into(),
+            },
+            number: 7,
+            title: "Fix".into(),
+            state: ForgePrState::Open,
+            author: "someone".into(),
+            head_branch: "fix".into(),
+            base_branch: "main".into(),
+            head_sha: None,
+            updated_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+            merged_at: None,
+            closed_at: None,
+            web_url: "https://github.com/owner/repo/pull/7".into(),
+            checks: ForgeChecksState::Unknown,
+            review: ForgeReviewState::Pending,
+            draft: false,
+        };
+        let json = serde_json::to_value(&open).unwrap();
+        assert!(json.get("merged_at").is_none(), "{json}");
+        assert!(json.get("closed_at").is_none(), "{json}");
+        // An older daemon's payload has neither field.
+        let parsed: ForgePrSummary = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed, open);
+
+        let merged = ForgePrSummary {
+            state: ForgePrState::Merged,
+            merged_at: Some("2026-01-02T00:00:00Z".parse().unwrap()),
+            ..open
+        };
+        let json = serde_json::to_value(&merged).unwrap();
+        assert_eq!(json["merged_at"], "2026-01-02T00:00:00Z");
+        assert!(json.get("closed_at").is_none(), "{json}");
+        assert_eq!(
+            serde_json::from_value::<ForgePrSummary>(json).unwrap(),
+            merged
+        );
+    }
 
     #[test]
     fn forge_kinds_round_trip_stable_slugs() {
