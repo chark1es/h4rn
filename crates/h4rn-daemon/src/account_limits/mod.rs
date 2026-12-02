@@ -12,14 +12,16 @@
 //! - Every profile is a source. Its `harnesses` are the installed harnesses
 //!   it routes; a profile none routes is still listed, after the others.
 //!
-//! A report is published (returned, broadcast, pushed to connect) only
-//! once every proxy source in it is still current: each read carries the
-//! profile revision it was made under, and the check is made after the last
-//! wait, right before the report goes out. A source an edit superseded on
-//! the way is read again under the new revision, so an old proxy's accounts
-//! never reach a client or connect under the edited profile. Publications
-//! that share (a refresh, a background read) run one at a time, so an older
-//! snapshot is never pushed over a newer one.
+//! Publication (returning, broadcasting and pushing a report to connect) and
+//! configuration changes exclude each other. A report is checked, pushed and
+//! broadcast while holding the proxy's profiles, which every profile edit and
+//! routing toggle waits for; under that hold it is checked against the
+//! configuration as it is then (each proxy read's profile revision, and the
+//! routing plan). A report read under older settings is read again, so an
+//! old proxy's accounts, or a harness under the source it used to be routed
+//! to, never reach a client or connect. Publications that share (a refresh,
+//! a background read) run one at a time, so an older snapshot is never pushed
+//! over a newer one.
 //!
 //! Each source is cached for [`CACHE_TTL`]. Concurrent requests share one
 //! read per source, and a `refresh` reads again at most once every
@@ -83,6 +85,9 @@ const DETECT_BUDGET: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const DETECT_BUDGET: Duration = Duration::from_millis(300);
 
+/// How long a CLI's detection is reused before `--version` runs again.
+const DETECT_TTL: Duration = Duration::from_secs(60);
+
 /// Backstop over the proxy reader's own budget.
 const PROXY_BACKSTOP: Duration = Duration::from_secs(30);
 
@@ -92,6 +97,9 @@ const LOCAL_ID: &str = "local";
 /// How many times a caller reads again after profile edits superseded the
 /// read it waited on, before it leaves the source out.
 const MAX_SUPERSEDED_READS: usize = 3;
+
+/// Stands for a source the configuration gained since a read began.
+const NEW_SOURCE: &str = "*";
 
 /// One source's read: `None` for a local source with nothing to report, or
 /// a profile that no longer exists.
@@ -110,9 +118,9 @@ struct LocalRead {
     /// The cache keys of the sources whose read failed and may succeed on a
     /// retry.
     failed: HashSet<String>,
-    /// Each proxy source's id, plan and the revision its read was made
-    /// under.
-    versions: Vec<(String, Plan, u64)>,
+    /// Every source read: its plan, its id and the revision its read was
+    /// made under (0 for local).
+    reads: Vec<(Plan, String, u64)>,
 }
 
 /// What one source covers in this report.
@@ -155,9 +163,21 @@ struct Inflight {
     generation: u64,
 }
 
+/// One harness's detection: the last answer, and the one running.
+#[derive(Default)]
+struct Detection {
+    /// The last finished detection and when it finished.
+    done: Option<(Instant, Option<h4rn_harness::HarnessInstall>)>,
+    /// The detection running now, if any; it settles with `Some(install)`.
+    running: Option<watch::Receiver<Option<Option<h4rn_harness::HarnessInstall>>>>,
+}
+
 #[derive(Default)]
 struct State {
     cache: HashMap<String, Cached>,
+    /// Each harness's CLI detection: reused for [`DETECT_TTL`], and never
+    /// more than one running per harness.
+    detections: HashMap<HarnessKind, Detection>,
     /// The read running for each key.
     inflight: HashMap<String, Inflight>,
     /// The sources that failed in the last background read.
@@ -274,10 +294,11 @@ impl AccountLimitService {
                 match event {
                     Ok(ProxyEvent::ProfilesChanged { .. })
                     | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        service
-                            .lock()
-                            .cache
-                            .retain(|key, _| !key.starts_with("proxy:"));
+                        let mut state = service.lock();
+                        state.cache.retain(|key, _| !key.starts_with("proxy:"));
+                        // What connect holds describes the old profiles: the
+                        // next publication shares, whatever the gap.
+                        state.pushed_at = None;
                     }
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
@@ -302,10 +323,17 @@ impl AccountLimitService {
     /// `share`, pushes this machine's snapshot and broadcasts the report.
     /// Answers the report and the keys of the sources that failed.
     ///
-    /// The report goes out only once every proxy source in it is still the
-    /// profile revision it was read under, checked after the last wait: one
-    /// that an edit superseded is read again. After
-    /// [`MAX_SUPERSEDED_READS`] tries a still-superseded source is left out.
+    /// Publication and configuration changes exclude each other: the report
+    /// is checked, uploaded and broadcast while holding the proxy's profiles
+    /// ([`ProxyService::hold_profiles`]), which every profile edit and
+    /// routing toggle waits for. Under that hold the report is checked
+    /// against the configuration as it is now: every proxy source's profile
+    /// revision and the routing plan (which sources exist and which
+    /// harnesses each covers). A report read under an older configuration is
+    /// read again, outside the hold; after [`MAX_SUPERSEDED_READS`] tries
+    /// the sources that are still out of date are left out. So nothing
+    /// uploaded or broadcast was ever read under settings that had changed
+    /// by then, and no correction is ever needed.
     async fn publish(
         self: &Arc<Self>,
         refresh: Refresh,
@@ -320,25 +348,37 @@ impl AccountLimitService {
         loop {
             attempt += 1;
             let mut local = self.local_report(refresh.clone()).await;
-            if share {
-                // A retry corrects what the last attempt pushed.
-                self.push(&local.report, attempt > 1).await;
-            }
             let (this, snapshots, state) = self.remote_snapshots().await;
-            // The publication point: nothing below waits, so no edit can
-            // land between this check and the report going out.
-            let superseded = self.superseded(&local.versions);
-            if !superseded.is_empty() && attempt < MAX_SUPERSEDED_READS {
+            // The critical section: no edit lands until the report is out.
+            let _profiles = self.proxy.hold_profiles().await;
+            let current = self.plans();
+            let outdated = self.outdated(&local.reads, &current);
+            if !outdated.is_empty() && attempt < MAX_SUPERSEDED_READS {
                 continue;
             }
-            if !superseded.is_empty() {
+            if !outdated.is_empty() {
                 local
                     .report
                     .sources
-                    .retain(|source| !superseded.contains(&source.id));
-                // Connect may hold a superseded snapshot: the next
-                // publication pushes whatever the gap.
-                self.lock().pushed_at = None;
+                    .retain(|source| !outdated.contains(&source.id));
+            }
+            // Which harnesses each profile serves is read from the plan as
+            // it is now (a proxy's read does not depend on it).
+            for source in &mut local.report.sources {
+                if let Some(Plan::Proxy { harnesses, .. }) = current
+                    .iter()
+                    .find(|plan| matches!(plan, Plan::Proxy { id, .. } if id.as_str() == source.id))
+                {
+                    source.harnesses.clone_from(harnesses);
+                }
+            }
+            if share {
+                self.push(&local.report).await;
+                if !outdated.is_empty() {
+                    // Shared without the sources left out: the next
+                    // publication shares the whole, whatever the gap.
+                    self.lock().pushed_at = None;
+                }
             }
             let mut merged = merge::merge(&local.report, &this, &snapshots, Some(state));
             merged.share_failed = state == AccountLimitsRemoteState::Ok && self.lock().share_failed;
@@ -349,13 +389,27 @@ impl AccountLimitService {
         }
     }
 
-    /// The ids of the proxy sources whose profile changed since their read.
-    fn superseded(&self, versions: &[(String, Plan, u64)]) -> HashSet<String> {
-        versions
+    /// The ids of the sources in `reads` that no longer match the
+    /// configuration `current`: a proxy whose profile changed or went, a
+    /// local source whose harnesses changed. A new source in `current`
+    /// (an added profile, a harness routed back to its CLI) makes the whole
+    /// read outdated: it is answered under the id `*`.
+    fn outdated(&self, reads: &[(Plan, String, u64)], current: &[Plan]) -> HashSet<String> {
+        let mut outdated: HashSet<String> = reads
             .iter()
-            .filter(|(_, plan, generation)| self.generation(plan) != *generation)
-            .map(|(id, _, _)| id.clone())
-            .collect()
+            .filter(|(plan, _, generation)| {
+                !current.iter().any(|now| now.key() == plan.key())
+                    || self.generation(plan) != *generation
+            })
+            .map(|(_, id, _)| id.clone())
+            .collect();
+        if current
+            .iter()
+            .any(|plan| !reads.iter().any(|(read, _, _)| read.key() == plan.key()))
+        {
+            outdated.insert(NEW_SOURCE.to_owned());
+        }
+        outdated
     }
 
     /// Every merged report a background read or a refresh produced.
@@ -431,14 +485,15 @@ impl AccountLimitService {
             .filter(|(_, read)| read.read.as_ref().is_some_and(read_failed))
             .map(|(plan, _)| plan.key())
             .collect();
-        let versions = plans
+        let read_plans = plans
             .iter()
             .zip(&reads)
-            .filter_map(|(plan, read)| match plan {
-                Plan::Proxy { id, .. } => {
-                    Some((id.as_str().to_owned(), plan.clone(), read.generation))
-                }
-                Plan::Local(_) => None,
+            .map(|(plan, read)| {
+                let id = match plan {
+                    Plan::Local(_) => LOCAL_ID.to_owned(),
+                    Plan::Proxy { id, .. } => id.as_str().to_owned(),
+                };
+                (plan.clone(), id, read.generation)
             })
             .collect();
         let mut sources: Vec<AccountLimitSource> = plans
@@ -467,7 +522,7 @@ impl AccountLimitService {
         LocalRead {
             report,
             failed,
-            versions,
+            reads: read_plans,
         }
     }
 
@@ -555,11 +610,10 @@ impl AccountLimitService {
     }
 
     /// Stores this machine's own sources on connect: at most once per
-    /// [`remote::PUSH_MIN_GAP`], never to a connect without the routes, and
-    /// never other machines' data.
-    ///
-    /// `force` skips the gap: a correction of the last push.
-    async fn push(&self, local: &AccountLimitsReport, force: bool) {
+    /// [`remote::PUSH_MIN_GAP`] (a profile edit lifts the gap for the next
+    /// push), never to a connect without the routes, and never other
+    /// machines' data. Called inside [`Self::publish`]'s critical section.
+    async fn push(&self, local: &AccountLimitsReport) {
         let Some(remote) = &self.remote else {
             return;
         };
@@ -568,10 +622,9 @@ impl AccountLimitService {
         }
         {
             let mut state = self.lock();
-            if !force
-                && state
-                    .pushed_at
-                    .is_some_and(|at| at.elapsed() < remote::PUSH_MIN_GAP)
+            if state
+                .pushed_at
+                .is_some_and(|at| at.elapsed() < remote::PUSH_MIN_GAP)
             {
                 return;
             }
@@ -788,7 +841,7 @@ impl AccountLimitService {
         }
     }
 
-    async fn read(&self, plan: &Plan) -> SourceRead {
+    async fn read(self: &Arc<Self>, plan: &Plan) -> SourceRead {
         match plan {
             Plan::Local(kinds) => self.read_local(kinds).await,
             Plan::Proxy { id, .. } => self.read_proxy(id).await,
@@ -796,7 +849,7 @@ impl AccountLimitService {
     }
 
     /// Reads every local harness that has a limit read, side by side.
-    async fn read_local(&self, kinds: &[HarnessKind]) -> SourceRead {
+    async fn read_local(self: &Arc<Self>, kinds: &[HarnessKind]) -> SourceRead {
         let reads = futures::future::join_all(kinds.iter().map(|kind| self.read_harness(*kind)));
         let accounts: Vec<AccountLimit> = reads.await.into_iter().flatten().collect();
         if accounts.is_empty() {
@@ -824,7 +877,7 @@ impl AccountLimitService {
     /// Detection and the read together answer within [`LOCAL_BACKSTOP`], so
     /// a CLI that hangs, even on `--version`, never holds up the report or
     /// the background reads.
-    async fn read_harness(&self, kind: HarnessKind) -> Option<AccountLimit> {
+    async fn read_harness(self: &Arc<Self>, kind: HarnessKind) -> Option<AccountLimit> {
         let adapter = self.catalog.get(kind)?;
         let late = || HarnessError::Transport {
             harness: kind,
@@ -834,13 +887,11 @@ impl AccountLimitService {
             ),
         };
         let read = async {
-            let detector = Arc::clone(&adapter);
-            let detection = tokio::task::spawn_blocking(move || detector.detect());
-            let install = match tokio::time::timeout(DETECT_BUDGET, detection).await {
-                Ok(Ok(Some(install))) => install,
+            let install = match self.detect(kind, &adapter).await {
+                Ok(Some(install)) => install,
                 // Not installed (any more), or its detection panicked.
-                Ok(_) => return None,
-                Err(_) => {
+                Ok(None) => return None,
+                Err(()) => {
                     return Some(Err(HarnessError::Spawn {
                         harness: kind,
                         message: format!(
@@ -878,6 +929,58 @@ impl AccountLimitService {
                     ..AccountLimit::default()
                 })
             }
+        }
+    }
+
+    /// `kind`'s install: the last detection while it is under [`DETECT_TTL`]
+    /// old, else the one running, else a new one. `Err` when no answer came
+    /// within [`DETECT_BUDGET`].
+    ///
+    /// At most one detection runs per harness, so a CLI that hangs on
+    /// `--version` costs one blocking thread however many reads ask; the
+    /// adapters' `--version` is itself killed (with its process group) and
+    /// reaped after [`h4rn_harness::versions::VERSION_TIMEOUT`].
+    async fn detect(
+        self: &Arc<Self>,
+        kind: HarnessKind,
+        adapter: &Arc<dyn h4rn_harness::Harness>,
+    ) -> Result<Option<h4rn_harness::HarnessInstall>, ()> {
+        let mut done = {
+            let mut state = self.lock();
+            let detection = state.detections.entry(kind).or_default();
+            if let Some((at, install)) = &detection.done
+                && at.elapsed() < DETECT_TTL
+            {
+                return Ok(install.clone());
+            }
+            match &detection.running {
+                Some(running) => running.clone(),
+                None => {
+                    let (sender, receiver) = watch::channel(None);
+                    detection.running = Some(receiver.clone());
+                    let detector = Arc::clone(adapter);
+                    let state = Arc::downgrade(self);
+                    tokio::spawn(async move {
+                        let install = tokio::task::spawn_blocking(move || detector.detect())
+                            .await
+                            .unwrap_or_default();
+                        if let Some(service) = state.upgrade() {
+                            let mut state = service.lock();
+                            let detection = state.detections.entry(kind).or_default();
+                            detection.done = Some((Instant::now(), install.clone()));
+                            detection.running = None;
+                        }
+                        let _ = sender.send(Some(install));
+                    });
+                    receiver
+                }
+            }
+        };
+        match tokio::time::timeout(DETECT_BUDGET, done.wait_for(Option::is_some)).await {
+            Ok(Ok(install)) => Ok(install.clone().flatten()),
+            // The detection's task ended without an answer.
+            Ok(Err(_)) => Ok(None),
+            Err(_) => Err(()),
         }
     }
 
@@ -1124,6 +1227,8 @@ mod tests {
         fetches: AtomicUsize,
         pushes: Mutex<Vec<AccountLimitsReport>>,
         push_error: Mutex<Option<RemoteError>>,
+        /// While set, a push records itself and then waits for the gate.
+        push_gate: Mutex<Option<h4rn_harness::Gate>>,
     }
 
     impl FakeRemote {
@@ -1137,6 +1242,7 @@ mod tests {
                 fetches: AtomicUsize::new(0),
                 pushes: Mutex::new(Vec::new()),
                 push_error: Mutex::new(None),
+                push_gate: Mutex::new(None),
             })
         }
 
@@ -1157,6 +1263,10 @@ mod tests {
 
         async fn push(&self, report: &AccountLimitsReport) -> Result<(), RemoteError> {
             self.pushes.lock().expect("pushes").push(report.clone());
+            let gate = self.push_gate.lock().expect("gate").clone();
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
             if let Some(error) = self.push_error.lock().expect("push").clone() {
                 return Err(error);
             }
@@ -1176,8 +1286,8 @@ mod tests {
         format!("{}@{}", "someone", "example.test")
     }
 
-    /// A service over one fake Codex CLI signed in to `address()`.
-    fn service(remote: Option<Arc<FakeRemote>>) -> (Arc<AccountLimitService>, tempfile::TempDir) {
+    /// A fake Codex CLI signed in to `address()`.
+    fn codex_cli() -> FakeHarness {
         let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
         harness.account_limits().set(AccountLimit {
             id: "codex".into(),
@@ -1187,10 +1297,24 @@ mod tests {
             checked_at: Utc::now(),
             ..AccountLimit::default()
         });
+        harness
+    }
+
+    /// A service over one fake Codex CLI signed in to `address()`.
+    fn service(remote: Option<Arc<FakeRemote>>) -> (Arc<AccountLimitService>, tempfile::TempDir) {
+        service_with(codex_cli(), remote)
+    }
+
+    /// A service over `harness` (installed), with no proxy profile yet.
+    fn service_with(
+        harness: FakeHarness,
+        remote: Option<Arc<FakeRemote>>,
+    ) -> (Arc<AccountLimitService>, tempfile::TempDir) {
+        let kind = h4rn_harness::Harness::kind(&harness);
         let catalog: Arc<dyn HarnessCatalog> =
             Arc::new(StaticHarnessCatalog::with(Arc::new(harness)));
         let hosts = Arc::new(HostInventory::detect(Arc::clone(&catalog)));
-        hosts.set_installed(vec![HarnessKind::Codex]);
+        hosts.set_installed(vec![kind]);
         let dir = tempfile::tempdir().expect("dir");
         let proxy = Arc::new(
             ProxyService::open(
@@ -1306,12 +1430,14 @@ mod tests {
             Some(AccountLimitsRemoteState::Unsupported)
         );
         assert_eq!(report.sources.len(), 1);
-        // The push's 404 is remembered: no read, and no second push.
-        assert_eq!(remote.fetches.load(Ordering::SeqCst), 0);
+        // The read's 404 is remembered: nothing is pushed to it, and it is
+        // not asked again.
+        assert_eq!(remote.fetches.load(Ordering::SeqCst), 1);
+        assert!(remote.pushes().is_empty());
         service.lock().pushed_at = None;
         service.poll(poller::Poll::Full).await;
-        assert_eq!(remote.pushes().len(), 1);
-        assert_eq!(remote.fetches.load(Ordering::SeqCst), 0);
+        assert!(remote.pushes().is_empty());
+        assert_eq!(remote.fetches.load(Ordering::SeqCst), 1);
 
         let remote = FakeRemote::new(
             Some("m-this"),
@@ -1470,6 +1596,7 @@ mod tests {
                 access_keys: Vec::new(),
                 default: false,
             })
+            .await
             .expect("profile");
         let pending = tokio::spawn({
             let service = Arc::clone(&service);
@@ -1496,6 +1623,7 @@ mod tests {
                     remove_access_keys: Vec::new(),
                 },
             )
+            .await
             .expect("edit");
         let accounts = |report: &AccountLimitsReport| -> Vec<String> {
             report
@@ -1543,10 +1671,12 @@ mod tests {
         let a = service
             .proxy
             .add_profile(profile_draft("a", &fast))
+            .await
             .expect("profile a");
         service
             .proxy
             .add_profile(profile_draft("b", &slow))
+            .await
             .expect("profile b");
         let mut changes = service.subscribe();
         let pending = tokio::spawn({
@@ -1587,6 +1717,7 @@ mod tests {
                     remove_access_keys: Vec::new(),
                 },
             )
+            .await
             .expect("edit");
         let report = pending.await.expect("report");
         let source =
@@ -1612,20 +1743,180 @@ mod tests {
             .find(|source| source.label == "b")
             .expect("b");
         assert_eq!(b.accounts[0].id, "slow-proxy");
-        // The broadcast is the same report, and every push that went out
-        // last carries no account of A's old proxy.
+        // The broadcast is the same report, and the one push that went out
+        // carries no account of A's old proxy: nothing obsolete was ever
+        // uploaded, so nothing needed correcting.
         assert_eq!(changes.recv().await.expect("frame"), report);
         let pushed = remote.pushes();
-        let last = pushed.last().expect("pushed");
-        assert_eq!(
-            source(last, a.id.as_str()),
-            (AccountLimitSourceState::ManagementKeyMissing, Vec::new())
-        );
+        assert_eq!(pushed.len(), 1, "{pushed:?}");
+        for snapshot in &pushed {
+            assert_eq!(
+                source(snapshot, a.id.as_str()),
+                (AccountLimitSourceState::ManagementKeyMissing, Vec::new())
+            );
+        }
         assert_eq!(
             fast.received_requests().await.unwrap_or_default().len(),
             1,
             "A was not read again: it has no key now"
         );
+    }
+
+    fn clear_management_key() -> h4rn_protocol::ProxyProfilePatch {
+        h4rn_protocol::ProxyProfilePatch {
+            name: None,
+            base_url: None,
+            management_key: None,
+            clear_management_key: true,
+            api_key: None,
+            clear_api_key: false,
+            default: None,
+            add_access_keys: Vec::new(),
+            update_access_keys: Vec::new(),
+            remove_access_keys: Vec::new(),
+        }
+    }
+
+    /// The account ids of the source `id` in `report`, if it is there.
+    fn accounts_of(report: &AccountLimitsReport, id: &str) -> Option<Vec<String>> {
+        report
+            .sources
+            .iter()
+            .find(|source| source.id == id)
+            .map(|source| source.accounts.iter().map(|a| a.id.clone()).collect())
+    }
+
+    #[tokio::test]
+    async fn an_edit_waits_for_the_upload_in_progress_and_the_next_one_shares_it() {
+        let hub_a = hub("a-proxy", Duration::ZERO).await;
+        let remote = FakeRemote::new(Some("m-this"), Ok(Vec::new()));
+        let gate = h4rn_harness::Gate::new();
+        *remote.push_gate.lock().expect("gate") = Some(gate.clone());
+        let (service, _dir) = service(Some(Arc::clone(&remote)));
+        let a = service
+            .proxy
+            .add_profile(profile_draft("a", &hub_a))
+            .await
+            .expect("profile a");
+        let publication = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.report(true).await }
+        });
+        while remote.pushes().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The upload is under way: an edit now waits for it.
+        let edit = tokio::spawn({
+            let service = Arc::clone(&service);
+            let id = a.id.clone();
+            async move {
+                service
+                    .proxy
+                    .update_profile(&id, clear_management_key())
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!edit.is_finished(), "the edit landed during the upload");
+        // What is being uploaded was read under the settings still in place.
+        assert_eq!(
+            accounts_of(&remote.pushes()[0], a.id.as_str()),
+            Some(vec!["a-proxy".to_owned()])
+        );
+        gate.release();
+        let report = publication.await.expect("report");
+        assert_eq!(
+            accounts_of(&report, a.id.as_str()),
+            Some(vec!["a-proxy".to_owned()])
+        );
+        edit.await.expect("edit").expect("edited");
+        // The edit lifts the push gap: the very next publication shares the
+        // edited profile, well inside the usual gap.
+        *remote.push_gate.lock().expect("gate") = None;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let report = service.report(true).await;
+        assert_eq!(accounts_of(&report, a.id.as_str()), Some(Vec::new()));
+        let pushed = remote.pushes();
+        assert_eq!(pushed.len(), 2, "{pushed:?}");
+        assert_eq!(accounts_of(&pushed[1], a.id.as_str()), Some(Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn a_routing_toggle_during_a_local_read_is_honoured_at_publication() {
+        let hub_home = hub("home-proxy", Duration::ZERO).await;
+        let harness = codex_cli();
+        let limits = harness.account_limits();
+        let remote = FakeRemote::new(Some("m-this"), Ok(Vec::new()));
+        let (service, _dir) = service_with(harness, Some(Arc::clone(&remote)));
+        let home = service
+            .proxy
+            .add_profile(profile_draft("home", &hub_home))
+            .await
+            .expect("profile");
+        let mut changes = service.subscribe();
+        // The local Codex read is held open while Codex is routed through
+        // the profile.
+        let gate = limits.hold();
+        let publication = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.report(true).await }
+        });
+        while limits.reads() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        service
+            .proxy
+            .set_harness_override(&home.id, HarnessKind::Codex, true, None)
+            .await
+            .expect("route");
+        gate.release();
+        let report = publication.await.expect("report");
+        let shape = |report: &AccountLimitsReport| -> Vec<(String, Vec<HarnessKind>)> {
+            report
+                .sources
+                .iter()
+                .map(|source| (source.id.clone(), source.harnesses.clone()))
+                .collect()
+        };
+        let expected = vec![(home.id.as_str().to_owned(), vec![HarnessKind::Codex])];
+        assert_eq!(shape(&report), expected, "{report:?}");
+        assert_eq!(changes.recv().await.expect("frame"), report);
+        let pushed = remote.pushes();
+        assert!(!pushed.is_empty());
+        for snapshot in &pushed {
+            assert_eq!(shape(snapshot), expected, "{snapshot:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cli_that_hangs_on_version_is_detected_once_however_many_reads_ask() {
+        let harness = codex_cli();
+        let limits = harness.account_limits();
+        let (service, _dir) = service_with(harness, None);
+        limits.hold_detect();
+        for _ in 0..5 {
+            service.lock().cache.clear();
+            let report = service.report(false).await;
+            let account = &report.sources[0].accounts[0];
+            assert_eq!(account.state, AccountLimitState::Error);
+        }
+        assert_eq!(limits.detects(), 1, "one detection, however many reads");
+        assert_eq!(limits.reads(), 0);
+        limits.release_detect();
+        while service
+            .lock()
+            .detections
+            .get(&HarnessKind::Codex)
+            .is_none_or(|detection| detection.done.is_none())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The finished detection is reused for the next read.
+        service.lock().cache.clear();
+        let report = service.report(false).await;
+        assert_eq!(report.sources[0].accounts[0].state, AccountLimitState::Ok);
+        assert_eq!(limits.detects(), 1);
+        assert_eq!(limits.reads(), 1);
     }
 
     #[test]

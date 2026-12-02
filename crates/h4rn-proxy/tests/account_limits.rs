@@ -44,6 +44,7 @@ async fn read(server_uri: &str, key: Option<String>) -> AccountLimitSource {
             access_keys: Vec::new(),
             default: true,
         })
+        .await
         .expect("profile");
     service.account_limits(&profile.id).await.expect("read")
 }

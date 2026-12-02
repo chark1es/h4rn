@@ -180,9 +180,11 @@ async fn a_routed_harness_lists_the_proxy_catalogue() {
             access_keys: Vec::new(),
             default: true,
         })
+        .await
         .expect("profile");
     proxy
         .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true, None)
+        .await
         .expect("toggle");
     let harness = FakeHarness::new();
     let models = harness.models();
@@ -280,6 +282,7 @@ async fn a_toggle_flipped_mid_probe_detects_again_from_the_proxy() {
             access_keys: Vec::new(),
             default: true,
         })
+        .await
         .expect("profile");
     let harness = FakeHarness::new();
     let models = harness.models();
@@ -301,6 +304,7 @@ async fn a_toggle_flipped_mid_probe_detects_again_from_the_proxy() {
     // The toggle flips while it runs, then the probe finishes.
     proxy
         .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true, None)
+        .await
         .expect("toggle");
     gate.release();
 
@@ -398,9 +402,11 @@ async fn fixing_a_failed_profile_reads_its_models_again_unasked() {
     // Nothing listens on this port, so the first read fails.
     let profile = proxy
         .add_profile(draft("local", "http://127.0.0.1:9".into(), true))
+        .await
         .expect("profile");
     proxy
         .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true, None)
+        .await
         .expect("toggle");
     let service = routed_service(&proxy);
     let mut events = service.subscribe();
@@ -417,6 +423,7 @@ async fn fixing_a_failed_profile_reads_its_models_again_unasked() {
                 ..h4rn_protocol::ProxyProfilePatch::empty()
             },
         )
+        .await
         .expect("update");
     let ready = settled_from(&mut events, &profile.id, HarnessModelStatus::Ready).await;
     assert_eq!(ready.models[0].id, "fixed-model");
@@ -440,9 +447,11 @@ async fn a_failed_read_that_overlaps_an_edit_reads_the_new_settings() {
     let proxy = proxy_in(dir.path());
     let profile = proxy
         .add_profile(draft("local", old.uri(), true))
+        .await
         .expect("profile");
     proxy
         .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true, None)
+        .await
         .expect("toggle");
     let service = routed_service(&proxy);
     let mut events = service.subscribe();
@@ -456,6 +465,7 @@ async fn a_failed_read_that_overlaps_an_edit_reads_the_new_settings() {
                 ..h4rn_protocol::ProxyProfilePatch::empty()
             },
         )
+        .await
         .expect("update");
 
     let ready = settled_from(&mut events, &profile.id, HarnessModelStatus::Ready).await;
@@ -472,13 +482,16 @@ async fn another_profiles_error_neither_shows_nor_blocks_a_read() {
     let proxy = proxy_in(dir.path());
     let failing = proxy
         .add_profile(draft("a", "http://127.0.0.1:9".into(), true))
+        .await
         .expect("profile a");
     let server = models_server("b-model").await;
     let working = proxy
         .add_profile(draft("b", server.uri(), false))
+        .await
         .expect("profile b");
     proxy
         .set_harness_override(&failing.id, HarnessKind::ClaudeCode, true, None)
+        .await
         .expect("toggle a");
     let service = routed_service(&proxy);
     let mut events = service.subscribe();
@@ -487,9 +500,11 @@ async fn another_profiles_error_neither_shows_nor_blocks_a_read() {
 
     proxy
         .set_harness_override(&failing.id, HarnessKind::ClaudeCode, false, None)
+        .await
         .expect("untoggle a");
     proxy
         .set_harness_override(&working.id, HarnessKind::ClaudeCode, true, None)
+        .await
         .expect("toggle b");
     let ready = settled_from(&mut events, &working.id, HarnessModelStatus::Ready).await;
     assert_eq!(ready.models[0].id, "b-model");
@@ -540,6 +555,7 @@ async fn a_routed_harness_lists_the_catalogue_of_its_access_key() {
             ],
             ..draft("home", server.uri(), true)
         })
+        .await
         .expect("profile");
     proxy
         .set_harness_override(
@@ -548,6 +564,7 @@ async fn a_routed_harness_lists_the_catalogue_of_its_access_key() {
             true,
             Some("k1".into()),
         )
+        .await
         .expect("toggle");
     let service = routed_service(&proxy);
     let mut events = service.subscribe();
@@ -571,6 +588,7 @@ async fn a_routed_harness_lists_the_catalogue_of_its_access_key() {
             true,
             Some("k0".into()),
         )
+        .await
         .expect("switch key");
     loop {
         let ready = settled_from(&mut events, &profile.id, HarnessModelStatus::Ready).await;
@@ -600,9 +618,11 @@ async fn a_lagged_proxy_subscription_rereads_every_harness() {
     let server = models_server("after-lag").await;
     let profile = proxy
         .add_profile(draft("p", server.uri(), true))
+        .await
         .expect("profile");
     proxy
         .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true, None)
+        .await
         .expect("toggle");
     let (sender, receiver) = broadcast::channel(1);
     for _ in 0..3 {

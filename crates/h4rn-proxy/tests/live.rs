@@ -55,6 +55,7 @@ async fn live_cliproxyapi_detects_lists_and_runs_claude_code() {
             access_keys: Vec::new(),
             default: true,
         })
+        .await
         .expect("profile");
     let id = profile.id.clone();
 
@@ -94,6 +95,7 @@ async fn live_cliproxyapi_detects_lists_and_runs_claude_code() {
 
     service
         .set_harness_override(&id, HarnessKind::ClaudeCode, true, None)
+        .await
         .expect("toggle");
     let applied = service
         .override_for(HarnessKind::ClaudeCode, &model)

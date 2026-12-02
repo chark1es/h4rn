@@ -1582,6 +1582,7 @@ mod tests {
                 ],
                 default: true,
             })
+            .await
             .expect("profile");
         proxy
             .set_harness_override(
@@ -1590,9 +1591,11 @@ mod tests {
                 true,
                 Some("k1".into()),
             )
+            .await
             .expect("claude");
         proxy
             .set_harness_override(&profile.id, HarnessKind::Codex, true, None)
+            .await
             .expect("codex");
         threads.set_proxy(proxy);
 

@@ -14,7 +14,7 @@ const API_KEY: &str = "sk-client-secret";
 const MANAGEMENT_KEY: &str = "mgmt-client-secret";
 const MODEL: &str = "deepseek-v4.1-flash";
 
-fn service() -> (tempfile::TempDir, ProxyService, ProxyProfileId) {
+async fn service() -> (tempfile::TempDir, ProxyService, ProxyProfileId) {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = ProxyService::open(
         dir.path(),
@@ -31,14 +31,16 @@ fn service() -> (tempfile::TempDir, ProxyService, ProxyProfileId) {
             access_keys: Vec::new(),
             default: true,
         })
+        .await
         .expect("profile");
     (dir, service, profile.id)
 }
 
-fn enable_all(service: &ProxyService, id: &ProxyProfileId) {
+async fn enable_all(service: &ProxyService, id: &ProxyProfileId) {
     for kind in harness_kinds() {
         service
             .set_harness_override(id, kind, true, None)
+            .await
             .expect("toggle");
     }
 }
@@ -61,10 +63,10 @@ fn spec_for(applied: &AppliedOverride) -> SessionSpec {
     }
 }
 
-#[test]
-fn claude_recipe_matches_the_golden_environment() {
-    let (_dir, service, id) = service();
-    enable_all(&service, &id);
+#[tokio::test]
+async fn claude_recipe_matches_the_golden_environment() {
+    let (_dir, service, id) = service().await;
+    enable_all(&service, &id).await;
     let applied = service
         .override_for(HarnessKind::ClaudeCode, MODEL)
         .expect("override");
@@ -83,10 +85,10 @@ fn claude_recipe_matches_the_golden_environment() {
     assert!(applied.verified);
 }
 
-#[test]
-fn codex_recipe_matches_the_golden_environment() {
-    let (_dir, service, id) = service();
-    enable_all(&service, &id);
+#[tokio::test]
+async fn codex_recipe_matches_the_golden_environment() {
+    let (_dir, service, id) = service().await;
+    enable_all(&service, &id).await;
     let applied = service
         .override_for(HarnessKind::Codex, MODEL)
         .expect("override");
@@ -104,10 +106,10 @@ fn codex_recipe_matches_the_golden_environment() {
     assert_eq!(applied.env, expected);
 }
 
-#[test]
-fn opencode_recipe_generates_a_provider_config() {
-    let (_dir, service, id) = service();
-    enable_all(&service, &id);
+#[tokio::test]
+async fn opencode_recipe_generates_a_provider_config() {
+    let (_dir, service, id) = service().await;
+    enable_all(&service, &id).await;
     let applied = service
         .override_for(HarnessKind::Opencode, MODEL)
         .expect("override");
@@ -129,10 +131,10 @@ fn opencode_recipe_generates_a_provider_config() {
     assert!(provider["models"].get(MODEL).is_some());
 }
 
-#[test]
-fn antigravity_recipe_is_present_but_unverified() {
-    let (_dir, service, id) = service();
-    enable_all(&service, &id);
+#[tokio::test]
+async fn antigravity_recipe_is_present_but_unverified() {
+    let (_dir, service, id) = service().await;
+    enable_all(&service, &id).await;
     let applied = service
         .override_for(HarnessKind::Antigravity, MODEL)
         .expect("override");
@@ -154,9 +156,9 @@ fn antigravity_recipe_is_present_but_unverified() {
     assert!(!applied.verified);
 }
 
-#[test]
-fn a_profile_without_the_toggle_is_not_applied() {
-    let (_dir, service, id) = service();
+#[tokio::test]
+async fn a_profile_without_the_toggle_is_not_applied() {
+    let (_dir, service, id) = service().await;
     assert!(
         service
             .override_for(HarnessKind::ClaudeCode, MODEL)
@@ -164,6 +166,7 @@ fn a_profile_without_the_toggle_is_not_applied() {
     );
     service
         .set_harness_override(&id, HarnessKind::ClaudeCode, true, None)
+        .await
         .expect("toggle");
     assert!(
         service
@@ -172,6 +175,7 @@ fn a_profile_without_the_toggle_is_not_applied() {
     );
     service
         .set_harness_override(&id, HarnessKind::ClaudeCode, false, None)
+        .await
         .expect("untoggle");
     assert!(
         service
@@ -180,11 +184,12 @@ fn a_profile_without_the_toggle_is_not_applied() {
     );
 }
 
-#[test]
-fn the_thread_model_is_never_replaced() {
-    let (_dir, service, id) = service();
+#[tokio::test]
+async fn the_thread_model_is_never_replaced() {
+    let (_dir, service, id) = service().await;
     service
         .set_harness_override(&id, HarnessKind::ClaudeCode, true, None)
+        .await
         .expect("toggle");
     let applied = service
         .override_for(HarnessKind::ClaudeCode, MODEL)
@@ -202,20 +207,21 @@ fn the_thread_model_is_never_replaced() {
     assert!(profile["harnesses"][0].get("default_model").is_none());
 }
 
-#[test]
-fn routed_profile_follows_the_toggle() {
-    let (_dir, service, id) = service();
+#[tokio::test]
+async fn routed_profile_follows_the_toggle() {
+    let (_dir, service, id) = service().await;
     assert_eq!(service.routed_profile(HarnessKind::Codex), None);
     service
         .set_harness_override(&id, HarnessKind::Codex, true, None)
+        .await
         .expect("toggle");
     assert_eq!(service.routed_profile(HarnessKind::Codex), Some(id));
 }
 
-#[test]
-fn profiles_and_overrides_never_render_a_secret() {
-    let (dir, service, id) = service();
-    enable_all(&service, &id);
+#[tokio::test]
+async fn profiles_and_overrides_never_render_a_secret() {
+    let (dir, service, id) = service().await;
+    enable_all(&service, &id).await;
 
     let profile = service.profile(&id).expect("profile");
     let serialized = serde_json::to_string(&profile).expect("serialize");
@@ -239,9 +245,9 @@ fn profiles_and_overrides_never_render_a_secret() {
     assert!(!metadata.contains(MANAGEMENT_KEY));
 }
 
-#[test]
-fn the_default_profile_is_first_in_the_list() {
-    let (_dir, service, first) = service();
+#[tokio::test]
+async fn the_default_profile_is_first_in_the_list() {
+    let (_dir, service, first) = service().await;
     let second = service
         .add_profile(ProxyProfileDraft {
             name: "second".into(),
@@ -251,6 +257,7 @@ fn the_default_profile_is_first_in_the_list() {
             access_keys: Vec::new(),
             default: true,
         })
+        .await
         .expect("second");
     let profiles = service.profiles();
     assert_eq!(profiles[0].id, second.id);
@@ -258,9 +265,9 @@ fn the_default_profile_is_first_in_the_list() {
     assert!(profiles.iter().any(|profile| profile.id == first));
 }
 
-#[test]
-fn caches_are_invalidated_by_profile_changes() {
-    let (_dir, service, id) = service();
+#[tokio::test]
+async fn caches_are_invalidated_by_profile_changes() {
+    let (_dir, service, id) = service().await;
     // No catalogue has been read yet.
     assert!(service.cached_models(&id, None).is_none());
     assert!(service.model_ids(&id, None).is_empty());
@@ -274,10 +281,10 @@ fn caches_are_invalidated_by_profile_changes() {
     );
 }
 
-#[test]
-fn a_default_or_blank_model_routes_without_a_model() {
-    let (_dir, service, id) = service();
-    enable_all(&service, &id);
+#[tokio::test]
+async fn a_default_or_blank_model_routes_without_a_model() {
+    let (_dir, service, id) = service().await;
+    enable_all(&service, &id).await;
     for kind in harness_kinds() {
         for model in ["default", "", "  "] {
             let applied = service.override_for(kind, model).expect("override");
@@ -292,7 +299,7 @@ fn a_default_or_blank_model_routes_without_a_model() {
     }
 }
 
-fn two_keys() -> (
+async fn two_keys() -> (
     tempfile::TempDir,
     ProxyService,
     ProxyProfileId,
@@ -326,18 +333,21 @@ fn two_keys() -> (
             ],
             default: true,
         })
+        .await
         .expect("profile");
     (dir, service, profile.id, main, cheap)
 }
 
-#[test]
-fn each_harness_session_carries_its_own_access_key() {
-    let (_dir, service, id, main, cheap) = two_keys();
+#[tokio::test]
+async fn each_harness_session_carries_its_own_access_key() {
+    let (_dir, service, id, main, cheap) = two_keys().await;
     service
         .set_harness_override(&id, HarnessKind::ClaudeCode, true, Some("k1".into()))
+        .await
         .expect("claude");
     service
         .set_harness_override(&id, HarnessKind::Codex, true, None)
+        .await
         .expect("codex");
 
     let claude = service
@@ -399,15 +409,17 @@ fn each_harness_session_carries_its_own_access_key() {
     assert!(
         service
             .set_harness_override(&id, HarnessKind::Codex, true, Some("k9".into()))
+            .await
             .is_err()
     );
 }
 
-#[test]
-fn a_single_key_profile_names_no_key_in_its_credential() {
-    let (_dir, service, id) = service();
+#[tokio::test]
+async fn a_single_key_profile_names_no_key_in_its_credential() {
+    let (_dir, service, id) = service().await;
     service
         .set_harness_override(&id, HarnessKind::ClaudeCode, true, None)
+        .await
         .expect("toggle");
     let applied = service
         .override_for(HarnessKind::ClaudeCode, MODEL)

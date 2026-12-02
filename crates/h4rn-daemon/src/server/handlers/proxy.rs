@@ -39,18 +39,21 @@ pub(super) async fn handle(
             .state
             .proxy
             .add_profile(profile)
+            .await
             .map(|profile| ResponseBody::ProxyProfile { profile })
             .map_err(h4rn_proxy::ProxyError::into_proto),
         ClientRequest::UpdateProxyProfile { profile_id, patch } => conn
             .state
             .proxy
             .update_profile(&profile_id, patch)
+            .await
             .map(|profile| ResponseBody::ProxyProfile { profile })
             .map_err(h4rn_proxy::ProxyError::into_proto),
         ClientRequest::RemoveProxyProfile { profile_id } => conn
             .state
             .proxy
             .remove_profile(&profile_id)
+            .await
             .map(|()| ResponseBody::Ack)
             .map_err(h4rn_proxy::ProxyError::into_proto),
         ClientRequest::TestProxyProfile { profile_id } => conn
@@ -80,6 +83,7 @@ pub(super) async fn handle(
             .state
             .proxy
             .set_harness_override(&profile_id, harness, enabled, access_key)
+            .await
             .map(|profile| ResponseBody::ProxyProfile { profile })
             .map_err(h4rn_proxy::ProxyError::into_proto),
         ClientRequest::ApplyProxyOverrides { profile_id } => {
