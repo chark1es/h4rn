@@ -406,10 +406,12 @@ async fn every_access_key_is_probed_and_a_rejected_one_is_named() {
         h4rn_proxy::ProbeKey {
             label: Some("cheap".into()),
             secret: Some(bad.clone()),
+            unreadable: false,
         },
         h4rn_proxy::ProbeKey {
             label: Some("main".into()),
             secret: Some(good.clone()),
+            unreadable: false,
         },
     ]);
     assert!(!format!("{target:?}").contains(&good));
@@ -465,6 +467,7 @@ fn labelled(server: &MockServer, secret: &str) -> ProbeTarget {
         h4rn_proxy::ProbeKey {
             label: Some("cheap".into()),
             secret: Some(secret.into()),
+            unreadable: false,
         },
     ])
 }
@@ -507,4 +510,80 @@ async fn an_empty_list_blames_the_key_only_when_its_allowlist_restricts_it() {
         diagnostic.message,
         "the proxy lists no models for the access key “cheap”"
     );
+}
+
+#[tokio::test]
+async fn a_key_without_a_readable_secret_is_reported_not_probed() {
+    let good = ["good", "-client-", "key"].concat();
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/healthz"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/debug"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", format!("Bearer {good}").as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(openai_models()))
+        .mount(&server)
+        .await;
+    // Anything without that key would be rejected.
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    let target = ProbeTarget::new(server.uri(), None, None).with_access_keys(vec![
+        h4rn_proxy::ProbeKey {
+            label: Some("locked".into()),
+            secret: None,
+            unreadable: true,
+        },
+        h4rn_proxy::ProbeKey {
+            label: Some("gone".into()),
+            secret: None,
+            unreadable: false,
+        },
+        h4rn_proxy::ProbeKey {
+            label: Some("main".into()),
+            secret: Some(good.clone()),
+            unreadable: false,
+        },
+    ]);
+    let report = probe_at(target).await;
+    let codes: Vec<(&str, &str)> = report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.message.as_str()))
+        .collect();
+    assert!(codes.contains(&(
+        "client_key_unreadable",
+        "the secret for key “locked” could not be read on this host"
+    )));
+    assert!(codes.contains(&(
+        "client_key_missing",
+        "no secret is stored for key “gone” on this host"
+    )));
+    assert!(
+        !codes.iter().any(|(code, _)| *code == "client_key_rejected"),
+        "{codes:?}"
+    );
+    assert!(
+        report.capabilities.openai_models,
+        "the readable key was probed"
+    );
+    // No keyless request reached the proxy.
+    let keyless = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|request| request.url.path().starts_with("/v1"))
+        .filter(|request| !request.headers.contains_key("authorization"))
+        .count();
+    assert_eq!(keyless, 0);
 }

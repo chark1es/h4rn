@@ -163,6 +163,9 @@ pub struct ResolvedKey {
     pub secret: Option<String>,
     /// Whether the store has a secret for this key, read or not.
     pub has_secret: bool,
+    /// The secret was asked for and the store could not answer (a locked
+    /// keychain), as opposed to having none.
+    pub unreadable: bool,
 }
 
 impl std::fmt::Debug for ResolvedKey {
@@ -1230,10 +1233,18 @@ impl ProfileStore {
             .iter()
             .map(|key| {
                 let name = key_secret(id.as_str(), &key.id);
-                let secret = match load {
-                    Load::Everything => read(&name),
-                    Load::Key(_) if wanted.as_deref() == Some(key.id.as_str()) => read(&name),
-                    _ => None,
+                let asked = match load {
+                    Load::Everything => true,
+                    Load::Key(_) => wanted.as_deref() == Some(key.id.as_str()),
+                    Load::Presence => false,
+                };
+                let (secret, unreadable) = if asked {
+                    match self.secrets.get(&name) {
+                        Ok(secret) => (secret, false),
+                        Err(_) => (None, true),
+                    }
+                } else {
+                    (None, false)
                 };
                 // A session reads nothing but its own key; for the others it
                 // goes by what is already known.
@@ -1247,6 +1258,7 @@ impl ProfileStore {
                     label: key.label.clone(),
                     has_secret,
                     secret,
+                    unreadable,
                 }
             })
             .collect();
@@ -2383,6 +2395,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["k0", "k1"]
         );
+        // Told apart from a key with no secret, for Test to say so.
+        assert!(profile.access_keys.iter().all(|key| key.unreadable));
     }
 
     #[test]

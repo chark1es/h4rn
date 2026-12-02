@@ -782,6 +782,7 @@ fn target(profile: &ResolvedProfile) -> ProbeTarget {
             .map(|key| ProbeKey {
                 label: Some(key.label.clone()),
                 secret: key.secret.clone(),
+                unreadable: key.unreadable,
             })
             .collect(),
     )

@@ -275,4 +275,6 @@ on the next turn.
 `ProxyTestReport.diagnostics` is ordered error, warning, info. Codes include
 `unreachable`, `unhealthy`, `management_disabled`, `management_key_missing`, `management_open`,
 `management_key_rejected`, `client_key_rejected` (names the access key's label),
-`client_key_no_models`, `client_route_absent`, `models_unreachable` and `management_basic`. Messages and hints never contain a key.
+`client_key_no_models`, `client_key_unreadable` and `client_key_missing` (a key whose secret could
+not be read, or is not stored, on the host; such a key is reported, not probed without a key),
+`client_route_absent`, `models_unreachable` and `management_basic`. Messages and hints never contain a key.

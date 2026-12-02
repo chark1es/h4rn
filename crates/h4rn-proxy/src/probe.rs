@@ -29,12 +29,16 @@ use serde_json::Value;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// One client access key to probe the model routes with.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ProbeKey {
     /// The label diagnostics name it by; `None` for an unnamed key.
     pub label: Option<String>,
-    /// The key, when stored. A key without one is probed keyless.
+    /// The key, when stored. A labelled key without one is reported, not
+    /// probed: without a key the proxy would only say it was rejected.
     pub secret: Option<String>,
+    /// The secret store could not be read for this key (as opposed to it
+    /// holding none).
+    pub unreadable: bool,
 }
 
 impl std::fmt::Debug for ProbeKey {
@@ -42,6 +46,7 @@ impl std::fmt::Debug for ProbeKey {
         f.debug_struct("ProbeKey")
             .field("label", &self.label)
             .field("has_secret", &self.secret.is_some())
+            .field("unreadable", &self.unreadable)
             .finish()
     }
 }
@@ -83,6 +88,7 @@ impl ProbeTarget {
                     vec![ProbeKey {
                         label: None,
                         secret: Some(secret),
+                        unreadable: false,
                     }]
                 })
                 .unwrap_or_default(),
@@ -398,10 +404,7 @@ async fn probe_models(
     diagnostics: &mut Vec<ProxyDiagnostic>,
 ) {
     let keys = if target.access_keys.is_empty() {
-        vec![ProbeKey {
-            label: None,
-            secret: None,
-        }]
+        vec![ProbeKey::default()]
     } else {
         target.access_keys.clone()
     };
@@ -419,6 +422,26 @@ async fn probe_models(
         _ => None,
     };
     for key in &keys {
+        // A named key with no secret to send: say so instead of probing
+        // keyless and reporting the proxy's rejection.
+        if let (Some(label), None) = (&key.label, &key.secret) {
+            diagnostics.push(if key.unreadable {
+                ProxyDiagnostic::new(
+                    ProxyDiagnosticLevel::Error,
+                    "client_key_unreadable",
+                    format!("the secret for key “{label}” could not be read on this host"),
+                    Some("Unlock the OS keychain on this host, or replace the key".into()),
+                )
+            } else {
+                ProxyDiagnostic::new(
+                    ProxyDiagnosticLevel::Error,
+                    "client_key_missing",
+                    format!("no secret is stored for key “{label}” on this host"),
+                    Some("Replace the key to store it again".into()),
+                )
+            });
+            continue;
+        }
         let restricted = config.as_ref().is_some_and(|config| {
             key.secret
                 .as_deref()
