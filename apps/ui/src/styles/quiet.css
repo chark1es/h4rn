@@ -1139,7 +1139,6 @@
 .q-th-titles {
   flex: 1 1 120px;
   min-width: 0;
-  container: q-titles / inline-size;
 }
 .q-th-titles h1 {
   margin: 0;
@@ -1150,6 +1149,36 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* The thread header reads like T3 Code's: the project, quiet, then the
+   thread's title, on one line. The project gives way only once the title is
+   down to a short readable width. */
+.q-th-crumb {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.q-th-crumb > .proj {
+  flex: 0 1 auto;
+  min-width: 32px;
+  max-width: max-content;
+  color: var(--fg-3);
+}
+.q-th-crumb > .q-sep {
+  flex: none;
+  margin: 0 8px;
+}
+.q-th-crumb > .q-th-name {
+  flex: 0 100000 auto;
+  min-width: 64px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--fg);
 }
 .q-prov {
   display: flex;
@@ -1165,67 +1194,6 @@
 .q-prov .q-sep {
   margin: 0 2px;
 }
-/* The thread header's breadcrumb uses every pixel the header can spare.
-   Each crumb starts at a short readable width and grows to its full name in
-   order (host, harness, model, branch), so the branch ellipsizes first and
-   the model next while host and harness stay whole. A crumb whose short
-   width no longer fits wraps onto a second line the fixed height hides, so
-   crumbs drop from the end only when even their short form has no room. */
-.q-prov.q-crumbs {
-  flex-wrap: wrap;
-  align-content: flex-start;
-  height: 22px;
-}
-.q-crumbs > * {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: max-content;
-}
-.q-crumbs > .hst,
-.q-crumbs > .hn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.q-crumbs > .hst {
-  flex: 100000 1 48px;
-}
-.q-crumbs > .hn {
-  flex: 10000 1 80px;
-}
-.q-crumbs > .opt {
-  flex: 100 1 64px;
-}
-.q-crumbs > .chg {
-  flex: 10 1 40px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.q-crumbs > .br {
-  flex: 1 1 72px;
-}
-/* The harness picker is a control, so it leaves outright (rather than
-   wrapping out of sight, where Tab could still reach it) once it and the
-   host's floor no longer fit, and the crumbs after it go with it. */
-@container q-titles (max-width: 134px) {
-  .q-crumbs > :not(.hst) {
-    display: none;
-  }
-}
-.q-prov .br {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-}
-/* The model and its separator sit on the same 6px rhythm as the rest. */
-.q-prov .opt {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
 .q-signin-details .q-mono {
   display: block;
   margin-top: 4px;
@@ -1236,8 +1204,7 @@
 [data-slot="drawer-content"] .q-mono {
   font-size: 13px;
 }
-.q-prov .br .q-mono,
-.q-prov .q-branch {
+.q-ctx-foot .br .q-mono {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2578,6 +2545,47 @@
 }
 /* Runs on the composer's content edges: its text column on the left and its
    send button's edge on the right. */
+/* Where the thread runs, under the composer: host and harness on the left,
+   branch on the right. The branch ellipsizes first, then the host. */
+.q-ctx-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg-2);
+  padding: 0 10px 0 14px;
+  margin-top: -4px;
+}
+.q-ctx-foot > .q-sep {
+  margin: 0 2px;
+  flex: none;
+}
+.q-ctx-foot > .hst,
+.q-ctx-foot > .hn,
+.q-ctx-foot > .br {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.q-ctx-foot > .hst {
+  flex: 0 10 auto;
+  min-width: 48px;
+}
+.q-ctx-foot > .hn {
+  flex: none;
+}
+.q-ctx-foot > .grow {
+  flex: 1 1 12px;
+}
+.q-ctx-foot > .br {
+  flex: 0 100 auto;
+  gap: 4px;
+  min-width: 48px;
+}
 .q-usage-foot {
   display: flex;
   gap: 14px;

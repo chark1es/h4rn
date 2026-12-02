@@ -248,23 +248,6 @@ export function effortLabel(effort: string): string {
 }
 
 /**
- * The settings a thread shows next to its model, quietly.
- *
- * The mode is compared with the device's default for new threads; effort and
- * fast are compared with the harness defaults (unset). `reasoning_effort` is
- * optional on the wire, so an older daemon's thread simply has none.
- */
-export function nonDefaultSettings(summary: ThreadSummary, defaultMode: RuntimeMode): string[] {
-  const parts: string[] = [];
-  if ((summary.runtime_mode ?? "approval_required") !== defaultMode) {
-    parts.push(modeLabel(summary.runtime_mode ?? "approval_required"));
-  }
-  if (summary.reasoning_effort) parts.push(effortLabel(summary.reasoning_effort));
-  if (summary.fast) parts.push(i18n.t("common:fast"));
-  return parts;
-}
-
-/**
  * The choices the model picker offers: the live session's catalogue, the
  * models the harness itself listed before the first session, and proxy models.
  *

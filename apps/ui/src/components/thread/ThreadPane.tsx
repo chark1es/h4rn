@@ -34,6 +34,7 @@ import { Composer } from "./Composer";
 import { GuestRequestCard } from "./GuestRequestCard";
 import { PhoneApprovalSheet, PhoneApprovalSummary } from "./PhoneApproval";
 import { RewindDialog } from "./RewindDialog";
+import { ThreadContextBar } from "./ThreadContextBar";
 import { ThreadHeader } from "./ThreadHeader";
 import { ThreadStream, ThreadStreamSkeleton } from "./ThreadStream";
 
@@ -427,6 +428,7 @@ export function ThreadPane({ threadId }: { threadId: string }) {
                 <GuestRequestCard threadId={threadId} />
                 <ApprovalCard threadId={threadId} />
                 <Composer summary={summary} />
+                <ThreadContextBar summary={summary} host={host} />
                 <UsageFooter threadId={threadId} />
               </>
             )}
