@@ -197,7 +197,8 @@ async fn a_routed_harness_lists_the_proxy_catalogue() {
     assert_eq!(
         first[0].source,
         HarnessModelSource::Proxy {
-            profile_id: profile.id.clone()
+            profile_id: profile.id.clone(),
+            access_key: None,
         }
     );
     assert_eq!(first[0].status, HarnessModelStatus::Detecting);
@@ -305,6 +306,7 @@ async fn a_toggle_flipped_mid_probe_detects_again_from_the_proxy() {
 
     let routed = HarnessModelSource::Proxy {
         profile_id: profile.id.clone(),
+        access_key: None,
     };
     let settled = loop {
         let catalog = next_settled(&mut events).await;
@@ -377,12 +379,13 @@ async fn settled_from(
     profile: &h4rn_protocol::ProxyProfileId,
     status: HarnessModelStatus,
 ) -> HarnessModelCatalog {
-    let source = HarnessModelSource::Proxy {
-        profile_id: profile.clone(),
-    };
     loop {
         let catalog = next_settled(events).await;
-        if catalog.source == source && catalog.status == status {
+        let from = matches!(
+            &catalog.source,
+            HarnessModelSource::Proxy { profile_id, .. } if profile_id == profile
+        );
+        if from && catalog.status == status {
             return catalog;
         }
     }
@@ -551,6 +554,14 @@ async fn a_routed_harness_lists_the_catalogue_of_its_access_key() {
     service.start();
     let ready = settled_from(&mut events, &profile.id, HarnessModelStatus::Ready).await;
     assert_eq!(ready.models[0].id, "cheap-model");
+    assert_eq!(
+        ready.source,
+        HarnessModelSource::Proxy {
+            profile_id: profile.id.clone(),
+            access_key: Some("k1".into()),
+        },
+        "the list names the key it was read with"
+    );
 
     // Choosing the other key lists its catalogue.
     proxy

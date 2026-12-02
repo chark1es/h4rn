@@ -801,6 +801,7 @@ impl HarnessModelService {
                     models: catalog.models.iter().map(proxy_model).collect(),
                     source: HarnessModelSource::Proxy {
                         profile_id: profile,
+                        access_key: route.access_key.clone(),
                     },
                     fetched_at: Some(catalog.fetched_at),
                     error,
@@ -817,6 +818,7 @@ impl HarnessModelService {
                     models: Vec::new(),
                     source: HarnessModelSource::Proxy {
                         profile_id: profile,
+                        access_key: route.access_key.clone(),
                     },
                     fetched_at: None,
                     error,

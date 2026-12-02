@@ -5209,7 +5209,16 @@ class MockDaemon {
               mockModel(model.id, model.display_name ?? null, false, []),
             )
           : MOCK_HARNESS_MODELS[harness],
-        source: routed ? { kind: "proxy", profile_id: routed.id } : { kind: "harness" },
+        source: routed
+          ? {
+              kind: "proxy",
+              profile_id: routed.id,
+              access_key:
+                routed.harnesses.find((row) => row.harness === harness)?.access_key ??
+                routed.access_keys?.[0]?.id ??
+                null,
+            }
+          : { kind: "harness" },
         fetched_at: iso(),
         error: null,
         refreshing: false,

@@ -113,7 +113,8 @@ Access keys:
 - Each `ProxyAccessKey` carries `has_secret`: `false` when no secret is stored for it or the secret
   store could not read it, which Settings shows instead of "stored on <host>".
 - `ProxyHarnessOverride.access_key` is the toggle's choice (`null` = the first key), and
-  `ProxyModelCatalog.access_key` says which key a catalogue was read with.
+  `ProxyModelCatalog.access_key` says which key a catalogue was read with, as does
+  `HarnessModelSource::Proxy.access_key` on a routed harness's model list.
 - To change only a harness's key, resend its current `enabled` with the new `access_key`.
 - Every new field has a serde default, so older clients and older daemons interoperate.
 
