@@ -2858,6 +2858,10 @@
   flex: 1;
   overflow: auto;
   min-height: 0;
+  /* The scroller must be the containing block. Otherwise absolutely placed
+     descendants (a switch's visually hidden input) resolve against .q-main,
+     sit at their unscrolled offset, and stretch the whole document. */
+  position: relative;
 }
 /* A page header lines its title and actions up with the page body below:
    the same centred width (--page-w) and gutter (--page-gutter). */
@@ -4557,6 +4561,8 @@
   flex: 1;
   overflow: auto;
   min-height: 0;
+  /* Contain absolutely placed descendants; see .q-page. */
+  position: relative;
 }
 .q-ph-group {
   margin: 0 16px 22px;
