@@ -1,10 +1,11 @@
-import type { LimitWindow, UsageBucketPoint } from "@/gen";
+import type { AccountLimit, AccountLimitMachine, LimitWindow, UsageBucketPoint } from "@/gen";
 import {
   activeLocale,
   formatClock,
   formatClockUnit,
   formatCountdown,
   formatDateTime,
+  formatList,
   formatNumber,
   i18n,
 } from "@/lib/i18n";
@@ -164,13 +165,53 @@ export function windowSpanName(minutes: number): string {
   return t("usage:accountLimits.window.minutes", { count: minutes });
 }
 
+/** Words Antigravity's quota buckets use after the family, worded here. */
+const ANTIGRAVITY_PARTS: Record<
+  string,
+  "daily" | "weekly" | "monthly" | "quota" | "reportedQuota"
+> = {
+  daily: "daily",
+  weekly: "weekly",
+  monthly: "monthly",
+  quota: "quota",
+  "reported quota": "reportedQuota",
+};
+
+/**
+ * An Antigravity window: the model family first, then the span ("Gemini ·
+ * 5-hour", "Claude & GPT · Weekly"). The family keeps the provider's name;
+ * the "(shared)" the daemon adds to the Claude and GPT bucket is dropped,
+ * since one meter for both already says so.
+ */
+function antigravityWindowName(window: LimitWindow, label: string): string {
+  const t = i18n.t.bind(i18n);
+  const family = (raw: string) => raw.replace(/\s*\(shared\)\s*$/i, "").trim();
+  const known = window.kind === "session" || window.kind === "weekly" || window.kind === "daily";
+  if (known && window.window_minutes) {
+    return t("usage:accountLimits.window.family", {
+      family: family(label),
+      window: windowSpanName(window.window_minutes),
+    });
+  }
+  const split = label.lastIndexOf(" · ");
+  if (split < 0) return family(label);
+  const part = label.slice(split + 3).trim();
+  const key = ANTIGRAVITY_PARTS[part.toLowerCase()];
+  return t("usage:accountLimits.window.family", {
+    family: family(label.slice(0, split)),
+    window: key ? t(`usage:accountLimits.window.${key}`) : part,
+  });
+}
+
 /**
  * What a window is called. Known ids and lengths are worded here; anything
- * else keeps the provider's own label (a model, a plugin metric).
+ * else keeps the provider's own label (a model, a plugin metric). `provider`
+ * picks a provider's own naming, Antigravity's family-first one.
  */
-export function windowName(window: LimitWindow): string {
+export function windowName(window: LimitWindow, provider?: string): string {
   const t = i18n.t.bind(i18n);
   const { id, label } = window;
+  if (provider === "antigravity" && label) return antigravityWindowName(window, label);
   if (id === "five_hour") return windowSpanName(300);
   if (id === "seven_day") return windowSpanName(10_080);
   if (id.startsWith("seven_day:")) {
@@ -238,4 +279,50 @@ export function resetCountdown(iso: string | null, now = Date.now()): string | n
   const then = Date.parse(iso);
   if (!Number.isFinite(then) || then <= now) return null;
   return formatCountdown((then - now) / 1000);
+}
+
+/**
+ * A machine as the Limits view names it: the answering daemon's own one is
+ * "this machine" whatever connect calls it; one without a name is "another
+ * machine".
+ */
+export function machineName(machine: AccountLimitMachine, start = false): string {
+  const t = i18n.t.bind(i18n);
+  if (machine.local) {
+    return start
+      ? t("usage:accountLimits.thisMachine")
+      : t("usage:accountLimits.thisMachineInline");
+  }
+  if (machine.label) return machine.label;
+  return start
+    ? t("usage:accountLimits.otherMachine")
+    : t("usage:accountLimits.otherMachineInline");
+}
+
+/**
+ * Where else an account was found, as one short phrase: "Also on orion",
+ * "Also on orion, atlas", "Also via home", "Also on orion, via home". A
+ * machine's own CLIs read as the machine; a proxy profile reads as the
+ * profile. `null` when the account was found only where it is listed.
+ */
+export function alsoOnText(account: AccountLimit): string | null {
+  const machines: string[] = [];
+  const proxies: string[] = [];
+  for (const sighting of account.also_in) {
+    if (sighting.kind === "proxy") {
+      const name = sighting.label || sighting.source_id;
+      if (name && !proxies.includes(name)) proxies.push(name);
+    } else {
+      const name = machineName(sighting.machine);
+      if (!machines.includes(name)) machines.push(name);
+    }
+  }
+  const t = i18n.t.bind(i18n);
+  const list = (names: string[]) => formatList(names, "conjunction", "narrow");
+  if (machines.length > 0 && proxies.length > 0) {
+    return t("usage:accountLimits.alsoOnVia", { machines: list(machines), proxies: list(proxies) });
+  }
+  if (machines.length > 0) return t("usage:accountLimits.alsoOn", { machines: list(machines) });
+  if (proxies.length > 0) return t("usage:accountLimits.alsoVia", { proxies: list(proxies) });
+  return null;
 }

@@ -1,7 +1,8 @@
+import { Fragment } from "react";
 import { useTranslation } from "react-i18next";
 import { EntityAvatar } from "@/components/agent/EntityAvatar";
 import { Tip } from "@/components/ui/tooltip";
-import type { AccountLimit, AccountLimitSource, LimitWindow } from "@/gen";
+import type { AccountLimit, AccountLimitMachine, AccountLimitSource, LimitWindow } from "@/gen";
 import { useNow } from "@/hooks/use-now";
 import { harnessLabel, harnessSeed } from "@/lib/entities";
 import { absoluteDateTime, absoluteTime } from "@/lib/format";
@@ -10,8 +11,10 @@ import { navigate, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
 
 import {
+  alsoOnText,
   formatPercent,
   limitTone,
+  machineName,
   resetCountdown,
   windowAmountLeft,
   windowName,
@@ -27,6 +30,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   openai: "OpenAI",
   antigravity: "Antigravity",
   gemini: "Gemini",
+  "opencode-go": "OpenCode Go",
   synthetic: "Synthetic",
 };
 
@@ -36,10 +40,23 @@ function providerName(provider: string): string {
   return provider ? provider.charAt(0).toUpperCase() + provider.slice(1) : provider;
 }
 
-/** A local account is its harness; a proxy credential is its provider. */
+/** Subscriptions sold apart from their harness, named themselves rather than by the harness. */
+const OWN_NAME = new Set(["opencode-go"]);
+
+/**
+ * A local account is its harness; a proxy credential is its provider. A
+ * subscription sold apart from its harness (OpenCode Go) is named itself.
+ */
 function accountName(source: AccountLimitSource, account: AccountLimit): string {
-  if (source.kind === "local" && account.harness) return harnessLabel(account.harness);
+  if (source.kind === "local" && account.harness && !OWN_NAME.has(account.provider)) {
+    return harnessLabel(account.harness);
+  }
   return providerName(account.provider);
+}
+
+/** Sections are per machine and source; the same source id recurs on every machine. */
+function sourceKey(source: AccountLimitSource): string {
+  return `${source.machine?.id ?? ""}:${source.kind}:${source.id}`;
 }
 
 function openProxySettings(): void {
@@ -53,9 +70,32 @@ export function AccountLimitsChecked() {
   const now = useNow(30_000);
   if (!checkedAt) return null;
   return (
-    <Tip label={absoluteDateTime(checkedAt)} type="description">
-      <span>{t("accountLimits.checked", { when: formatRelativeTime(checkedAt, now) })}</span>
-    </Tip>
+    <>
+      <Tip label={absoluteDateTime(checkedAt)} type="description">
+        <span>{t("accountLimits.checked", { when: formatRelativeTime(checkedAt, now) })}</span>
+      </Tip>
+      <AccountLimitsRemoteNote />
+    </>
+  );
+}
+
+/**
+ * One quiet line when other machines' accounts are missing: signed out of
+ * Connect, Connect unreachable, or a Connect too old to share them. Nothing
+ * while every machine is in, or when the user only has this machine.
+ */
+export function AccountLimitsRemoteNote({ phone = false }: { phone?: boolean }) {
+  const { t } = useTranslation("usage");
+  const remote = useUsage((state) => state.accountLimits?.remote_state ?? null);
+  const otherHosts = useApp((state) => Object.keys(state.hosts ?? {}).length > 1);
+  if (!remote || remote === "ok" || !otherHosts) return null;
+  const text = t(`accountLimits.remote.${remote}`);
+  if (phone) return <p className="q-faint q-acct-remote">{text}</p>;
+  return (
+    <>
+      <span className="q-sep">·</span>
+      <span>{text}</span>
+    </>
   );
 }
 
@@ -100,24 +140,58 @@ export function AccountLimits({ phone = false }: { phone?: boolean }) {
   return (
     <>
       {report.sources.map((source) => (
-        <Source key={`${source.kind}:${source.id}`} source={source} now={now} phone={phone} />
+        <Source key={sourceKey(source)} source={source} now={now} phone={phone} />
       ))}
     </>
   );
 }
 
-function SourceAside({ source }: { source: AccountLimitSource }) {
+const LOCAL_MACHINE: AccountLimitMachine = { id: "", label: "", local: true, observed_at: "" };
+
+/**
+ * What a section is called: "This machine" and other machines by name for
+ * their own CLIs, a proxy profile by its name.
+ */
+function sourceHeading(source: AccountLimitSource): string {
+  if (source.kind === "proxy") return source.label || source.id;
+  return machineName(source.machine ?? LOCAL_MACHINE, true);
+}
+
+function SourceAside({ source, now }: { source: AccountLimitSource; now: number }) {
   const { t } = useTranslation("usage");
   const harnesses =
     source.harnesses.length > 0
       ? formatList(source.harnesses.map(harnessLabel), "conjunction", "narrow")
       : t("accountLimits.noHarness");
-  if (source.kind === "local") return <>{harnesses}</>;
+  const parts: Array<{ key: string; node: React.ReactNode }> = [];
+  if (source.stale && source.machine) {
+    const seen = source.machine.observed_at || source.checked_at;
+    parts.push({
+      key: "stale",
+      node: (
+        <Tip
+          label={t("accountLimits.staleHint", { time: absoluteDateTime(seen) })}
+          type="description"
+        >
+          <span>{t("accountLimits.observed", { when: formatRelativeTime(seen, now) })}</span>
+        </Tip>
+      ),
+    });
+  }
+  // A proxy profile read by another machine says whose it is.
+  if (source.kind === "proxy" && source.machine && !source.machine.local) {
+    parts.push({ key: "machine", node: machineName(source.machine, true) });
+  }
+  if (source.kind === "proxy") parts.push({ key: "proxy", node: "CLIProxyAPI" });
+  parts.push({ key: "harnesses", node: harnesses });
   return (
     <>
-      CLIProxyAPI
-      <span className="q-sep">·</span>
-      {harnesses}
+      {parts.map((part, index) => (
+        <Fragment key={part.key}>
+          {index > 0 ? <span className="q-sep">·</span> : null}
+          {part.node}
+        </Fragment>
+      ))}
     </>
   );
 }
@@ -132,9 +206,8 @@ function Source({
   phone: boolean;
 }) {
   const { t } = useTranslation("usage");
-  const heading =
-    source.kind === "local" ? t("accountLimits.thisMachine") : source.label || source.id;
-  const headingId = `q-acct-src-${source.kind}-${source.id}`;
+  const heading = sourceHeading(source);
+  const headingId = `q-acct-src-${sourceKey(source).replace(/[^\w-]/g, "-")}`;
 
   const body =
     source.state !== "ok" ? (
@@ -157,7 +230,7 @@ function Source({
         <div className="q-ph-gh q-acct-gh">
           <h2 id={headingId}>{heading}</h2>
           <span className="aside">
-            <SourceAside source={source} />
+            <SourceAside source={source} now={now} />
           </span>
         </div>
         <div className="q-ph-group">{body}</div>
@@ -170,7 +243,7 @@ function Source({
       <div className="q-sec-h">
         <h2 id={headingId}>{heading}</h2>
         <span className="aside">
-          <SourceAside source={source} />
+          <SourceAside source={source} now={now} />
         </span>
       </div>
       {body}
@@ -235,7 +308,9 @@ function Account({
   now: number;
 }) {
   const name = accountName(source, account);
-  const label = account.label ?? (source.kind === "proxy" ? account.id : null);
+  const raw = account.label ?? (source.kind === "proxy" ? account.id : null);
+  // OpenCode Go has no email; its label is its name.
+  const label = raw === name ? null : raw;
   const disabled = account.state === "disabled";
 
   return (
@@ -256,17 +331,51 @@ function Account({
       {account.windows.length > 0 && !disabled ? (
         <div className="q-lw-list">
           {account.windows.map((window) => (
-            <WindowRow key={window.id} window={window} now={now} />
+            <WindowRow key={window.id} window={window} provider={account.provider} now={now} />
           ))}
         </div>
       ) : (
-        <AccountNote account={account} />
+        <AccountNote account={account} name={name} />
       )}
     </div>
   );
 }
 
-/** The few facts that change what the account can do now: cooling, disabled, observed, credits. */
+/**
+ * Where else the same account was found, in the line's faint text; the Tip
+ * lists every machine it was read on and when.
+ */
+function AlsoOn({ account, now }: { account: AccountLimit; now: number }) {
+  const { t } = useTranslation("usage");
+  const text = alsoOnText(account);
+  if (!text) return null;
+  const body = <span>{text}</span>;
+  if (account.machines.length === 0) return body;
+  return (
+    <Tip
+      type="description"
+      label={
+        <span className="q-acct-seen">
+          {account.machines.map((machine) => (
+            <span key={`${machine.local}:${machine.id}`}>
+              {t("accountLimits.readOn", {
+                machine: machineName(machine, true),
+                when: formatRelativeTime(machine.observed_at, now),
+              })}
+            </span>
+          ))}
+        </span>
+      }
+    >
+      {body}
+    </Tip>
+  );
+}
+
+/**
+ * The facts beside the account's name: where else it was found, then what
+ * changes what it can do now (cooling, disabled, observed, credits).
+ */
 function AccountMeta({ account, now }: { account: AccountLimit; now: number }) {
   const { t } = useTranslation("usage");
   const cooling =
@@ -276,6 +385,7 @@ function AccountMeta({ account, now }: { account: AccountLimit; now: number }) {
     .map((window) => window.observed_at as string)
     .sort()[0];
   const items: React.ReactNode[] = [];
+  if (account.also_in.length > 0) items.push(<AlsoOn key="also" account={account} now={now} />);
   if (cooling) {
     items.push(
       <Tip
@@ -311,13 +421,15 @@ function AccountMeta({ account, now }: { account: AccountLimit; now: number }) {
 }
 
 /** One faint line for an account with nothing to measure. */
-function AccountNote({ account }: { account: AccountLimit }) {
+function AccountNote({ account, name }: { account: AccountLimit; name: string }) {
   const { t } = useTranslation("usage");
   if (account.state === "disabled") return null;
   const text =
-    account.state === "ok"
-      ? t("accountLimits.noWindows")
-      : t(`accountLimits.accountState.${account.state}`);
+    account.detail_code === "sign_in_expired"
+      ? t("accountLimits.signInExpired", { harness: name })
+      : account.state === "ok"
+        ? t("accountLimits.noWindows")
+        : t(`accountLimits.accountState.${account.state}`);
   return (
     <p className="q-acct-note">
       {account.state === "error" && account.detail ? (
@@ -331,9 +443,17 @@ function AccountNote({ account }: { account: AccountLimit }) {
   );
 }
 
-function WindowRow({ window, now }: { window: LimitWindow; now: number }) {
+function WindowRow({
+  window,
+  provider,
+  now,
+}: {
+  window: LimitWindow;
+  provider: string;
+  now: number;
+}) {
   const { t } = useTranslation("usage");
-  const name = windowName(window);
+  const name = windowName(window, provider);
   const remaining = windowRemainingPercent(window);
   const tone = limitTone(remaining);
   const amount = windowAmountLeft(window);

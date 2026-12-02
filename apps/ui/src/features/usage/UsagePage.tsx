@@ -23,7 +23,7 @@ import { formatNumber, i18n } from "@/lib/i18n";
 import { navigate, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
 
-import { AccountLimits, AccountLimitsChecked } from "./AccountLimits";
+import { AccountLimits, AccountLimitsChecked, AccountLimitsRemoteNote } from "./AccountLimits";
 import { AutoResumeCards } from "./AutoResumeCard";
 import {
   axisMoney,
@@ -900,6 +900,7 @@ export function UsagePage() {
               <RangePicker compact />
             </div>
           )}
+          {limits ? <AccountLimitsRemoteNote phone /> : null}
           <OfflineNote />
           <AutoResumeCards compact />
           {limits ? (

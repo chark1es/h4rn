@@ -1,8 +1,17 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { LimitWindow, UsageBucketPoint, UsageReport, UsageTotals } from "@/gen";
+import type {
+  AccountLimit,
+  AccountLimitMachine,
+  AccountLimitSighting,
+  LimitWindow,
+  UsageBucketPoint,
+  UsageReport,
+  UsageTotals,
+} from "@/gen";
 import { setLocalePreference } from "@/lib/i18n";
 import {
+  alsoOnText,
   bucketLabel,
   bucketTotal,
   countdownPrecise,
@@ -255,6 +264,90 @@ describe("account limit windows", () => {
     expect(windowName(limitWindow({ id: "odd", kind: "daily", window_minutes: null }))).toBe(
       "Daily",
     );
+  });
+
+  it("names OpenCode Go's windows by their length", () => {
+    expect(windowName(limitWindow({ id: "go_rolling", window_minutes: 300 }), "opencode-go")).toBe(
+      "5-hour",
+    );
+    expect(
+      windowName(
+        limitWindow({ id: "go_weekly", kind: "weekly", window_minutes: 10_080 }),
+        "opencode-go",
+      ),
+    ).toBe("Weekly");
+    expect(
+      windowName(
+        limitWindow({ id: "go_monthly", kind: "monthly", window_minutes: null }),
+        "opencode-go",
+      ),
+    ).toBe("Monthly");
+  });
+
+  it("names Antigravity's windows family first, wording the parts it knows", async () => {
+    const name = (fields: Partial<LimitWindow>) => windowName(limitWindow(fields), "antigravity");
+    expect(name({ id: "gemini-5h", label: "Gemini", window_minutes: 300 })).toBe("Gemini · 5-hour");
+    expect(
+      name({
+        id: "3p-weekly",
+        kind: "weekly",
+        label: "Claude & GPT (shared)",
+        window_minutes: 10_080,
+      }),
+    ).toBe("Claude & GPT · Weekly");
+    expect(name({ id: "gemini-argon-daily", kind: "other", label: "Gemini Argon · Daily" })).toBe(
+      "Gemini Argon · Daily",
+    );
+    expect(name({ id: "gemini-quota", kind: "other", label: "Gemini · Reported quota" })).toBe(
+      "Gemini · Reported quota",
+    );
+    expect(name({ id: "x", kind: "other", label: "Gemini Carbon · Burst" })).toBe(
+      "Gemini Carbon · Burst",
+    );
+    // Without a provider the family label stays as given, as for any other provider.
+    expect(windowName(limitWindow({ id: "gemini-5h", label: "Gemini", window_minutes: 300 }))).toBe(
+      "Gemini",
+    );
+
+    await setLocalePreference("ja");
+    expect(
+      name({ id: "gemini-weekly", kind: "weekly", label: "Gemini", window_minutes: 10_080 }),
+    ).toBe("Gemini · 週次");
+    expect(name({ id: "gemini-quota", kind: "other", label: "Gemini · Reported quota" })).toBe(
+      "Gemini · 報告されたクォータ",
+    );
+  });
+
+  it("says compactly where else an account was found", () => {
+    const machine = (label: string, local = false): AccountLimitMachine => ({
+      id: `mch_${label}`,
+      label,
+      local,
+      observed_at: "2026-11-13T15:00:00Z",
+    });
+    const on = (label: string): AccountLimitSighting => ({
+      source_id: "local",
+      kind: "local",
+      label: "",
+      machine: machine(label),
+    });
+    const via = (label: string, where = machine("atlas", true)): AccountLimitSighting => ({
+      source_id: label,
+      kind: "proxy",
+      label,
+      machine: where,
+    });
+    const account = (also_in: AccountLimitSighting[]) => ({ also_in }) as AccountLimit;
+    expect(alsoOnText(account([]))).toBeNull();
+    expect(alsoOnText(account([on("orion")]))).toBe("Also on orion");
+    expect(alsoOnText(account([on("orion"), on("atlas"), on("orion")]))).toBe(
+      "Also on orion, atlas",
+    );
+    expect(alsoOnText(account([via("home")]))).toBe("Also via home");
+    // The same proxy seen from two machines is one place.
+    expect(alsoOnText(account([via("home"), via("home", machine("orion"))]))).toBe("Also via home");
+    expect(alsoOnText(account([on("orion"), via("home")]))).toBe("Also on orion, via home");
+    expect(alsoOnText(account([on("")]))).toBe("Also on another machine");
   });
 
   it("writes what is left of a credit metric as money or in its unit", () => {

@@ -172,8 +172,25 @@
       "credits": "クレジット",
       "other": "上限",
       "scoped": "{{window}} · {{scope}}",
-      "extraUsage": "追加使用量"
-    }
+      "extraUsage": "追加使用量",
+      "family": "{{family}} · {{window}}",
+      "quota": "クォータ",
+      "reportedQuota": "報告されたクォータ"
+    },
+    "thisMachineInline": "このマシン",
+    "otherMachine": "別のマシン",
+    "otherMachineInline": "別のマシン",
+    "alsoOn": "{{machines}} にもあり",
+    "alsoVia": "{{proxies}} 経由でもあり",
+    "alsoOnVia": "{{machines}} にも、{{proxies}} 経由でもあり",
+    "readOn": "{{machine}}: {{when}}に取得",
+    "staleHint": "最後の共有: {{time}}。そのマシンから新しい値は届いていません。",
+    "remote": {
+      "signed_out": "このマシンのみ表示中 — 他のマシンも含めるには Connect にサインインしてください",
+      "unreachable": "Connect に接続できないため、このマシンのみ表示しています",
+      "unsupported": "Connect サーバーがアカウント上限の共有にまだ対応していないため、このマシンのみ表示しています"
+    },
+    "signInExpired": "サインインの有効期限切れ — {{harness}} でターンを実行すると更新されます"
   },
   "resets": {
     "title": "リセット履歴",

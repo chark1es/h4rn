@@ -3774,6 +3774,11 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.q-acct-seen {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .q-acct.off .who {
   opacity: 0.6;
 }
@@ -3894,6 +3899,12 @@
   .q-lw-none {
     display: none;
   }
+}
+/* Phone: other machines missing from the list, under the view switch. */
+.q-acct-remote {
+  margin: -2px 16px 10px;
+  font-size: 13px;
+  line-height: 18px;
 }
 /* Phone: each source is an inset group; accounts are its rows. */
 .q-acct-gh {

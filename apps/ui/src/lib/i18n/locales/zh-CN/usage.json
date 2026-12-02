@@ -172,8 +172,25 @@
       "credits": "额度",
       "other": "限额",
       "scoped": "{{window}} · {{scope}}",
-      "extraUsage": "额外用量"
-    }
+      "extraUsage": "额外用量",
+      "family": "{{family}} · {{window}}",
+      "quota": "配额",
+      "reportedQuota": "上报的配额"
+    },
+    "thisMachineInline": "本机",
+    "otherMachine": "另一台机器",
+    "otherMachineInline": "另一台机器",
+    "alsoOn": "也在 {{machines}}",
+    "alsoVia": "也经由 {{proxies}}",
+    "alsoOnVia": "也在 {{machines}}，并经由 {{proxies}}",
+    "readOn": "{{machine}}：{{when}}读取",
+    "staleHint": "最后一次共享于 {{time}}。那台机器之后没有发送新的读数。",
+    "remote": {
+      "signed_out": "仅显示本机 — 登录 Connect 即可包含你的其他机器",
+      "unreachable": "无法连接 Connect，仅显示本机",
+      "unsupported": "你的 Connect 服务器尚不支持共享账户限额，仅显示本机"
+    },
+    "signInExpired": "登录已过期 — 在 {{harness}} 中运行一个轮次即可续期"
   },
   "resets": {
     "title": "重置记录",
