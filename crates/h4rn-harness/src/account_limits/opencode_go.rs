@@ -164,8 +164,8 @@ async fn stored_key(path: &Path, integration: &str) -> Option<String> {
         .disable_statement_logging();
     let mut connection = match options.connect().await {
         Ok(connection) => connection,
-        Err(error) => {
-            tracing::debug!(%error, "could not open OpenCode's credential database");
+        Err(_) => {
+            tracing::debug!("could not open OpenCode's credential database");
             return None;
         }
     };
@@ -181,8 +181,8 @@ async fn stored_key(path: &Path, integration: &str) -> Option<String> {
     let _ = sqlx::Connection::close(connection).await;
     let value = match row {
         Ok(row) => row?.0,
-        Err(error) => {
-            tracing::debug!(%error, "could not read OpenCode's credential rows");
+        Err(_) => {
+            tracing::debug!("could not read OpenCode's credential rows");
             return None;
         }
     };

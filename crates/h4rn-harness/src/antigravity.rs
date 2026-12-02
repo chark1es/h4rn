@@ -214,9 +214,9 @@ impl Harness for AntigravityHarness {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|error| HarnessError::Transport {
+            .map_err(|_| HarnessError::Transport {
                 harness: self.kind(),
-                message: format!("could not build an HTTP client: {error}"),
+                message: "could not build an HTTP client".into(),
             })?;
         limits::read_antigravity(
             &profile,

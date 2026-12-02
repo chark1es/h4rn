@@ -199,9 +199,9 @@ impl Harness for OpenCodeHarness {
         let http = reqwest::Client::builder()
             .timeout(opencode_go::TIMEOUT)
             .build()
-            .map_err(|error| HarnessError::Transport {
+            .map_err(|_| HarnessError::Transport {
                 harness: self.kind(),
-                message: format!("could not build an HTTP client: {error}"),
+                message: "could not build an HTTP client".into(),
             })?;
         opencode_go::read_opencode_go(&env, &http, opencode_go::USAGE_URL).await
     }

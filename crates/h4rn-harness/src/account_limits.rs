@@ -14,6 +14,12 @@
 //! process group, a hard deadline, and a kill when they finish. They run with
 //! the daemon's own environment, never a session's proxy overrides, so they
 //! read the account the CLI itself is signed in to.
+//!
+//! What a probe reports is shown to every viewer, logged, and shared with
+//! other machines through h4rn-connect, so its errors and details are fixed
+//! words chosen here. Nothing the CLI wrote (an error message, stderr, a
+//! provider reply, a path) is ever copied into them; stderr is only read to
+//! spot a rejected flag.
 
 use std::path::{Path, PathBuf};
 
@@ -24,7 +30,7 @@ use serde_json::{Value, json};
 use crate::HarnessError;
 use crate::models::{
     CLAUDE_PROBE_ARGS, CLAUDE_SAFE_MODE, PROBE_TIMEOUT, ProbeChild, codex_result,
-    drop_rejected_flag, protocol, spawn_error, transport, with_stderr,
+    drop_rejected_flag, protocol, transport,
 };
 
 pub mod antigravity;
@@ -46,6 +52,35 @@ const ONE_MONTH: u32 = 30 * ONE_DAY;
 
 /// The `limitId` of Codex's main allowance.
 const CODEX_MAIN_LIMIT: &str = "codex";
+
+/// The CLI could not be started. Neither its path nor the OS error is kept.
+fn not_started(harness: HarnessKind) -> HarnessError {
+    HarnessError::Spawn {
+        harness,
+        message: "the CLI could not be started".into(),
+    }
+}
+
+/// A write to the CLI failed.
+fn not_written(harness: HarnessKind) -> HarnessError {
+    transport(harness, "could not write to the CLI")
+}
+
+/// One Codex JSON-RPC answer, its failure reduced to fixed words: the CLI's
+/// own error message can quote a provider reply.
+async fn codex_step(
+    lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    id: u64,
+    what: &str,
+) -> Result<Value, HarnessError> {
+    let harness = HarnessKind::Codex;
+    codex_result(harness, lines, id)
+        .await
+        .map_err(|error| match error {
+            HarnessError::Protocol { .. } => protocol(harness, format!("the CLI refused {what}")),
+            _ => transport(harness, format!("the CLI stopped answering {what}")),
+        })
+}
 
 /// Runs `probe` under [`PROBE_TIMEOUT`].
 async fn with_deadline<F>(harness: HarnessKind, probe: F) -> Result<AccountLimit, HarnessError>
@@ -76,11 +111,8 @@ pub(crate) async fn probe_codex_limits(
     let harness = HarnessKind::Codex;
     with_deadline(harness, async {
         let mut child = ProbeChild::spawn(program, &["app-server"], scrubbed, &[])
-            .map_err(|error| spawn_error(harness, program, error))?;
-        match codex_exchange(&mut child).await {
-            Ok(limit) => Ok(limit),
-            Err(error) => Err(child.describe(error).await),
-        }
+            .map_err(|_| not_started(harness))?;
+        codex_exchange(&mut child).await
     })
     .await
 }
@@ -90,8 +122,7 @@ async fn codex_exchange(child: &mut ProbeChild) -> Result<AccountLimit, HarnessE
     let mut lines = child
         .take_stdout()
         .ok_or_else(|| transport(harness, "the CLI has no stdout"))?;
-    let write_error =
-        |error: std::io::Error| transport(harness, format!("could not write: {error}"));
+    let write_error = |_: std::io::Error| not_written(harness);
     child
         .write_line(&json!({
             "method": "initialize",
@@ -100,7 +131,7 @@ async fn codex_exchange(child: &mut ProbeChild) -> Result<AccountLimit, HarnessE
         }))
         .await
         .map_err(write_error)?;
-    codex_result(harness, &mut lines, 0).await?;
+    codex_step(&mut lines, 0, "to start").await?;
     child
         .write_line(&json!({"method": "initialized"}))
         .await
@@ -109,7 +140,7 @@ async fn codex_exchange(child: &mut ProbeChild) -> Result<AccountLimit, HarnessE
         .write_line(&json!({"method": "account/read", "id": 1, "params": {}}))
         .await
         .map_err(write_error)?;
-    let account = codex_result(harness, &mut lines, 1).await?;
+    let account = codex_step(&mut lines, 1, "the account read").await?;
     if !codex_has_plan(&account) {
         return Ok(codex_limits(&account, None, Utc::now()));
     }
@@ -117,13 +148,13 @@ async fn codex_exchange(child: &mut ProbeChild) -> Result<AccountLimit, HarnessE
         .write_line(&json!({"method": "account/rateLimits/read", "id": 2}))
         .await
         .map_err(write_error)?;
-    let limits = codex_result(harness, &mut lines, 2).await;
+    let limits = codex_step(&mut lines, 2, "the limits read").await;
     Ok(match limits {
         Ok(limits) => codex_limits(&account, Some(&limits), Utc::now()),
-        Err(error) => {
+        Err(_) => {
             let mut limit = codex_limits(&account, None, Utc::now());
             limit.state = AccountLimitState::Error;
-            limit.detail = Some(error.to_string());
+            limit.detail = Some("Codex could not read the plan's limits".into());
             limit
         }
     })
@@ -171,7 +202,9 @@ pub fn codex_limits(account: &Value, limits: Option<&Value>, now: DateTime<Utc>)
         .and_then(|email| identity::codex_identity(email, workspace.as_deref()));
     if !codex_has_plan(account) {
         limit.state = AccountLimitState::NoPlanLimits;
-        limit.detail = text(signed_in, "type").map(|kind| format!("signed in with {kind}"));
+        limit.detail = text(signed_in, "type")
+            .filter(|kind| is_name(kind))
+            .map(|kind| format!("signed in with {kind}"));
         return limit;
     }
     let Some(limits) = limits else {
@@ -303,16 +336,17 @@ pub(crate) async fn probe_claude_limits(
                 scrubbed,
                 &[("CLAUDE_CODE_ENTRYPOINT", "h4rn")],
             )
-            .map_err(|error| spawn_error(harness, program, error))?;
+            .map_err(|_| not_started(harness))?;
             match claude_exchange(&mut child).await {
                 Ok(limit) => return Ok(limit),
-                Err(Some(error)) => return Err(child.describe(error).await),
+                Err(Some(error)) => return Err(error),
                 Err(None) => {
+                    // stderr only tells a rejected flag apart; it is never kept.
                     let stderr = child.stderr().await;
                     if !drop_rejected_flag(&mut args, &stderr) {
-                        return Err(with_stderr(
-                            transport(harness, "the CLI exited before it reported its limits"),
-                            &stderr,
+                        return Err(transport(
+                            harness,
+                            "the CLI exited before it reported its limits",
                         ));
                     }
                 }
@@ -349,27 +383,24 @@ async fn claude_exchange(child: &mut ProbeChild) -> Result<AccountLimit, Option<
     }
     let mut init: Option<Value> = None;
     loop {
-        let line = lines.next_line().await.map_err(|error| {
-            Some(transport(
-                harness,
-                format!("could not read the CLI: {error}"),
-            ))
-        })?;
+        let line = lines
+            .next_line()
+            .await
+            .map_err(|_| Some(transport(harness, "could not read the CLI")))?;
         let Some(line) = line else {
             return Err(None);
         };
-        if let Err(error) = &written {
-            return Err(Some(transport(
-                harness,
-                format!("could not write to the CLI: {error}"),
-            )));
+        if written.is_err() {
+            return Err(Some(not_written(harness)));
         }
         let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
         match control_reply(&value) {
             Some((CLAUDE_INIT_ID, reply)) => {
-                init = Some(reply.map_err(|message| Some(protocol(harness, message)))?);
+                init = Some(reply.map_err(|_| {
+                    Some(protocol(harness, "the CLI refused the initialize request"))
+                })?);
             }
             Some((CLAUDE_USAGE_ID, reply)) => {
                 let init = init.take().unwrap_or(Value::Null);
@@ -378,7 +409,7 @@ async fn claude_exchange(child: &mut ProbeChild) -> Result<AccountLimit, Option<
                     Err(message) => {
                         let mut limit = claude_limits(&init, &Value::Null, Utc::now());
                         limit.state = AccountLimitState::Error;
-                        limit.detail = Some(message);
+                        limit.detail = Some(claude_usage_failure(&message).into());
                         limit
                     }
                 });
@@ -386,6 +417,28 @@ async fn claude_exchange(child: &mut ProbeChild) -> Result<AccountLimit, Option<
             _ => {}
         }
     }
+}
+
+/// Fixed words for a refused `get_usage`: a CLI that predates it names the
+/// subtype as unknown; anything else may quote a provider reply, so it is
+/// never shown.
+fn claude_usage_failure(message: &str) -> &'static str {
+    let message = message.to_ascii_lowercase();
+    if message.contains("unknown") && message.contains("subtype") {
+        "this Claude Code is too old to report its limits"
+    } else {
+        "Claude Code could not read the plan's usage"
+    }
+}
+
+/// Whether `text` is a short identifier (`apiKey`, `ANTHROPIC_API_KEY`,
+/// `bedrock`), the only CLI-reported words a detail line repeats.
+fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 40
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 /// The request id and payload (or error) of a control response.
@@ -515,8 +568,8 @@ fn claude_signed_out(account: Option<&Value>) -> bool {
 /// How a Claude Code account without plan limits is billed, for the detail
 /// line: a cloud provider, an API key or a token.
 fn claude_billing(account: &Value) -> Option<String> {
-    if let Some(provider) =
-        text(account, "apiProvider").filter(|provider| !provider.eq_ignore_ascii_case("firstParty"))
+    if let Some(provider) = text(account, "apiProvider")
+        .filter(|provider| !provider.eq_ignore_ascii_case("firstParty") && is_name(provider))
     {
         return Some(format!("billed through {provider}"));
     }
@@ -525,6 +578,7 @@ fn claude_billing(account: &Value) -> Option<String> {
         .or_else(|| {
             text(account, "tokenSource").filter(|source| !source.eq_ignore_ascii_case("none"))
         })
+        .filter(|source| is_name(source))
         .map(|source| format!("signed in with {source}"))
 }
 
@@ -933,6 +987,133 @@ sleep 30"#,
             "no prompt is sent: {frames:?}"
         );
         assert_eq!(frames[1]["request"]["subtype"], "get_usage");
+    }
+
+    /// A credential-shaped value built at runtime, so no fixture secret is
+    /// in the source.
+    fn sentinel() -> String {
+        ["sk", "ant", "SENTINEL0123456789"].join("-")
+    }
+
+    fn assert_clean(what: &str, text: &str) {
+        assert!(!text.contains(&sentinel()), "{what} leaked: {text}");
+        assert!(!text.contains("upstream.example"), "{what} leaked: {text}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_failures_never_carry_the_clis_words() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret = sentinel();
+        let leak = format!("401 from https://upstream.example/?key={secret}");
+        let account = json!({"id": 1, "result": codex_account("chatgpt")});
+        let refused = json!({"id": 2, "error": {"code": -32000, "message": leak}});
+        // The limits read is refused with provider text; stderr has it too.
+        let program = fake_cli(
+            dir.path(),
+            "codex",
+            &format!(
+                r#"echo '{leak}' >&2
+read line; echo '{{"id":0,"result":{{}}}}'
+read line
+read line; echo '{account}'
+read line; echo '{refused}'
+sleep 30"#
+            ),
+        );
+        let limit = probe_codex_limits(&program, &[]).await.expect("limits");
+        assert_eq!(limit.state, AccountLimitState::Error);
+        assert_clean("detail", limit.detail.as_deref().unwrap_or_default());
+        assert_clean("account", &serde_json::to_string(&limit).expect("json"));
+
+        // The account read itself is refused: the error is fixed words.
+        let refused = json!({"id": 1, "error": {"code": -32000, "message": leak}});
+        let program = fake_cli(
+            dir.path(),
+            "codex-refused",
+            &format!(
+                r#"echo '{leak}' >&2
+read line; echo '{{"id":0,"result":{{}}}}'
+read line
+read line; echo '{refused}'
+sleep 30"#
+            ),
+        );
+        let error = probe_codex_limits(&program, &[])
+            .await
+            .expect_err("refused");
+        assert_clean("error", &error.to_string());
+        assert_clean("error", &format!("{error:?}"));
+
+        // A CLI that cannot be started names neither its path nor the OS error.
+        let missing = dir.path().join(format!("missing-{secret}"));
+        let error = probe_codex_limits(&missing, &[]).await.expect_err("missing");
+        assert_clean("error", &error.to_string());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_failures_never_carry_the_clis_words() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret = sentinel();
+        let leak = format!("upstream https://upstream.example/?token={secret} said no");
+        let init = json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": CLAUDE_INIT_ID,
+            "response": claude_init(json!({"email": email(), "subscriptionType": "pro"}))}});
+        let usage = json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": CLAUDE_USAGE_ID, "error": leak}});
+        let program = fake_cli(
+            dir.path(),
+            "claude",
+            &format!(
+                r#"read line
+read line
+echo '{init}'
+echo '{usage}'
+sleep 30"#
+            ),
+        );
+        let limit = probe_claude_limits(&program, &[]).await.expect("limits");
+        assert_eq!(limit.state, AccountLimitState::Error);
+        assert_clean("account", &serde_json::to_string(&limit).expect("json"));
+
+        // An early exit with provider text on stderr: the error is fixed.
+        let program = fake_cli(
+            dir.path(),
+            "claude-exits",
+            &format!("echo '{leak}' >&2\nexit 1"),
+        );
+        let error = probe_claude_limits(&program, &[])
+            .await
+            .expect_err("exited");
+        assert_clean("error", &error.to_string());
+
+        // A refused initialize with provider text: the error is fixed.
+        let init = json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": CLAUDE_INIT_ID, "error": leak}});
+        let program = fake_cli(
+            dir.path(),
+            "claude-refuses",
+            &format!("read line\nread line\necho '{init}'\nsleep 30"),
+        );
+        let error = probe_claude_limits(&program, &[])
+            .await
+            .expect_err("refused");
+        assert_clean("error", &error.to_string());
+    }
+
+    #[test]
+    fn detail_lines_repeat_only_identifiers() {
+        let usage =
+            json!({"subscription_type": null, "rate_limits_available": false, "rate_limits": null});
+        let odd = claude_init(json!({"apiKeySource": format!("key {}", sentinel())}));
+        let limit = claude_limits(&odd, &usage, now());
+        assert_eq!(limit.state, AccountLimitState::NoPlanLimits);
+        assert_eq!(limit.detail, None);
+        assert_eq!(
+            claude_usage_failure("Unknown subtype: get_usage"),
+            "this Claude Code is too old to report its limits"
+        );
     }
 
     #[test]

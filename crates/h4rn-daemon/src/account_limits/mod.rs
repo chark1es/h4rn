@@ -605,13 +605,16 @@ impl AccountLimitService {
             }
             Err(HarnessError::Unsupported { .. } | HarnessError::NotDetected { .. }) => None,
             Err(error) => {
-                tracing::debug!(?kind, %error, "reading the local account limits failed");
+                // Only fixed words leave this machine or reach the log: an
+                // adapter's error can carry what its CLI or provider said.
+                let detail = local_failure(&error);
+                tracing::debug!(?kind, detail, "reading the local account limits failed");
                 Some(AccountLimit {
                     id: kind.slug().to_owned(),
                     provider: provider_for(kind).to_owned(),
                     harness: Some(kind),
                     state: AccountLimitState::Error,
-                    detail: Some(error.to_string()),
+                    detail: Some(detail.to_owned()),
                     checked_at: Utc::now(),
                     ..AccountLimit::default()
                 })
@@ -650,6 +653,19 @@ impl AccountLimitService {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The words shown for a local harness whose limit read failed, chosen by
+/// the kind of failure alone.
+fn local_failure(error: &HarnessError) -> &'static str {
+    match error {
+        HarnessError::Spawn { .. } => "the CLI could not be started",
+        HarnessError::Transport { .. } | HarnessError::NotSent { .. } => {
+            "the CLI did not report its limits"
+        }
+        HarnessError::Protocol { .. } => "the CLI's answer could not be read",
+        _ => "the limits could not be read",
     }
 }
 
@@ -951,6 +967,49 @@ mod tests {
             *interval.borrow_and_update(),
             AccountLimitsInterval::OneMinute
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_local_read_keeps_the_clis_words_out_of_the_report_and_snapshot() {
+        let secret = ["sk", "ant", "SENTINEL0123456789"].join("-");
+        let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+        harness
+            .account_limits()
+            .fail(format!("upstream https://upstream.example/?key={secret}"));
+        let catalog: Arc<dyn HarnessCatalog> =
+            Arc::new(StaticHarnessCatalog::with(Arc::new(harness)));
+        let hosts = Arc::new(HostInventory::detect(Arc::clone(&catalog)));
+        hosts.set_installed(vec![HarnessKind::Codex]);
+        let dir = tempfile::tempdir().expect("dir");
+        let proxy = Arc::new(
+            ProxyService::open(
+                dir.path(),
+                Arc::new(h4rn_proxy::MemorySecretStore::new()),
+                h4rn_proxy::DEFAULT_CAPABILITY_TTL,
+            )
+            .expect("proxy"),
+        );
+        let remote = FakeRemote::new(Some("m-this"), Ok(Vec::new()));
+        let service = AccountLimitService::new(
+            catalog,
+            hosts,
+            proxy,
+            AccountLimitsSettingsStore::in_memory(),
+            Some(Arc::clone(&remote) as Arc<dyn RemoteLimits>),
+        );
+        let report = service.report(true).await;
+        let account = &report.sources[0].accounts[0];
+        assert_eq!(account.state, AccountLimitState::Error);
+        assert_eq!(
+            account.detail.as_deref(),
+            Some("the CLI did not report its limits")
+        );
+        let shown = serde_json::to_string(&report).expect("json");
+        assert!(!shown.contains(&secret), "{shown}");
+        assert!(!shown.contains("upstream.example"), "{shown}");
+        let pushed = serde_json::to_string(&remote.pushes()).expect("json");
+        assert!(!pushed.contains(&secret), "{pushed}");
+        assert!(!pushed.contains("upstream.example"), "{pushed}");
     }
 
     #[test]

@@ -837,7 +837,7 @@ impl ConnectClient {
         let response = self
             .authorized_any(method, ACCOUNT_LIMITS_PATH, body)
             .await
-            .map_err(|error| RemoteError::Failed(format!("{error:#}")))?;
+            .map_err(|error| account_limits_failure(&error))?;
         let status = response.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Err(RemoteError::Unsupported);
@@ -886,6 +886,40 @@ impl ConnectClient {
 /// Connect's account-limits route (ADR-064).
 const ACCOUNT_LIMITS_PATH: &str = "/v1/account-limits";
 
+/// Fixed words for a failed account-limits call, which the service logs.
+///
+/// Only a status number survives: a refresh's error body, a transport error
+/// (which names the URL) or any other text from connect is dropped, so a
+/// gateway that echoes a token or a credential-bearing URL never reaches the
+/// log.
+fn account_limits_failure(error: &anyhow::Error) -> RemoteError {
+    if let Some(status) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<ConnectStatusError>())
+    {
+        return RemoteError::Failed(format!(
+            "h4rn-connect answered HTTP {} to a session refresh",
+            status.status().as_u16()
+        ));
+    }
+    if let Some(cause) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+    {
+        return RemoteError::Failed(
+            if cause.is_timeout() {
+                "h4rn-connect did not answer in time"
+            } else if cause.is_decode() {
+                "h4rn-connect sent an unreadable reply"
+            } else {
+                "could not reach h4rn-connect"
+            }
+            .into(),
+        );
+    }
+    RemoteError::Failed("the h4rn-connect session could not be used".into())
+}
+
 #[async_trait::async_trait]
 impl RemoteLimits for ConnectClient {
     fn machine_id(&self) -> Option<String> {
@@ -894,7 +928,7 @@ impl RemoteLimits for ConnectClient {
 
     async fn push(&self, report: &AccountLimitsReport) -> std::result::Result<(), RemoteError> {
         let body = serde_json::to_vec(report)
-            .map_err(|error| RemoteError::Failed(format!("could not encode: {error}")))?;
+            .map_err(|_| RemoteError::Failed("could not encode this machine's limits".into()))?;
         self.account_limits_call(Method::PUT, Some(body)).await?;
         Ok(())
     }
@@ -1206,6 +1240,39 @@ mod tests {
         assert_eq!(
             RemoteLimits::fetch(&client).await,
             Err(RemoteError::Failed("h4rn-connect answered HTTP 502".into()))
+        );
+
+        // A rejected session whose refresh fails with a body echoing a
+        // secret: only the status survives, never the body.
+        let sentinel = ["refresh", "SENTINEL", "0123456789"].join("-");
+        let rejecting = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&rejecting)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/auth/refresh"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(format!(
+                "{{\"code\":\"invalid_grant\",\"message\":\"bad token {sentinel} at https://upstream.example/\"}}"
+            )))
+            .mount(&rejecting)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &rejecting.uri());
+        let error = RemoteLimits::fetch(&client).await.expect_err("refused");
+        let RemoteError::Failed(text) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(text, "h4rn-connect answered HTTP 401 to a session refresh");
+        assert!(!format!("{error:?}").contains(&sentinel));
+
+        // An unreachable connect names no URL.
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), "http://127.0.0.1:9");
+        assert_eq!(
+            RemoteLimits::fetch(&client).await,
+            Err(RemoteError::Failed("could not reach h4rn-connect".into()))
         );
 
         // A current connect stores the push and lists every machine.
