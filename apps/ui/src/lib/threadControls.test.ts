@@ -9,7 +9,6 @@ import {
   modeLabel,
   modelEffortsOf,
   newThreadFastSupported,
-  nonDefaultSettings,
   reportedEfforts,
   runtimeModeForModeId,
   threadEffortChoices,
@@ -251,18 +250,6 @@ describe("thread controls", () => {
     ).toBe(false);
   });
 
-  it("shows only settings that differ from the defaults", () => {
-    expect(nonDefaultSettings(summary(), "approval_required")).toEqual([]);
-    expect(
-      nonDefaultSettings(summary({ runtime_mode: "full_access" }), "approval_required"),
-    ).toEqual(["Full access"]);
-    expect(
-      nonDefaultSettings(summary({ reasoning_effort: "xhigh", fast: true }), "approval_required"),
-    ).toEqual(["Extra high", "Fast"]);
-    // The device's default is what a mode is compared with.
-    expect(nonDefaultSettings(summary({ runtime_mode: "plan" }), "plan")).toEqual([]);
-  });
-
   it("labels modes and efforts in the harness's vocabulary", () => {
     expect(modeLabel("auto_accept_edits")).toBe("Auto-accept edits");
     expect(effortLabel("xhigh")).toBe("Extra high");
@@ -271,15 +258,13 @@ describe("thread controls", () => {
     expect(effortLabel("turbo")).toBe("Turbo");
   });
 
-  it("names modes, efforts and Fast in the active language", async () => {
+  it("names modes and efforts in the active language", async () => {
     await setLocalePreference("ja");
     expect(modeLabel("full_access")).toBe("フルアクセス");
     expect(threadModeChoices("codex").map((choice) => choice.label)).toContain("フルアクセス");
     expect(effortLabel("xhigh")).toBe("超高");
     expect(effortLabel("turbo")).toBe("Turbo");
-    expect(
-      nonDefaultSettings(summary({ reasoning_effort: "high", fast: true }), "approval_required"),
-    ).toEqual(["高", "高速"]);
+    expect(effortLabel("high")).toBe("高");
   });
 
   it("keeps the current model at the head of the picker", () => {

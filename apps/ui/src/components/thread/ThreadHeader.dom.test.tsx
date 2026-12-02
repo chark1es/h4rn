@@ -12,7 +12,9 @@ vi.mock("@/lib/store/appStore", async (importOriginal) => {
   return { ...actual, forkThread: vi.fn(async () => true) };
 });
 
+import { rememberProject } from "@/features/projects/store";
 import { forkThread, getState, store } from "@/lib/store/appStore";
+import { ThreadContextBar } from "./ThreadContextBar";
 import { ThreadHeader, ViewCluster } from "./ThreadHeader";
 
 const summary: ThreadSummary = {
@@ -154,6 +156,61 @@ describe("ThreadHeader menu for a chat", () => {
     await openMenu();
     expect(await screen.findByRole("menuitem", { name: /Toggle theme/ })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: /Commit, push and PR/ })).toBeNull();
+  });
+});
+
+/** What a truncating label shows, without its tooltip's copy of the text. */
+function shown(selector: string): string[] {
+  return [...document.querySelectorAll(`${selector} .truncate`)].map(
+    (node) => node.textContent ?? "",
+  );
+}
+
+describe("ThreadHeader breadcrumb", () => {
+  afterEach(cleanup);
+
+  it("reads project / title on one line, like T3 Code", () => {
+    renderHeader([turn()], { ...summary, workspace_path: "/src/h4rn", branch: "main" });
+    const header = document.querySelector("header");
+    expect(shown(".q-th-crumb")).toEqual(["h4rn", "Fix the parser"]);
+    expect(header?.querySelector(".q-th-crumb > .q-sep")?.textContent).toBe("/");
+    expect(shown("h1")).toEqual(["Fix the parser"]);
+    // Host, harness, model and branch no longer sit under the title.
+    expect(header?.textContent).not.toContain("claude-sonnet");
+    expect(header?.textContent).not.toContain("main");
+    expect(header?.textContent).not.toContain("host_1");
+  });
+
+  it("names the project as the sidebar does, and a chat as Chats", () => {
+    rememberProject({
+      id: "project_1",
+      host: "host_1",
+      path: "/src/h4rn",
+      name: "Harness",
+      created_at: "2026-01-01T00:00:00Z",
+      git: true,
+    });
+    renderHeader([turn()], { ...summary, workspace_path: "/src/h4rn" });
+    expect(shown(".q-th-crumb .proj")).toEqual(["Harness"]);
+    cleanup();
+
+    renderHeader([turn()], { ...summary, chat: true, workspace_path: "/home/me/h4rn/chats/hi" });
+    expect(shown(".q-th-crumb .proj")).toEqual(["Chats"]);
+  });
+});
+
+describe("ThreadContextBar", () => {
+  afterEach(cleanup);
+
+  it("shows the host and harness, and the branch when there is one", () => {
+    render(<ThreadContextBar summary={{ ...summary, branch: "main" }} host={undefined} />);
+    expect(shown(".q-ctx-foot .hst")).toEqual(["host_1"]);
+    expect(document.querySelector(".q-ctx-foot .hn")?.textContent).toContain("Claude Code");
+    expect(shown(".q-ctx-foot .br")).toEqual(["main"]);
+    cleanup();
+
+    render(<ThreadContextBar summary={summary} host={undefined} />);
+    expect(document.querySelector(".q-ctx-foot .br")).toBeNull();
   });
 });
 

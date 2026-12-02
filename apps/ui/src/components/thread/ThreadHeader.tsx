@@ -22,6 +22,7 @@ import { ThreadMenuItems } from "@/components/inbox/ThreadMenu";
 import { SidebarReveal } from "@/components/shell/Sidebar";
 import { GitActionsDialog } from "@/components/thread/GitActionsDialog";
 import { RenameThreadDialog } from "@/components/thread/RenameThreadDialog";
+import { useThreadProject } from "@/components/thread/ThreadContextBar";
 import { ThreadForkLine } from "@/components/thread/ThreadForkLine";
 import {
   Menu,
@@ -35,7 +36,6 @@ import {
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { CollapsedLabelTip, Tip, TruncatedText } from "@/components/ui/tooltip";
 import { ThreadPullRequestBadge } from "@/features/forge/ThreadPullRequestBadge";
-import { useThreadSettings } from "@/features/threads/settings";
 import type { HostSummary, ThreadSummary } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
 import { useViewportWidth } from "@/hooks/use-viewport-width";
@@ -58,7 +58,6 @@ import {
   useApp,
 } from "@/lib/store/appStore";
 import type { StreamTurn } from "@/lib/store/projection";
-import { nonDefaultSettings } from "@/lib/threadControls";
 import { cn } from "@/lib/utils";
 import { HarnessSwitch } from "./HarnessSwitch";
 
@@ -165,8 +164,7 @@ export function ThreadHeader({
   const working = isWorking(summary) || isTurnRunning(summary);
   const turns = useApp((state) => state.logs[summary.thread_id]?.turns ?? NO_TURNS);
   const forkTurn = latestForkableTurn(turns);
-  const threadSettings = useThreadSettings();
-  const changedSettings = nonDefaultSettings(summary, threadSettings.defaultPermissionMode);
+  const project = useThreadProject(summary);
   const unreachable =
     summary.agent_state === "unreachable" ||
     summary.agent_state === "error" ||
@@ -340,45 +338,19 @@ export function ThreadHeader({
       {gitDialog}
       <SidebarReveal />
       <div className="q-th-titles">
-        <h1>
-          <TruncatedText>{summary.title}</TruncatedText>
-        </h1>
-        <div className="q-prov q-crumbs">
-          <span className="hst">
-            <EntityAvatar
-              seed={machineSeed(summary.host)}
-              kind="machine"
-              label={hostName}
-              size={14}
-            />
-            <TruncatedText>{hostName}</TruncatedText>
+        {/* Like T3 Code: the project, then the thread, on one line. The
+            host, harness and branch sit under the composer, and the model and
+            permission controls live in it. */}
+        <div className="q-th-crumb">
+          <span className="proj">
+            <TruncatedText>{project}</TruncatedText>
           </span>
-          <span className="hn">
-            <span className="q-sep">/</span>
-            <EntityAvatar
-              seed={harnessSeed(summary.host, summary.harness, summary.agent_id)}
-              kind="harness"
-              label={threadHarnessLabel(summary.harness, summary.agent_id)}
-              size={14}
-            />
-            <HarnessSwitch summary={summary} />
+          <span className="q-sep" aria-hidden>
+            /
           </span>
-          <span className="opt">
-            <span className="q-sep">/</span>
-            <TruncatedText>{summary.model}</TruncatedText>
-          </span>
-          {changedSettings.length > 0 ? (
-            <span className="q-faint chg" style={{ fontSize: 12 }}>
-              {changedSettings.join(" · ")}
-            </span>
-          ) : null}
-          {summary.branch ? (
-            <span className="br">
-              <span className="q-sep">/</span>
-              <GitBranchIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-              <TruncatedText className="q-mono">{summary.branch}</TruncatedText>
-            </span>
-          ) : null}
+          <h1 className="q-th-name">
+            <TruncatedText>{summary.title}</TruncatedText>
+          </h1>
         </div>
         <ThreadForkLine summary={summary} />
       </div>

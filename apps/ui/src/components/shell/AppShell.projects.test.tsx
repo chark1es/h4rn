@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+import { cleanup, render, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+import type { ThreadSummary } from "@/gen";
+import { installPopupStubs } from "@/test/popups";
+
+// The daemon knows one saved project, named apart from its folder.
+vi.mock("@/lib/store/appStore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/store/appStore")>();
+  return {
+    ...actual,
+    // Event subscriptions are no-ops; only the project listing answers.
+    getClient: () =>
+      new Proxy(
+        {
+          request: async (request: { type: string }) =>
+            request.type === "list_projects"
+              ? {
+                  type: "projects",
+                  projects: [
+                    {
+                      id: "project_1",
+                      host: "host_1",
+                      path: "/src/h4rn",
+                      name: "Harness",
+                      created_at: "2026-01-01T00:00:00Z",
+                      git: true,
+                    },
+                  ],
+                }
+              : new Promise(() => {}),
+        },
+        {
+          get: (target, key) =>
+            key in target ? target[key as keyof typeof target] : () => () => {},
+        },
+      ),
+  };
+});
+
+import { getState, store } from "@/lib/store/appStore";
+import { createThreadLog } from "@/lib/store/projection";
+import { AppShell } from "./AppShell";
+
+const thread = {
+  thread_id: "thread_1",
+  parent_thread_id: null,
+  host: "host_1",
+  harness: "claude_code",
+  title: "Fix the parser",
+  workspace_path: "/src/h4rn",
+  model: "claude-sonnet",
+  runtime_mode: "approval_required",
+  reasoning_efforts: [],
+  reasoning_efforts_reported: false,
+  models: [],
+  fast: false,
+  tab: "done",
+  placed_by_user: false,
+  pinned: false,
+  snoozed_until: null,
+  last_activity: "2026-01-01T00:00:00Z",
+  agent_state: "done",
+  needs_attention: false,
+  unread: false,
+  usage: {
+    input_tokens: 0,
+    output_tokens: 0,
+    cached_input_tokens: 0,
+    cost_micros: 0,
+    duration_ms: 0,
+    generation_ms: 0,
+    tps: 0,
+  },
+  pending_guest_requests: 0,
+  queued_count: 0,
+  queue_revision: 0,
+  steer: false,
+  resume_at: null,
+  limit: null,
+  ttft_ms: null,
+  context_window: null,
+  context_fill_percent: null,
+  rewind: "handoff",
+  file_rewind: false,
+} as unknown as ThreadSummary;
+
+const initial = getState();
+
+beforeAll(installPopupStubs);
+afterEach(() => {
+  cleanup();
+  store.setState(initial);
+});
+
+describe("AppShell with the sidebar closed", () => {
+  it("still names the thread's saved project in the header", async () => {
+    store.setState({
+      ...getState(),
+      localHostId: "host_1",
+      threads: { thread_1: thread },
+      logs: { thread_1: { ...createThreadLog(), loaded: true } },
+      ui: {
+        ...getState().ui,
+        route: { kind: "thread", threadId: "thread_1" },
+        selectedThreadId: "thread_1",
+        layout: { ...getState().ui.layout, sidebarOpen: false },
+      },
+    });
+    render(<AppShell />);
+    expect(document.querySelector(".q-side")).toBeNull();
+    await waitFor(() =>
+      expect(document.querySelector(".q-th-crumb .proj .truncate")?.textContent).toBe("Harness"),
+    );
+  });
+});
