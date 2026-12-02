@@ -26,6 +26,11 @@
     "tokens": "Token",
     "cost": "费用"
   },
+  "view": {
+    "label": "视图",
+    "activity": "活动",
+    "limits": "限额"
+  },
   "chart": {
     "title": {
       "tokens": {
@@ -95,7 +100,7 @@
     "note": "空闲指回合等待你的时间：审批、问题和限额。"
   },
   "limits": {
-    "title": "限额",
+    "title": "最近触发的限额",
     "settings": "自动恢复设置",
     "unavailable": "暂时无法获取限额。{{detail}}",
     "none": "尚未发现限额。限额出现时，h4rn 会从 harness 或代理读取。",
@@ -115,6 +120,57 @@
       "harness": "由 harness 报告",
       "proxy": "来自代理",
       "provider": "来自提供方"
+    }
+  },
+  "accountLimits": {
+    "refresh": "刷新限额",
+    "checked": "检查于 {{when}}",
+    "thisMachine": "本机",
+    "noHarness": "没有 harness 经此转发",
+    "sourceState": {
+      "management_key_missing": "添加管理密钥后才能读取此代理的账户。",
+      "management_key_rejected": "代理拒绝了管理密钥。",
+      "unreachable": "无法连接到此代理。",
+      "unsupported": "此代理不提供账户限额。"
+    },
+    "openProxySettings": "打开 CLIProxyAPI 设置",
+    "accountState": {
+      "no_plan_limits": "没有套餐限额，按用量计费",
+      "signed_out": "未登录",
+      "unsupported": "此提供方不报告限额",
+      "error": "无法读取限额"
+    },
+    "coolingUntil": "冷却中，{{time}} 结束",
+    "disabled": "已停用",
+    "resetCredits_other": "{{count, number}} 次重置额度",
+    "observed": "截至 {{when}}",
+    "observedHint": "来自最近一次经代理的响应，并非实时读取",
+    "percentLeft": "剩余 {{percent}}",
+    "amountLeft": "剩余 {{left}} / {{limit}}",
+    "amountLeftUnit": "剩余 {{left}} / {{limit}} {{unit}}",
+    "resetsIn": "{{countdown}}后重置",
+    "resetsAt": "{{time}} 重置",
+    "resetsNow": "即将重置",
+    "meter": "{{window}}：{{left}}",
+    "meterResets": "{{window}}：{{left}}，{{countdown}}后重置",
+    "unnamed": "未命名账户",
+    "empty": {
+      "title": "没有可显示的账户",
+      "body": "登录 Codex 或 Claude Code，或让某个 harness 经由 CLIProxyAPI 转发。"
+    },
+    "errorHint": "守护进程无法读取这些账户，请稍后再试。",
+    "window": {
+      "hours_other": "{{count, number}} 小时",
+      "days_other": "{{count, number}} 天",
+      "minutes_other": "{{count, number}} 分钟",
+      "daily": "每日",
+      "weekly": "每周",
+      "monthly": "每月",
+      "session": "会话",
+      "credits": "额度",
+      "other": "限额",
+      "scoped": "{{window}} · {{scope}}",
+      "extraUsage": "额外用量"
     }
   },
   "resets": {

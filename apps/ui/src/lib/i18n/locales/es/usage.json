@@ -26,6 +26,11 @@
     "tokens": "Tokens",
     "cost": "Coste"
   },
+  "view": {
+    "label": "Vista",
+    "activity": "Actividad",
+    "limits": "Límites"
+  },
   "chart": {
     "title": {
       "tokens": {
@@ -97,7 +102,7 @@
     "note": "El tiempo inactivo es el que un turno esperó por ti: aprobaciones, preguntas y límites."
   },
   "limits": {
-    "title": "Límites",
+    "title": "Límites alcanzados recientemente",
     "settings": "Ajustes de reanudación automática",
     "unavailable": "Los límites no están disponibles ahora mismo. {{detail}}",
     "none": "No se ha observado ningún límite. h4rn los lee del harness o del proxy cuando aparecen.",
@@ -119,6 +124,65 @@
       "harness": "informado por el harness",
       "proxy": "del proxy",
       "provider": "del proveedor"
+    }
+  },
+  "accountLimits": {
+    "refresh": "Actualizar límites",
+    "checked": "Comprobado {{when}}",
+    "thisMachine": "Esta máquina",
+    "noHarness": "Ningún harness pasa por aquí",
+    "sourceState": {
+      "management_key_missing": "Añade la clave de gestión para leer las cuentas de este proxy.",
+      "management_key_rejected": "El proxy rechazó la clave de gestión.",
+      "unreachable": "No se pudo conectar con este proxy.",
+      "unsupported": "Este proxy no informa de los límites de sus cuentas."
+    },
+    "openProxySettings": "Abrir los ajustes de CLIProxyAPI",
+    "accountState": {
+      "no_plan_limits": "Sin límites de plan: se paga por uso",
+      "signed_out": "Sin sesión iniciada",
+      "unsupported": "Este proveedor no informa de sus límites",
+      "error": "No se pudieron leer los límites"
+    },
+    "coolingUntil": "En enfriamiento hasta las {{time}}",
+    "disabled": "Desactivada",
+    "resetCredits_one": "{{count, number}} crédito de restablecimiento",
+    "resetCredits_many": "{{count, number}} créditos de restablecimiento",
+    "resetCredits_other": "{{count, number}} créditos de restablecimiento",
+    "observed": "visto {{when}}",
+    "observedHint": "Visto en la última respuesta que pasó por el proxy, no leído en directo",
+    "percentLeft": "Queda {{percent}}",
+    "amountLeft": "Quedan {{left}} de {{limit}}",
+    "amountLeftUnit": "Quedan {{left}} de {{limit}} {{unit}}",
+    "resetsIn": "Se restablece en {{countdown}}",
+    "resetsAt": "Se restablece: {{time}}",
+    "resetsNow": "Se restablece ahora",
+    "meter": "{{window}}: {{left}}",
+    "meterResets": "{{window}}: {{left}}, se restablece en {{countdown}}",
+    "unnamed": "Cuenta sin nombre",
+    "empty": {
+      "title": "No hay cuentas que mostrar",
+      "body": "Inicia sesión en Codex o Claude Code, o enruta un harness a través de CLIProxyAPI."
+    },
+    "errorHint": "El daemon no pudo leer las cuentas. Inténtalo de nuevo en un momento.",
+    "window": {
+      "hours_one": "{{count, number}} hora",
+      "hours_many": "{{count, number}} horas",
+      "hours_other": "{{count, number}} horas",
+      "days_one": "{{count, number}} día",
+      "days_many": "{{count, number}} días",
+      "days_other": "{{count, number}} días",
+      "minutes_one": "{{count, number}} minuto",
+      "minutes_many": "{{count, number}} minutos",
+      "minutes_other": "{{count, number}} minutos",
+      "daily": "Diario",
+      "weekly": "Semanal",
+      "monthly": "Mensual",
+      "session": "Sesión",
+      "credits": "Créditos",
+      "other": "Límite",
+      "scoped": "{{window}} · {{scope}}",
+      "extraUsage": "Uso adicional"
     }
   },
   "resets": {

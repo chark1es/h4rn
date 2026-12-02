@@ -26,6 +26,11 @@
     "tokens": "Tokens",
     "cost": "Cost"
   },
+  "view": {
+    "label": "View",
+    "activity": "Activity",
+    "limits": "Limits"
+  },
   "chart": {
     "title": {
       "tokens": {
@@ -96,7 +101,7 @@
     "note": "Idle counts time a turn waited on you: approvals, questions, and limits."
   },
   "limits": {
-    "title": "Limits",
+    "title": "Recent limit hits",
     "settings": "Auto-resume settings",
     "unavailable": "Limits are unavailable right now. {{detail}}",
     "none": "No limits observed. h4rn reads them from the harness or the proxy when they appear.",
@@ -117,6 +122,61 @@
       "harness": "reported by the harness",
       "proxy": "from the proxy",
       "provider": "from the provider"
+    }
+  },
+  "accountLimits": {
+    "refresh": "Refresh limits",
+    "checked": "Checked {{when}}",
+    "thisMachine": "This machine",
+    "noHarness": "No harness routes here",
+    "sourceState": {
+      "management_key_missing": "Add the management key to read this proxy's accounts.",
+      "management_key_rejected": "The proxy rejected the management key.",
+      "unreachable": "Couldn't reach this proxy.",
+      "unsupported": "This proxy doesn't report account limits."
+    },
+    "openProxySettings": "Open CLIProxyAPI settings",
+    "accountState": {
+      "no_plan_limits": "No plan limits — billed per use",
+      "signed_out": "Not signed in",
+      "unsupported": "This provider doesn't report limits",
+      "error": "Couldn't read limits"
+    },
+    "coolingUntil": "Cooling down until {{time}}",
+    "disabled": "Disabled",
+    "resetCredits_one": "{{count, number}} reset credit",
+    "resetCredits_other": "{{count, number}} reset credits",
+    "observed": "as of {{when}}",
+    "observedHint": "Last seen in a proxied response, not read live",
+    "percentLeft": "{{percent}} left",
+    "amountLeft": "{{left}} of {{limit}} left",
+    "amountLeftUnit": "{{left}} of {{limit}} {{unit}} left",
+    "resetsIn": "Resets in {{countdown}}",
+    "resetsAt": "Resets {{time}}",
+    "resetsNow": "Resets now",
+    "meter": "{{window}}: {{left}}",
+    "meterResets": "{{window}}: {{left}}, resets in {{countdown}}",
+    "unnamed": "Unnamed account",
+    "empty": {
+      "title": "No accounts to show",
+      "body": "Sign in to Codex or Claude Code, or route a harness through CLIProxyAPI."
+    },
+    "errorHint": "The daemon couldn't read the accounts. Try again in a moment.",
+    "window": {
+      "hours_one": "{{count, number}}-hour",
+      "hours_other": "{{count, number}}-hour",
+      "days_one": "{{count, number}}-day",
+      "days_other": "{{count, number}}-day",
+      "minutes_one": "{{count, number}}-minute",
+      "minutes_other": "{{count, number}}-minute",
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "monthly": "Monthly",
+      "session": "Session",
+      "credits": "Credits",
+      "other": "Limit",
+      "scoped": "{{window}} · {{scope}}",
+      "extraUsage": "Extra usage"
     }
   },
   "resets": {

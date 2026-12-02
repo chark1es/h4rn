@@ -26,6 +26,11 @@
     "tokens": "トークン",
     "cost": "コスト"
   },
+  "view": {
+    "label": "表示",
+    "activity": "アクティビティ",
+    "limits": "上限"
+  },
   "chart": {
     "title": {
       "tokens": {
@@ -95,7 +100,7 @@
     "note": "アイドルは、ターンがあなたを待っていた時間です（承認、質問、上限）。"
   },
   "limits": {
-    "title": "上限",
+    "title": "最近の上限到達",
     "settings": "自動再開の設定",
     "unavailable": "現在、上限を取得できません。{{detail}}",
     "none": "上限は検出されていません。上限が発生すると、h4rn が harness またはプロキシから読み取ります。",
@@ -115,6 +120,57 @@
       "harness": "harness が報告",
       "proxy": "プロキシから",
       "provider": "プロバイダーから"
+    }
+  },
+  "accountLimits": {
+    "refresh": "上限を更新",
+    "checked": "{{when}}に確認",
+    "thisMachine": "このマシン",
+    "noHarness": "ここを経由する harness はありません",
+    "sourceState": {
+      "management_key_missing": "このプロキシのアカウントを読み取るには管理キーを追加してください。",
+      "management_key_rejected": "プロキシが管理キーを拒否しました。",
+      "unreachable": "このプロキシに接続できません。",
+      "unsupported": "このプロキシはアカウントの上限を報告しません。"
+    },
+    "openProxySettings": "CLIProxyAPI の設定を開く",
+    "accountState": {
+      "no_plan_limits": "プランの上限なし（従量課金）",
+      "signed_out": "サインインしていません",
+      "unsupported": "このプロバイダーは上限を報告しません",
+      "error": "上限を読み取れませんでした"
+    },
+    "coolingUntil": "{{time}} までクールダウン中",
+    "disabled": "無効",
+    "resetCredits_other": "リセットクレジット {{count, number}} 件",
+    "observed": "{{when}}の時点",
+    "observedHint": "ライブで読み取った値ではなく、プロキシ経由の直近の応答で確認した値です",
+    "percentLeft": "残り {{percent}}",
+    "amountLeft": "残り {{left}} / {{limit}}",
+    "amountLeftUnit": "残り {{left}} / {{limit}} {{unit}}",
+    "resetsIn": "あと {{countdown}} でリセット",
+    "resetsAt": "{{time}} にリセット",
+    "resetsNow": "まもなくリセット",
+    "meter": "{{window}}：{{left}}",
+    "meterResets": "{{window}}：{{left}}、あと {{countdown}} でリセット",
+    "unnamed": "名前のないアカウント",
+    "empty": {
+      "title": "表示するアカウントがありません",
+      "body": "Codex か Claude Code にサインインするか、harness を CLIProxyAPI 経由にしてください。"
+    },
+    "errorHint": "デーモンがアカウントを読み取れませんでした。少し待ってからもう一度お試しください。",
+    "window": {
+      "hours_other": "{{count, number}} 時間",
+      "days_other": "{{count, number}} 日間",
+      "minutes_other": "{{count, number}} 分",
+      "daily": "日次",
+      "weekly": "週次",
+      "monthly": "月次",
+      "session": "セッション",
+      "credits": "クレジット",
+      "other": "上限",
+      "scoped": "{{window}} · {{scope}}",
+      "extraUsage": "追加使用量"
     }
   },
   "resets": {

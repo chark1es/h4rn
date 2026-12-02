@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type {
+  AccountLimitsReport,
   AutoResumePolicy,
   FailoverOptions,
   LimitStatus,
@@ -25,6 +26,8 @@ import {
 export type RangeKey = "today" | "14d" | "30d" | "all";
 export type GroupKey = "harness" | "model";
 export type ChartMetric = "tokens" | "cost";
+/** Activity is what ran; Limits is how much each account has left. */
+export type UsageView = "activity" | "limits";
 
 export type LiveUsage = {
   thread_id: ThreadId;
@@ -38,6 +41,7 @@ export type LiveUsage = {
 };
 
 export type UsageQuery = {
+  view: UsageView;
   scope: UsageScope;
   scopeId: string | null;
   range: RangeKey;
@@ -57,6 +61,12 @@ export type UsageState = {
   resets: Resets | null;
   resetsLoading: boolean;
   resetsError: ProtoError | null;
+  /** How much is left on each account, as the daemon last read it. */
+  accountLimits: AccountLimitsReport | null;
+  accountLimitsLoading: boolean;
+  accountLimitsError: ProtoError | null;
+  /** When `accountLimits` arrived, by this client's clock. */
+  accountLimitsLoadedAt: number | null;
   live: Record<ThreadId, LiveUsage>;
   pending: Record<ThreadId, "cancel" | "resume" | "failover" | undefined>;
   /** What each limit-hit thread could fail over to, as the daemon last said. */
@@ -88,6 +98,7 @@ export function bucketFor(key: RangeKey): UsageBucket {
 function initialState(): UsageState {
   return {
     query: {
+      view: "activity",
       scope: "global",
       scopeId: null,
       range: "14d",
@@ -104,6 +115,10 @@ function initialState(): UsageState {
     resets: null,
     resetsLoading: false,
     resetsError: null,
+    accountLimits: null,
+    accountLimitsLoading: false,
+    accountLimitsError: null,
+    accountLimitsLoadedAt: null,
     live: {},
     pending: {},
     failover: {},
@@ -119,6 +134,10 @@ type Listener = () => void;
 let state = initialState();
 const listeners = new Set<Listener>();
 let reportRequest = 0;
+let accountLimitsRequest = 0;
+
+/** The daemon caches a read for about a minute; asking sooner returns the same report. */
+const ACCOUNT_LIMITS_FRESH_MS = 60_000;
 
 function setState(next: UsageState): void {
   state = next;
@@ -212,6 +231,55 @@ export async function loadResets(): Promise<void> {
   } catch (error) {
     patch({ resetsLoading: false, resetsError: toProtoError(error) });
   }
+}
+
+/**
+ * Reads how much is left on each account. `refresh` asks the daemon to read
+ * the sources again instead of answering from its cache. The report on
+ * screen stays while a new one loads, and an answer to an older request
+ * never replaces a newer one.
+ */
+export async function loadAccountLimits(refresh = false): Promise<void> {
+  const request = ++accountLimitsRequest;
+  patch({ accountLimitsLoading: true, accountLimitsError: null });
+  try {
+    const response = await getClient().request({ type: "get_account_limits", refresh });
+    if (request !== accountLimitsRequest) return;
+    if (response.type !== "account_limits") {
+      patch({ accountLimitsLoading: false });
+      return;
+    }
+    patch({
+      accountLimits: response.report,
+      accountLimitsLoading: false,
+      accountLimitsError: null,
+      accountLimitsLoadedAt: Date.now(),
+    });
+  } catch (error) {
+    if (request !== accountLimitsRequest) return;
+    patch({ accountLimitsLoading: false, accountLimitsError: toProtoError(error) });
+  }
+}
+
+/** The Limits view's refresh: a fresh read of every account, plus the limit hits below it. */
+export function refreshAccountLimits(): void {
+  void loadAccountLimits(true);
+  void loadLimits();
+  void loadResets();
+}
+
+export function setView(view: UsageView): void {
+  if (view === state.query.view) return;
+  patch({ query: { ...state.query, view } });
+  if (view === "limits") loadAccountLimitsIfStale();
+}
+
+/** Opens the Limits view on a report no older than the daemon's own cache. */
+export function loadAccountLimitsIfStale(now = Date.now()): void {
+  const loadedAt = state.accountLimitsLoadedAt;
+  if (state.accountLimitsLoading) return;
+  if (loadedAt !== null && now - loadedAt < ACCOUNT_LIMITS_FRESH_MS) return;
+  void loadAccountLimits(false);
 }
 
 export function refreshUsage(): void {
@@ -396,5 +464,6 @@ export function startUsageWatch(): void {
 export function resetUsageStoreForTests(): void {
   state = initialState();
   reportRequest += 1;
+  accountLimitsRequest += 1;
   for (const listener of listeners) listener();
 }

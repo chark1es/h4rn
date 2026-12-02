@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { UsageReport, UsageStreamEvent } from "@/gen";
+import type { AccountLimitsReport, UsageReport, UsageStreamEvent } from "@/gen";
 
 const request = vi.fn();
 const applyResumeSchedule = vi.fn();
@@ -32,11 +32,14 @@ const {
   failOver,
   loadFailoverOptions,
   getUsageState,
+  loadAccountLimits,
+  loadAccountLimitsIfStale,
   loadLimits,
   loadUsage,
   resetUsageStoreForTests,
   resumeNow,
   setAutoResumePolicy,
+  setView,
   startUsageWatch,
 } = await import("./usageStore");
 
@@ -287,5 +290,91 @@ describe("auto-resume actions", () => {
     request.mockRejectedValueOnce(new Error("invalid policy"));
     expect(await setAutoResumePolicy(policy)).toBe(false);
     expect(getUsageState().policyError?.message).toContain("invalid policy");
+  });
+});
+
+function accountLimits(label: string): AccountLimitsReport {
+  return {
+    checked_at: "2026-11-13T15:30:00Z",
+    sources: [
+      {
+        id: "local",
+        kind: "local",
+        label,
+        harnesses: ["codex"],
+        state: "ok",
+        detail: null,
+        accounts: [],
+        checked_at: "2026-11-13T15:30:00Z",
+      },
+    ],
+  };
+}
+
+describe("account limits", () => {
+  beforeEach(() => {
+    request.mockReset();
+    resetUsageStoreForTests();
+  });
+
+  it("asks for a fresh read only when refreshing", async () => {
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("a") });
+    await loadAccountLimits();
+    expect(request).toHaveBeenLastCalledWith({ type: "get_account_limits", refresh: false });
+    await loadAccountLimits(true);
+    expect(request).toHaveBeenLastCalledWith({ type: "get_account_limits", refresh: true });
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("a");
+    expect(getUsageState().accountLimitsLoading).toBe(false);
+  });
+
+  it("ignores an answer that arrives after a newer request's", async () => {
+    let answerFirst: (value: unknown) => void = () => undefined;
+    request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+    );
+    request.mockResolvedValueOnce({ type: "account_limits", report: accountLimits("newer") });
+    const first = loadAccountLimits();
+    await loadAccountLimits(true);
+    answerFirst({ type: "account_limits", report: accountLimits("older") });
+    await first;
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("newer");
+    expect(getUsageState().accountLimitsLoading).toBe(false);
+  });
+
+  it("drops a stale failure and keeps the report on screen after a newer one", async () => {
+    request.mockResolvedValueOnce({ type: "account_limits", report: accountLimits("kept") });
+    await loadAccountLimits();
+    let failFirst: (error: Error) => void = () => undefined;
+    request.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          failFirst = reject;
+        }),
+    );
+    request.mockResolvedValueOnce({ type: "account_limits", report: accountLimits("kept") });
+    const stale = loadAccountLimits(true);
+    await loadAccountLimits(true);
+    failFirst(new Error("proxy timed out"));
+    await stale;
+    expect(getUsageState().accountLimitsError).toBeNull();
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("kept");
+  });
+
+  it("loads on the first switch to Limits and not again while fresh", async () => {
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("a") });
+    setView("limits");
+    expect(getUsageState().query.view).toBe("limits");
+    await vi.waitFor(() => expect(getUsageState().accountLimits).not.toBeNull());
+    expect(request).toHaveBeenCalledTimes(1);
+
+    setView("activity");
+    setView("limits");
+    expect(request).toHaveBeenCalledTimes(1);
+
+    loadAccountLimitsIfStale(Date.now() + 61_000);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 });
