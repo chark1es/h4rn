@@ -7162,57 +7162,91 @@ button.q-upd-notes:hover {
 .q-stack-label > .q-input {
   width: 100%;
 }
-/* Settings → Threads → Snooze options: one row per option, its fields on
-   the left and what the menu will show on the right. */
+/* Settings → Threads → Snooze options: one row per option on a shared grid,
+   so every field, preview and remove button lines up down the list. The
+   middle column holds either an amount and unit or "at" and a time, at one
+   width either way. */
 .q-snooze-opts {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   margin: 0;
   border: 0;
-  padding: 4px 0 8px;
+  padding: 12px 0 8px;
 }
 .q-snooze-opt {
+  display: grid;
+  grid-template-columns: 8.5rem 13rem minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  /* Keeps each preview and its remove button beside the fields they belong to. */
+  max-width: 38rem;
   min-width: 0;
   margin: 0;
   border: 0;
   padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
 }
-.q-snooze-opt-fields {
+.q-snooze-opt-detail {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+.q-snooze-opt-detail > [data-slot="select-trigger"],
+.q-snooze-opt-detail > .q-input:not(.q-input-num) {
+  flex: 1 1 0%;
+  width: auto;
+  min-width: 0;
+}
+.q-snooze-opt-detail > .q-faint {
+  flex: none;
+  padding-inline: 2px;
 }
 .q-snooze-opt-preview {
-  display: flex;
   min-width: 0;
-  flex: 1 1 auto;
-  justify-content: flex-end;
-  gap: 8px;
   overflow: hidden;
   font-size: 12px;
   color: var(--fg-3);
+  text-align: end;
   white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.q-snooze-opt-label {
-  overflow: hidden;
-  color: var(--fg-1);
   text-overflow: ellipsis;
 }
 .q-snooze-opts-add {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-top: 4px;
   font-size: 12px;
+}
+@media (max-width: 639px) {
+  .q-snooze-opts {
+    gap: 0;
+    padding-top: 0;
+  }
+  /* Fields and remove on one line, the preview under the fields it describes. */
+  .q-snooze-opt {
+    grid-template-columns: 8.5rem minmax(0, 1fr) auto;
+    row-gap: 6px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .q-snooze-opt-preview {
+    grid-row: 2;
+    grid-column: 2 / -1;
+    text-align: start;
+  }
+  .q-snooze-opt .q-input {
+    height: 44px;
+    font-size: 16px;
+  }
+  /* The time field says what it is; the connecting word costs a phone's width. */
+  .q-snooze-opt-detail > .q-faint {
+    display: none;
+  }
+  .q-snooze-opts-add {
+    margin-top: 8px;
+  }
 }
 /* A validation message under a form, in the danger tone and nothing louder. */
 .q-field-error {

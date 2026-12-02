@@ -240,7 +240,6 @@
       "passed": "今天已过",
       "duplicate": "与上方的选项相同",
       "sameTime": "与上方的选项时间相同",
-      "menuNow": "当前菜单：{{options}}",
       "menuEmpty": "菜单只提供“自定义…”",
       "add": "添加选项",
       "max_other": "最多 {{count, number}} 个选项",
@@ -1000,7 +999,9 @@
       "never": "尚未探测",
       "probing": "正在探测…",
       "roundTrip": "往返 {{latency}}",
-      "details": "详情"
+      "details": "详情",
+      "hide": "隐藏结果",
+      "show": "显示结果"
     },
     "health": {
       "title": "凭据健康状态",

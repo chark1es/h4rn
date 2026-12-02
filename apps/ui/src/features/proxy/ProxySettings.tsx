@@ -73,6 +73,45 @@ function buildLabel(capabilities: ProxyCapabilities | null): string {
 
 type ProbeRow = { label: string; value: string; ok: boolean | "neutral"; hint?: string };
 
+/** profile id → `detected_at` of the probe whose results were hidden, on this device. */
+const PROBE_HIDDEN_KEY = "h4rn.proxyProbeHidden";
+
+function readHiddenProbes(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(PROBE_HIDDEN_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Whether this profile's probe results are hidden. Hiding is tied to the probe
+ * it was done on, so the next probe's results show again.
+ */
+function useProbeHidden(
+  profileId: ProxyProfileId,
+  detectedAt: string | null,
+): [boolean, (hidden: boolean) => void] {
+  const [hiddenAt, setHiddenAt] = useState<string | null>(
+    () => readHiddenProbes()[profileId] ?? null,
+  );
+  const set = (hidden: boolean) => {
+    const next = hidden ? detectedAt : null;
+    setHiddenAt(next);
+    try {
+      const all = readHiddenProbes();
+      if (next) all[profileId] = next;
+      else delete all[profileId];
+      window.localStorage.setItem(PROBE_HIDDEN_KEY, JSON.stringify(all));
+    } catch {
+      // Non-fatal: the choice still applies until the page reloads.
+    }
+  };
+  return [detectedAt !== null && hiddenAt === detectedAt, set];
+}
+
 function managementValue(capabilities: ProxyCapabilities): string {
   const t = p();
   const state =
@@ -1008,8 +1047,11 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
   const catalogLoading = useProxy((state) => state.catalogLoading);
   const host = useHostName();
   const caps = report?.capabilities ?? profile.capabilities;
-  const rows = summaryRows(caps);
-  const details = detailRows(caps);
+  const [probeHidden, setProbeHidden] = useProbeHidden(profile.id, caps?.detected_at ?? null);
+  const showProbe = !probeHidden || testing;
+  const rows = showProbe ? summaryRows(caps) : [];
+  const details = showProbe ? detailRows(caps) : [];
+  const probeReport = showProbe ? report : undefined;
   const models = catalog?.models ?? [];
 
   return (
@@ -1057,16 +1099,27 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
                 <RefreshCwIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
                 {testing ? t("proxy.probe.probing") : t("proxy.probe.title")}
               </button>
-              {report ? (
+              {probeReport ? (
                 <span className="q-faint num" style={{ alignSelf: "center", fontSize: 12 }}>
                   {t("proxy.probe.roundTrip", {
-                    latency: formatNumber(Number(report.latency_ms), {
+                    latency: formatNumber(Number(probeReport.latency_ms), {
                       style: "unit",
                       unit: "millisecond",
                       unitDisplay: "short",
                     }),
                   })}
                 </span>
+              ) : null}
+              {caps && !testing ? (
+                <button
+                  type="button"
+                  className="q-btn ghost q-inline-end"
+                  style={{ marginInlineStart: "auto" }}
+                  aria-expanded={!probeHidden}
+                  onClick={() => setProbeHidden(!probeHidden)}
+                >
+                  {probeHidden ? t("proxy.probe.show") : t("proxy.probe.hide")}
+                </button>
               ) : null}
             </div>
             {rows.length > 0 ? (
@@ -1095,7 +1148,7 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
                 ))}
               </div>
             ) : null}
-            {details.length > 0 || report ? (
+            {details.length > 0 || probeReport ? (
               <Collapsible className="mt-2 text-xs">
                 {/* Chevron and label on the probe rows' icon and label columns. */}
                 <CollapsibleTrigger className="gap-3 text-xs">
@@ -1117,9 +1170,9 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
                       ))}
                     </div>
                   ) : null}
-                  {report ? (
+                  {probeReport ? (
                     <div className="mt-3">
-                      <Diagnostics diagnostics={report.diagnostics} />
+                      <Diagnostics diagnostics={probeReport.diagnostics} />
                     </div>
                   ) : null}
                 </CollapsiblePanel>

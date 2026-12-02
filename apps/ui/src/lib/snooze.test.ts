@@ -5,8 +5,10 @@ import {
   canSnooze,
   firstSnoozePreset,
   hasQueuedTurnStart,
+  insertSnoozeOption,
   localSnoozeDate,
   localSnoozeTime,
+  orderSnoozeOptions,
   pickSnoozePreset,
   previewSnoozeOptions,
   resolveCustomSnooze,
@@ -14,7 +16,6 @@ import {
   resolveSnoozePresets,
   type SnoozePresetSetting,
   sameSnoozeOptions,
-  sortSnoozeOptions,
 } from "./snooze";
 
 // Local dates: the presets follow the person's own calendar.
@@ -205,12 +206,31 @@ describe("configured snooze options", () => {
     ]);
   });
 
-  it("sorts settings rows by wake, a passed today option as tomorrow's", () => {
-    const now = at(2026, 12, 2, 20);
+  it("orders settings rows the same way whatever the time", () => {
     const today18: SnoozePresetSetting = { kind: "at", day: "today", time: "18:00" };
+    const today9: SnoozePresetSetting = { kind: "at", day: "today", time: "09:00" };
     const inHour: SnoozePresetSetting = { kind: "after", minutes: 60 };
+    const inDay: SnoozePresetSetting = { kind: "after", minutes: 24 * 60 };
+    const tomorrow: SnoozePresetSetting = { kind: "at", day: "tomorrow", time: "09:00" };
     const monday: SnoozePresetSetting = { kind: "at", day: "monday", time: "09:00" };
-    expect(sortSnoozeOptions([monday, today18, inHour], now)).toEqual([inHour, today18, monday]);
+    const sunday: SnoozePresetSetting = { kind: "at", day: "sunday", time: "08:00" };
+    expect(orderSnoozeOptions([sunday, monday, today18, inDay, tomorrow, today9, inHour])).toEqual([
+      inHour,
+      inDay,
+      today9,
+      today18,
+      tomorrow,
+      monday,
+      sunday,
+    ]);
+    // An added option lands where it sorts; the rows already there keep their order.
+    expect(insertSnoozeOption([inHour, tomorrow, monday], today18)).toEqual([
+      inHour,
+      today18,
+      tomorrow,
+      monday,
+    ]);
+    expect(insertSnoozeOption([monday, inHour], sunday)).toEqual([monday, inHour, sunday]);
     expect(sameSnoozeOptions([monday, inHour], [inHour, monday])).toBe(true);
     expect(sameSnoozeOptions([monday], [inHour])).toBe(false);
     expect(sameSnoozeOptions([monday], [monday, monday])).toBe(false);

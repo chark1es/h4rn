@@ -240,7 +240,6 @@
       "passed": "今日は過ぎています",
       "duplicate": "上の選択肢と同じです",
       "sameTime": "上の選択肢と同じ時刻です",
-      "menuNow": "現在のメニュー：{{options}}",
       "menuEmpty": "メニューには「カスタム…」だけが表示されます",
       "add": "選択肢を追加",
       "max_other": "最大 {{count, number}} 件",
@@ -1000,7 +999,9 @@
       "never": "未調査",
       "probing": "調査中…",
       "roundTrip": "往復 {{latency}}",
-      "details": "詳細"
+      "details": "詳細",
+      "hide": "結果を隠す",
+      "show": "結果を表示"
     },
     "health": {
       "title": "認証情報のヘルス",

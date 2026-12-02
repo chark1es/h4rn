@@ -246,7 +246,6 @@
       "passed": "Passed for today",
       "duplicate": "Same as an option above",
       "sameTime": "Same time as an option above",
-      "menuNow": "Menu now: {{options}}",
       "menuEmpty": "Menus offer only Custom…",
       "add": "Add option",
       "max_one": "Up to {{count, number}} option",
@@ -1020,7 +1019,9 @@
       "never": "not probed yet",
       "probing": "Probing…",
       "roundTrip": "{{latency}} round trip",
-      "details": "Details"
+      "details": "Details",
+      "hide": "Hide results",
+      "show": "Show results"
     },
     "health": {
       "title": "Credential health",
