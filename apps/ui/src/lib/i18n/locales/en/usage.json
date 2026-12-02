@@ -129,6 +129,7 @@
     "checked": "Checked {{when}}",
     "thisMachine": "This machine",
     "noHarness": "No harness routes here",
+    "noAccounts": "No accounts are set up here.",
     "sourceState": {
       "management_key_missing": "Add the management key to read this proxy's accounts.",
       "management_key_rejected": "The proxy rejected the management key.",
@@ -156,7 +157,7 @@
     "resetsNow": "Resets now",
     "meter": "{{window}}: {{left}}",
     "meterResets": "{{window}}: {{left}}, resets in {{countdown}}",
-    "unnamed": "Unnamed account",
+    "noWindows": "No limits reported",
     "empty": {
       "title": "No accounts to show",
       "body": "Sign in to Codex or Claude Code, or route a harness through CLIProxyAPI."

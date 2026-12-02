@@ -127,6 +127,7 @@
     "checked": "{{when}}に確認",
     "thisMachine": "このマシン",
     "noHarness": "ここを経由する harness はありません",
+    "noAccounts": "ここにはまだアカウントが設定されていません。",
     "sourceState": {
       "management_key_missing": "このプロキシのアカウントを読み取るには管理キーを追加してください。",
       "management_key_rejected": "プロキシが管理キーを拒否しました。",
@@ -153,7 +154,7 @@
     "resetsNow": "まもなくリセット",
     "meter": "{{window}}：{{left}}",
     "meterResets": "{{window}}：{{left}}、あと {{countdown}} でリセット",
-    "unnamed": "名前のないアカウント",
+    "noWindows": "報告された上限はありません",
     "empty": {
       "title": "表示するアカウントがありません",
       "body": "Codex か Claude Code にサインインするか、harness を CLIProxyAPI 経由にしてください。"

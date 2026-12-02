@@ -31,7 +31,7 @@ vi.mock("@/lib/client/frames", () => ({ onUsageFrame: () => () => undefined }));
 
 const { UsagePage } = await import("./UsagePage");
 const { UsageFooter } = await import("./UsageFooter");
-const { resetUsageStoreForTests } = await import("./usageStore");
+const { resetUsageStoreForTests, setView } = await import("./usageStore");
 
 function totals(overrides: Partial<UsageTotals> = {}): UsageTotals {
   return {
@@ -134,6 +134,10 @@ beforeEach(() => {
   mock.responses = {
     get_usage: { type: "usage_report", report },
     get_limits: { type: "limits", report: { limits: [limit] } },
+    get_account_limits: {
+      type: "account_limits",
+      report: { sources: [], checked_at: "2026-03-10T11:58:00Z" },
+    },
     list_resets: {
       type: "resets",
       resets: { schedules: [schedule], history: [{ ...limit, source: "proxy" }] },
@@ -164,6 +168,12 @@ async function renderPage() {
   await screen.findAllByText(/claude|Claude/);
 }
 
+/** Limit hits and the reset history live in the Limits view. */
+async function showLimits() {
+  await act(async () => setView("limits"));
+  await screen.findAllByText(/claude|Claude/);
+}
+
 describe("the usage page in another language", () => {
   it("keeps English as it was", async () => {
     await renderPage();
@@ -174,10 +184,17 @@ describe("the usage page in another language", () => {
     expect(screen.getByText("3 turns")).toBeTruthy();
     expect(screen.getByText("50% active")).toBeTruthy();
     expect(screen.getAllByText("2m 05s").length).toBeGreaterThan(0);
-    expect(screen.getByText("5-hour")).toBeTruthy();
-    expect(screen.getByText("Resets", { exact: false }).textContent).toContain("in 2h 05m");
     expect(screen.getByText("Fix the parser is paused")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Resume now" })).toBeTruthy();
+    // Limit hits moved to the Limits view.
+    expect(screen.queryByText("5-hour")).toBeNull();
+
+    await showLimits();
+    expect(screen.getByRole("heading", { name: "Recent limit hits" })).toBeTruthy();
+    expect(screen.getByText("5-hour")).toBeTruthy();
+    expect(screen.getByText("Resets", { exact: false }).textContent).toContain("in 2h 05m");
+    expect(screen.getByRole("heading", { name: "Reset history" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh limits" })).toBeTruthy();
   });
 
   it("words the page, its figures and the auto-resume card in Japanese", async () => {
@@ -192,21 +209,25 @@ describe("the usage page in another language", () => {
     expect(screen.getByText("万")).toBeTruthy();
     expect(screen.queryByText(/12\.4k/i)).toBeNull();
     expect(screen.getByText("3 ターン")).toBeTruthy();
-    expect(screen.getByText("5 時間")).toBeTruthy();
-    expect(screen.getByText("プロキシ")).toBeTruthy();
     // Japanese durations use its own units with no space inside, never a Latin
     // "2m05s" or a spaced "2 分05 秒": the countdown, the stats and the
     // breakdown's Active column.
     expect(document.querySelector(".cd")?.textContent).toBe("2分05秒");
     expect(screen.getAllByRole("cell", { name: "2分05秒" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("cell", { name: "640ミリ秒" }).length).toBeGreaterThan(0);
-    expect(screen.getByText(/あと 2時間05分$/)).toBeTruthy();
     expect(screen.queryByText(/\d+m\d+s/)).toBeNull();
     expect(screen.queryByText(/\d [分秒]|\d 時間\d/)).toBeNull();
     expect(screen.queryByText(/\d+\s?ms\b/)).toBeNull();
     expect(screen.getByText("Fix the parser は一時停止中です")).toBeTruthy();
     expect(screen.getByRole("button", { name: "今すぐ再開" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "自動再開をキャンセル" })).toBeTruthy();
+
+    await showLimits();
+    expect(screen.getByRole("heading", { name: "最近の上限到達" })).toBeTruthy();
+    expect(screen.getByText("5 時間")).toBeTruthy();
+    expect(screen.getByText("プロキシ")).toBeTruthy();
+    expect(screen.getByText(/あと 2時間05分$/)).toBeTruthy();
+    expect(screen.queryByText(/\d+m\d+s/)).toBeNull();
   });
 
   it("words the chart, the breakdown and the offline note in Spanish", async () => {
@@ -225,9 +246,11 @@ describe("the usage page in another language", () => {
     expect(screen.getByRole("heading", { name: "Por harness" })).toBeTruthy();
     expect(screen.getByRole("columnheader", { name: "Coste" })).toBeTruthy();
     expect(screen.getByText("3 turnos")).toBeTruthy();
-    expect(screen.getByText("límite de 5 horas")).toBeTruthy();
     expect(screen.getAllByText("1,25 $").length).toBeGreaterThan(0);
     expect(screen.queryByText(/US\$/)).toBeNull();
+
+    await showLimits();
+    expect(screen.getByText("límite de 5 horas")).toBeTruthy();
   });
 
   it("words durations in Chinese without a space or a Latin unit", async () => {
@@ -236,9 +259,11 @@ describe("the usage page in another language", () => {
     expect(document.querySelector(".cd")?.textContent).toBe("2分05秒");
     expect(screen.getAllByRole("cell", { name: "2分05秒" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("cell", { name: "640毫秒" }).length).toBeGreaterThan(0);
-    expect(screen.getByText(/还有 2小时05分$/)).toBeTruthy();
     expect(screen.queryByText(/分钟/)).toBeNull();
     expect(screen.queryByText(/\d+\s?ms\b/)).toBeNull();
+
+    await showLimits();
+    expect(screen.getByText(/还有 2小时05分$/)).toBeTruthy();
   });
 
   it("says a limit resets now once its reset time has passed", async () => {
@@ -247,6 +272,7 @@ describe("the usage page in another language", () => {
       report: { limits: [{ ...limit, reset_at: "2026-03-10T11:59:00Z" }] },
     };
     await renderPage();
+    await showLimits();
     expect(screen.getByText("Resets now")).toBeTruthy();
     expect(screen.queryByText(/in now/)).toBeNull();
     cleanup();
@@ -263,6 +289,7 @@ describe("the usage page in another language", () => {
       report: { limits: [{ ...limit, reset_at: new Date(NOW).toISOString() }] },
     };
     await renderPage();
+    await showLimits();
     expect(screen.getByText("Resets now")).toBeTruthy();
   });
 

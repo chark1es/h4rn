@@ -3725,6 +3725,210 @@
 .q-meter.danger i {
   background: var(--danger);
 }
+
+/* Usage → Limits: one block per account, one row per allowance window. The
+   window rows share fixed columns, so meters line up across every account;
+   in a narrow column each window stacks (name and figure, meter, reset). */
+.q-acct-list {
+  container-type: inline-size;
+}
+.q-acct {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.q-acct-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 20px;
+}
+.q-acct-h .who {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.q-acct-h .name {
+  font-weight: 500;
+  white-space: nowrap;
+}
+.q-acct-h .label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-2);
+}
+.q-acct-h .plan {
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.q-acct-h .meta {
+  display: flex;
+  gap: 14px;
+  flex: none;
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.q-acct.off .who {
+  opacity: 0.6;
+}
+/* A provider with no harness identity gets a neutral initial, not a colour. */
+.q-acct-mono {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--fill-2);
+  color: var(--fg-2);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+.q-acct-note {
+  margin: 4px 0 0;
+  padding-inline-start: 24px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg-3);
+}
+.q-acct-src-note {
+  margin: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 16px;
+}
+.q-acct-src-note.phone {
+  padding: 12px 16px;
+  border-top: 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+.q-lw-list {
+  display: grid;
+  /* The figure and reset columns grow for a longer language rather than
+     spilling; in English every account keeps the same widths, so meters line
+     up from one account to the next. */
+  grid-template-columns: 10rem minmax(0, 1fr) minmax(8rem, max-content) minmax(9rem, max-content);
+  gap: 8px 16px;
+  align-items: center;
+  margin-top: 10px;
+  padding-inline-start: 24px;
+  font-size: 12px;
+  line-height: 16px;
+}
+.q-lw {
+  display: contents;
+}
+.q-lw-n {
+  grid-column: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-2);
+}
+.q-lw > .q-meter,
+.q-lw-none {
+  grid-column: 2;
+}
+.q-lw-v {
+  grid-column: 3;
+  text-align: end;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.q-lw-r {
+  grid-column: 4;
+  text-align: end;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@container (max-width: 640px) {
+  .q-acct-h {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .q-acct-h .meta {
+    flex-basis: 100%;
+    padding-inline-start: 24px;
+  }
+  .q-lw-list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .q-lw {
+    display: grid;
+    column-gap: 16px;
+    align-items: center;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "name value"
+      "meter meter"
+      "reset reset";
+    row-gap: 6px;
+  }
+  .q-lw-n {
+    grid-area: name;
+  }
+  .q-lw > .q-meter {
+    grid-area: meter;
+  }
+  .q-lw-v {
+    grid-area: value;
+  }
+  .q-lw-r {
+    grid-area: reset;
+    text-align: start;
+  }
+  .q-lw-r:empty,
+  .q-lw-none {
+    display: none;
+  }
+}
+/* Phone: each source is an inset group; accounts are its rows. */
+.q-acct-gh {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.q-acct-gh h2 {
+  margin: 0;
+  font: inherit;
+  color: var(--fg-2);
+  flex: none;
+}
+.q-acct-gh .aside {
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-3);
+  font-size: 12px;
+}
+.q-ph-group .q-acct {
+  padding: 12px 16px;
+}
+.q-ph-group .q-acct:last-child {
+  border-bottom: 0;
+}
+.q-ph-group .q-acct-h {
+  font-size: 15px;
+}
+.q-ph-group .q-lw-list {
+  font-size: 13px;
+  line-height: 18px;
+}
 .q-split {
   display: flex;
   height: 8px;

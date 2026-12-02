@@ -131,6 +131,7 @@
     "checked": "Comprobado {{when}}",
     "thisMachine": "Esta máquina",
     "noHarness": "Ningún harness pasa por aquí",
+    "noAccounts": "Aquí todavía no hay cuentas configuradas.",
     "sourceState": {
       "management_key_missing": "Añade la clave de gestión para leer las cuentas de este proxy.",
       "management_key_rejected": "El proxy rechazó la clave de gestión.",
@@ -159,7 +160,7 @@
     "resetsNow": "Se restablece ahora",
     "meter": "{{window}}: {{left}}",
     "meterResets": "{{window}}: {{left}}, se restablece en {{countdown}}",
-    "unnamed": "Cuenta sin nombre",
+    "noWindows": "No se ha informado de ningún límite",
     "empty": {
       "title": "No hay cuentas que mostrar",
       "body": "Inicia sesión en Codex o Claude Code, o enruta un harness a través de CLIProxyAPI."

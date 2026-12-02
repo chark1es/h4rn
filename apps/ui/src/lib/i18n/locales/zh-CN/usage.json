@@ -127,6 +127,7 @@
     "checked": "检查于 {{when}}",
     "thisMachine": "本机",
     "noHarness": "没有 harness 经此转发",
+    "noAccounts": "这里还没有设置账户。",
     "sourceState": {
       "management_key_missing": "添加管理密钥后才能读取此代理的账户。",
       "management_key_rejected": "代理拒绝了管理密钥。",
@@ -153,7 +154,7 @@
     "resetsNow": "即将重置",
     "meter": "{{window}}：{{left}}",
     "meterResets": "{{window}}：{{left}}，{{countdown}}后重置",
-    "unnamed": "未命名账户",
+    "noWindows": "未报告任何限额",
     "empty": {
       "title": "没有可显示的账户",
       "body": "登录 Codex 或 Claude Code，或让某个 harness 经由 CLIProxyAPI 转发。"
