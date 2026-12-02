@@ -210,12 +210,15 @@ impl ProjectService {
                 let parent = self.existing_parent(&parent)?;
                 let folder = match folder.filter(|value| !value.trim().is_empty()) {
                     Some(folder) => segment(&folder)?.to_owned(),
-                    None => repo_name(&url).ok_or_else(|| {
-                        invalid(
-                            "could not tell the repository name from the URL",
-                            "Type a folder name for the clone.",
-                        )
-                    })?,
+                    None => {
+                        let name = repo_name(&url).ok_or_else(|| {
+                            invalid(
+                                "could not tell the repository name from the URL",
+                                "Type a folder name for the clone.",
+                            )
+                        })?;
+                        derived_folder(&name, "Type a folder name for the clone.")?
+                    }
                 };
                 let path = parent.join(&folder);
                 self.refuse_chats_root(&path)?;
@@ -885,21 +888,30 @@ async fn clone_destination(
     busy: &[PathBuf],
     reserved: &Path,
 ) -> Result<Destination, ProtoError> {
+    const TYPE_ONE: &str = "Open Advanced and type a folder name.";
     let explicit = folder.is_some();
     let name = match folder {
         Some(folder) => folder.to_owned(),
-        None => repo_name(url).ok_or_else(|| {
-            invalid(
-                "could not tell the repository name from the URL",
-                "Type a folder name for the clone.",
-            )
-        })?,
+        None => {
+            let name = repo_name(url).ok_or_else(|| {
+                invalid(
+                    "could not tell the repository name from the URL",
+                    "Type a folder name for the clone.",
+                )
+            })?;
+            derived_folder(&name, TYPE_ONE)?
+        }
     };
     let mut candidates = vec![name.clone()];
     if !explicit && let Some(owner) = repo_owner(url) {
         candidates.push(format!("{name}-{owner}"));
     }
     for candidate in candidates {
+        let candidate = if explicit {
+            candidate
+        } else {
+            derived_folder(&candidate, TYPE_ONE)?
+        };
         let path = parent.join(&candidate);
         if same_folder(&path, reserved) {
             if explicit {
@@ -1006,7 +1018,8 @@ fn is_empty_dir(path: &Path) -> bool {
     std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
 }
 
-/// One plain folder name: no separators, no `.`/`..`, no leading dash.
+/// One plain folder name every platform accepts: no separators, no
+/// `.`/`..`, no leading dash, and nothing Windows refuses.
 fn segment(name: &str) -> Result<&str, ProtoError> {
     let name = name.trim();
     let mut components = Path::new(name).components();
@@ -1020,7 +1033,56 @@ fn segment(name: &str) -> Result<&str, ProtoError> {
             "Use one folder name without slashes.",
         ));
     }
+    if !windows_safe(name) {
+        return Err(invalid(
+            format!("“{name}” cannot be used as a folder name"),
+            "Use a name that does not end in a dot or space, has none of < > : \" | ? *, and is not a reserved name such as CON or NUL.",
+        ));
+    }
     Ok(name)
+}
+
+/// Whether Windows can create a folder with this name: no trailing dot or
+/// space, none of `<>:"|?*` or control characters, and not a device name
+/// (`CON`, `NUL`, `COM1`, …), with or without an extension.
+fn windows_safe(name: &str) -> bool {
+    if name.ends_with(['.', ' '])
+        || name
+            .chars()
+            .any(|char| char.is_control() || "<>:\"|?*".contains(char))
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end()
+        .to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|rest| {
+            let mut chars = rest.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('1'..='9' | '¹' | '²' | '³'), None)
+            )
+        })
+    };
+    !(["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || numbered("COM")
+        || numbered("LPT"))
+}
+
+/// A folder name worked out from the URL (not typed), checked like a typed
+/// one. A name no platform can use is refused rather than changed, with a
+/// hint to type one.
+fn derived_folder(name: &str, hint: &str) -> Result<String, ProtoError> {
+    segment(name).map(str::to_owned).map_err(|_| {
+        invalid(
+            format!("the repository name “{name}” cannot be used as a folder name"),
+            hint,
+        )
+    })
 }
 
 /// Normalises a clone source: `owner/repo` becomes a GitHub HTTPS URL; other
@@ -1244,7 +1306,13 @@ mod tests {
     #[test]
     fn folder_names_and_urls_are_validated() {
         assert!(segment("ok-name").is_ok());
-        for bad in ["", "..", "a/b", "-rf", "."] {
+        assert!(segment("v1.2").is_ok());
+        assert!(segment("console").is_ok());
+        assert!(segment("com10").is_ok());
+        for bad in [
+            "", "..", "a/b", "-rf", ".", "a\\b", "api.", "con", "NUL", "nul.txt", "Com1", "lpt9",
+            "a:b", "what?", "a|b", "a\u{1}b",
+        ] {
             assert!(segment(bad).is_err(), "{bad} should be refused");
         }
         assert_eq!(
@@ -1391,6 +1459,43 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.message.contains("holds something else"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_repository_name_no_platform_can_use_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let projects = Arc::new(service(data.path(), home.path()));
+        for url in [
+            "https://example.invalid/acme/CON.git",
+            "https://example.invalid/acme/api.",
+        ] {
+            let error = projects
+                .start_clone(url, None, None, None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ProtoErrorCode::InvalidRequest);
+            assert!(
+                error.message.contains("cannot be used as a folder name"),
+                "{error:?}"
+            );
+            assert!(projects.clones().is_empty(), "nothing started for {url}");
+            let error = projects
+                .add(
+                    ProjectSource::Clone {
+                        url: url.into(),
+                        parent: "~".into(),
+                        name: None,
+                    },
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                error.message.contains("cannot be used as a folder name"),
+                "{error:?}"
+            );
+        }
     }
 
     #[tokio::test]
