@@ -53,6 +53,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Upper bound on one profile's whole read.
 const READ_BUDGET: Duration = Duration::from_secs(25);
 
+/// Budget for Codex's optional reset-credits call, so it never holds up the
+/// usage it follows.
+const CREDITS_BUDGET: Duration = Duration::from_secs(5);
+
 /// Accounts read at once per profile.
 const CONCURRENCY: usize = 4;
 
@@ -133,20 +137,31 @@ pub async fn read_account_limits(http: &Client, profile: &ResolvedProfile) -> Ac
             let read = read_account(management, &file, base.clone());
             match tokio::time::timeout_at(deadline, read).await {
                 Ok(account) => account,
-                Err(_) => AccountLimit {
-                    state: AccountLimitState::Error,
-                    detail: Some(format!(
-                        "the read did not finish within {}s",
-                        READ_BUDGET.as_secs()
-                    )),
-                    ..base
-                },
+                Err(_) => out_of_time(&file, base),
             }
         })
         .buffered(CONCURRENCY)
         .collect()
         .await;
     source
+}
+
+/// An account whose live read did not finish within the profile's budget:
+/// what the proxy last observed when it has that, else an error.
+fn out_of_time(file: &Value, mut account: AccountLimit) -> AccountLimit {
+    let late = format!("the read did not finish within {}s", READ_BUDGET.as_secs());
+    let (observed, plan) = observed_windows(&account.provider, file, account.checked_at);
+    if observed.is_empty() {
+        account.state = AccountLimitState::Error;
+        account.detail = Some(late);
+    } else {
+        account.windows = observed;
+        account.plan = account.plan.or(plan);
+        account.detail = Some(format!(
+            "{late}; showing what the last proxied response reported"
+        ));
+    }
+    account
 }
 
 // ---------------------------------------------------------------------------
@@ -612,10 +627,10 @@ async fn read_codex(
         .await?;
     let usage = parse_body(&body)?;
     let mut reading = codex_usage(&usage);
-    // Reset credits are a nicety: a failure leaves them unreported.
-    if let Ok(body) = management
-        .api_call(auth_index, "GET", CODEX_CREDITS_URL, header, None)
-        .await
+    // Reset credits are a nicety: a failure, or an answer slower than
+    // [`CREDITS_BUDGET`], leaves them unreported and keeps the usage.
+    let credits = management.api_call(auth_index, "GET", CODEX_CREDITS_URL, header, None);
+    if let Ok(Ok(body)) = tokio::time::timeout(CREDITS_BUDGET, credits).await
         && let Ok(credits) = serde_json::from_str::<Value>(&body)
     {
         reading.reset_credits = Some(codex_reset_credits(&credits, Utc::now()));
@@ -1297,6 +1312,30 @@ mod tests {
 
     fn at(seconds: i64) -> DateTime<Utc> {
         Utc.timestamp_opt(seconds, 0).single().expect("time")
+    }
+
+    #[test]
+    fn an_account_out_of_time_falls_back_to_what_the_proxy_observed() {
+        let seen = json!({"auth_index": "1", "provider": "codex",
+            "quota": {"observed_at": "2026-12-01T10:00:00Z", "signals": {
+                "X-Codex-Primary-Used-Percent": "90",
+                "X-Codex-Primary-Window-Minutes": "300"
+            }}});
+        let account = out_of_time(&seen, account_base(&seen, at(1_796_000_000)));
+        assert_eq!(account.state, AccountLimitState::Ok);
+        assert_eq!(account.windows.len(), 1);
+        assert!(account.windows[0].observed);
+        assert!(
+            account
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("last proxied response"))
+        );
+
+        let unseen = json!({"auth_index": "2", "provider": "codex"});
+        let account = out_of_time(&unseen, account_base(&unseen, at(1_796_000_000)));
+        assert_eq!(account.state, AccountLimitState::Error);
+        assert!(account.windows.is_empty());
     }
 
     #[test]

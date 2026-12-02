@@ -555,3 +555,40 @@ async fn an_antigravity_credential_is_read_like_the_local_cli_and_named_by_googl
         Some(identity::google_account_identity("1234567890"))
     );
 }
+
+#[tokio::test]
+async fn a_slow_reset_credits_call_does_not_cost_the_codex_usage() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/auth-files"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"files": [
+            {"auth_index": "1", "provider": "codex", "name": "codex-a.json", "email": email("codex")}
+        ]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v0/management/api-call"))
+        .and(body_partial_json(json!({"url": "https://chatgpt.com/backend-api/wham/usage"})))
+        .respond_with(provider_reply(200, &codex_usage()))
+        .mount(&server)
+        .await;
+    // The optional credits call answers only after its budget.
+    Mock::given(method("POST"))
+        .and(path("/v0/management/api-call"))
+        .and(body_partial_json(json!({
+            "url": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
+        })))
+        .respond_with(
+            provider_reply(200, &json!({"credits": []})).set_delay(std::time::Duration::from_secs(8)),
+        )
+        .mount(&server)
+        .await;
+
+    let started = std::time::Instant::now();
+    let source = read(&server.uri(), Some(management_key())).await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(8));
+    let codex = account(&source, "1");
+    assert_eq!(codex.state, AccountLimitState::Ok, "{:?}", codex.detail);
+    assert_eq!(codex.windows.len(), 2);
+    assert_eq!(codex.reset_credits, None);
+}
