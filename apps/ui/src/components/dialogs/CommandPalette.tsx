@@ -317,13 +317,18 @@ export function CommandPalette() {
           icon: <ArrowLeftRightIcon aria-hidden />,
           onSelect: () => close(() => window.dispatchEvent(new CustomEvent("h4rn:switch-harness"))),
         }),
-        paletteRow({
-          key: "linkPullRequest",
-          row: item("linkPullRequest"),
-          synonyms: "link pull request pr url",
-          icon: <GitPullRequestIcon aria-hidden />,
-          onSelect: () => openLinkPullRequest(),
-        }),
+        // A chat has no repository, so no pull request to link.
+        ...(current.chat
+          ? []
+          : [
+              paletteRow({
+                key: "linkPullRequest",
+                row: item("linkPullRequest"),
+                synonyms: "link pull request pr url",
+                icon: <GitPullRequestIcon aria-hidden />,
+                onSelect: () => openLinkPullRequest(),
+              }),
+            ]),
         paletteRow({
           key: "fork",
           row: item("fork"),

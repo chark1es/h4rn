@@ -214,9 +214,12 @@ export function ThreadHeader({
           >
             {t("header.menu.fork")}
           </MenuItem>
-          <MenuItem icon={<GitBranchIcon />} onSelect={() => setGitOpen(true)}>
-            {t("header.menu.git")}
-          </MenuItem>
+          {/* A chat's folder is not a repository: nothing to commit or push. */}
+          {summary.chat ? null : (
+            <MenuItem icon={<GitBranchIcon />} onSelect={() => setGitOpen(true)}>
+              {t("header.menu.git")}
+            </MenuItem>
+          )}
         </MenuGroup>
         <MenuSeparator />
         <MenuItem
@@ -258,7 +261,9 @@ export function ThreadHeader({
     />
   );
 
-  const gitDialog = <GitActionsDialog summary={summary} open={gitOpen} onOpenChange={setGitOpen} />;
+  const gitDialog = summary.chat ? null : (
+    <GitActionsDialog summary={summary} open={gitOpen} onOpenChange={setGitOpen} />
+  );
 
   if (isPhone) {
     return (

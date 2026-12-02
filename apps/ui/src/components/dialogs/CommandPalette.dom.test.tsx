@@ -79,10 +79,10 @@ function turn(overrides: Partial<StreamTurn> = {}): StreamTurn {
   };
 }
 
-function renderPalette(turns: StreamTurn[]) {
+function renderPalette(turns: StreamTurn[], thread: ThreadSummary = summary) {
   store.setState({
     ...getState(),
-    threads: { thread_1: summary },
+    threads: { thread_1: thread },
     logs: { thread_1: { ...createThreadLog(), loaded: true, turns } },
     ui: {
       ...getState().ui,
@@ -153,6 +153,20 @@ describe("CommandPalette fork from latest turn", () => {
     expect(item.hasAttribute("data-disabled")).toBe(false);
     fireEvent.click(item);
     await waitFor(() => expect(forkThread).toHaveBeenCalledWith("thread_1", "turn_1"));
+  });
+});
+
+describe("CommandPalette for a chat", () => {
+  afterEach(cleanup);
+
+  it("offers Link pull request only for a thread in a project", async () => {
+    renderPalette([turn()]);
+    await waitFor(() => expect(screen.getByText("Link pull request…")).toBeTruthy());
+    cleanup();
+
+    renderPalette([turn()], { ...summary, chat: true });
+    await waitFor(() => forkItem());
+    expect(screen.queryByText("Link pull request…")).toBeNull();
   });
 });
 
