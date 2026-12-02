@@ -408,6 +408,47 @@ async fn shell_command_runs_and_reports_exit() {
 }
 
 #[tokio::test]
+async fn lists_installed_shells_with_the_default_first() {
+    let daemon = boot().await;
+    let host = host_id_for(&daemon).await;
+
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+    let shells = match client
+        .request(ClientRequest::TerminalShells { host })
+        .await
+        .expect("list shells")
+    {
+        ResponseBody::TerminalShells { shells } => shells,
+        other => panic!("unexpected shells response: {other:?}"),
+    };
+    assert!(!shells.is_empty(), "the default shell is always listed");
+    assert!(shells[0].default, "the default comes first: {shells:?}");
+    assert_eq!(shells.iter().filter(|shell| shell.default).count(), 1);
+    assert_eq!(shells[0].path, h4rn_daemon::terminal::default_shell());
+    for shell in &shells {
+        assert!(!shell.name.is_empty());
+        assert!(!shell.name.contains('/'), "names are short: {}", shell.name);
+    }
+    let mut ids: Vec<&str> = shells.iter().map(|shell| shell.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), shells.len(), "ids are unique: {shells:?}");
+
+    let error = client
+        .request(ClientRequest::TerminalShells {
+            host: HostId::new("host_elsewhere"),
+        })
+        .await
+        .expect_err("another host is rejected");
+    assert!(
+        format!("{error:?}").contains("not served by this daemon"),
+        "{error:?}"
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn interactive_process_echoes_bytes() {
     let daemon = boot().await;
     let host = host_id_for(&daemon).await;

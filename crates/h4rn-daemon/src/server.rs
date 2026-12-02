@@ -2222,6 +2222,13 @@ impl Connection {
                         }
                     })
                     .map_err(crate::terminal::TerminalError::into_proto),
+                ClientRequest::TerminalShells { host } => self
+                    .state
+                    .terminals
+                    .shells(&host)
+                    .await
+                    .map(|shells| ResponseBody::TerminalShells { shells })
+                    .map_err(crate::terminal::TerminalError::into_proto),
                 ClientRequest::TerminalList { thread_id } => Ok(ResponseBody::Terminals {
                     terminals: self.state.terminals.list(thread_id.as_ref()),
                 }),

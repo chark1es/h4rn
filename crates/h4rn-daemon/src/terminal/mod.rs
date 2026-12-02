@@ -12,6 +12,7 @@
 
 pub mod audit;
 pub mod session;
+pub mod shells;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,7 +21,8 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use h4rn_protocol::{
-    DeviceInfo, HostId, ProtoError, ProtoErrorCode, TerminalId, TerminalInfo, ThreadId,
+    DeviceInfo, HostId, ProtoError, ProtoErrorCode, TerminalId, TerminalInfo, TerminalShell,
+    ThreadId,
 };
 use h4rn_vt::{MAX_COLUMNS, MAX_ROWS, MIN_COLUMNS, MIN_ROWS};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -160,18 +162,30 @@ impl TerminalManager {
         lock(&self.sessions).len()
     }
 
+    /// Shells installed on `host`, default first (ADR-063).
+    pub async fn shells(&self, host: &HostId) -> Result<Vec<TerminalShell>, TerminalError> {
+        self.require_host(host)?;
+        Ok(shells::detect().await)
+    }
+
+    fn require_host(&self, host: &HostId) -> Result<(), TerminalError> {
+        if *host == self.host {
+            Ok(())
+        } else {
+            Err(TerminalError::Invalid(format!(
+                "host {host} is not served by this daemon ({})",
+                self.host
+            )))
+        }
+    }
+
     /// Opens a PTY and starts feeding it.
     pub async fn open(
         &self,
         spec: OpenSpec,
         device: &DeviceInfo,
     ) -> Result<TerminalInfo, TerminalError> {
-        if spec.host != self.host {
-            return Err(TerminalError::Invalid(format!(
-                "host {} is not served by this daemon ({})",
-                spec.host, self.host
-            )));
-        }
+        self.require_host(&spec.host)?;
         let cwd = validate_cwd(&spec.cwd)?;
         let shell = match spec.shell {
             Some(shell) if !shell.trim().is_empty() => shell,
