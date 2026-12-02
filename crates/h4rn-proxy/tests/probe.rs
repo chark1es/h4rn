@@ -587,3 +587,82 @@ async fn a_key_without_a_readable_secret_is_reported_not_probed() {
         .count();
     assert_eq!(keyless, 0);
 }
+
+/// A healthy proxy without management whose `/v1/models` answers `status`
+/// for the given keys and the model list for any other.
+async fn models_failing_for(failing: &[(&str, u16)]) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/healthz"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/debug"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    for (key, status) in failing {
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(header("authorization", format!("Bearer {key}").as_str()))
+            .respond_with(ResponseTemplate::new(*status))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(openai_models()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta/models"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn three_keys(server: &MockServer, secrets: &[String; 3]) -> ProbeTarget {
+    let keys = ["main", "cheap", "spare"]
+        .into_iter()
+        .zip(secrets)
+        .map(|(label, secret)| h4rn_proxy::ProbeKey {
+            label: Some(label.into()),
+            secret: Some(secret.clone()),
+            unreadable: false,
+        })
+        .collect();
+    ProbeTarget::new(server.uri(), None, None).with_access_keys(keys)
+}
+
+#[tokio::test]
+async fn a_route_failure_every_key_sees_is_reported_once() {
+    let secrets = ["one", "two", "three"].map(|name| [name, "-client-", "key"].concat());
+    let server =
+        models_failing_for(&[(&secrets[0], 404), (&secrets[1], 404), (&secrets[2], 404)]).await;
+    let report = probe_at(three_keys(&server, &secrets)).await;
+    let absent: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "client_route_absent")
+        .collect();
+    assert_eq!(absent.len(), 1, "{:?}", report.diagnostics);
+    assert_eq!(absent[0].message, "client model list returned 404");
+
+    // Only one key fails, and not for an auth reason: that key is named.
+    let server = models_failing_for(&[(&secrets[1], 502)]).await;
+    let report = probe_at(three_keys(&server, &secrets)).await;
+    let failed: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "client_route_status")
+        .collect();
+    assert_eq!(failed.len(), 1, "{:?}", report.diagnostics);
+    assert!(
+        failed[0].message.contains("“cheap”"),
+        "{}",
+        failed[0].message
+    );
+    assert!(report.capabilities.openai_models);
+}
