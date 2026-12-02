@@ -19,6 +19,8 @@
 //! side; a read runs on its own task, so a client that disconnects does not
 //! cancel it for the others waiting on it.
 
+pub mod merge;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -170,11 +172,12 @@ impl AccountLimitService {
             AccountLimitSourceKind::Proxy if !source.harnesses.is_empty() => 1,
             AccountLimitSourceKind::Proxy => 2,
         });
-        AccountLimitsReport {
+        let local = AccountLimitsReport {
             sources,
             checked_at: Utc::now(),
             remote_state: None,
-        }
+        };
+        merge::merge(&local, &merge::ThisMachine::default(), &[], None)
     }
 
     /// What each source covers right now.

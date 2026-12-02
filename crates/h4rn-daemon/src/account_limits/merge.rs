@@ -1,0 +1,661 @@
+//! One list of accounts from this machine's sources and every other
+//! machine's snapshot (ADR-064).
+//!
+//! The same account is often seen more than once: two machines signed in to
+//! one Codex account, or a Claude account signed in locally that a proxy
+//! also holds. The merge lists it once:
+//!
+//! 1. Sources are ordered this machine first, then each other machine in
+//!    connect's order; within a machine, as its report ordered them.
+//! 2. Proxy profiles with the same `hub` (one remote endpoint) are one
+//!    proxy: the first keeps its place, the others' accounts fold into it
+//!    by credential id, and the source's harnesses are joined. Loopback
+//!    profiles have no hub and are never folded.
+//! 3. Accounts with the same identity fold into the first one in that order.
+//!    A Codex identity without a workspace takes the workspace of the only
+//!    other reading of that email that names one; with several workspaces
+//!    known it is not merged. Two accounts in one source are never folded,
+//!    and an account without an identity is never merged.
+//! 4. A folded account keeps the best reading: an `ok` one over a failed
+//!    one, then the freshest. `machines` lists every machine it was seen on
+//!    (this machine first) and `also_in` every other source.
+//! 5. A source left with no accounts by the folding is dropped; one that had
+//!    none to begin with (an unreachable proxy) stays.
+
+use std::collections::{BTreeSet, HashMap};
+
+use chrono::{DateTime, Utc};
+use h4rn_harness::account_limits::identity::WORKSPACE_SEPARATOR;
+use h4rn_protocol::{
+    AccountLimit, AccountLimitMachine, AccountLimitSighting, AccountLimitSource,
+    AccountLimitSourceState, AccountLimitState, AccountLimitsMachineSnapshot,
+    AccountLimitsRemoteState, AccountLimitsReport,
+};
+
+/// This daemon's machine as connect names it; both empty when signed out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThisMachine {
+    /// Connect's machine id.
+    pub id: String,
+    /// Connect's machine name.
+    pub label: String,
+}
+
+/// One source in display order and the machine it came from.
+struct Entry {
+    source: AccountLimitSource,
+    machine: AccountLimitMachine,
+    /// Whether it had accounts before any folding.
+    had_accounts: bool,
+    removed: bool,
+}
+
+/// Merges this machine's `local` report with other machines' snapshots.
+pub fn merge(
+    local: &AccountLimitsReport,
+    this: &ThisMachine,
+    remotes: &[AccountLimitsMachineSnapshot],
+    remote_state: Option<AccountLimitsRemoteState>,
+) -> AccountLimitsReport {
+    let mut entries: Vec<Entry> = Vec::new();
+    for source in &local.sources {
+        let machine = AccountLimitMachine {
+            id: this.id.clone(),
+            label: this.label.clone(),
+            local: true,
+            observed_at: source.checked_at,
+        };
+        let mut source = source.clone();
+        source.machine = None;
+        entries.push(entry(source, machine, false));
+    }
+    for remote in remotes {
+        if !this.id.is_empty() && remote.machine_id == this.id {
+            continue;
+        }
+        for source in &remote.report.sources {
+            let machine = AccountLimitMachine {
+                id: remote.machine_id.clone(),
+                label: remote.machine_name.clone(),
+                local: false,
+                observed_at: source.checked_at,
+            };
+            let mut source = source.clone();
+            source.machine = Some(machine.clone());
+            entries.push(entry(source, machine, remote.stale));
+        }
+    }
+    fold_hubs(&mut entries);
+    fold_accounts(&mut entries);
+    AccountLimitsReport {
+        sources: entries
+            .into_iter()
+            .filter(|entry| {
+                !entry.removed && (!entry.had_accounts || !entry.source.accounts.is_empty())
+            })
+            .map(|entry| entry.source)
+            .collect(),
+        checked_at: local.checked_at,
+        remote_state,
+    }
+}
+
+fn entry(mut source: AccountLimitSource, machine: AccountLimitMachine, stale: bool) -> Entry {
+    source.stale = stale;
+    for account in &mut source.accounts {
+        // A snapshot never carries another machine's merge.
+        account.also_in.clear();
+        account.machines = vec![AccountLimitMachine {
+            observed_at: account.checked_at,
+            ..machine.clone()
+        }];
+    }
+    Entry {
+        had_accounts: !source.accounts.is_empty(),
+        source,
+        machine,
+        removed: false,
+    }
+}
+
+/// Step 2: one source per remote proxy endpoint.
+fn fold_hubs(entries: &mut [Entry]) {
+    let mut first: HashMap<String, usize> = HashMap::new();
+    for index in 0..entries.len() {
+        let Some(hub) = entries[index].source.hub.clone() else {
+            continue;
+        };
+        let Some(&kept) = first.get(&hub) else {
+            first.insert(hub, index);
+            continue;
+        };
+        let duplicate = std::mem::take(&mut entries[index].source);
+        entries[index].removed = true;
+        let target = &mut entries[kept];
+        target.had_accounts |= !duplicate.accounts.is_empty();
+        let source = &mut target.source;
+        for harness in duplicate.harnesses {
+            if !source.harnesses.contains(&harness) {
+                source.harnesses.push(harness);
+            }
+        }
+        source.stale &= duplicate.stale;
+        // The machine that could read the proxy speaks for it.
+        if source.state != AccountLimitSourceState::Ok
+            && duplicate.state == AccountLimitSourceState::Ok
+        {
+            source.state = duplicate.state;
+            source.detail = duplicate.detail;
+            source.checked_at = duplicate.checked_at;
+        }
+        for account in duplicate.accounts {
+            match source
+                .accounts
+                .iter_mut()
+                .find(|seen| seen.id == account.id)
+            {
+                Some(seen) => absorb(seen, account),
+                None => source.accounts.push(account),
+            }
+        }
+    }
+}
+
+/// Step 3: one entry per account identity.
+fn fold_accounts(entries: &mut [Entry]) {
+    let resolve = workspace_resolver(entries);
+    let mut first: HashMap<String, (usize, usize)> = HashMap::new();
+    for source_index in 0..entries.len() {
+        if entries[source_index].removed {
+            continue;
+        }
+        let mut account_index = 0;
+        while account_index < entries[source_index].source.accounts.len() {
+            let identity = entries[source_index].source.accounts[account_index]
+                .identity
+                .as_deref()
+                .and_then(&resolve);
+            let Some(key) = identity else {
+                account_index += 1;
+                continue;
+            };
+            match first.get(&key) {
+                Some(&(kept_source, kept_account)) if kept_source != source_index => {
+                    let account = entries[source_index].source.accounts.remove(account_index);
+                    let sighting = sighting(&entries[source_index]);
+                    let kept = &mut entries[kept_source].source.accounts[kept_account];
+                    let mut sightings = vec![sighting];
+                    sightings.extend(account.also_in.iter().cloned());
+                    absorb(kept, account);
+                    for sighting in sightings {
+                        if !kept.also_in.contains(&sighting) {
+                            kept.also_in.push(sighting);
+                        }
+                    }
+                    if kept
+                        .identity
+                        .as_deref()
+                        .is_some_and(|identity| !identity.contains(WORKSPACE_SEPARATOR))
+                        && key.contains(WORKSPACE_SEPARATOR)
+                    {
+                        kept.identity = Some(key);
+                    }
+                }
+                Some(_) => account_index += 1,
+                None => {
+                    first.insert(key, (source_index, account_index));
+                    account_index += 1;
+                }
+            }
+        }
+    }
+}
+
+/// The merge key of each identity: a Codex email without a workspace takes
+/// the one workspace seen for it, or is not merged when several are.
+fn workspace_resolver(entries: &[Entry]) -> impl Fn(&str) -> Option<String> + use<> {
+    let mut workspaces: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for entry in entries.iter().filter(|entry| !entry.removed) {
+        for account in &entry.source.accounts {
+            if let Some((base, workspace)) = account
+                .identity
+                .as_deref()
+                .and_then(|identity| identity.split_once(WORKSPACE_SEPARATOR))
+            {
+                workspaces
+                    .entry(base.to_owned())
+                    .or_default()
+                    .insert(workspace.to_owned());
+            }
+        }
+    }
+    move |identity: &str| {
+        if identity.contains(WORKSPACE_SEPARATOR) {
+            return Some(identity.to_owned());
+        }
+        match workspaces.get(identity) {
+            None => Some(identity.to_owned()),
+            Some(known) if known.len() == 1 => known
+                .iter()
+                .next()
+                .map(|workspace| format!("{identity}{WORKSPACE_SEPARATOR}{workspace}")),
+            Some(_) => None,
+        }
+    }
+}
+
+/// Where an account was also found.
+fn sighting(entry: &Entry) -> AccountLimitSighting {
+    AccountLimitSighting {
+        source_id: entry.source.id.clone(),
+        kind: entry.source.kind,
+        label: entry.source.label.clone(),
+        machine: entry.machine.clone(),
+    }
+}
+
+/// Folds `other` into `kept`: the machines join, the better reading wins.
+fn absorb(kept: &mut AccountLimit, other: AccountLimit) {
+    for machine in &other.machines {
+        match kept
+            .machines
+            .iter_mut()
+            .find(|seen| same_machine(seen, machine))
+        {
+            Some(seen) => seen.observed_at = seen.observed_at.max(machine.observed_at),
+            None => kept.machines.push(machine.clone()),
+        }
+    }
+    // This machine first, then in the order they were met.
+    kept.machines.sort_by_key(|machine| !machine.local);
+    if kept.label.is_none() {
+        kept.label.clone_from(&other.label);
+    }
+    if better(&other, kept) {
+        kept.state = other.state;
+        kept.detail = other.detail;
+        kept.detail_code = other.detail_code;
+        kept.windows = other.windows;
+        kept.plan = other.plan.or(kept.plan.take());
+        kept.cooling_until = other.cooling_until;
+        kept.reset_credits = other.reset_credits.or(kept.reset_credits);
+        kept.checked_at = other.checked_at;
+    } else if kept.plan.is_none() {
+        kept.plan = other.plan;
+    }
+}
+
+fn same_machine(a: &AccountLimitMachine, b: &AccountLimitMachine) -> bool {
+    a.local == b.local && a.id == b.id
+}
+
+/// Whether `candidate` is a better reading than `current`: a usable one
+/// over a failed one, then the fresher.
+fn better(candidate: &AccountLimit, current: &AccountLimit) -> bool {
+    let rank = |account: &AccountLimit| -> (bool, DateTime<Utc>) {
+        (
+            matches!(
+                account.state,
+                AccountLimitState::Ok | AccountLimitState::NoPlanLimits
+            ),
+            account.checked_at,
+        )
+    };
+    rank(candidate) > rank(current)
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+    use h4rn_harness::account_limits::identity::{codex_identity, email_identity};
+    use h4rn_protocol::{AccountLimitSourceKind, HarnessKind, LimitWindow};
+
+    use super::*;
+
+    fn at(minute: i64) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0)
+            .single()
+            .expect("time")
+            + chrono::Duration::minutes(minute)
+    }
+
+    fn address(user: &str) -> String {
+        format!("{user}@{}", "example.test")
+    }
+
+    fn account(id: &str, identity: Option<String>, used: f64, minute: i64) -> AccountLimit {
+        AccountLimit {
+            id: id.into(),
+            provider: "codex".into(),
+            harness: Some(HarnessKind::Codex),
+            identity,
+            windows: vec![LimitWindow {
+                id: "five_hour".into(),
+                used_percent: Some(used),
+                ..LimitWindow::default()
+            }],
+            checked_at: at(minute),
+            ..AccountLimit::default()
+        }
+    }
+
+    fn local(accounts: Vec<AccountLimit>) -> AccountLimitSource {
+        AccountLimitSource {
+            id: "local".into(),
+            kind: AccountLimitSourceKind::Local,
+            accounts,
+            checked_at: at(0),
+            ..AccountLimitSource::default()
+        }
+    }
+
+    fn proxy(id: &str, hub: Option<&str>, accounts: Vec<AccountLimit>) -> AccountLimitSource {
+        AccountLimitSource {
+            id: id.into(),
+            kind: AccountLimitSourceKind::Proxy,
+            label: id.into(),
+            hub: hub.map(str::to_owned),
+            accounts,
+            checked_at: at(0),
+            ..AccountLimitSource::default()
+        }
+    }
+
+    fn report(sources: Vec<AccountLimitSource>) -> AccountLimitsReport {
+        AccountLimitsReport {
+            sources,
+            checked_at: at(0),
+            remote_state: None,
+        }
+    }
+
+    fn snapshot(id: &str, sources: Vec<AccountLimitSource>) -> AccountLimitsMachineSnapshot {
+        AccountLimitsMachineSnapshot {
+            machine_id: id.into(),
+            machine_name: id.into(),
+            received_at: at(0),
+            stale: false,
+            report: report(sources),
+        }
+    }
+
+    fn this() -> ThisMachine {
+        ThisMachine {
+            id: "m-this".into(),
+            label: "this".into(),
+        }
+    }
+
+    /// `(source id, account ids)` per source, in order.
+    fn shape(report: &AccountLimitsReport) -> Vec<(String, Vec<String>)> {
+        report
+            .sources
+            .iter()
+            .map(|source| {
+                let machine = source
+                    .machine
+                    .as_ref()
+                    .map_or("this".to_owned(), |machine| machine.label.clone());
+                (
+                    format!("{machine}/{}", source.id),
+                    source.accounts.iter().map(|a| a.id.clone()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    fn ids(pairs: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+        pairs
+            .iter()
+            .map(|(source, accounts)| {
+                (
+                    (*source).to_owned(),
+                    accounts.iter().map(|a| (*a).to_owned()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn merge_rules() {
+        let one = codex_identity(&address("one"), None);
+        let one_ws_a = codex_identity(&address("one"), Some("ws-a"));
+        let one_ws_b = codex_identity(&address("one"), Some("ws-b"));
+        let claude = email_identity("claude", &address("one"));
+        struct Case {
+            name: &'static str,
+            local: Vec<AccountLimitSource>,
+            remotes: Vec<AccountLimitsMachineSnapshot>,
+            expect: Vec<(String, Vec<String>)>,
+        }
+        let cases = vec![
+            Case {
+                name: "one account on two machines is listed once, on this machine",
+                local: vec![local(vec![account("codex", one.clone(), 10.0, 0)])],
+                remotes: vec![snapshot(
+                    "orion",
+                    vec![local(vec![
+                        account("codex", one.clone(), 20.0, 1),
+                        account("claude_code", claude.clone(), 5.0, 1),
+                    ])],
+                )],
+                expect: ids(&[
+                    ("this/local", &["codex"]),
+                    ("orion/local", &["claude_code"]),
+                ]),
+            },
+            Case {
+                name: "a source emptied by the merge is dropped",
+                local: vec![local(vec![account("codex", one.clone(), 10.0, 0)])],
+                remotes: vec![snapshot(
+                    "orion",
+                    vec![local(vec![account("codex", one.clone(), 20.0, 1)])],
+                )],
+                expect: ids(&[("this/local", &["codex"])]),
+            },
+            Case {
+                name: "a local account also in a proxy is listed once, under local",
+                local: vec![
+                    local(vec![account("codex", one.clone(), 10.0, 0)]),
+                    proxy("home", None, vec![account("7", one_ws_a.clone(), 10.0, 0)]),
+                ],
+                remotes: vec![],
+                expect: ids(&[("this/local", &["codex"])]),
+            },
+            Case {
+                name: "an email in two workspaces is not merged",
+                local: vec![
+                    local(vec![account("codex", one.clone(), 10.0, 0)]),
+                    proxy(
+                        "home",
+                        None,
+                        vec![
+                            account("7", one_ws_a.clone(), 10.0, 0),
+                            account("8", one_ws_b.clone(), 10.0, 0),
+                        ],
+                    ),
+                ],
+                remotes: vec![],
+                expect: ids(&[("this/local", &["codex"]), ("this/home", &["7", "8"])]),
+            },
+            Case {
+                name: "accounts without an identity are never merged",
+                local: vec![local(vec![account("codex", None, 10.0, 0)])],
+                remotes: vec![snapshot(
+                    "orion",
+                    vec![local(vec![account("codex", None, 20.0, 1)])],
+                )],
+                expect: ids(&[("this/local", &["codex"]), ("orion/local", &["codex"])]),
+            },
+            Case {
+                name: "two machines' profiles on one remote proxy are one source",
+                local: vec![proxy(
+                    "home",
+                    Some("hub-1"),
+                    vec![account("1", None, 10.0, 0)],
+                )],
+                remotes: vec![snapshot(
+                    "orion",
+                    vec![proxy(
+                        "office",
+                        Some("hub-1"),
+                        vec![account("1", None, 30.0, 2), account("2", None, 0.0, 2)],
+                    )],
+                )],
+                expect: ids(&[("this/home", &["1", "2"])]),
+            },
+            Case {
+                name: "loopback profiles stay apart on each machine",
+                local: vec![proxy("home", None, vec![account("1", None, 10.0, 0)])],
+                remotes: vec![snapshot(
+                    "orion",
+                    vec![proxy("home", None, vec![account("1", None, 30.0, 2)])],
+                )],
+                expect: ids(&[("this/home", &["1"]), ("orion/home", &["1"])]),
+            },
+            Case {
+                name: "two credentials of one account in one source both stay",
+                local: vec![proxy(
+                    "home",
+                    None,
+                    vec![
+                        account("1", claude.clone(), 10.0, 0),
+                        account("2", claude.clone(), 0.0, 0),
+                    ],
+                )],
+                remotes: vec![],
+                expect: ids(&[("this/home", &["1", "2"])]),
+            },
+            Case {
+                name: "an empty source that could not be read stays",
+                local: vec![proxy("home", None, vec![])],
+                remotes: vec![snapshot("orion", vec![proxy("lab", None, vec![])])],
+                expect: ids(&[("this/home", &[]), ("orion/lab", &[])]),
+            },
+            Case {
+                name: "this machine's own snapshot on connect is ignored",
+                local: vec![local(vec![account("codex", one.clone(), 10.0, 0)])],
+                remotes: vec![snapshot(
+                    "m-this",
+                    vec![local(vec![account("codex", None, 10.0, 0)])],
+                )],
+                expect: ids(&[("this/local", &["codex"])]),
+            },
+        ];
+        for case in cases {
+            let merged = merge(&report(case.local), &this(), &case.remotes, None);
+            assert_eq!(shape(&merged), case.expect, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn a_merged_account_keeps_the_freshest_usable_reading_and_lists_where_it_was_seen() {
+        let one = codex_identity(&address("one"), None);
+        let mut failed = account("codex", one.clone(), 0.0, 5);
+        failed.state = AccountLimitState::Error;
+        failed.windows.clear();
+        let local_report = report(vec![
+            local(vec![account("codex", one.clone(), 10.0, 0)]),
+            proxy("home", None, vec![account("7", one.clone(), 15.0, 1)]),
+        ]);
+        let remotes = vec![
+            snapshot(
+                "orion",
+                vec![local(vec![account("codex", one.clone(), 20.0, 3)])],
+            ),
+            snapshot("atlas", vec![local(vec![failed])]),
+        ];
+        let merged = merge(
+            &local_report,
+            &this(),
+            &remotes,
+            Some(AccountLimitsRemoteState::Ok),
+        );
+        assert_eq!(merged.remote_state, Some(AccountLimitsRemoteState::Ok));
+        assert_eq!(merged.sources.len(), 1);
+        let kept = &merged.sources[0].accounts[0];
+        // atlas is fresher but failed; orion's reading is the freshest usable.
+        assert_eq!(kept.windows[0].used_percent, Some(20.0));
+        assert_eq!(kept.checked_at, at(3));
+        let machines: Vec<(&str, bool)> = kept
+            .machines
+            .iter()
+            .map(|machine| (machine.label.as_str(), machine.local))
+            .collect();
+        assert_eq!(
+            machines,
+            [("this", true), ("orion", false), ("atlas", false)]
+        );
+        // Seen twice on this machine: the latest local reading's time stands.
+        assert_eq!(kept.machines[0].observed_at, at(1));
+        let also: Vec<(&str, &str)> = kept
+            .also_in
+            .iter()
+            .map(|sighting| (sighting.machine.label.as_str(), sighting.source_id.as_str()))
+            .collect();
+        assert_eq!(
+            also,
+            [("this", "home"), ("orion", "local"), ("atlas", "local")]
+        );
+    }
+
+    #[test]
+    fn a_workspace_reading_lends_the_local_account_its_workspace() {
+        let local_report = report(vec![
+            local(vec![account(
+                "codex",
+                codex_identity(&address("one"), None),
+                10.0,
+                0,
+            )]),
+            proxy(
+                "home",
+                None,
+                vec![account(
+                    "7",
+                    codex_identity(&address("one"), Some("ws-a")),
+                    10.0,
+                    0,
+                )],
+            ),
+        ]);
+        let merged = merge(&local_report, &this(), &[], None);
+        assert_eq!(
+            merged.sources[0].accounts[0].identity,
+            codex_identity(&address("one"), Some("ws-a"))
+        );
+    }
+
+    #[test]
+    fn a_folded_hub_takes_the_reading_machine_and_marks_staleness() {
+        let mut unreachable = proxy("home", Some("hub-1"), vec![]);
+        unreachable.state = AccountLimitSourceState::Unreachable;
+        let mut remote = snapshot(
+            "orion",
+            vec![proxy(
+                "office",
+                Some("hub-1"),
+                vec![account("1", None, 30.0, 2)],
+            )],
+        );
+        remote.stale = true;
+        let merged = merge(&report(vec![unreachable]), &this(), &[remote], None);
+        assert_eq!(merged.sources.len(), 1);
+        let source = &merged.sources[0];
+        assert_eq!(source.id, "home");
+        assert_eq!(source.state, AccountLimitSourceState::Ok);
+        assert!(!source.stale, "this machine's own source is never stale");
+        assert_eq!(source.accounts[0].machines[0].label, "orion");
+    }
+
+    #[test]
+    fn remote_sources_name_their_machine_and_staleness() {
+        let mut remote = snapshot("orion", vec![local(vec![account("codex", None, 1.0, 0)])]);
+        remote.stale = true;
+        let merged = merge(&report(vec![]), &ThisMachine::default(), &[remote], None);
+        let source = &merged.sources[0];
+        assert!(source.stale);
+        let machine = source.machine.as_ref().expect("machine");
+        assert_eq!((machine.id.as_str(), machine.local), ("orion", false));
+    }
+}
