@@ -527,15 +527,18 @@ impl AccountLimitService {
                 let fresh = attempted.contains(&key);
                 let (count, at) = state.failing.entry(key).or_insert((0, now));
                 // A failure answered from the cache was counted when it was
-                // read; it only gets a schedule if it has none yet.
+                // read; it only gets a schedule if it has none yet. One that
+                // was due (its retry found a read still too young to redo,
+                // made by a refresh since) waits its turn again from now,
+                // so the loop never comes back for it at once.
                 if !fresh && *count > 0 {
+                    if *at <= now {
+                        *at = now + retry_wait(*count);
+                    }
                     continue;
                 }
                 *count += 1;
-                let wait = poller::RETRY_DELAY
-                    .saturating_mul(1 << (*count - 1).min(16))
-                    .min(poller::MAX_RETRY_DELAY);
-                *at = now + wait;
+                *at = now + retry_wait(*count);
             }
         }
         self.next_retry()
@@ -1156,6 +1159,15 @@ fn remote_read(
         snapshots,
         last_good,
     }
+}
+
+/// How long a source that failed `count` times in a row waits for its next
+/// retry: [`poller::RETRY_DELAY`], doubling, up to
+/// [`poller::MAX_RETRY_DELAY`].
+fn retry_wait(count: u32) -> Duration {
+    poller::RETRY_DELAY
+        .saturating_mul(1 << count.saturating_sub(1).min(16))
+        .min(poller::MAX_RETRY_DELAY)
 }
 
 /// Whether a source's read failed in a way a retry may fix: the source was
@@ -2221,6 +2233,51 @@ mod tests {
             Some(3)
         );
         assert_eq!(limits.reads(), 2, "local was not read for the hub's retry");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_due_retry_answered_from_a_fresh_read_waits_instead_of_spinning() {
+        let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+        let limits = harness.account_limits();
+        limits.fail("the CLI stopped answering");
+        let (service, _dir) = service_with(harness, None);
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&polls);
+        let weak = Arc::downgrade(&service);
+        // The real loop over the real service; a spin is cut short after 50
+        // polls so the test ends either way.
+        let _poller = tokio::spawn(poller::run(
+            service.interval.subscribe(),
+            Duration::ZERO,
+            move |kind| {
+                let weak = weak.clone();
+                let polls = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                async move {
+                    match weak.upgrade() {
+                        Some(service) if polls <= 50 => service.poll(kind).await,
+                        _ => None,
+                    }
+                }
+            },
+        ));
+        // 0 s: the full read fails; its retry is due at 30 s.
+        tokio::time::sleep(Duration::from_secs(25)).await;
+        assert_eq!((polls.load(Ordering::SeqCst), limits.reads()), (1, 1));
+        // 25 s: a refresh reads the source again and caches the failure;
+        // the retry at 30 s finds that read only 5 s old.
+        service.report(true).await;
+        assert_eq!(limits.reads(), 2);
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(
+            polls.load(Ordering::SeqCst),
+            2,
+            "one retry at 30 s, then a wait, not a loop"
+        );
+        assert_eq!(limits.reads(), 2, "the young read answered it");
+        // It comes back a retry delay later and reads.
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(polls.load(Ordering::SeqCst), 3);
+        assert_eq!(limits.reads(), 3);
     }
 
     #[tokio::test]
