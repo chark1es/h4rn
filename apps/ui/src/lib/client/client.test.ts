@@ -276,13 +276,10 @@ describe("H4rnClient", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(error).toBeInstanceOf(H4rnRequestError);
     expect((error as H4rnRequestError).proto.code).toBe("unsupported");
-    expect(clientSource((error as H4rnRequestError).proto)?.kind).toBe(
-      "accountLimitsUnsupported",
-    );
+    expect(clientSource((error as H4rnRequestError).proto)?.kind).toBe("accountLimitsUnsupported");
     // Nothing the older daemon would answer with an unmatched id was sent.
-    expect(transports[0]!.sent.map((frame) => frame.body.type)).not.toContain(
-      "get_account_limits",
-    );
+    const sent = transports[0]?.sent ?? [];
+    expect(sent.map((frame) => frame.body.type)).not.toContain("get_account_limits");
     await expect(client.request({ type: "get_account_limits_settings" })).rejects.toBeInstanceOf(
       H4rnRequestError,
     );

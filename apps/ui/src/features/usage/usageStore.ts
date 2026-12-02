@@ -316,7 +316,11 @@ export async function loadAccountLimits(refresh = false): Promise<void> {
   } catch (error) {
     if (request !== accountLimitsRequest) return;
     if (isUnsupported(error)) {
-      patch({ accountLimitsLoading: false, accountLimitsError: null, accountLimitsUnsupported: true });
+      patch({
+        accountLimitsLoading: false,
+        accountLimitsError: null,
+        accountLimitsUnsupported: true,
+      });
       return;
     }
     patch({ accountLimitsLoading: false, accountLimitsError: toProtoError(error) });

@@ -517,7 +517,9 @@ describe("the Limits view across machines", () => {
       report: { ...merged, remote_state: "unreachable" },
     };
     await openLimits();
-    expect(screen.getByText("Couldn't reach Connect; other machines are shown as last seen")).toBeTruthy();
+    expect(
+      screen.getByText("Couldn't reach Connect; other machines are shown as last seen"),
+    ).toBeTruthy();
     expect(screen.queryByText(/showing this machine only/i)).toBeNull();
   });
 
@@ -527,7 +529,7 @@ describe("the Limits view across machines", () => {
       report: {
         ...merged,
         sources: [
-          merged.sources[0]!,
+          ...merged.sources.slice(0, 1),
           source({
             id: "home",
             kind: "proxy",

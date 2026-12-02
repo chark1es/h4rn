@@ -341,9 +341,15 @@ describe("account limits", () => {
     // longer than the client's default.
     const timeout = { timeoutMs: ACCOUNT_LIMITS_TIMEOUT_MS };
     expect(ACCOUNT_LIMITS_TIMEOUT_MS).toBeGreaterThan(40_000);
-    expect(request).toHaveBeenLastCalledWith({ type: "get_account_limits", refresh: false }, timeout);
+    expect(request).toHaveBeenLastCalledWith(
+      { type: "get_account_limits", refresh: false },
+      timeout,
+    );
     await loadAccountLimits(true);
-    expect(request).toHaveBeenLastCalledWith({ type: "get_account_limits", refresh: true }, timeout);
+    expect(request).toHaveBeenLastCalledWith(
+      { type: "get_account_limits", refresh: true },
+      timeout,
+    );
     expect(getUsageState().accountLimits?.sources[0]?.label).toBe("a");
     expect(getUsageState().accountLimitsLoading).toBe(false);
   });
