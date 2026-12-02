@@ -29,7 +29,8 @@ pub fn chats_root(managed_root: &Path) -> PathBuf {
 
 /// A short, readable folder name from the first prompt: up to five words,
 /// lowercase ASCII letters and digits joined by `-`, at most 40 characters.
-/// A prompt with nothing usable is `chat`.
+/// A prompt with nothing usable is `chat`, and a name Windows reserves for a
+/// device (`con`, `nul`, `com1`, …) gets `-chat` added.
 pub fn chat_slug(prompt: &str) -> String {
     let mut slug = String::new();
     for word in prompt.split_whitespace().take(5) {
@@ -55,6 +56,8 @@ pub fn chat_slug(prompt: &str) -> String {
     }
     if slug.is_empty() {
         "chat".to_owned()
+    } else if !crate::projects::windows_safe(&slug) {
+        format!("{slug}-chat")
     } else {
         slug
     }
@@ -130,6 +133,24 @@ mod tests {
             chats_root(Path::new("/srv/code")),
             PathBuf::from("/srv/code/chats")
         );
+    }
+
+    #[test]
+    fn a_slug_is_never_a_windows_device_name() {
+        for (prompt, slug) in [
+            ("con", "con-chat"),
+            ("NUL", "nul-chat"),
+            ("aux?", "aux-chat"),
+            ("com1", "com1-chat"),
+            ("lpt9", "lpt9-chat"),
+            ("con job", "con-job"),
+            ("com10", "com10"),
+        ] {
+            assert_eq!(chat_slug(prompt), slug, "{prompt}");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let folder = create_chat_folder(root.path(), "nul").unwrap();
+        assert_eq!(folder, root.path().join("nul-chat"));
     }
 
     #[test]

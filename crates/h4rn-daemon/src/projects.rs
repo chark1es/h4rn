@@ -1148,7 +1148,7 @@ fn segment(name: &str) -> Result<&str, ProtoError> {
 /// Whether Windows can create a folder with this name: no trailing dot or
 /// space, none of `<>:"|?*` or control characters, and not a device name
 /// (`CON`, `NUL`, `COM1`, …), with or without an extension.
-fn windows_safe(name: &str) -> bool {
+pub(crate) fn windows_safe(name: &str) -> bool {
     if name.ends_with(['.', ' '])
         || name
             .chars()
