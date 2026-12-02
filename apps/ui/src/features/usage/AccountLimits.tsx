@@ -2,7 +2,13 @@ import { Fragment } from "react";
 import { useTranslation } from "react-i18next";
 import { EntityAvatar } from "@/components/agent/EntityAvatar";
 import { Tip } from "@/components/ui/tooltip";
-import type { AccountLimit, AccountLimitMachine, AccountLimitSource, LimitWindow } from "@/gen";
+import type {
+  AccountLimit,
+  AccountLimitDetailCode,
+  AccountLimitMachine,
+  AccountLimitSource,
+  LimitWindow,
+} from "@/gen";
 import { useNow } from "@/hooks/use-now";
 import { harnessLabel, harnessSeed } from "@/lib/entities";
 import { absoluteDateTime, absoluteTime } from "@/lib/format";
@@ -369,7 +375,12 @@ function Account({
           ) : null}
           {account.plan ? <span className="plan">{account.plan}</span> : null}
         </span>
-        <AccountMeta account={account} sourceStale={source.stale} now={now} />
+        <AccountMeta
+          account={account}
+          sourceStale={source.stale}
+          sourceAt={source.checked_at}
+          now={now}
+        />
       </div>
       {account.windows.length > 0 && !disabled ? (
         <div className="q-lw-list">
@@ -422,16 +433,16 @@ function AlsoOn({ account, now }: { account: AccountLimit; now: number }) {
 function AccountMeta({
   account,
   sourceStale,
+  sourceAt,
   now,
 }: {
   account: AccountLimit;
   sourceStale: boolean;
+  sourceAt: string;
   now: number;
 }) {
   const { t } = useTranslation("usage");
-  // A reading folded in from another machine's old snapshot is dated by
-  // that reading, unless the whole section already says how old it is.
-  const staleAt = account.stale && !sourceStale ? (account.read_on?.observed_at ?? null) : null;
+  const staleAt = rowStaleAt(account, sourceStale, sourceAt);
   const cooling =
     account.cooling_until && Date.parse(account.cooling_until) > now ? account.cooling_until : null;
   const observedAt = account.windows
@@ -484,16 +495,49 @@ function AccountMeta({
   return <span className="meta">{items}</span>;
 }
 
+/** Readings this far apart are dated separately. */
+const SAME_MOMENT_MS = 60_000;
+
+/**
+ * When a row's reading is old and the section's date does not already say
+ * so: a reading folded in from another machine's old snapshot is dated by
+ * that reading, unless the section is stale and dated (within a minute) to
+ * the same moment. A section put together from readings of different ages
+ * dates each row that differs.
+ */
+export function rowStaleAt(
+  account: AccountLimit,
+  sourceStale: boolean,
+  sourceAt: string,
+): string | null {
+  const readAt = account.read_on?.observed_at ?? null;
+  if (!account.stale || !readAt) return null;
+  if (!sourceStale) return readAt;
+  const row = Date.parse(readAt);
+  const section = Date.parse(sourceAt);
+  if (!Number.isFinite(row) || !Number.isFinite(section)) return readAt;
+  return Math.abs(row - section) > SAME_MOMENT_MS ? readAt : null;
+}
+
+/** The words for each detail code this client knows. */
+const DETAIL_TEXT = {
+  sign_in_expired: "accountLimits.signInExpired",
+  cli_too_old: "accountLimits.cliTooOld",
+  key_rejected: "accountLimits.keyRejected",
+  too_many_accounts: "accountLimits.tooManyAccounts",
+} as const satisfies Record<Exclude<AccountLimitDetailCode, "unknown">, string>;
+
 /** One faint line for an account with nothing to measure. */
 function AccountNote({ account, name }: { account: AccountLimit; name: string }) {
   const { t } = useTranslation("usage");
   if (account.state === "disabled") return null;
-  const text =
-    account.detail_code === "sign_in_expired"
-      ? t("accountLimits.signInExpired", { harness: name })
-      : account.state === "ok"
-        ? t("accountLimits.noWindows")
-        : t(`accountLimits.accountState.${account.state}`);
+  const code = account.detail_code;
+  const coded = code && code !== "unknown" ? DETAIL_TEXT[code] : undefined;
+  const text = coded
+    ? t(coded, { harness: name })
+    : account.state === "ok"
+      ? t("accountLimits.noWindows")
+      : t(`accountLimits.accountState.${account.state}`);
   return (
     <p className="q-acct-note">
       {account.state === "error" && account.detail ? (

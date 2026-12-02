@@ -652,6 +652,90 @@ describe("the Limits view across machines", () => {
   });
 });
 
+describe("failures only the person can fix", () => {
+  it("says what each one needs", async () => {
+    const local = report.sources[0] as AccountLimitSource;
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...report,
+        sources: [
+          {
+            ...local,
+            accounts: [
+              account({
+                id: "claude_code",
+                provider: "claude",
+                harness: "claude_code",
+                state: "error",
+                detail: "this Claude Code is too old to report its limits",
+                detail_code: "cli_too_old",
+              }),
+              account({
+                id: "opencode",
+                provider: "opencode-go",
+                harness: "opencode",
+                state: "error",
+                detail_code: "key_rejected",
+              }),
+            ],
+          },
+        ],
+      },
+    };
+    await openLimits();
+    const here = section("This machine");
+    expect(within(here).getByText("Update Claude Code to see its limits")).toBeTruthy();
+    expect(
+      within(here).getByText("The key was rejected — update it to read this account"),
+    ).toBeTruthy();
+  });
+});
+
+describe("a stale section of readings of different ages", () => {
+  it("dates the accounts whose reading is not as old as the section says", async () => {
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...merged,
+        sources: [
+          ...merged.sources.slice(0, 1),
+          source({
+            id: "home",
+            kind: "proxy",
+            label: "home",
+            stale: true,
+            checked_at: at(-20 * MIN),
+            accounts: [
+              account({
+                id: "1",
+                label: email("same"),
+                machines: [orion],
+                stale: true,
+                read_on: { ...orion, observed_at: at(-20 * MIN) },
+              }),
+              account({
+                id: "2",
+                label: email("older"),
+                machines: [orion],
+                stale: true,
+                read_on: { ...orion, observed_at: at(-45 * MIN) },
+              }),
+            ],
+          }),
+        ],
+      },
+    };
+    await openLimits();
+    const home = section("home");
+    const aside = home.querySelector(".aside") as HTMLElement;
+    expect(within(aside).getByText("as of 20 minutes ago")).toBeTruthy();
+    // Only the section says 20 minutes; the older reading says its own age.
+    expect(within(home).getAllByText("as of 20 minutes ago")).toHaveLength(1);
+    expect(within(home).getByText("as of 45 minutes ago")).toBeTruthy();
+  });
+});
+
 describe("the Limits view's failures", () => {
   it("tries again from the daemon's cache after a failed read", async () => {
     mock.responses = new Proxy(mock.responses, {
@@ -715,6 +799,22 @@ describe("the background check setting", () => {
     ).toBeTruthy();
     expect(screen.getByText("How often h4rn reads each account in the background")).toBeTruthy();
     expect(mock.requests).toContainEqual({ type: "get_account_limits_settings" });
+  });
+
+  it("disables the interval for a connection without admin access", async () => {
+    mock.responses.get_account_limits_settings = {
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+      editable: false,
+    };
+    render(<AutoResumeSettings />);
+    const picker = await screen.findByRole("combobox", {
+      name: "Check account limits: Every 5 minutes",
+    });
+    expect(picker.hasAttribute("disabled") || picker.getAttribute("aria-disabled") === "true").toBe(
+      true,
+    );
+    expect(screen.getByText("Only a device with admin access can change this")).toBeTruthy();
   });
 
   it("says why a change was refused and keeps the daemon's value", async () => {

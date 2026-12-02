@@ -1114,6 +1114,7 @@
     "accountLimits": "アカウントの上限",
     "checkLimits": "アカウントの上限を確認",
     "checkLimitsHint": "h4rn がバックグラウンドで各アカウントを読み取る間隔",
+    "checkLimitsAdminOnly": "これを変更できるのは管理者権限を持つデバイスだけです",
     "interval": {
       "off": "オフ",
       "one_minute": "1 分ごと",

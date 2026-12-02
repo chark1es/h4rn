@@ -17,7 +17,7 @@ import type {
   UsageScope,
 } from "@/gen";
 import { clientSource, toProtoError } from "@/lib/client/errors";
-import { onAccountLimitsFrame, onUsageFrame } from "@/lib/client/frames";
+import { onAccountLimitsFrame, onProxyFrame, onUsageFrame } from "@/lib/client/frames";
 import {
   applyLimitObservation,
   applyResumeSchedule,
@@ -74,6 +74,12 @@ export type UsageState = {
   accountLimitsSettings: AccountLimitsSettings | null;
   accountLimitsSettingsSaving: boolean;
   accountLimitsSettingsError: ProtoError | null;
+  /**
+   * Whether this connection may change the settings (it holds admin scope).
+   * An older daemon does not say: the picker is offered and goes back if the
+   * daemon refuses.
+   */
+  accountLimitsSettingsEditable: boolean;
   /** The daemon predates account limits (`hello.account_limits`); nothing is asked. */
   accountLimitsUnsupported: boolean;
   live: Record<ThreadId, LiveUsage>;
@@ -131,6 +137,7 @@ function initialState(): UsageState {
     accountLimitsSettings: null,
     accountLimitsSettingsSaving: false,
     accountLimitsSettingsError: null,
+    accountLimitsSettingsEditable: true,
     accountLimitsUnsupported: false,
     live: {},
     pending: {},
@@ -172,8 +179,20 @@ function forgetAccountLimits(): void {
     accountLimitsSettings: null,
     accountLimitsSettingsSaving: false,
     accountLimitsSettingsError: null,
+    accountLimitsSettingsEditable: true,
     accountLimitsUnsupported: false,
   });
+}
+
+/** How many Usage pages are on screen; a proxy edit re-reads the Limits view only while one is. */
+let usagePagesOpen = 0;
+
+/** Marks the Usage page as on screen; call the returned function when it leaves. */
+export function usagePageOpened(): () => void {
+  usagePagesOpen += 1;
+  return () => {
+    usagePagesOpen -= 1;
+  };
 }
 
 /** The daemon caches a read for about a minute; asking sooner returns the same report. */
@@ -365,6 +384,7 @@ export async function loadAccountLimitsSettings(): Promise<void> {
     patch({
       accountLimitsSettings: response.settings,
       accountLimitsSettingsError: null,
+      accountLimitsSettingsEditable: response.editable ?? true,
       accountLimitsUnsupported: false,
     });
   } catch (error) {
@@ -579,6 +599,16 @@ export function startUsageWatch(): void {
   onAccountLimitsFrame((report, source) => {
     if (source !== undefined && source !== getClient()) return;
     takeAccountLimits(report);
+  });
+  // A proxy profile edit (or routing toggle) clears the daemon's cache, so
+  // the report on screen may list a profile that changed: it is no longer
+  // fresh, and the Limits view, when open, reads again.
+  onProxyFrame((event) => {
+    if (event.type !== "profiles_changed") return;
+    patch({ accountLimitsLoadedAt: null });
+    if (usagePagesOpen > 0 && state.query.view === "limits" && !state.accountLimitsUnsupported) {
+      void loadAccountLimits(false);
+    }
   });
   onUsageFrame((event) => {
     if (event.type === "usage_tick") {

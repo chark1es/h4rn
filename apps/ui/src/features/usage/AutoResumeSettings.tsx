@@ -37,14 +37,17 @@ const INTERVALS: AccountLimitsInterval[] = ["off", "one_minute", "five_minutes",
 
 /**
  * How often the daemon reads every account in the background. It saves on
- * pick, apart from the policy's draft; a refused change (a device without
- * admin scope) goes back to the daemon's value and says why.
+ * pick, apart from the policy's draft. A connection without admin scope
+ * (the daemon says so with the setting) sees it disabled; against an older
+ * daemon that does not say, a refused change goes back to the daemon's value
+ * and says why.
  */
 function AccountLimitsCheck() {
   const { t } = useTranslation("settings");
   const settings = useUsage((state) => state.accountLimitsSettings);
   const saving = useUsage((state) => state.accountLimitsSettingsSaving);
   const error = useUsage((state) => state.accountLimitsSettingsError);
+  const editable = useUsage((state) => state.accountLimitsSettingsEditable);
   const unsupported = useUsage((state) => state.accountLimitsUnsupported);
   const connection = useApp((state) => state.connection.status);
 
@@ -61,14 +64,16 @@ function AccountLimitsCheck() {
       <div className="q-field">
         <div className="lab">
           <div className="t">{t("resume.checkLimits")}</div>
-          <div className="s">{t("resume.checkLimitsHint")}</div>
+          <div className="s">
+            {editable ? t("resume.checkLimitsHint") : t("resume.checkLimitsAdminOnly")}
+          </div>
         </div>
         <div className="ctl">
           {settings ? (
             <ChipSelect<AccountLimitsInterval>
               label={t("resume.checkLimits")}
               value={settings.refresh_interval}
-              disabled={saving}
+              disabled={saving || !editable}
               options={INTERVALS.map((interval) => ({
                 value: interval,
                 label: t(`resume.interval.${interval}`),

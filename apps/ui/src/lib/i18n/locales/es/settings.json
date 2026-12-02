@@ -1156,6 +1156,7 @@
     "accountLimits": "Límites de cuenta",
     "checkLimits": "Comprobar límites de cuenta",
     "checkLimitsHint": "Cada cuánto lee h4rn cada cuenta en segundo plano",
+    "checkLimitsAdminOnly": "Solo un dispositivo con acceso de administrador puede cambiar esto",
     "interval": {
       "off": "Desactivado",
       "one_minute": "Cada minuto",

@@ -198,7 +198,10 @@
       "unsupported": "Your Connect server doesn't share account limits yet; showing this machine only",
       "shareFailed": "Couldn't share this machine's limits with your other machines"
     },
-    "signInExpired": "Sign-in expired — run a turn in {{harness}} to renew it"
+    "signInExpired": "Sign-in expired — run a turn in {{harness}} to renew it",
+    "cliTooOld": "Update {{harness}} to see its limits",
+    "keyRejected": "The key was rejected — update it to read this account",
+    "tooManyAccounts": "Not read — this proxy holds more accounts than one read covers"
   },
   "resets": {
     "title": "Reset history",

@@ -204,7 +204,10 @@
       "unsupported": "Tu servidor de Connect aún no comparte los límites de cuenta; solo se muestra esta máquina",
       "shareFailed": "No se pudieron compartir los límites de esta máquina con tus otras máquinas"
     },
-    "signInExpired": "Sesión caducada — ejecuta un turno en {{harness}} para renovarla"
+    "signInExpired": "Sesión caducada — ejecuta un turno en {{harness}} para renovarla",
+    "cliTooOld": "Actualiza {{harness}} para ver sus límites",
+    "keyRejected": "Se rechazó la clave — actualízala para leer esta cuenta",
+    "tooManyAccounts": "Sin leer — este proxy tiene más cuentas de las que cubre una lectura"
   },
   "resets": {
     "title": "Historial de restablecimientos",

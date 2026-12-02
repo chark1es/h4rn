@@ -6771,7 +6771,10 @@ async fn account_limits_push_a_frame_on_refresh_and_keep_their_interval() {
     }
 
     let settings = |response| match response {
-        ResponseBody::AccountLimitsSettings { settings } => settings,
+        ResponseBody::AccountLimitsSettings { settings, editable } => {
+            assert!(editable, "a loopback connection may change the interval");
+            settings
+        }
         other => panic!("unexpected account-limit settings response: {other:?}"),
     };
     let current = settings(

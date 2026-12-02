@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AccountLimitsReport, UsageReport, UsageStreamEvent } from "@/gen";
+import type { AccountLimitsReport, ProxyEvent, UsageReport, UsageStreamEvent } from "@/gen";
 
 const request = vi.fn();
 const applyResumeSchedule = vi.fn();
@@ -30,6 +30,7 @@ vi.mock("@/lib/store/appStore", () => ({
 
 let streaming: ((event: UsageStreamEvent) => void) | null = null;
 let pushed: ((report: AccountLimitsReport, source?: unknown) => void) | null = null;
+let proxied: ((event: ProxyEvent) => void) | null = null;
 
 vi.mock("@/lib/client/frames", () => ({
   onUsageFrame: (listener: (event: UsageStreamEvent) => void) => {
@@ -42,6 +43,12 @@ vi.mock("@/lib/client/frames", () => ({
     pushed = listener;
     return () => {
       pushed = null;
+    };
+  },
+  onProxyFrame: (listener: (event: ProxyEvent) => void) => {
+    proxied = listener;
+    return () => {
+      proxied = null;
     };
   },
 }));
@@ -66,6 +73,7 @@ const {
   setAutoResumePolicy,
   setView,
   startUsageWatch,
+  usagePageOpened,
 } = await import("./usageStore");
 
 function report(overrides: Partial<UsageReport> = {}): UsageReport {
@@ -500,6 +508,50 @@ describe("live account limits", () => {
       settings: { refresh_interval: "one_minute" },
     });
     expect(getUsageState().accountLimitsSettings?.refresh_interval).toBe("one_minute");
+  });
+
+  it("keeps whether this connection may change the interval", async () => {
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+      editable: false,
+    });
+    await loadAccountLimitsSettings();
+    expect(getUsageState().accountLimitsSettingsEditable).toBe(false);
+    // An older daemon does not say: the picker stays on offer.
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+    });
+    await loadAccountLimitsSettings();
+    expect(getUsageState().accountLimitsSettingsEditable).toBe(true);
+  });
+
+  it("forgets the report's freshness when a proxy profile changes, and reads again while the view is open", async () => {
+    startUsageWatch();
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("before") });
+    setView("limits");
+    await vi.waitFor(() => expect(getUsageState().accountLimits).not.toBeNull());
+    expect(request).toHaveBeenCalledTimes(1);
+
+    // Not on screen: only the freshness goes, so the next visit asks.
+    proxied?.({ type: "profiles_changed", profiles: [] });
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+    loadAccountLimitsIfStale();
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(getUsageState().accountLimitsLoading).toBe(false));
+
+    // On screen: it reads again at once.
+    const closed = usagePageOpened();
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("after") });
+    proxied?.({ type: "profiles_changed", profiles: [] });
+    expect(request).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(getUsageState().accountLimits?.sources[0]?.label).toBe("after"));
+    closed();
+    // Other proxy news leaves the report alone.
+    proxied?.({ type: "models_changed", catalog: { profile_id: "p", models: [] } } as never);
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   it("goes back to the daemon's interval when the change is refused", async () => {

@@ -192,7 +192,10 @@
       "unsupported": "你的 Connect 服务器尚不支持共享账户限额，仅显示本机",
       "shareFailed": "无法将本机的账户限额共享给你的其他机器"
     },
-    "signInExpired": "登录已过期 — 在 {{harness}} 中运行一个轮次即可续期"
+    "signInExpired": "登录已过期 — 在 {{harness}} 中运行一个轮次即可续期",
+    "cliTooOld": "更新 {{harness}} 后即可查看其限额",
+    "keyRejected": "密钥被拒绝 — 更新密钥后才能读取此账户",
+    "tooManyAccounts": "未读取 — 此代理的账户数超过单次读取的上限"
   },
   "resets": {
     "title": "重置记录",

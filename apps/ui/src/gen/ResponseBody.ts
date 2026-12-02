@@ -750,7 +750,12 @@ report: AccountLimitsReport, } | { "type": "account_limits_settings",
 /**
  * Current settings.
  */
-settings: AccountLimitsSettings, } | { "type": "resets", 
+settings: AccountLimitsSettings, 
+/**
+ * Whether this connection may change them (it holds `admin`
+ * scope). An older daemon omits it.
+ */
+editable?: boolean, } | { "type": "resets", 
 /**
  * Schedules and history.
  */

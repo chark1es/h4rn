@@ -55,10 +55,21 @@ pub(super) async fn handle(
         }
         ClientRequest::GetAccountLimitsSettings => Ok(ResponseBody::AccountLimitsSettings {
             settings: service.settings(),
+            // The same check the save goes through, so a view-only device
+            // can show the setting without offering to change it.
+            editable: crate::remote::authorize_scope(
+                &conn.state.devices,
+                &conn.origin,
+                h4rn_protocol::PairScope::Admin,
+            )
+            .is_ok(),
         }),
         ClientRequest::SetAccountLimitsSettings { settings } => service
             .set_settings(settings)
-            .map(|settings| ResponseBody::AccountLimitsSettings { settings })
+            .map(|settings| ResponseBody::AccountLimitsSettings {
+                settings,
+                editable: true,
+            })
             .map_err(|error| {
                 ProtoError::new(
                     ProtoErrorCode::Internal,

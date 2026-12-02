@@ -20,6 +20,12 @@ fn legacy_thread_lifecycle() -> u32 {
     1
 }
 
+/// An older daemon does not say whether the connection may edit a setting;
+/// the client offers it and goes back if the daemon refuses.
+fn editable_by_default() -> bool {
+    true
+}
+
 /// One frame sent by the daemon.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -808,6 +814,11 @@ pub enum ResponseBody {
     AccountLimitsSettings {
         /// Current settings.
         settings: crate::usage::AccountLimitsSettings,
+        /// Whether this connection may change them (it holds `admin`
+        /// scope). An older daemon omits it.
+        #[serde(default = "editable_by_default")]
+        #[ts(as = "Option<bool>", optional)]
+        editable: bool,
     },
     /// Persisted schedules and limit history.
     Resets {

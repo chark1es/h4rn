@@ -54,6 +54,7 @@ import {
   setTableView,
   setView,
   type UsageView,
+  usagePageOpened,
   useUsage,
 } from "./usageStore";
 
@@ -848,6 +849,8 @@ export function UsagePage() {
   useEffect(() => {
     if (connection === "online") startPage();
   }, [connection]);
+
+  useEffect(() => usagePageOpened(), []);
 
   useEffect(() => {
     if (scope === "global") return;

@@ -1114,6 +1114,7 @@
     "accountLimits": "账户限额",
     "checkLimits": "检查账户限额",
     "checkLimitsHint": "h4rn 在后台读取每个账户的频率",
+    "checkLimitsAdminOnly": "只有拥有管理员权限的设备才能更改此项",
     "interval": {
       "off": "关闭",
       "one_minute": "每分钟",
