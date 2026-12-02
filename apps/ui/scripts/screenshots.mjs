@@ -56,6 +56,13 @@ const openPanelTab = async (page, name) => {
   return panel;
 };
 
+/** Switch the Usage page to its Limits view and wait for the accounts. */
+const showLimits = async (page) => {
+  await page.getByRole("radio", { name: "Limits" }).click();
+  await page.getByText("This machine").first().waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(400);
+};
+
 /** Expand a directory row in the right panel's file tree. */
 const expandTree = async (page, path) => {
   const tree = page.getByRole("tree", { name: "Workspace files" });
@@ -318,6 +325,15 @@ const SHOTS = [
     path: "/usage",
     wait: "text=Tokens per day by harness",
     settle: 1200,
+  },
+  {
+    // The Activity | Limits switch: how much is left on each account (ADR-063).
+    name: "usage-limits",
+    device: "desktop",
+    path: "/usage",
+    wait: "text=Tokens per day by harness",
+    settle: 600,
+    action: showLimits,
   },
   {
     name: "pr",
@@ -633,6 +649,14 @@ const SHOTS = [
     path: "/usage",
     wait: "text=Auto-resumes at",
     settle: 1200,
+  },
+  {
+    name: "p-usage-limits",
+    device: "phone",
+    path: "/usage",
+    wait: "text=Auto-resumes at",
+    settle: 600,
+    action: showLimits,
   },
   {
     name: "p-mcp",

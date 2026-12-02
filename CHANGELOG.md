@@ -7,6 +7,20 @@ All notable changes to h4rn are recorded here. The format follows
 
 ### Added
 
+- **Usage shows how much is left on each account.** An **Activity | Limits** switch in the Usage
+  header (and under the phone title) opens Limits, which reads live and so drops the scope and
+  range pickers. Each source gets a section: **This machine** for Codex and Claude Code running on
+  their own sign-in (read from the CLI without sending a prompt), then one per CLIProxyAPI profile
+  with the harnesses routed through it. Every account lists its plan and a meter per window (5-hour,
+  weekly, per-model weekly, plugin credits such as "$12.40 of $20 left") with what is left and when
+  it resets; amber at a quarter left, red at none. A credential cooling down says until when, Codex
+  reset credits are counted, and a reading taken from the last proxied response rather than live
+  says how old it is. API-key and gateway logins read "No plan limits", a disabled credential is
+  listed without being probed, and a proxy without a working management key says so with a link to
+  its settings. Both upstream CLIProxyAPI and the fork are read through the same management routes
+  (falling back to v8 routes and to passive quota headers when a route is missing), and plugin
+  quota comes from `quota/fetch`. Reads are cached for a minute; Refresh asks again. Recent limit
+  hits and the reset history moved here from Activity (ADR-063).
 - **New thread works like T3 Code's: choose a project, then type.** New thread (`⌘⇧N`, the
   sidebar, the palette) opens a searchable "New thread in…" list of your projects, most recently
   used first with the current thread's project leading, so `⌘⇧N`, `Enter` and typing is all it
