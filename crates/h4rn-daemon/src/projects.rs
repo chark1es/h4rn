@@ -39,8 +39,12 @@ const MAX_ENTRIES: usize = 500;
 const KEEP_ENDED: Duration = Duration::from_secs(10 * 60);
 /// At most one progress frame per clone this often; stage changes go at once.
 const FRAME_INTERVAL: Duration = Duration::from_millis(250);
-/// How long Cancel waits for git to stop and the folder to go.
+/// How long a daemon shutdown waits for a cancelled clone's folder to go.
 const CANCEL_WAIT: Duration = Duration::from_secs(15);
+/// How long a Cancel request waits before it answers, well inside a client's
+/// request timeout. git is signalled at once; removing a big partial folder
+/// can take longer, and the clone's `Cancelled` frame reports the end.
+const CANCEL_REPLY_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Default, Serialize, Deserialize)]
 struct ProjectsFile {
@@ -510,7 +514,9 @@ impl ProjectService {
     }
 
     /// Stops a running clone, removes its partial folder and returns its
-    /// final state. An ended clone is returned as it is.
+    /// state. It answers within [`CANCEL_REPLY_WAIT`]: a clone still tidying
+    /// up then is returned as running, and its `Cancelled` frame follows. An
+    /// ended clone is returned as it is.
     pub async fn cancel_clone(&self, clone_id: &str) -> Result<ProjectClone, ProtoError> {
         let mut ended = {
             let jobs = lock(&self.clones);
@@ -526,7 +532,7 @@ impl ProjectService {
             let _ = job.cancel.send(true);
             job.ended.clone()
         };
-        let _ = tokio::time::timeout(CANCEL_WAIT, ended.wait_for(|ended| *ended)).await;
+        let _ = tokio::time::timeout(CANCEL_REPLY_WAIT, ended.wait_for(|ended| *ended)).await;
         lock(&self.clones)
             .get(clone_id)
             .map(|job| job.clone.clone())
@@ -1662,6 +1668,56 @@ mod tests {
         assert!(!target.exists(), "the partial folder is removed");
         assert!(projects.list().await.is_empty());
         server.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_answers_before_a_client_gives_up() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let projects = service(data.path(), home.path());
+        // A clone that has been told to stop but is still removing a big
+        // partial folder: its `ended` never turns true during the request.
+        let (cancel, mut cancel_rx) = watch::channel(false);
+        let (_ended_tx, ended) = watch::channel(false);
+        let clone = ProjectClone {
+            clone_id: "cln_slow".into(),
+            host: HostId::new("host_test"),
+            url: "https://example.invalid/acme/huge.git".into(),
+            path: home.path().join("h4rn/huge").display().to_string(),
+            state: CloneState::Running,
+            stage: CloneStage::Receiving,
+            stage_percent: None,
+            percent: None,
+            received_bytes: None,
+            bytes_per_second: None,
+            stalled: false,
+            error: None,
+            project: None,
+            reused: false,
+            started_at: Utc::now(),
+            finished_at: None,
+        };
+        lock(&projects.clones).insert(
+            clone.clone_id.clone(),
+            CloneJob {
+                clone,
+                cancel,
+                ended,
+                path: home.path().join("h4rn/huge"),
+                ended_at: None,
+            },
+        );
+
+        let started = tokio::time::Instant::now();
+        let answer = projects.cancel_clone("cln_slow").await.unwrap();
+        // The UI gives a request 10 seconds.
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(
+            answer.state,
+            CloneState::Running,
+            "the end comes as a frame"
+        );
+        assert!(*cancel_rx.borrow_and_update(), "git was told to stop");
     }
 
     #[tokio::test]
