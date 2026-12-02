@@ -1541,12 +1541,19 @@ auto-check choice is the view's (`localStorage`), pushed to the shell at startup
 
 The **harness CLIs** are installation facts of a host, so the daemon owns them. It reads each CLI's
 version through the existing detection, asks the npm registry for the latest version of
-`@anthropic-ai/claude-code`, `@openai/codex` and `opencode-ai` (cached three hours; an offline
+`@anthropic-ai/claude-code`, `@openai/codex` and `@opencode/cli` (OpenCode 2.x moved there;
+a 1.x install is still compared with the frozen `opencode-ai` line its updater stays on) (cached three hours; an offline
 registry is cached for five minutes and reported as unknown, never as an error), and classifies the
-install: the CLI's own updater first (`claude update`, `opencode upgrade`), then `npm i -g` for a
-`node_modules` install or `bun add -g` under the bun global directory, otherwise a command shown to
-the person and never run (Homebrew, a distro package, a manual copy). Antigravity has no registry
-source, so its latest version is unknown and no update is offered.
+install by who owns it: a copy under the bun global directory updates with `bun add -g` and a
+`node_modules` install with `npm i -g` (the `npm` beside the CLI when there is one, so nvm/fnm/volta
+prefixes update the right tree), naming the package the path came from; pnpm, yarn and Homebrew
+installs get their own command (`pnpm add -g`, `yarn global add`, `brew upgrade <formula|cask>`) shown
+to the person and never run; everything else, Claude's native build, OpenCode's `curl` install and
+Codex's standalone installer among them, uses the CLI's own updater (`claude update`, `codex update`,
+`opencode upgrade`). A package manager wins over the CLI's updater because the updaters cannot always
+tell how they were installed (Codex's launcher only knows it is npm-managed when npm started it).
+The install search follows `PATH` order, so the copy checked is the copy the person runs. Antigravity
+has no registry source, so its latest version is unknown and no update is offered.
 
 `UpdateHarness` replaces a binary a live session may be running, so it needs the admin scope and is
 refused while any thread on that harness has an active turn. The command runs as a child process
@@ -3050,7 +3057,61 @@ refusing it would leave nothing on that machine able to switch the host back
 on. The client-side refusal and the relay refusal cover connecting from
 elsewhere.
 
-## ADR-058: Clones run in the background, into an h4rn-managed folder
+## ADR-058: A proxy profile holds several access keys; each harness chooses one
+
+**Status:** Accepted
+
+A CLIProxyAPI fork adds `client-keys` entries (`{name, key, models[], disabled}`): a key with a
+non-empty `models` list may only use those models (anything else fails `403
+model_not_allowed`), and `/v1/models` lists only what the calling key may use. People use this to
+give each tool its own budget, for example a key limited to Claude models for Claude Code and a
+cheap key for OpenCode. A profile that held one client key (ADR-015) could not express that.
+
+**What a profile holds.** An ordered list of access keys, each `{id, label}` in the metadata file
+and its secret in the secret store (ADR-016) under its own name. A profile's first key (one added
+to a profile with no keys) is always `k0`, whose secret keeps the name the single key had before
+access keys, so an older daemon after a downgrade still finds a key for every profile that has
+one. Every other id (`k1`, `k2`, …) comes from a per-profile counter and is never reused, so a
+removed key's id can never point at a new secret; `k0` is reused only once no key is left, when
+the harness choices that named the old one have already been reset.
+Labels are required, trimmed, at most 64 characters and unique within the profile ignoring case.
+Clients only ever see ids and labels.
+
+**Who chooses.** Each harness toggle stores the id of the key it uses; none (or a key that was
+removed) means the profile's first key. The choice is per harness, not per model: that was the
+person's decision, it matches how they think about budgets ("OpenCode is the cheap one"), and it
+keeps a session's credential fixed for its whole life, so the env a session starts with never has
+to change mid-thread. Routing by model (pick whichever key admits the requested model) is a
+possible later mode; it needs the allowlists up front, which only a management key can read.
+
+**What follows the key.** The session's environment carries the chosen key. Catalogues are cached
+per profile and key, because the fork lists different models per key, and a harness's model
+picker, failover candidates (`PickProxyFailover` names the key) and context-window lookup all
+read its key's catalogue. Aliases from
+the management config are merged into a key's catalogue only when that key's `client-keys`
+allowlist admits them, matched with the fork's own glob rules, so a picker never offers a model
+the key would be refused; a key with no `client-keys` entry is unrestricted, as on upstream. Test
+probes the client routes with every key, keeps one capabilities value (a model shape counts when
+any key reads it) and names a rejected key by its label, never its secret.
+
+**Compatibility.** A metadata file from before access keys is migrated when it is opened: a
+profile with the old `api-key` secret gets one key, `k0`, labelled "Default", whose secret keeps
+the old name, so nothing is re-encrypted and an older daemon still finds it. A cached catalogue
+from before becomes `k0`'s. Keys and the per-harness choices are kept in a file of their own,
+`proxy-access-keys.json`, which older daemons never read or write; `proxy-profiles.json` keeps
+exactly the layout they expect. So running an older daemon for a while loses nothing: on the next
+start the daemon reconciles the two files. A profile the older daemon removed takes its keys'
+secrets with it, one it added is migrated like any old profile, and `k0` follows the `api-key`
+secret the older daemon may have replaced, cleared or set (it is dropped only when the store says
+the secret is gone, never on a read error; the daemon's secret store now reports a keychain that
+could not answer as a read error rather than as a missing secret). Profile ids only ever grow, so
+a removed profile's keys cannot attach to a new one. Every new protocol field has a serde default: an older client's
+`api_key` / `clear_api_key` act on the first key, its toggle requests leave the key choice alone,
+and its catalogue reads get the first key's. The tradeoff is that a profile's keys and the
+harnesses that use them are now two lists to keep straight; removing a key quietly moves its
+harnesses to the first key rather than turning them off, which Settings shows on each row.
+
+## ADR-059: Clones run in the background, into an h4rn-managed folder
 
 **Status:** Accepted
 
@@ -3121,7 +3182,7 @@ into one folder are refused while the first runs. The URL a snapshot carries
 has any credentials removed.
 
 
-## ADR-059: Chats have no project; a new worktree can start from origin
+## ADR-060: Chats have no project; a new worktree can start from origin
 
 **Status:** Accepted
 
@@ -3132,7 +3193,7 @@ in a draft. Two things in it needed the protocol.
 ignores `workspace_path` and makes the chat a new, empty folder of its own,
 `<managed root>/chats/<slug from the first prompt>` (`fix-login`, then
 `fix-login-2`; the folder is removed again if the thread never starts). The
-managed root is the one from ADR-058, read when each chat starts, so moving
+managed root is the one from ADR-059, read when each chat starts, so moving
 it in Settings moves where new chats go. The journal stores the `chat` flag
 and `ThreadSummary.chat` reports it, so a chat stays a chat after a restart
 and after the managed root moves; nothing infers it from the path. A chat
@@ -3154,7 +3215,7 @@ remote that cannot be reached within two minutes, is refused with the new
 from the local branch instead. Both fields default to false, so older
 clients and daemons keep their behaviour.
 
-## ADR-060: Closing the window keeps h4rn running
+## ADR-061: Closing the window keeps h4rn running
 
 **Status:** Accepted
 
@@ -3174,7 +3235,7 @@ marks the shell as quitting first, and only then does a close really close
 the window. During an update's handoff a close hides the window, and a quit
 asked for then is carried out after it, as before.
 
-## ADR-061: A thread start is idempotent by a client start id
+## ADR-062: A thread start is idempotent by a client start id
 
 **Status:** Accepted
 

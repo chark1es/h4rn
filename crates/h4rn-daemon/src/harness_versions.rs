@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use h4rn_harness::HarnessInstall;
 use h4rn_harness::versions::{
     CACHE_TTL, REGISTRY_TIMEOUT, RegistryClient, UNKNOWN_TTL, UpdateLine, UpdateRunner,
-    detect_update_method, is_newer, npm_package, update_command,
+    detect_update_method, is_newer, registry_package, update_command,
 };
 use h4rn_protocol::{
     HarnessKind, HarnessUpdateEvent, HarnessUpdateMethod, HarnessVersionInfo, ProtoError,
@@ -154,10 +154,14 @@ impl HarnessVersionService {
         for kind in crate::harnesses::all_harness_kinds() {
             let install = self.catalog.detect(kind);
             let method = match &install {
-                Some(install) => detect_update_method(kind, &install.path),
+                Some(install) => detect_update_method(kind, &install.path, Some(&install.version)),
                 None => HarnessUpdateMethod::Unavailable,
             };
-            entries.push((kind, install, method, npm_package(kind)));
+            let package = registry_package(
+                kind,
+                install.as_ref().map(|install| install.version.as_str()),
+            );
+            entries.push((kind, install, method, package));
         }
 
         // Probe every npm-distributed harness concurrently, each behind its own
@@ -239,8 +243,8 @@ impl HarnessVersionService {
             ));
         }
 
-        let method = detect_update_method(kind, &install.path);
-        let Some((program, args)) = update_command(&method) else {
+        let method = detect_update_method(kind, &install.path, Some(&install.version));
+        let Some((program, args)) = update_command(&method, &install.path) else {
             self.running.lock().await.remove(&kind);
             return Err(manual_or_unknown(kind, &method));
         };
@@ -648,6 +652,47 @@ mod tests {
         assert_eq!(*registry.calls.lock().expect("calls"), 6);
     }
 
+    #[tokio::test]
+    async fn opencode_2_sees_releases_from_its_new_package() {
+        // OpenCode 2.x left `opencode-ai` (frozen at 1.19.6) for
+        // `@opencode/cli`; checking the old package hid every 2.x release.
+        struct SplitRegistry;
+
+        #[async_trait]
+        impl RegistryClient for SplitRegistry {
+            async fn latest(&self, package: &str) -> Option<String> {
+                match package {
+                    "opencode-ai" => Some("1.19.6".into()),
+                    "@opencode/cli" => Some("2.4.3".into()),
+                    _ => None,
+                }
+            }
+        }
+
+        for (installed, latest, update_available) in [
+            ("2.0.23", "2.4.3", true),
+            ("2.4.3", "2.4.3", false),
+            ("1.19.2", "1.19.6", true),
+        ] {
+            let service = Arc::new(HarnessVersionService::new(
+                catalog_with(HarnessKind::Opencode, Some(install(installed))),
+                Arc::new(SplitRegistry),
+                Arc::new(ScriptedRunner {
+                    code: 0,
+                    calls: StdMutex::new(Vec::new()),
+                }),
+                Arc::new(Busy(false)),
+            ));
+            let rows = service.list().await;
+            let opencode = rows
+                .iter()
+                .find(|row| row.harness == HarnessKind::Opencode)
+                .expect("opencode row");
+            assert_eq!(opencode.latest.as_deref(), Some(latest), "{installed}");
+            assert_eq!(opencode.update_available, update_available, "{installed}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_stalled_lookup_keeps_the_completed_answers() {
         struct PartlyHangingRegistry;
@@ -661,7 +706,7 @@ mod tests {
                         None
                     }
                     "@anthropic-ai/claude-code" => Some("2.1.0".into()),
-                    "opencode-ai" => Some("2.2.0".into()),
+                    "@opencode/cli" => Some("2.2.0".into()),
                     _ => None,
                 }
             }
@@ -884,7 +929,7 @@ mod tests {
             error
                 .hint
                 .as_deref()
-                .is_some_and(|hint| hint.contains("npm i -g @openai/codex@latest"))
+                .is_some_and(|hint| hint.contains("brew upgrade codex"))
         );
         assert!(runner.calls.lock().expect("calls").is_empty());
     }

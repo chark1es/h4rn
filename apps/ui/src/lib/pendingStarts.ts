@@ -3,7 +3,7 @@ import type { NewThreadDraftSubmission } from "@/lib/newThreadDraft";
 import type { CreateThreadInput } from "@/lib/store/appStore";
 
 /**
- * A new-thread draft's start that has not answered yet (ADR-061).
+ * A new-thread draft's start that has not answered yet (ADR-062).
  *
  * Start saves this beside the draft's slot (host + folder) before it sends
  * `create_thread`, and removes it when the daemon answers. While it exists the

@@ -2863,6 +2863,10 @@
   flex: 1;
   overflow: auto;
   min-height: 0;
+  /* The scroller must be the containing block. Otherwise absolutely placed
+     descendants (a switch's visually hidden input) resolve against .q-main,
+     sit at their unscrolled offset, and stretch the whole document. */
+  position: relative;
 }
 /* A page header lines its title and actions up with the page body below:
    the same centred width (--page-w) and gutter (--page-gutter). */
@@ -4067,6 +4071,25 @@
   color: var(--fg-2);
   white-space: nowrap;
 }
+/* Access keys entered with a new profile: label, key, remove. */
+.q-keydrafts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.q-keydrafts .row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.q-keydrafts .lbl {
+  flex: 0 0 140px;
+}
+@media (max-width: 639px) {
+  .q-keydrafts .lbl {
+    flex-basis: 110px;
+  }
+}
 .q-probe {
   display: grid;
   grid-template-columns: 18px 150px 1fr;
@@ -4655,6 +4678,8 @@
   flex: 1;
   overflow: auto;
   min-height: 0;
+  /* Contain absolutely placed descendants; see .q-page. */
+  position: relative;
 }
 .q-ph-group {
   margin: 0 16px 22px;

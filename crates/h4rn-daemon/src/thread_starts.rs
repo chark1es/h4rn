@@ -1,4 +1,4 @@
-//! Idempotent thread starts, keyed by a client start id (ADR-061).
+//! Idempotent thread starts, keyed by a client start id (ADR-062).
 //!
 //! A start that makes a worktree can take minutes (a fetch from the remote),
 //! and a client can lose track of it: its request times out, the connection

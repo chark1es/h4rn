@@ -359,3 +359,310 @@ async fn an_unreachable_proxy_reports_the_health_failure() {
         Some("unreachable")
     );
 }
+
+#[tokio::test]
+async fn every_access_key_is_probed_and_a_rejected_one_is_named() {
+    let good = ["good", "-client-", "key"].concat();
+    let bad = ["bad", "-client-", "key"].concat();
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/healthz"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/debug"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", format!("Bearer {good}").as_str()))
+        .and(WithoutHeader("anthropic-version"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(openai_models()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", format!("Bearer {good}").as_str()))
+        .and(header("anthropic-version", "2023-06-01"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(claude_models()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", format!("Bearer {bad}").as_str()))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta/models"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+
+    // The rejected key comes first: a later key still counts.
+    let target = ProbeTarget::new(server.uri(), None, None).with_access_keys(vec![
+        h4rn_proxy::ProbeKey {
+            label: Some("cheap".into()),
+            secret: Some(bad.clone()),
+            unreadable: false,
+        },
+        h4rn_proxy::ProbeKey {
+            label: Some("main".into()),
+            secret: Some(good.clone()),
+            unreadable: false,
+        },
+    ]);
+    assert!(!format!("{target:?}").contains(&good));
+    let report = probe_at(target).await;
+    assert!(report.capabilities.openai_models);
+    assert!(report.capabilities.claude_models);
+    let rejected: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "client_key_rejected")
+        .collect();
+    assert_eq!(rejected.len(), 1, "{:?}", report.diagnostics);
+    assert!(rejected[0].message.contains("“cheap”"));
+    let rendered = serde_json::to_string(&report).expect("json");
+    assert!(!rendered.contains(&good));
+    assert!(!rendered.contains(&bad));
+}
+
+/// A healthy proxy whose model routes list nothing, with management open to
+/// `mgmt-secret` and a config of `config`.
+async fn empty_proxy(config: serde_json::Value) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/healthz"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/debug"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/config"))
+        .and(header("authorization", "Bearer mgmt-secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(config))
+        .mount(&server)
+        .await;
+    for route in ["/v1/models", "/v1beta/models"] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data": [], "models": []})),
+            )
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+fn labelled(server: &MockServer, secret: &str) -> ProbeTarget {
+    ProbeTarget::new(server.uri(), Some("mgmt-secret".into()), None).with_access_keys(vec![
+        h4rn_proxy::ProbeKey {
+            label: Some("cheap".into()),
+            secret: Some(secret.into()),
+            unreadable: false,
+        },
+    ])
+}
+
+#[tokio::test]
+async fn an_empty_list_blames_the_key_only_when_its_allowlist_restricts_it() {
+    let restricted = ["restricted", "-client-", "key"].concat();
+    let server = empty_proxy(json!({
+        "client-keys": [{"name": "cheap", "key": restricted, "models": ["nothing-*"]}]
+    }))
+    .await;
+    let report = probe_at(labelled(&server, &restricted)).await;
+    let diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "client_key_no_models")
+        .expect("diagnostic");
+    assert!(
+        diagnostic.message.contains("client-keys"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(
+        !serde_json::to_string(&report)
+            .expect("json")
+            .contains(&restricted)
+    );
+
+    // The same empty proxy without an allowlist for this key: a neutral
+    // message that does not blame the key.
+    let open = ["open", "-client-", "key"].concat();
+    let server = empty_proxy(json!({})).await;
+    let report = probe_at(labelled(&server, &open)).await;
+    let diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "client_key_no_models")
+        .expect("diagnostic");
+    assert_eq!(
+        diagnostic.message,
+        "the proxy lists no models for the access key “cheap”"
+    );
+}
+
+#[tokio::test]
+async fn a_key_without_a_readable_secret_is_reported_not_probed() {
+    let good = ["good", "-client-", "key"].concat();
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/healthz"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/debug"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", format!("Bearer {good}").as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(openai_models()))
+        .mount(&server)
+        .await;
+    // Anything without that key would be rejected.
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    let target = ProbeTarget::new(server.uri(), None, None).with_access_keys(vec![
+        h4rn_proxy::ProbeKey {
+            label: Some("locked".into()),
+            secret: None,
+            unreadable: true,
+        },
+        h4rn_proxy::ProbeKey {
+            label: Some("gone".into()),
+            secret: None,
+            unreadable: false,
+        },
+        h4rn_proxy::ProbeKey {
+            label: Some("main".into()),
+            secret: Some(good.clone()),
+            unreadable: false,
+        },
+    ]);
+    let report = probe_at(target).await;
+    let codes: Vec<(&str, &str)> = report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.message.as_str()))
+        .collect();
+    assert!(codes.contains(&(
+        "client_key_unreadable",
+        "the secret for key “locked” could not be read on this host"
+    )));
+    assert!(codes.contains(&(
+        "client_key_missing",
+        "no secret is stored for key “gone” on this host"
+    )));
+    assert!(
+        !codes.iter().any(|(code, _)| *code == "client_key_rejected"),
+        "{codes:?}"
+    );
+    assert!(
+        report.capabilities.openai_models,
+        "the readable key was probed"
+    );
+    // No keyless request reached the proxy.
+    let keyless = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|request| request.url.path().starts_with("/v1"))
+        .filter(|request| !request.headers.contains_key("authorization"))
+        .count();
+    assert_eq!(keyless, 0);
+}
+
+/// A healthy proxy without management whose `/v1/models` answers `status`
+/// for the given keys and the model list for any other.
+async fn models_failing_for(failing: &[(&str, u16)]) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/healthz"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/debug"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    for (key, status) in failing {
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(header("authorization", format!("Bearer {key}").as_str()))
+            .respond_with(ResponseTemplate::new(*status))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(openai_models()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta/models"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn three_keys(server: &MockServer, secrets: &[String; 3]) -> ProbeTarget {
+    let keys = ["main", "cheap", "spare"]
+        .into_iter()
+        .zip(secrets)
+        .map(|(label, secret)| h4rn_proxy::ProbeKey {
+            label: Some(label.into()),
+            secret: Some(secret.clone()),
+            unreadable: false,
+        })
+        .collect();
+    ProbeTarget::new(server.uri(), None, None).with_access_keys(keys)
+}
+
+#[tokio::test]
+async fn a_route_failure_every_key_sees_is_reported_once() {
+    let secrets = ["one", "two", "three"].map(|name| [name, "-client-", "key"].concat());
+    let server =
+        models_failing_for(&[(&secrets[0], 404), (&secrets[1], 404), (&secrets[2], 404)]).await;
+    let report = probe_at(three_keys(&server, &secrets)).await;
+    let absent: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "client_route_absent")
+        .collect();
+    assert_eq!(absent.len(), 1, "{:?}", report.diagnostics);
+    assert_eq!(absent[0].message, "client model list returned 404");
+
+    // Only one key fails, and not for an auth reason: that key is named.
+    let server = models_failing_for(&[(&secrets[1], 502)]).await;
+    let report = probe_at(three_keys(&server, &secrets)).await;
+    let failed: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "client_route_status")
+        .collect();
+    assert_eq!(failed.len(), 1, "{:?}", report.diagnostics);
+    assert!(
+        failed[0].message.contains("“cheap”"),
+        "{}",
+        failed[0].message
+    );
+    assert!(report.capabilities.openai_models);
+}

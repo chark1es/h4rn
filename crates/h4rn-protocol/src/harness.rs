@@ -151,6 +151,12 @@ pub enum HarnessModelSource {
     Proxy {
         /// Profile whose catalogue this is.
         profile_id: ProxyProfileId,
+        /// The access key the catalogue was read with, the one the
+        /// harness's toggle uses; `None` when the profile has no key. Absent
+        /// from an older daemon.
+        #[serde(default)]
+        #[ts(optional = nullable)]
+        access_key: Option<String>,
     },
 }
 

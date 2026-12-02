@@ -615,7 +615,7 @@ describe("new-thread draft starts", () => {
   });
 });
 
-describe("idempotent starts (ADR-061)", () => {
+describe("idempotent starts (ADR-062)", () => {
   const input = {
     host: "start_host",
     harness: "claude_code" as const,

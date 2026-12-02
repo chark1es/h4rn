@@ -52,6 +52,7 @@ async fn live_cliproxyapi_detects_lists_and_runs_claude_code() {
             base_url: base_url.clone(),
             management_key,
             api_key: Some(api_key),
+            access_keys: Vec::new(),
             default: true,
         })
         .expect("profile");
@@ -70,7 +71,7 @@ async fn live_cliproxyapi_detects_lists_and_runs_claude_code() {
         report.capabilities.gemini_models
     );
 
-    let catalog = service.models(&id).await.expect("models");
+    let catalog = service.models(&id, None).await.expect("models");
     assert!(
         !catalog.models.is_empty(),
         "the proxy returned no models: {catalog:?}"
@@ -92,7 +93,7 @@ async fn live_cliproxyapi_detects_lists_and_runs_claude_code() {
     );
 
     service
-        .set_harness_override(&id, HarnessKind::ClaudeCode, true)
+        .set_harness_override(&id, HarnessKind::ClaudeCode, true, None)
         .expect("toggle");
     let applied = service
         .override_for(HarnessKind::ClaudeCode, &model)

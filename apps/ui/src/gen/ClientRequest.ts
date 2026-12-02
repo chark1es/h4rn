@@ -928,7 +928,12 @@ profile_id: ProxyProfileId,
 /**
  * Re-read the catalogue from the proxy instead of the cache.
  */
-refresh: boolean, } | { "type": "set_proxy_harness_override", 
+refresh: boolean, 
+/**
+ * The access key whose catalogue to read, by id; `None` (and an
+ * older client) reads the profile's first key.
+ */
+access_key?: string, } | { "type": "set_proxy_harness_override", 
 /**
  * Profile whose toggle changes.
  */
@@ -940,7 +945,13 @@ harness: HarnessKind,
 /**
  * New state.
  */
-enabled: boolean, } | { "type": "apply_proxy_overrides", 
+enabled: boolean, 
+/**
+ * The access key the harness should use, by id. `None` (and an
+ * older client) leaves the choice as it is; an unknown id is
+ * rejected.
+ */
+access_key?: string, } | { "type": "apply_proxy_overrides", 
 /**
  * Profile whose overrides were changed.
  */
@@ -960,7 +971,13 @@ current_model: string,
 /**
  * Selection policy.
  */
-policy: ProxyFailoverPolicy, } | { "type": "usage_query", 
+policy: ProxyFailoverPolicy, 
+/**
+ * The access key whose catalogue the candidates come from, by id:
+ * the key of the harness being failed over. `None` (and an older
+ * client) uses the profile's first key; an unknown id is rejected.
+ */
+access_key?: string, } | { "type": "usage_query", 
 /**
  * Optional lower bound.
  */

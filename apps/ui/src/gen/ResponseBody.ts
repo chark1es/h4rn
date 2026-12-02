@@ -173,7 +173,7 @@ daemon_timezone: string,
  * `ThreadLifecycleSettings`. `4` settles threads from their linked
  * pull requests' merges and closes, honouring `settle_on_merge`.
  * `5` makes `CreateThread` idempotent by its `start_id` and echoes
- * the id on the new thread's summary (ADR-061).
+ * the id on the new thread's summary (ADR-062).
  */
 thread_lifecycle?: number, } | { "type": "hosts", 
 /**

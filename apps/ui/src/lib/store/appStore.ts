@@ -205,7 +205,7 @@ export type PendingCreate = {
   prompt: string;
   at: number;
   /**
-   * The client start id sent with `create_thread` (ADR-061). The daemon's
+   * The client start id sent with `create_thread` (ADR-062). The daemon's
    * summary carries it back, so the row is matched by id, never guessed.
    */
   startId?: string;
@@ -1518,7 +1518,7 @@ export function threadPullRequestSettleSupported(state: AppState = getState()): 
 
 /**
  * Whether the daemon makes a start idempotent by its client start id and
- * echoes the id on the new thread (`thread_lifecycle` 5, ADR-061). Only then
+ * echoes the id on the new thread (`thread_lifecycle` 5, ADR-062). Only then
  * is a start whose answer was lost sent again: an older daemon would make a
  * second thread.
  */
@@ -2791,7 +2791,7 @@ export type CreateThreadInput = {
    */
   fromDraft?: boolean;
   /**
-   * Client start id (ADR-061). A draft passes the one it saved, so a start
+   * Client start id (ADR-062). A draft passes the one it saved, so a start
    * sent again after a reload or a reopen is the same start. Generated here
    * when absent and the daemon supports it.
    */
@@ -2953,7 +2953,7 @@ function untilCreateReconciled(tempId: ThreadId): Promise<void> {
  * start runs, is not a failure: the daemon may still be fetching, and
  * dropping the row would invite a second start (and a second worktree). The
  * optimistic row stays and a toast says the start is still running. With a
- * start id (ADR-061) the same `create_thread` is then sent again, on this
+ * start id (ADR-062) the same `create_thread` is then sent again, on this
  * connection or the next one, and the daemon answers with the one start it
  * ran: the thread, or the real refusal. A daemon without start ids is left to
  * announce the thread instead.

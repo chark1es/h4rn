@@ -44,6 +44,15 @@ All notable changes to h4rn are recorded here. The format follows
   is cloned into again next time instead of moving aside. A repository name no platform can use as a folder
   (such as `CON`, or one ending in a dot) asks you to type a folder name, clone errors never show
   credentials from the URL, and Cancel answers at once.
+- **Several CLIProxyAPI access keys per profile, chosen per harness.** A profile now keeps a list
+  of labelled access keys instead of one, and each harness picks the key it sends, so Claude Code
+  can use a key the proxy limits to Claude models while OpenCode uses a cheaper one. Settings →
+  CLIProxyAPI lists the keys (rename, replace, remove, add), offers a key next to each harness's
+  switch when there is more than one, and shows each key's own model list, since a CLIProxyAPI
+  fork with `client-keys` lists different models per key. A harness's model picker, failover
+  choices and context window come from its key's catalogue, and Test probes every key and names a
+  rejected one by its label. An existing profile's key becomes one key labelled "Default" with
+  the same stored secret, and older clients keep working: they see and change the first key.
 
 ### Changed
 

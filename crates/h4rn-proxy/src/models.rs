@@ -6,6 +6,11 @@
 //! for the Claude shape — and separately asks `/v1beta/models` for Gemini.
 //! Aliases are merged from the management config when a management key is
 //! available; the config's secret values are never copied into the catalogue.
+//!
+//! A catalogue belongs to one access key: a CLIProxyAPI fork can restrict a
+//! key to some models (`client-keys[].models`) and filters `/v1/models` per
+//! calling key. Aliases from the management config are merged only when that
+//! key may use them, matched with the fork's own allowlist rules.
 
 use std::collections::BTreeMap;
 
@@ -16,15 +21,21 @@ use reqwest::{Client, StatusCode};
 use serde_json::Value;
 
 use crate::error::{ProxyError, ProxyErrorKind};
-use crate::profiles::ResolvedProfile;
+use crate::profiles::{ResolvedKey, ResolvedProfile};
 
 const MODEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Reads the merged catalogue for one profile.
+/// Reads the merged catalogue one access key sees on one profile.
+///
+/// `access_key` names the key by id; `None` (or an id the profile does not
+/// have) reads with the profile's first key.
 pub async fn list_models(
     http: &Client,
     profile: &ResolvedProfile,
+    access_key: Option<&str>,
 ) -> Result<ProxyModelCatalog, ProxyError> {
+    let key = profile.access_key(access_key);
+    let secret = key.and_then(|key| key.secret.as_deref());
     let mut models: Vec<ProxyModel> = Vec::new();
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut errors = Vec::new();
@@ -33,9 +44,9 @@ pub async fn list_models(
     // The three shapes are independent requests; read them together and
     // merge in a fixed order so the catalogue is deterministic.
     let (openai, claude, gemini) = tokio::join!(
-        fetch_openai(http, profile, &base),
-        fetch_claude(http, profile, &base),
-        fetch_gemini(http, profile, &base),
+        fetch_openai(http, secret, &base),
+        fetch_claude(http, secret, &base),
+        fetch_gemini(http, secret, &base),
     );
     for result in [openai, claude, gemini] {
         match result {
@@ -56,7 +67,7 @@ pub async fn list_models(
                 .iter()
                 .all(|error| error.kind == ProxyErrorKind::Unauthorized);
         let error = if unauthorized {
-            ProxyError::new(ProxyErrorKind::Unauthorized, detail)
+            ProxyError::new(ProxyErrorKind::Unauthorized, named(detail, key))
                 .with_hint("Replace the API key on this profile with a key from `access.api-keys`")
         } else {
             ProxyError::new(
@@ -73,16 +84,143 @@ pub async fn list_models(
 
     let mut aliases_merged = false;
     if let Some(config) = fetch_management_config(http, profile, &base).await {
-        aliases_merged = merge_aliases(&config, &mut models, &mut seen);
+        let allowlist = secret.and_then(|secret| key_allowlist(&config, secret));
+        aliases_merged = merge_aliases(&config, &mut models, &mut seen, allowlist.as_deref());
     }
 
     models.sort_by(|left, right| left.id.cmp(&right.id));
     Ok(ProxyModelCatalog {
         profile_id: profile.id.clone(),
+        access_key: key.map(|key| key.id.clone()),
         models,
         aliases_merged,
         fetched_at: Utc::now(),
     })
+}
+
+/// Names the access key in a rejection, by label, when the profile has one.
+fn named(detail: String, key: Option<&ResolvedKey>) -> String {
+    match key {
+        Some(key) => format!("{detail} (access key “{}”)", key.label),
+        None => detail,
+    }
+}
+
+/// The model allowlist the fork's `client-keys` gives `secret`, when it
+/// restricts it. `None` means unrestricted: no entry for this key (an
+/// upstream `access.api-keys` key, or no `client-keys` at all) or an empty
+/// list. Patterns are lower-cased, as the fork stores them.
+pub(crate) fn key_allowlist(config: &Value, secret: &str) -> Option<Vec<String>> {
+    let secret = secret.trim();
+    let entry = config
+        .get("client-keys")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|entry| {
+            entry.get("key").and_then(Value::as_str).map(str::trim) == Some(secret)
+                && !entry
+                    .get("disabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+        })?;
+    let patterns: Vec<String> = entry
+        .get("models")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|pattern| pattern.trim().to_lowercase())
+        .filter(|pattern| !pattern.is_empty())
+        .collect();
+    (!patterns.is_empty()).then_some(patterns)
+}
+
+/// Whether an allowlist admits `model`, with the fork's matching rules
+/// (`internal/clientkeys/policy.go`): case-insensitive globs where `*` is
+/// any run and `?` one character, tried against the id as sent, without a
+/// trailing `(level)` thinking suffix, without a `models/` prefix, and
+/// without a provider prefix.
+pub(crate) fn allowlist_admits(patterns: &[String], model: &str) -> bool {
+    model_candidates(model).iter().any(|candidate| {
+        patterns
+            .iter()
+            .any(|pattern| pattern_matches(pattern, candidate))
+    })
+}
+
+fn model_candidates(model: &str) -> Vec<String> {
+    let raw = model.trim();
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |value: &str| {
+        let value = value.trim().to_lowercase();
+        if !value.is_empty() && !out.contains(&value) {
+            out.push(value);
+        }
+    };
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    add(raw);
+    add(strip_thinking_suffix(raw));
+    let trimmed = raw.strip_prefix("models/").unwrap_or(raw);
+    add(trimmed);
+    add(strip_thinking_suffix(trimmed));
+    if let Some(index) = trimmed.rfind('/')
+        && index + 1 < trimmed.len()
+    {
+        add(&trimmed[index + 1..]);
+        add(strip_thinking_suffix(&trimmed[index + 1..]));
+    }
+    out
+}
+
+fn strip_thinking_suffix(model: &str) -> &str {
+    let model = model.trim();
+    if model.ends_with(')')
+        && let Some(index) = model.rfind('(')
+        && index > 0
+    {
+        return model[..index].trim();
+    }
+    model
+}
+
+fn pattern_matches(pattern: &str, value: &str) -> bool {
+    if pattern.is_empty() {
+        return false;
+    }
+    if pattern == "*" {
+        return true;
+    }
+    if !pattern.contains(['*', '?']) {
+        return pattern == value;
+    }
+    glob(pattern.as_bytes(), value.as_bytes())
+}
+
+/// Iterative glob with single-star backtracking, as the fork implements it.
+fn glob(pattern: &[u8], value: &[u8]) -> bool {
+    let (mut p, mut v) = (0, 0);
+    let (mut star, mut mark) = (None, 0);
+    while v < value.len() {
+        if p < pattern.len() && pattern[p] == b'*' {
+            star = Some(p);
+            mark = v;
+            p += 1;
+        } else if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == value[v]) {
+            p += 1;
+            v += 1;
+        } else if let Some(position) = star {
+            p = position + 1;
+            mark += 1;
+            v = mark;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == b'*' {
+        p += 1;
+    }
+    p == pattern.len()
 }
 
 fn merge(
@@ -112,10 +250,10 @@ fn merge(
 
 async fn fetch_openai(
     http: &Client,
-    profile: &ResolvedProfile,
+    secret: Option<&str>,
     base: &str,
 ) -> Result<Vec<ProxyModel>, ProxyError> {
-    let response = request(http, &format!("{base}/v1/models"), profile, None).await?;
+    let response = request(http, &format!("{base}/v1/models"), secret, None).await?;
     ensure_success(response.status(), "the OpenAI model list")?;
     let value: Value = response.json().await.map_err(|error| {
         ProxyError::new(
@@ -153,13 +291,13 @@ async fn fetch_openai(
 
 async fn fetch_claude(
     http: &Client,
-    profile: &ResolvedProfile,
+    secret: Option<&str>,
     base: &str,
 ) -> Result<Vec<ProxyModel>, ProxyError> {
     let response = request(
         http,
         &format!("{base}/v1/models"),
-        profile,
+        secret,
         Some(("anthropic-version", "2023-06-01")),
     )
     .await?;
@@ -196,10 +334,10 @@ async fn fetch_claude(
 
 async fn fetch_gemini(
     http: &Client,
-    profile: &ResolvedProfile,
+    secret: Option<&str>,
     base: &str,
 ) -> Result<Vec<ProxyModel>, ProxyError> {
-    let response = request(http, &format!("{base}/v1beta/models"), profile, None).await?;
+    let response = request(http, &format!("{base}/v1beta/models"), secret, None).await?;
     ensure_success(response.status(), "the Gemini model list")?;
     let value: Value = response.json().await.map_err(|error| {
         ProxyError::new(
@@ -236,14 +374,14 @@ async fn fetch_gemini(
 async fn request(
     http: &Client,
     url: &str,
-    profile: &ResolvedProfile,
+    secret: Option<&str>,
     header: Option<(&str, &str)>,
 ) -> Result<reqwest::Response, ProxyError> {
     let mut builder = http.get(url).timeout(MODEL_TIMEOUT);
     if let Some((name, value)) = header {
         builder = builder.header(name, value);
     }
-    if let Some(key) = profile.api_key.as_deref() {
+    if let Some(key) = secret {
         builder = builder.header(AUTHORIZATION, bearer(key));
     }
     builder.send().await.map_err(|_| {
@@ -277,7 +415,11 @@ async fn fetch_management_config(
     profile: &ResolvedProfile,
     base: &str,
 ) -> Option<Value> {
-    let key = profile.management_key.as_ref()?;
+    read_management_config(http, profile.management_key.as_deref()?, base).await
+}
+
+/// The proxy's management config, from `/v0` or `/v8`, when `key` opens it.
+pub(crate) async fn read_management_config(http: &Client, key: &str, base: &str) -> Option<Value> {
     // Both management generations are asked at once; the older path wins
     // when both answer, matching the previous sequential preference.
     let v0_url = format!("{base}/v0/management/config");
@@ -308,8 +450,12 @@ fn merge_aliases(
     config: &Value,
     models: &mut Vec<ProxyModel>,
     seen: &mut BTreeMap<String, usize>,
+    allowlist: Option<&[String]>,
 ) -> bool {
     let mut merged = false;
+    // A key restricted to some models must not be offered an alias it
+    // would be refused (403 `model_not_allowed`).
+    let admits = |id: &str| allowlist.is_none_or(|patterns| allowlist_admits(patterns, id));
 
     if let Some(channels) = config
         .get("oauth")
@@ -325,6 +471,9 @@ fn merge_aliases(
                     continue;
                 };
                 let alias = entry.get("alias").and_then(Value::as_str).unwrap_or(name);
+                if !admits(alias) {
+                    continue;
+                }
                 let display = string(entry, &["display-name", "display_name"]);
                 let shape = shape_for_channel(channel);
                 if upsert_alias(
@@ -352,6 +501,9 @@ fn merge_aliases(
                     continue;
                 };
                 let alias = entry.get("alias").and_then(Value::as_str).unwrap_or(name);
+                if !admits(alias) {
+                    continue;
+                }
                 let display = string(entry, &["display-name", "display_name"]);
                 if upsert_alias(
                     models,
@@ -382,6 +534,9 @@ fn merge_aliases(
                         continue;
                     };
                     let alias = entry.get("alias").and_then(Value::as_str).unwrap_or(name);
+                    if !admits(alias) {
+                        continue;
+                    }
                     let display = string(entry, &["display-name", "display_name"]);
                     if upsert_alias(
                         models,
@@ -459,4 +614,80 @@ fn bearer(key: &str) -> HeaderValue {
         .unwrap_or_else(|_| HeaderValue::from_static("Bearer"));
     value.set_sensitive(true);
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn patterns(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_lowercase()).collect()
+    }
+
+    #[test]
+    fn allowlists_match_like_the_fork() {
+        let list = patterns(&["claude-*", "gpt-5.?", "Gemini-2.5-Pro"]);
+        assert!(allowlist_admits(&list, "claude-sonnet-4"));
+        assert!(allowlist_admits(&list, "CLAUDE-opus"));
+        assert!(allowlist_admits(&list, "gpt-5.1"));
+        assert!(!allowlist_admits(&list, "gpt-5.10"));
+        assert!(allowlist_admits(&list, "gemini-2.5-pro"));
+        // Thinking suffix, Gemini prefix and provider prefix are ignored.
+        assert!(allowlist_admits(&list, "gpt-5.1(high)"));
+        assert!(allowlist_admits(&list, "models/gemini-2.5-pro"));
+        assert!(allowlist_admits(&list, "anthropic/claude-haiku"));
+        assert!(!allowlist_admits(&list, "deepseek-chat"));
+        assert!(!allowlist_admits(&list, ""));
+        assert!(allowlist_admits(&patterns(&["*"]), "anything"));
+        assert!(allowlist_admits(&patterns(&["*-mini"]), "o4-mini"));
+        assert!(!allowlist_admits(&patterns(&["*-mini"]), "o4-mini-high"));
+    }
+
+    #[test]
+    fn only_a_restricted_matching_key_has_an_allowlist() {
+        let restricted = ["key", "-restricted"].concat();
+        let open = ["key", "-open"].concat();
+        let off = ["key", "-off"].concat();
+        let config = serde_json::json!({
+            "client-keys": [
+                {"name": "cheap", "key": restricted, "models": ["gpt-*"]},
+                {"name": "main", "key": open},
+                {"name": "off", "key": off, "models": ["x"], "disabled": true},
+            ]
+        });
+        assert_eq!(
+            key_allowlist(&config, &restricted),
+            Some(vec!["gpt-*".to_owned()])
+        );
+        assert_eq!(key_allowlist(&config, &open), None);
+        assert_eq!(key_allowlist(&config, &off), None);
+        assert_eq!(key_allowlist(&config, "unknown"), None);
+        assert_eq!(key_allowlist(&serde_json::json!({}), &open), None);
+    }
+
+    #[test]
+    fn a_restricted_key_is_not_offered_aliases_it_cannot_use() {
+        let config = serde_json::json!({
+            "oauth": {"model-alias": {"claude": [
+                {"name": "claude-sonnet-4", "alias": "sonnet-fast"},
+                {"name": "gpt-5.1", "alias": "gpt-fast"}
+            ]}},
+            "openai-compatibility": [{"models": [{"name": "deepseek-chat"}]}]
+        });
+        let allow = patterns(&["gpt-*"]);
+        let mut models = Vec::new();
+        let mut seen = BTreeMap::new();
+        merge_aliases(&config, &mut models, &mut seen, Some(&allow));
+        assert_eq!(
+            models
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            ["gpt-fast"]
+        );
+        let mut models = Vec::new();
+        let mut seen = BTreeMap::new();
+        merge_aliases(&config, &mut models, &mut seen, None);
+        assert_eq!(models.len(), 3);
+    }
 }

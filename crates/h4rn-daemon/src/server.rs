@@ -69,7 +69,7 @@ pub struct AppState {
     /// Tracked git worktrees: subagent, thread and harness-made.
     pub worktrees: Arc<crate::worktrees::WorktreeTracker>,
     /// Thread starts by client start id, so a resent start never makes a
-    /// second thread (ADR-061).
+    /// second thread (ADR-062).
     pub thread_starts:
         Arc<crate::thread_starts::StartRegistry<crate::thread_starts::ThreadStartOutcome>>,
     /// This machine's defaults for new thread worktrees.
@@ -1183,7 +1183,7 @@ impl Connection {
 
 /// Creates a thread for a client's `create_thread`.
 ///
-/// With a start id the create is idempotent (ADR-061): it runs once, in its
+/// With a start id the create is idempotent (ADR-062): it runs once, in its
 /// own task, and every request with that id gets its outcome. Without one it
 /// runs here, as it always did.
 async fn create_thread_for_client(

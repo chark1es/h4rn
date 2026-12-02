@@ -889,6 +889,33 @@
     "newKey": "New key",
     "newKeyLabel": "New {{label}}",
     "replace": "Replace",
+    "keys": {
+      "title": "Access keys",
+      "hint": "What harnesses send to the proxy. Each harness below uses one key, and the proxy can limit a key to some models, so each key has its own model list.",
+      "none": "No access key yet. Harnesses reach the proxy without one.",
+      "defaultLabel": "Default",
+      "labelPlaceholder": "Label",
+      "labelLabel": "Label of key {{index}}",
+      "secretLabel": "Key for {{label}}",
+      "removeDraft": "Remove {{label}}",
+      "addAnother": "Add another key",
+      "usedBy": "Used by {{harnesses}}",
+      "unused": "No harness uses it",
+      "rename": "Rename",
+      "renameLabel": "Rename {{label}}",
+      "replaceLabel": "Replace the key for {{label}}",
+      "actions": "Actions for {{label}}",
+      "add": "Add key",
+      "addShort": "Add",
+      "newTitle": "New key",
+      "newHint": "A label, and the key from the proxy",
+      "newLabelLabel": "New key label",
+      "missing": "Missing or unreadable",
+      "missingHint": "No key is stored on {{host}}, or {{host}} could not read it. Replace it to store it again.",
+      "removeTitle": "Remove the access key “{{label}}”?",
+      "removeDescription": "Its key is deleted from {{host}}. A harness that used it switches to the profile’s first remaining key.",
+      "removeButton": "Remove key"
+    },
     "noTrouble": "No trouble found. h4rn can read models and usage from this profile.",
     "build": {
       "notTested": "Not tested",
@@ -951,7 +978,8 @@
       "fromAliases_one": "{{count}} from responses + aliases",
       "fromAliases_other": "{{count}} from responses + aliases",
       "refreshTitle": "Read {{profile}}'s models again",
-      "refreshAria": "Refresh models"
+      "refreshAria": "Refresh models",
+      "keyLabel": "Access key"
     },
     "add": {
       "button": "Add profile",
@@ -970,7 +998,9 @@
       "own": "Own credential",
       "routeLabel": "Route {{harness}} through CLIProxyAPI",
       "preview": "{{harness}} settings preview",
-      "storedOn": "stored on {{host}}"
+      "storedOn": "stored on {{host}}",
+      "routedWith": "Routed · {{key}}",
+      "keyLabel": "Access key for {{harness}}"
     },
     "apply": {
       "interruptsOne": "Interrupts <em>{{title}}</em> on {{host}}.",

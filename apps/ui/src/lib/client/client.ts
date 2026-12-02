@@ -452,7 +452,7 @@ const UNKNOWN_OUTCOME_KINDS = new Set([
 
 /**
  * Requests that are safe to send a second time: reads, and a thread start
- * that carries a start id (the daemon runs one start id once, ADR-061).
+ * that carries a start id (the daemon runs one start id once, ADR-062).
  */
 function isIdempotent(body: ClientRequest): boolean {
   if (body.type === "create_thread") return body.start_id !== undefined;

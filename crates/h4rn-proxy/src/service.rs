@@ -25,8 +25,8 @@ use crate::failover::pick_failover;
 use crate::limits::read_limits;
 use crate::models::list_models;
 use crate::overrides::{HarnessOverride, ProxyTarget, for_harness};
-use crate::probe::ProbeTarget;
-use crate::profiles::{ProfileStore, ResolvedProfile};
+use crate::probe::{ProbeKey, ProbeTarget};
+use crate::profiles::{ProfileStore, ProxyRoute, ResolvedProfile};
 use crate::secret::SecretStore;
 use crate::snapshot::SnapshotWriter;
 
@@ -34,7 +34,8 @@ use crate::snapshot::SnapshotWriter;
 pub const DEFAULT_CAPABILITY_TTL: Duration = Duration::from_secs(5 * 60);
 
 const EVENT_CAPACITY: usize = 64;
-/// Last catalogue per profile, beside the profile metadata. No secrets.
+/// Last catalogue per profile and access key, beside the profile metadata.
+/// No secrets.
 const CATALOG_FILE: &str = "proxy-models.json";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a read restarts because its profile was edited mid-flight.
@@ -42,16 +43,21 @@ const MAX_STALE_RETRIES: usize = 2;
 
 type ModelsResult = Result<ProxyModelCatalog, ProxyError>;
 
+/// One catalogue's identity: the profile id and the id of the access key it
+/// is read with (`None` when the profile has no key). A proxy can list
+/// different models for different keys.
+type CatalogKey = (String, Option<String>);
+
 /// Catalogues and the reads that refresh them, under one lock.
 #[derive(Default)]
 struct CatalogState {
-    /// Last catalogue per profile id.
-    catalogs: HashMap<String, ProxyModelCatalog>,
+    /// Last catalogue per profile and key.
+    catalogs: HashMap<CatalogKey, ProxyModelCatalog>,
     /// Bumped by every [`ProxyService::invalidate`]; a read only lands in the
     /// cache when its profile's generation is unchanged since it started.
     generations: HashMap<String, u64>,
-    /// The read running for each profile, shared by every caller.
-    inflight: HashMap<String, Inflight>,
+    /// The read running for each profile and key, shared by every caller.
+    inflight: HashMap<CatalogKey, Inflight>,
 }
 
 impl CatalogState {
@@ -85,7 +91,7 @@ enum Role {
 /// its future is dropped), so followers can take over.
 struct InflightGuard<'a> {
     state: &'a Mutex<CatalogState>,
-    id: &'a str,
+    id: &'a CatalogKey,
     token: u64,
 }
 
@@ -112,6 +118,14 @@ pub struct AppliedOverride {
     pub profile_id: ProxyProfileId,
     /// That profile's label, for messages.
     pub profile_name: String,
+    /// The access key the session uses, by id; `None` when the profile has
+    /// no key. Its catalogue is the one the session's model comes from.
+    pub access_key: Option<String>,
+    /// That key's label.
+    pub access_key_label: Option<String>,
+    /// Whether the profile has more than one access key, so the key is
+    /// worth naming.
+    pub several_keys: bool,
     /// Environment variables for the child.
     pub env: std::collections::BTreeMap<String, String>,
     /// Model id the adapter should use.
@@ -128,6 +142,7 @@ impl std::fmt::Debug for AppliedOverride {
         f.debug_struct("AppliedOverride")
             .field("profile_id", &self.profile_id)
             .field("profile_name", &self.profile_name)
+            .field("access_key", &self.access_key)
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("model", &self.model)
             .field("verified", &self.verified)
@@ -137,10 +152,17 @@ impl std::fmt::Debug for AppliedOverride {
 }
 
 impl AppliedOverride {
-    fn from_recipe(profile: &ResolvedProfile, recipe: HarnessOverride) -> Self {
+    fn from_recipe(
+        profile: &ResolvedProfile,
+        key: Option<&crate::profiles::ResolvedKey>,
+        recipe: HarnessOverride,
+    ) -> Self {
         Self {
             profile_id: profile.id.clone(),
             profile_name: profile.name.clone(),
+            access_key: key.map(|key| key.id.clone()),
+            access_key_label: key.map(|key| key.label.clone()),
+            several_keys: profile.access_keys.len() > 1,
             env: recipe.env,
             model: recipe.model,
             verified: recipe.verified,
@@ -157,6 +179,27 @@ impl AppliedOverride {
     #[must_use]
     pub fn names_no_model(&self) -> bool {
         self.model.trim().is_empty()
+    }
+
+    /// The credential as a person reads it: "CLIProxyAPI: home", with the
+    /// access key's label when the profile has several ("CLIProxyAPI: home ·
+    /// cheap").
+    #[must_use]
+    pub fn credential_label(&self) -> String {
+        credential_label(
+            &self.profile_name,
+            self.access_key_label.as_deref(),
+            self.several_keys,
+        )
+    }
+}
+
+/// "CLIProxyAPI: home", or "CLIProxyAPI: home · cheap" when the profile has
+/// several keys.
+fn credential_label(profile: &str, key: Option<&str>, several_keys: bool) -> String {
+    match (key, several_keys) {
+        (Some(key), true) => format!("CLIProxyAPI: {profile} · {key}"),
+        _ => format!("CLIProxyAPI: {profile}"),
     }
 }
 
@@ -225,17 +268,7 @@ impl ProxyService {
     /// One profile, without secrets.
     pub fn profile(&self, id: &ProxyProfileId) -> Result<ProxyProfile, ProxyError> {
         let caps = self.capabilities_cache().get(id.as_str()).cloned();
-        let resolved = self.store.get(id).ok_or_else(|| not_found(id))?;
-        Ok(ProxyProfile {
-            id: resolved.id.clone(),
-            name: resolved.name,
-            base_url: resolved.base_url,
-            default: resolved.default,
-            has_management_key: resolved.management_key.is_some(),
-            has_api_key: resolved.api_key.is_some(),
-            harnesses: resolved.harnesses,
-            capabilities: caps,
-        })
+        self.store.public(id, caps).ok_or_else(|| not_found(id))
     }
 
     /// Adds a profile and announces the new list.
@@ -270,14 +303,18 @@ impl ProxyService {
         Ok(())
     }
 
-    /// Sets one harness toggle.
+    /// Sets one harness toggle and, when `access_key` is given, the key it
+    /// uses.
     pub fn set_harness_override(
         &self,
         id: &ProxyProfileId,
         harness: HarnessKind,
         enabled: bool,
+        access_key: Option<String>,
     ) -> Result<ProxyProfile, ProxyError> {
-        let profile = self.store.set_harness_override(id, harness, enabled)?;
+        let profile = self
+            .store
+            .set_harness_override(id, harness, enabled, access_key)?;
         let public = self.profile(&profile.id)?;
         self.emit_profiles();
         Ok(public)
@@ -296,41 +333,70 @@ impl ProxyService {
     }
 
     /// The cached catalogue when there is one and `refresh` is off, otherwise
-    /// a fresh read (see [`Self::models`]).
+    /// a fresh read (see [`Self::models`]). A key the profile does not have
+    /// is rejected rather than read as the first.
     pub async fn models_cached(
         &self,
         id: &ProxyProfileId,
+        access_key: Option<&str>,
         refresh: bool,
     ) -> Result<ProxyModelCatalog, ProxyError> {
-        if !refresh && let Some(catalog) = self.cached_models(id) {
-            self.store.get(id).ok_or_else(|| not_found(id))?;
+        self.store.check_key(id, access_key)?;
+        if !refresh && let Some(catalog) = self.cached_models(id, access_key) {
             return Ok(catalog);
         }
-        self.models(id).await
+        self.models(id, access_key).await
     }
 
     /// The profile whose enabled toggle routes `kind`, if any.
     pub fn routed_profile(&self, kind: HarnessKind) -> Option<ProxyProfileId> {
-        self.store.active_for(kind).map(|active| active.profile.id)
+        self.routed(kind).map(|route| route.profile_id)
     }
 
-    /// Reads (and caches) the merged model catalogue from the proxy.
+    /// The profile whose enabled toggle routes `kind` and the access key it
+    /// uses. Reads no secret.
+    pub fn routed(&self, kind: HarnessKind) -> Option<ProxyRoute> {
+        self.store.route_for(kind)
+    }
+
+    /// The credential a new session of `kind` would use, as a person reads
+    /// it (see [`AppliedOverride::credential_label`]), when a toggle routes
+    /// it. Reads no secret.
+    pub fn credential_label(&self, kind: HarnessKind) -> Option<String> {
+        let (profile, key, several) = self.store.route_labels(kind)?;
+        Some(credential_label(&profile, key.as_deref(), several))
+    }
+
+    /// Reads (and caches) the merged model catalogue one access key sees.
     ///
-    /// Concurrent callers for one profile share a single network read (two
-    /// harnesses routed through one profile, a refresh racing the startup
-    /// warm-up). A read that overlaps an edit of its profile is never cached:
-    /// it starts again against the new settings.
+    /// `access_key` names the key by id; `None` (or a key the profile does
+    /// not have) reads the profile's first key. Concurrent callers for one
+    /// profile and key share a single network read (two harnesses routed
+    /// through one key, a refresh racing the startup warm-up). A read that
+    /// overlaps an edit of its profile is never cached: it starts again
+    /// against the new settings.
     ///
     /// A failed read keeps the last catalogue: a proxy restart should not
     /// empty every picker. Only the capabilities are dropped so the next
     /// read re-probes.
-    pub async fn models(&self, id: &ProxyProfileId) -> Result<ProxyModelCatalog, ProxyError> {
+    pub async fn models(
+        &self,
+        id: &ProxyProfileId,
+        access_key: Option<&str>,
+    ) -> Result<ProxyModelCatalog, ProxyError> {
         let mut stale = 0;
         loop {
+            // Resolved on every pass: an edit may have removed the key.
+            let key: CatalogKey = (
+                id.as_str().to_owned(),
+                self.store
+                    .effective_key(id, access_key)
+                    .ok_or_else(|| not_found(id))?,
+            );
             let role = {
                 let mut state = self.catalog_state();
                 let generation = state.generation(id.as_str());
-                match state.inflight.get(id.as_str()) {
+                match state.inflight.get(&key) {
                     Some(inflight) if inflight.generation == generation => {
                         Role::Follow(inflight.done.clone())
                     }
@@ -338,7 +404,7 @@ impl ProxyService {
                         let token = self.read_tokens.fetch_add(1, Ordering::Relaxed);
                         let (done, receiver) = watch::channel(None);
                         state.inflight.insert(
-                            id.as_str().to_owned(),
+                            key.clone(),
                             Inflight {
                                 generation,
                                 token,
@@ -370,10 +436,10 @@ impl ProxyService {
                 } => {
                     let guard = InflightGuard {
                         state: &self.catalogs,
-                        id: id.as_str(),
+                        id: &key,
                         token,
                     };
-                    let read = self.read_models(id, generation).await;
+                    let read = self.read_models(id, &key, generation).await;
                     let result = match read {
                         Read::Current(result) => result,
                         Read::Stale(_) if stale < MAX_STALE_RETRIES => {
@@ -397,24 +463,22 @@ impl ProxyService {
     }
 
     /// One network read, cached only if `generation` is still current.
-    async fn read_models(&self, id: &ProxyProfileId, generation: u64) -> Read {
+    async fn read_models(&self, id: &ProxyProfileId, key: &CatalogKey, generation: u64) -> Read {
         let profile = match self.store.get(id) {
             Some(profile) => profile,
             None => return Read::Current(Err(not_found(id))),
         };
-        match list_models(&self.http, &profile).await {
+        match list_models(&self.http, &profile, key.1.as_deref()).await {
             Ok(catalog) => {
                 // A profile removed while its read was in flight is not
                 // resurrected; removal also bumps the generation.
-                let exists = self.store.get(id).is_some();
+                let exists = self.store.contains(id);
                 {
                     let mut state = self.catalog_state();
                     if !exists || state.generation(id.as_str()) != generation {
                         return Read::Stale(Ok(catalog));
                     }
-                    state
-                        .catalogs
-                        .insert(id.as_str().to_owned(), catalog.clone());
+                    state.catalogs.insert(key.clone(), catalog.clone());
                     self.persist_catalogs(&state);
                 }
                 let _ = self.events.send(ProxyEvent::ModelsChanged {
@@ -429,7 +493,7 @@ impl ProxyService {
                 // caller reads again instead of reporting the old URL's error.
                 {
                     let state = self.catalog_state();
-                    if self.store.get(id).is_none() || state.generation(id.as_str()) != generation {
+                    if !self.store.contains(id) || state.generation(id.as_str()) != generation {
                         return Read::Stale(Err(error));
                     }
                 }
@@ -459,14 +523,18 @@ impl ProxyService {
         }
     }
 
-    /// Picks a model the proxy can serve after a limit.
+    /// Picks a model the proxy can serve after a limit, from the catalogue
+    /// of `access_key` (`None`: the profile's first key). A key the profile
+    /// does not have is rejected rather than read as the first.
     pub async fn pick_failover(
         &self,
         id: &ProxyProfileId,
+        access_key: Option<&str>,
         current: &str,
         policy: &ProxyFailoverPolicy,
     ) -> Result<Option<ProxyFailoverChoice>, ProxyError> {
-        let catalog = self.models(id).await?;
+        self.store.check_key(id, access_key)?;
+        let catalog = self.models(id, access_key).await?;
         let limits = self.limits(id).await?;
         Ok(pick_failover(current, policy, &catalog.models, &limits))
     }
@@ -475,10 +543,11 @@ impl ProxyService {
     pub async fn eligible_failovers(
         &self,
         id: &ProxyProfileId,
+        access_key: Option<&str>,
         current: &str,
         policy: &ProxyFailoverPolicy,
     ) -> Result<Vec<ProxyFailoverChoice>, ProxyError> {
-        let catalog = self.models(id).await?;
+        let catalog = self.models(id, access_key).await?;
         let limits = self.limits(id).await?;
         Ok(crate::failover::eligible_failovers(
             current,
@@ -492,17 +561,19 @@ impl ProxyService {
     ///
     /// This is deliberately synchronous: a session start must not wait for a
     /// network probe. The thread's model is used as chosen; there is no
-    /// default to fall back to.
+    /// default to fall back to. The session carries the access key the
+    /// harness's toggle chose.
     pub fn override_for(&self, kind: HarnessKind, model: &str) -> Option<AppliedOverride> {
         let active = self.store.active_for(kind)?;
+        let key = active.key();
         let target = ProxyTarget {
             profile_id: active.profile.id.as_str(),
             base_url: &active.profile.base_url,
-            api_key: active.profile.api_key.as_deref(),
+            api_key: key.and_then(|key| key.secret.as_deref()),
             model,
         };
         let recipe = for_harness(kind, &target);
-        Some(AppliedOverride::from_recipe(&active.profile, recipe))
+        Some(AppliedOverride::from_recipe(&active.profile, key, recipe))
     }
 
     /// The cached capabilities for one profile, re-probing after the TTL.
@@ -548,7 +619,11 @@ impl ProxyService {
         self.forget_capabilities(id);
         let mut state = self.catalog_state();
         *state.generations.entry(id.as_str().to_owned()).or_default() += 1;
-        if state.catalogs.remove(id.as_str()).is_some() {
+        let before = state.catalogs.len();
+        state
+            .catalogs
+            .retain(|(profile, _), _| profile != id.as_str());
+        if state.catalogs.len() != before {
             self.persist_catalogs(&state);
         }
     }
@@ -562,14 +637,23 @@ impl ProxyService {
         self.capabilities_cache().remove(id.as_str());
     }
 
-    /// The model catalogue cached from the last read, if any.
-    pub fn cached_models(&self, id: &ProxyProfileId) -> Option<ProxyModelCatalog> {
-        self.catalog_state().catalogs.get(id.as_str()).cloned()
+    /// The catalogue cached from the last read with `access_key` (`None`:
+    /// the profile's first key), if any.
+    pub fn cached_models(
+        &self,
+        id: &ProxyProfileId,
+        access_key: Option<&str>,
+    ) -> Option<ProxyModelCatalog> {
+        let key = self.store.effective_key(id, access_key)?;
+        self.catalog_state()
+            .catalogs
+            .get(&(id.as_str().to_owned(), key))
+            .cloned()
     }
 
     /// Cached model ids for pickers.
-    pub fn model_ids(&self, id: &ProxyProfileId) -> Vec<String> {
-        self.cached_models(id)
+    pub fn model_ids(&self, id: &ProxyProfileId, access_key: Option<&str>) -> Vec<String> {
+        self.cached_models(id, access_key)
             .map(|catalog| catalog.models.into_iter().map(|model| model.id).collect())
             .unwrap_or_default()
     }
@@ -598,12 +682,13 @@ impl ProxyService {
     /// is a cache: a failed write is logged and the in-memory catalogue
     /// stays authoritative for this run.
     fn persist_catalogs(&self, state: &CatalogState) {
+        let mut entries: Vec<ProxyModelCatalog> = state.catalogs.values().cloned().collect();
+        entries.sort_by(|left, right| {
+            (&left.profile_id, &left.access_key).cmp(&(&right.profile_id, &right.access_key))
+        });
         self.catalog_file.submit(&CatalogFile {
-            catalogs: state
-                .catalogs
-                .iter()
-                .map(|(id, catalog)| (id.clone(), catalog.clone()))
-                .collect(),
+            catalogs: BTreeMap::new(),
+            entries,
         });
     }
 
@@ -630,12 +715,21 @@ impl ProxyService {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct CatalogFile {
-    #[serde(default)]
+    /// One catalogue per profile, keyed by profile id: the layout before
+    /// access keys. Read, never written.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     catalogs: BTreeMap<String, ProxyModelCatalog>,
+    /// One catalogue per profile and access key.
+    #[serde(default)]
+    entries: Vec<ProxyModelCatalog>,
 }
 
-/// Loads the last catalogues, keeping only profiles that still exist.
-fn load_catalogs(path: &Path, store: &ProfileStore) -> HashMap<String, ProxyModelCatalog> {
+/// Loads the last catalogues, keeping only those whose profile and access
+/// key still exist.
+///
+/// A catalogue from before access keys was read with the profile's only
+/// key, which is now its first; it is kept as that key's.
+fn load_catalogs(path: &Path, store: &ProfileStore) -> HashMap<CatalogKey, ProxyModelCatalog> {
     let file: CatalogFile = match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
             tracing::warn!(%error, "ignoring an unreadable proxy model catalogue");
@@ -643,10 +737,20 @@ fn load_catalogs(path: &Path, store: &ProfileStore) -> HashMap<String, ProxyMode
         }),
         Err(_) => CatalogFile::default(),
     };
-    file.catalogs
-        .into_iter()
-        .filter(|(id, _)| store.get(&ProxyProfileId::new(id.clone())).is_some())
-        .collect()
+    let legacy = file.catalogs.into_iter().filter_map(|(id, mut catalog)| {
+        let profile = ProxyProfileId::new(id);
+        catalog.access_key = store.effective_key(&profile, None)?;
+        catalog.profile_id = profile;
+        Some(catalog)
+    });
+    let mut catalogs = HashMap::new();
+    for catalog in legacy.chain(file.entries) {
+        let key = catalog.access_key.clone();
+        if store.effective_key(&catalog.profile_id, key.as_deref()) == Some(key.clone()) {
+            catalogs.insert((catalog.profile_id.as_str().to_owned(), key), catalog);
+        }
+    }
+    catalogs
 }
 
 /// How a leader's read ended.
@@ -669,7 +773,18 @@ fn target(profile: &ResolvedProfile) -> ProbeTarget {
     ProbeTarget::new(
         profile.base_url.clone(),
         profile.management_key.clone(),
-        profile.api_key.clone(),
+        None,
+    )
+    .with_access_keys(
+        profile
+            .access_keys
+            .iter()
+            .map(|key| ProbeKey {
+                label: Some(key.label.clone()),
+                secret: key.secret.clone(),
+                unreadable: key.unreadable,
+            })
+            .collect(),
     )
 }
 
