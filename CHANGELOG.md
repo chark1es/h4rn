@@ -14,21 +14,25 @@ All notable changes to h4rn are recorded here. The format follows
   draft chat: the composer with the same compact harness, model, thinking and permission controls
   as a thread's, and under it a branch toolbar to run in the project's checkout (**Local**) or a
   **New worktree**. **Add project…** in the list opens Add project and carries on into the new
-  thread once the project is added; a clone you send to the background offers **Start a thread**
-  in its notification when it finishes instead of opening a draft unasked. The empty inbox lists
+  thread in the project that add made (never one another device added meanwhile); a clone you send
+  to the background offers **Start a thread** in its notification when it finishes instead of
+  opening a draft unasked. The empty inbox lists
   your four most recent projects, No project and Add project as one-click ways into the same draft,
   replacing its separate Start a thread box.
 - **Chats: threads without a project.** "No project" in the list starts a chat. The daemon gives
   each chat its own new, empty folder in the `chats` folder of the h4rn folder
-  (`~/h4rn/chats/<name from your first message>` by default; it moves with **Cloned repositories**),
-  chats sit together in a **Chats** group in the sidebar and the phone inbox, and a chat has no
-  worktree or branch. A fork of a chat is a chat too.
+  (`~/h4rn/chats/<name from your first message>` by default; it moves with **Cloned repositories**;
+  a name Windows reserves, such as `con`, gets `-chat` added), chats sit together in a **Chats**
+  group in the sidebar and the phone inbox (named in your language), and a chat has no worktree,
+  branch or Git actions. A fork of a chat is a chat too.
 - **New worktrees can start from the remote's default branch.** **From origin** in the branch
   toolbar (on by default, remembered per device) fetches the remote's default branch (`origin/main`
   or whatever it is) and starts the new worktree's branch from the fresh commit, without tracking
   it, like T3 Code's `startFromOrigin`. It works with any git remote. When the repository has no
   remote or the remote cannot be reached, nothing is created and the draft offers to start from the
-  local branch instead. A local thread never fetches, as in T3.
+  local branch instead. A local thread never fetches, as in T3. A slow fetch is waited for (up to
+  five minutes) rather than reported as a failure, so starting again never makes a second
+  worktree.
 - **Repositories clone into one h4rn folder, `~/h4rn`, without asking where.** **Add project →
   Clone repository** takes a URL or `owner/repo` and clones it into `~/h4rn/<repository>`.
   **Advanced** picks another folder for one clone, and **Settings → Worktrees → Cloned
@@ -36,7 +40,8 @@ All notable changes to h4rn are recorded here. The format follows
   folder already holds the same repository, h4rn adds it as a project instead of failing; when it
   holds something else, the clone goes into `<repository>-<owner>`. A folder a clone left
   half-done (h4rn quit or crashed) never counts as the repository, and quitting h4rn stops running
-  clones and removes their partial folders. A repository name no platform can use as a folder
+  clones and removes their partial folders without slowing the quit; a half-done folder h4rn left
+  is cloned into again next time instead of moving aside. A repository name no platform can use as a folder
   (such as `CON`, or one ending in a dot) asks you to type a folder name, clone errors never show
   credentials from the URL, and Cancel answers at once.
 
@@ -46,8 +51,9 @@ All notable changes to h4rn are recorded here. The format follows
   thread-settings panel is now three small controls in the composer's footer: the model, a gauge
   for the thinking level and Fast, and the permission mode. The model list is grouped by where the
   models come from, searchable by name or id, and takes a typed model id directly; the thinking
-  menu lists Default and the model's levels; the permission mode is one segmented row that names
-  each mode and what it allows. `⌘⇧A` still opens the permission control.
+  menu lists Default and the model's levels (with only Fast to offer, the gauge stays visible and is
+  named "Fast: Off" or "Fast"); the permission mode is one segmented row that names each mode and
+  what it allows. `⌘⇧A` still opens the permission control.
 - **Switching a thread's harness is one pick.** The header's harness control opens the same
   compact list, grouped by every other installed harness and configured agent; picking a model
   switches to it. The phone and the command palette show the same list in a sheet.

@@ -3084,9 +3084,22 @@ and drops the last speed during it); nothing for 5 minutes stops it.
 **Cancel.** git runs in its own process group (on Windows, `taskkill /T`), so
 `cancel_project_clone` also stops the transport helper and index-pack. The
 daemon then removes the folder the clone wrote into; a folder that was there
-before (empty) is left empty. The request waits up to 15 seconds for that and
-answers with the final snapshot. A failed or stalled clone is cleaned up the
-same way.
+before (empty) is left empty. The request answers within about 3 seconds, well
+inside a client's 10-second request timeout, with the snapshot as it is then:
+the final one when the folder is already gone, otherwise one still running,
+and the `Cancelled` frame follows once the folder is removed. A failed or
+stalled clone is cleaned up the same way.
+
+**Shutdown.** A daemon that stops cancels every running clone first and waits
+for their folders to go in the background, alongside the rest of the
+shutdown, for at most 2 seconds for all clones together, so the whole stop
+fits the desktop shell's 3.5-second quit budget. Each clone is recorded in
+`unfinished-clones.json` in the data folder from its start until its folder is
+a repository or gone again. A half-clone (this repository's `origin`, no
+commit) is never registered as the repository; when the record names it as
+h4rn's own leftover (the wait ran out, or the daemon was killed), the next
+clone into that folder removes it and clones there instead of moving to
+`<repository>-<owner>`. A half-clone h4rn did not record is left alone.
 
 **The managed folder.** Clones without an explicit parent go into one folder,
 `~/h4rn` unless the person sets another (`get_project_settings`,
