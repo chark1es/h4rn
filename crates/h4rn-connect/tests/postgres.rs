@@ -1084,6 +1084,161 @@ async fn machine_list_can_be_limited_to_this_devices_links() {
     assert!(linked.as_array().unwrap().is_empty());
 }
 
+fn limits_snapshot(identity: &str, used: f64) -> serde_json::Value {
+    serde_json::json!({
+        "checked_at": "2026-12-02T12:00:00Z",
+        "remote_state": "ok",
+        "sources": [{
+            "id": "local",
+            "kind": "local",
+            "checked_at": "2026-12-02T12:00:00Z",
+            "machine": {"id": "elsewhere", "label": "elsewhere", "local": false,
+                        "observed_at": "2026-12-02T12:00:00Z"},
+            "accounts": [{
+                "id": "codex",
+                "provider": "codex",
+                "identity": identity,
+                "windows": [{"id": "five_hour", "kind": "session", "used_percent": used}],
+                "machines": [{"id": "elsewhere", "label": "elsewhere", "local": false,
+                              "observed_at": "2026-12-02T12:00:00Z"}],
+                "also_in": [{"source_id": "home", "kind": "proxy", "label": "home",
+                             "machine": {"id": "elsewhere", "label": "elsewhere",
+                                         "local": false,
+                                         "observed_at": "2026-12-02T12:00:00Z"}}]
+            }]
+        }]
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires H4RN_TEST_DATABASE_URL (use ./scripts/test-connect.sh)"]
+async fn account_limit_snapshots_are_per_machine_replaced_and_aged_out() {
+    let state = test_state().await;
+    let subject = Uuid::now_v7().to_string();
+    let atlas =
+        actor_with_subject(&state, ConnectDeviceKind::Daemon, Some("atlas"), &subject).await;
+    let orion =
+        actor_with_subject(&state, ConnectDeviceKind::Daemon, Some("orion"), &subject).await;
+    let desktop = actor_with_subject(&state, ConnectDeviceKind::Desktop, None, &subject).await;
+
+    // Nothing shared yet.
+    let (status, body) = send(
+        &state,
+        request(Method::GET, "/v1/account-limits", Some(&desktop), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["machines"].as_array().unwrap().is_empty());
+
+    for (actor, used) in [(&atlas, 10.0), (&atlas, 20.0), (&orion, 30.0)] {
+        let (status, body) = send(
+            &state,
+            request(
+                Method::PUT,
+                "/v1/account-limits",
+                Some(actor),
+                Some(limits_snapshot("openai:email:abc", used)),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+
+    let (status, body) = send(
+        &state,
+        request(Method::GET, "/v1/account-limits", Some(&orion), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let machines = body["machines"].as_array().unwrap();
+    assert_eq!(machines.len(), 2, "one snapshot per machine: {body}");
+    assert_eq!(machines[0]["machine_name"], "atlas");
+    assert_eq!(
+        machines[0]["machine_id"],
+        atlas.device.machine_id.unwrap().to_string()
+    );
+    assert_eq!(machines[1]["machine_name"], "orion");
+    assert_eq!(machines[0]["stale"], false);
+    let source = &machines[0]["report"]["sources"][0];
+    // The latest write replaced the first.
+    assert_eq!(source["accounts"][0]["windows"][0]["used_percent"], 20.0);
+    // Merged data from other machines is never stored.
+    assert!(source["machine"].is_null());
+    assert!(
+        source["accounts"][0]["machines"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        source["accounts"][0]["also_in"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(machines[0]["report"]["remote_state"].is_null());
+
+    // A device that is not a machine's daemon cannot write.
+    let (status, body) = send(
+        &state,
+        request(
+            Method::PUT,
+            "/v1/account-limits",
+            Some(&desktop),
+            Some(limits_snapshot("openai:email:abc", 1.0)),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "account_limits_forbidden");
+
+    // A malformed snapshot is refused.
+    let (status, body) = send(
+        &state,
+        request(
+            Method::PUT,
+            "/v1/account-limits",
+            Some(&atlas),
+            Some(serde_json::json!({"sources": "nope"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "account_limits_invalid");
+
+    // Another user sees none of it.
+    let stranger = actor(&state, ConnectDeviceKind::Desktop, None).await;
+    let (status, body) = send(
+        &state,
+        request(Method::GET, "/v1/account-limits", Some(&stranger), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["machines"].as_array().unwrap().is_empty());
+
+    // Over 15 minutes old is stale; over a day is gone.
+    for (machine, age) in [(&atlas, "20 minutes"), (&orion, "25 hours")] {
+        sqlx::query(&format!(
+            "UPDATE account_limit_snapshots SET received_at = now() - interval '{age}'
+             WHERE machine_id = $1"
+        ))
+        .bind(machine.device.machine_id.unwrap())
+        .execute(state.store.pool())
+        .await
+        .unwrap();
+    }
+    let (status, body) = send(
+        &state,
+        request(Method::GET, "/v1/account-limits", Some(&atlas), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let machines = body["machines"].as_array().unwrap();
+    assert_eq!(machines.len(), 1, "{body}");
+    assert_eq!(machines[0]["machine_name"], "atlas");
+    assert_eq!(machines[0]["stale"], true);
+}
+
 // ---------------------------------------------------------------------------
 // Guest links over the real relay
 // ---------------------------------------------------------------------------

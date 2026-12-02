@@ -1,0 +1,225 @@
+//! Shared account limits (ADR-064): each machine's latest snapshot.
+//!
+//! A daemon `PUT`s its own sources after every background read; any device of
+//! the same user `GET`s every machine's latest one. This module holds the
+//! checks connect applies to a snapshot before it is stored, kept apart from
+//! the routes so they are tested without a database.
+
+use chrono::{DateTime, Duration, Utc};
+use h4rn_protocol::{AccountLimitsMachineSnapshot, AccountLimitsReport};
+
+use crate::error::AppError;
+
+/// The largest snapshot connect stores.
+pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
+/// At most this many sources per snapshot.
+pub const MAX_SOURCES: usize = 64;
+/// At most this many accounts per source.
+pub const MAX_ACCOUNTS: usize = 256;
+/// At most this many windows per account.
+pub const MAX_WINDOWS: usize = 64;
+/// At most this many characters in any one text field.
+pub const MAX_TEXT: usize = 512;
+
+/// Snapshots older than this are not returned.
+pub fn retention() -> Duration {
+    Duration::hours(24)
+}
+
+/// Snapshots older than this are marked stale.
+pub fn staleness() -> Duration {
+    Duration::minutes(15)
+}
+
+/// Parses, checks and normalises one machine's snapshot, returning the JSON
+/// to store.
+///
+/// Only the machine's own read is kept: anything a daemon merged in from
+/// other machines (`machine`, `machines`, `also_in`, `remote_state`,
+/// `stale`) is cleared, so a snapshot can never re-publish another
+/// machine's data. Unknown fields are dropped by the re-encoding.
+pub fn normalize_snapshot(body: &[u8]) -> Result<String, AppError> {
+    if body.len() > MAX_SNAPSHOT_BYTES {
+        return Err(AppError::bad_request(
+            "account_limits_too_large",
+            format!("an account-limits snapshot may be at most {MAX_SNAPSHOT_BYTES} bytes"),
+        ));
+    }
+    let mut report: AccountLimitsReport = serde_json::from_slice(body).map_err(|_| {
+        AppError::bad_request(
+            "account_limits_invalid",
+            "the body is not an account-limits report",
+        )
+    })?;
+    if report.sources.len() > MAX_SOURCES {
+        return Err(too_many("sources", MAX_SOURCES));
+    }
+    report.remote_state = None;
+    for source in &mut report.sources {
+        if source.accounts.len() > MAX_ACCOUNTS {
+            return Err(too_many("accounts in a source", MAX_ACCOUNTS));
+        }
+        source.machine = None;
+        source.stale = false;
+        check_text(&source.id)?;
+        check_text(&source.label)?;
+        check_optional(source.detail.as_deref())?;
+        check_optional(source.hub.as_deref())?;
+        for account in &mut source.accounts {
+            if account.windows.len() > MAX_WINDOWS {
+                return Err(too_many("windows in an account", MAX_WINDOWS));
+            }
+            account.machines.clear();
+            account.also_in.clear();
+            check_text(&account.id)?;
+            check_text(&account.provider)?;
+            for text in [
+                account.label.as_deref(),
+                account.plan.as_deref(),
+                account.detail.as_deref(),
+                account.identity.as_deref(),
+            ] {
+                check_optional(text)?;
+            }
+            for window in &account.windows {
+                check_text(&window.id)?;
+                check_optional(window.label.as_deref())?;
+                check_optional(window.unit.as_deref())?;
+            }
+        }
+    }
+    serde_json::to_string(&report).map_err(|_| AppError::internal("encode account limits"))
+}
+
+/// One stored row as the `GET` returns it, or `None` when the stored JSON
+/// no longer reads.
+pub fn snapshot_view(
+    machine_id: String,
+    machine_name: String,
+    received_at: DateTime<Utc>,
+    report: &str,
+    now: DateTime<Utc>,
+) -> Option<AccountLimitsMachineSnapshot> {
+    let report: AccountLimitsReport = serde_json::from_str(report).ok()?;
+    Some(AccountLimitsMachineSnapshot {
+        machine_id,
+        machine_name,
+        received_at,
+        stale: now - received_at > staleness(),
+        report,
+    })
+}
+
+fn too_many(what: &str, limit: usize) -> AppError {
+    AppError::bad_request(
+        "account_limits_too_large",
+        format!("an account-limits snapshot may list at most {limit} {what}"),
+    )
+}
+
+fn check_text(text: &str) -> Result<(), AppError> {
+    if text.chars().count() > MAX_TEXT {
+        return Err(AppError::bad_request(
+            "account_limits_invalid",
+            format!("a field in the snapshot is longer than {MAX_TEXT} characters"),
+        ));
+    }
+    Ok(())
+}
+
+fn check_optional(text: Option<&str>) -> Result<(), AppError> {
+    text.map_or(Ok(()), check_text)
+}
+
+#[cfg(test)]
+mod tests {
+    use h4rn_protocol::{
+        AccountLimit, AccountLimitMachine, AccountLimitSighting, AccountLimitSource,
+        AccountLimitsRemoteState,
+    };
+
+    use super::*;
+
+    fn report() -> AccountLimitsReport {
+        AccountLimitsReport {
+            sources: vec![AccountLimitSource {
+                id: "local".into(),
+                machine: Some(AccountLimitMachine::default()),
+                stale: true,
+                accounts: vec![AccountLimit {
+                    id: "codex".into(),
+                    provider: "codex".into(),
+                    identity: Some("openai:email:abc".into()),
+                    machines: vec![AccountLimitMachine::default()],
+                    also_in: vec![AccountLimitSighting::default()],
+                    ..AccountLimit::default()
+                }],
+                ..AccountLimitSource::default()
+            }],
+            remote_state: Some(AccountLimitsRemoteState::Ok),
+            ..AccountLimitsReport::default()
+        }
+    }
+
+    #[test]
+    fn a_snapshot_keeps_only_the_machines_own_read() {
+        let body = serde_json::to_vec(&report()).expect("encode");
+        let stored = normalize_snapshot(&body).expect("valid");
+        let stored: AccountLimitsReport = serde_json::from_str(&stored).expect("decode");
+        assert_eq!(stored.remote_state, None);
+        let source = &stored.sources[0];
+        assert_eq!(source.machine, None);
+        assert!(!source.stale);
+        let account = &source.accounts[0];
+        assert!(account.machines.is_empty() && account.also_in.is_empty());
+        assert_eq!(account.identity.as_deref(), Some("openai:email:abc"));
+    }
+
+    #[test]
+    fn a_bad_or_oversized_snapshot_is_refused() {
+        let code = |body: &[u8]| {
+            normalize_snapshot(body)
+                .map(|_| String::new())
+                .unwrap_or_else(|error| error.body().code)
+        };
+        assert_eq!(code(b"not json"), "account_limits_invalid");
+        assert_eq!(code(br#"{"sources": 5}"#), "account_limits_invalid");
+        assert_eq!(
+            code(&vec![b' '; MAX_SNAPSHOT_BYTES + 1]),
+            "account_limits_too_large"
+        );
+
+        let mut many = report();
+        many.sources = vec![AccountLimitSource::default(); MAX_SOURCES + 1];
+        assert_eq!(
+            code(&serde_json::to_vec(&many).expect("encode")),
+            "account_limits_too_large"
+        );
+        let mut long = report();
+        long.sources[0].accounts[0].label = Some("x".repeat(MAX_TEXT + 1));
+        assert_eq!(
+            code(&serde_json::to_vec(&long).expect("encode")),
+            "account_limits_invalid"
+        );
+        // An older daemon's minimal report is fine.
+        assert_eq!(code(br#"{"sources":[]}"#), "");
+    }
+
+    #[test]
+    fn a_snapshot_older_than_fifteen_minutes_is_stale() {
+        let now = Utc::now();
+        let stored = serde_json::to_string(&report()).expect("encode");
+        let fresh = snapshot_view("m".into(), "orion".into(), now, &stored, now).expect("view");
+        assert!(!fresh.stale);
+        let old = snapshot_view(
+            "m".into(),
+            "orion".into(),
+            now - Duration::minutes(16),
+            &stored,
+            now,
+        )
+        .expect("view");
+        assert!(old.stale);
+        assert!(snapshot_view("m".into(), "orion".into(), now, "{", now).is_none());
+    }
+}

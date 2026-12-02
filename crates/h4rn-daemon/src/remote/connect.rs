@@ -1132,4 +1132,109 @@ mod tests {
         assert_eq!(seen[0].noise_static_public_key, noise);
         assert_eq!(seen[1].noise_static_public_key, noise);
     }
+
+    /// A client signed in to `server` as machine `m-1`.
+    fn signed_in_client(dir: &Path, server: &str) -> ConnectClient {
+        Credentials {
+            connect_url: server.to_owned(),
+            user_id: "u-1".into(),
+            device_id: "d-1".into(),
+            machine_id: "m-1".into(),
+            access_token: ["access", "fixture"].join("-"),
+            refresh_token: ["refresh", "fixture"].join("-"),
+            expires_at: Utc::now().timestamp() + 3600,
+            token_type: "Bearer".into(),
+        }
+        .save(dir)
+        .expect("save credentials");
+        let transport_path = dir.join("transport-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+        ConnectClient::new(
+            dir,
+            transport,
+            ProofKey::load(dir.join("connect-identity"), &transport_path).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn account_limits_degrade_cleanly_against_an_older_or_failing_connect() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let report = AccountLimitsReport::default();
+
+        // Signed out: connect is never called.
+        let dir = tempfile::tempdir().unwrap();
+        let transport_path = dir.path().join("transport-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+        let signed_out = ConnectClient::new(
+            dir.path(),
+            transport,
+            ProofKey::load(dir.path().join("connect-identity"), &transport_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(RemoteLimits::machine_id(&signed_out), None);
+        assert_eq!(
+            RemoteLimits::fetch(&signed_out).await,
+            Err(RemoteError::SignedOut)
+        );
+
+        // An older connect without the routes answers 404.
+        let older = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &older.uri());
+        assert_eq!(RemoteLimits::machine_id(&client), Some("m-1".into()));
+        assert_eq!(
+            RemoteLimits::push(&client, &report).await,
+            Err(RemoteError::Unsupported)
+        );
+        assert_eq!(
+            RemoteLimits::fetch(&client).await,
+            Err(RemoteError::Unsupported)
+        );
+
+        // A failing connect names only the status.
+        let failing = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(502).set_body_string("upstream detail"))
+            .mount(&failing)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &failing.uri());
+        assert_eq!(
+            RemoteLimits::fetch(&client).await,
+            Err(RemoteError::Failed("h4rn-connect answered HTTP 502".into()))
+        );
+
+        // A current connect stores the push and lists every machine.
+        let current = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&current)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "machines": [{"machine_id": "m-2", "machine_name": "orion",
+                              "received_at": "2026-12-02T12:00:00Z", "stale": false,
+                              "report": {"sources": []}}]
+            })))
+            .mount(&current)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &current.uri());
+        RemoteLimits::push(&client, &report).await.expect("push");
+        let machines = RemoteLimits::fetch(&client).await.expect("fetch");
+        assert_eq!(machines.len(), 1);
+        assert_eq!(machines[0].machine_name, "orion");
+        let pushed = current.received_requests().await.unwrap();
+        assert!(pushed.iter().any(|request| {
+            request.headers.contains_key("x-h4rn-proof")
+                && request.method == wiremock::http::Method::PUT
+        }));
+    }
 }
