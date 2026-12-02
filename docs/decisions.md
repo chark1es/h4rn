@@ -3388,7 +3388,9 @@ reader every management request of one profile read — the listing, quota
 reads, quota plugins, reset credits and `userinfo` — goes through one set of
 four slots, and a waiting quota request takes the next free slot before any
 enrichment request, so optional calls never starve a quota read and a gateway
-that admits four requests in flight is never sent more.
+that admits four requests in flight is never sent more. Up to four accounts
+are read at once and each finishes on its own, so a slow credential never
+keeps the next one from starting; the listing's order is restored at the end.
 
 **Identity.** `AccountLimit.identity` is an opaque, non-secret key that is the
 same wherever one account is seen: `<family>:email:<sha256(lowercased email)>`
@@ -3416,7 +3418,14 @@ profiles whose endpoint is the same non-loopback URL carry the same `hub`
 (a hash of the endpoint; loopback, `.localhost` and wildcard addresses are
 machine-local and have none) and fold into the first such source, accounts
 matched by credential id; when that source read no account itself, the one
-that did speaks for it, its `stale` flag and read time included. Then accounts with one identity fold into the first
+that did speaks for it, its `stale` flag and read time included. Whether a
+hub credential is still there, disabled or cooling down is the word of the
+hub's latest confirmed listing (the newest of its sources whose listing
+succeeded): a credential an older listing had and that one lacks is dropped
+(unless that listing is a snapshot at Connect's account cap, which may have
+been cut), one it lists as disabled is shown disabled with no allowance, and
+its cooldown is that listing's; only an enabled credential's quota may come
+from an older reading. Then accounts with one identity fold into the first
 occurrence: a Codex identity without a workspace adopts the only workspace seen
 for that email and stays unmerged when there are several (T3's rule), and two
 credentials inside one source are never folded. Folding (by credential in a
@@ -3477,7 +3486,9 @@ connection holds `admin`, and the page disables the picker when it does not) /
 source that failed in a way a retry can fix (unreachable, or an account error
 without a detail code) is read again on its own 30 s later, then after 60 s,
 120 s and so on up to an hour while it keeps failing, starting over once it
-reads well. A failure only the person can fix carries a `detail_code`
+reads well. Only a source the poll actually read moves its count: a retry
+of one source shows every other source's last read, however old, without
+reading it or counting its cached failure again. A failure only the person can fix carries a `detail_code`
 (`sign_in_expired`, `cli_too_old`, `key_rejected`, `too_many_accounts` for a
 credential past the proxy's 200-credential read) and is never retried, nor is a
 rejected management key or an unsupported read. The next full read is always
@@ -3498,6 +3509,12 @@ outside the hold, and after three tries the out-of-date sources are left out.
 Nothing obsolete is ever pushed, so no corrective push exists; an edit lifts
 the 10 s push gap so the next publication shares the edited profile. An edit
 waits at most for one push (5 s). Publications that share run one at a time.
+The proxy keeps a configuration revision that moves on with every edit (it
+starts at the clock's milliseconds, so it keeps growing across restarts);
+`ProfilesChanged` carries it and every published report carries the one it
+was checked against (`config_revision`, absent from older daemons and from
+Connect snapshots), so a client drops a report queued before an edit it has
+already heard of, and that report cannot mark the Limits view fresh again.
 Saving the interval, updating it in memory and telling the poller happen under
 one lock.
 
@@ -3513,7 +3530,11 @@ cached answer instead of starting another slow read. A CLI's detection
 however many reads ask, and a read waits for it at most 10 s; every adapter's
 `--version` runs in its own process group with its output in anonymous files
 and is killed with its group and reaped after 8 s, so a CLI that hangs on it
-leaves no process or blocking thread behind. The read itself then has its own
+leaves no process or blocking thread behind. A CLI on disk that only fails to
+answer in those 8 s is slow, not missing (`Detection::TimedOut`): the Limits
+read keeps the last install found (or, with none, shows the "could not be
+started" row and caches nothing), and the host inventory keeps the harness
+listed unless an earlier detection found it missing. The read itself then has its own
 30 s backstop. When the page's client is replaced (a machine switch, sign-in
 or pairing), the Limits report, its freshness, capability and settings are
 forgotten, and answers or frames from the old client are dropped. A proxy
