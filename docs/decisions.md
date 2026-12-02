@@ -3313,7 +3313,13 @@ shell menu opens, and on a phone each time `+` opens the default directly.
 The terminal drawer lists its terminals in a column at the inline end, headed
 by a split button: `+` opens the default, the chevron lists the shells. The
 column comes between the header and the output in the DOM (CSS grid places
-it), so keyboard focus reaches it before xterm, which keeps Tab for itself. Picking one sends
+it), so keyboard focus reaches it before xterm, which keeps Tab for itself.
+Once a session has focus, the "Focus terminal controls" command
+(Ctrl+Shift+F6, ⌘⇧F6 on a Mac, rebindable in Settings → Shortcuts) moves
+focus back to the active terminal's row, or to `+` when none is open; the
+terminal controller lets that chord past xterm, and Tab and Shift+Tab still
+go to the shell. The list announces the chord (`aria-keyshortcuts` and its
+tooltip). Picking one sends
 its `path` and `args` to `TerminalOpen`; nothing new is needed there. A tab is
 labelled with the shell's short name and OSC titles no longer replace it
 (they become the tab's tooltip). An older daemon cannot parse the request

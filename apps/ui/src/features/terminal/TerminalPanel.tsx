@@ -17,8 +17,10 @@ import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import type { TerminalShell } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
 import { machineSeed } from "@/lib/entities";
+import { ariaKeyShortcut, bindingFor, chordText, useKeybindingsVersion } from "@/lib/keybindings";
 import { getClient, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
+import { registerTerminalControls } from "./focus-controls";
 import { shellName, shortPath } from "./names";
 import { TerminalView } from "./TerminalView";
 import type { TerminalController, TerminalShellChoice } from "./terminal-controller";
@@ -79,6 +81,9 @@ export function TerminalPanel({
   const [dimensions, setDimensions] = useState({ cols: 0, rows: 0 });
   const nextKey = useRef(1);
   const controllers = useRef(new Map<string, TerminalController>());
+  const sectionRef = useRef<HTMLElement>(null);
+  useKeybindingsVersion();
+  const controlsBinding = bindingFor("terminal.focusControls");
   /** Each tab's row in the right-hand list, so the active one can be shown. */
   const rows = useRef(new Map<string, HTMLDivElement>());
   const searchRef = useRef<HTMLInputElement>(null);
@@ -98,6 +103,23 @@ export function TerminalPanel({
     if (isPhone || hidden) return;
     rows.current.get(activeKey)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeKey, isPhone, hidden]);
+
+  // "Focus terminal controls" leaves xterm (which keeps Tab for the shell)
+  // for the active terminal's row, or for "+" when the list is empty or on
+  // a phone, where there is no list.
+  useEffect(() => {
+    const root = sectionRef.current;
+    if (hidden || !root) return;
+    return registerTerminalControls({
+      root,
+      focus: () => {
+        const target =
+          root.querySelector<HTMLElement>('.q-ttab-row.sel [role="tab"]') ??
+          root.querySelector<HTMLElement>("[data-term-new]");
+        target?.focus();
+      },
+    });
+  }, [hidden]);
 
   // A daemon that was offline when the panel opened is asked again once the
   // connection comes back (only on that transition, so an older daemon that
@@ -179,6 +201,7 @@ export function TerminalPanel({
         type="button"
         aria-label={t("terminal.new")}
         className="q-ibtn"
+        data-term-new=""
         onClick={() => addTab(null)}
       >
         <PlusIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
@@ -204,7 +227,11 @@ export function TerminalPanel({
   // DOM, so Tab reaches "+", the chooser and the list before xterm (which
   // keeps Tab for itself); CSS still draws the list as a column at the end.
   return (
-    <section aria-label={t("terminal.panel")} className={cn("q-term", hidden && "hidden")}>
+    <section
+      ref={sectionRef}
+      aria-label={t("terminal.panel")}
+      className={cn("q-term", hidden && "hidden")}
+    >
       <div className={cn("q-term-main", !isPhone && "with-side")}>
         {isPhone ? (
           <>
@@ -228,7 +255,11 @@ export function TerminalPanel({
                     if (open) refreshShells();
                   }}
                 >
-                  <MenuTrigger className="navbtn" aria-label={t("terminal.chooseShell")}>
+                  <MenuTrigger
+                    className="navbtn"
+                    aria-label={t("terminal.chooseShell")}
+                    data-term-new=""
+                  >
                     <PlusIcon className="q-icon s22" strokeWidth={1.5} aria-hidden />
                   </MenuTrigger>
                   <MenuContent align="end" className="w-56">
@@ -240,6 +271,7 @@ export function TerminalPanel({
                   type="button"
                   className="navbtn"
                   aria-label={t("terminal.new")}
+                  data-term-new=""
                   onClick={() => {
                     addTab(null);
                     refreshShells();
@@ -328,7 +360,13 @@ export function TerminalPanel({
                 if (value) setActiveKey(value);
               }}
             >
-              <TabsList variant="bare" aria-label={t("terminal.tabs")} className="q-ttabs-v">
+              <TabsList
+                variant="bare"
+                aria-label={t("terminal.tabs")}
+                aria-keyshortcuts={ariaKeyShortcut(controlsBinding)}
+                title={t("terminal.controlsHint", { shortcut: chordText(controlsBinding) })}
+                className="q-ttabs-v"
+              >
                 {tabs.map((tab) => {
                   const label = tabLabel(tab, defaultShell, t("terminal.title"));
                   return (

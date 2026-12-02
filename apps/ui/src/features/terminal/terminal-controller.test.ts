@@ -55,7 +55,13 @@ const fakes = vi.hoisted(() => {
     onResize() {
       return { dispose: () => undefined };
     }
-    attachCustomKeyEventHandler(): void {}
+    keyHandler: ((event: KeyboardEvent) => boolean) | null = null;
+    attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void {
+      this.keyHandler = handler;
+    }
+    hasSelection(): boolean {
+      return false;
+    }
     private writeCallbacks: Array<(() => void) | undefined> = [];
     write(_data: string | Uint8Array, callback?: () => void): void {
       // xterm's WriteBuffer keeps writes queued and parses them later, in the
@@ -245,6 +251,35 @@ describe("terminal controller query replies", () => {
     expect(open?.shell).toBe("C:\\Windows\\System32\\wsl.exe");
     expect(open?.args).toEqual(["-d", "Ubuntu"]);
     expect(spawned).toEqual(["/bin/sh"]);
+    controller.dispose();
+  });
+
+  it("lets the focus-controls chord out of xterm and keeps Tab for the shell", async () => {
+    const { controller, term } = await startController([]);
+    const key = (init: Partial<KeyboardEvent>) =>
+      ({
+        type: "keydown",
+        key: "",
+        code: "",
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        ...init,
+      }) as KeyboardEvent;
+    // false: xterm leaves the key alone and it reaches the app's shortcuts.
+    expect(term.keyHandler?.(key({ key: "F6", code: "F6", ctrlKey: true, shiftKey: true }))).toBe(
+      false,
+    );
+    expect(
+      term.keyHandler?.(
+        key({ type: "keyup", key: "F6", code: "F6", ctrlKey: true, shiftKey: true }),
+      ),
+    ).toBe(false);
+    // true: xterm handles Tab, Shift+Tab and plain F6 as terminal input.
+    expect(term.keyHandler?.(key({ key: "Tab", code: "Tab" }))).toBe(true);
+    expect(term.keyHandler?.(key({ key: "Tab", code: "Tab", shiftKey: true }))).toBe(true);
+    expect(term.keyHandler?.(key({ key: "F6", code: "F6" }))).toBe(true);
     controller.dispose();
   });
 

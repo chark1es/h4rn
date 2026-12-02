@@ -281,8 +281,9 @@ pub fn windows_candidates(
 /// Where Git Bash may be, most specific first: the installs that own a
 /// `git.exe` on `PATH`, in `PATH` order (every one, since a shim such as
 /// Scoop's `shims\git.exe` names no install), then the machine-wide installs,
-/// then the per-user one, then Scoop's `apps\git\current` (under `%SCOOP%`,
-/// else `%USERPROFILE%\scoop`). The caller takes the first that exists.
+/// then the per-user one, then Scoop's `apps\git\current` and
+/// `apps\git-with-openssh\current` (under `%SCOOP%`, then
+/// `%USERPROFILE%\scoop`). The caller takes the first that exists.
 fn git_bash_paths(env: &WindowsEnv, exists: impl Fn(&str) -> bool) -> Vec<String> {
     let non_empty = |value: &Option<String>| value.clone().filter(|value| !value.trim().is_empty());
     let mut paths: Vec<String> = windows_path_hits(&env.path, "git.exe", exists)
@@ -303,10 +304,12 @@ fn git_bash_paths(env: &WindowsEnv, exists: impl Fn(&str) -> bool) -> Vec<String
         non_empty(&env.user_profile).map(|dir| win_join(&dir, &["scoop"])),
     ];
     for root in scoop_roots.into_iter().flatten() {
-        paths.push(win_join(
-            &root,
-            &["apps", "git", "current", "bin", "bash.exe"],
-        ));
+        for app in ["git", "git-with-openssh"] {
+            paths.push(win_join(
+                &root,
+                &["apps", app, "current", "bin", "bash.exe"],
+            ));
+        }
     }
     paths
 }
@@ -954,6 +957,14 @@ mod tests {
         };
         let custom = r"D:\scoop\apps\git\current\bin\bash.exe";
         let candidates = windows_candidates(&env, |path| path == custom || path == bash, None);
+        assert_eq!(candidates[0].path, custom);
+
+        // Scoop's git-with-openssh package, checked after its git package.
+        let openssh = r"D:\scoop\apps\git-with-openssh\current\bin\bash.exe";
+        let candidates = windows_candidates(&env, |path| path == openssh, None);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].path, openssh);
+        let candidates = windows_candidates(&env, |path| path == openssh || path == custom, None);
         assert_eq!(candidates[0].path, custom);
     }
 

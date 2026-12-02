@@ -349,6 +349,7 @@
     "tabs": "ターミナル",
     "new": "新しいターミナル",
     "chooseShell": "シェルを選択",
+    "controlsHint": "{{shortcut}} でターミナルからここにフォーカスを移動",
     "defaultShell": "デフォルトのシェル",
     "defaultHint": "デフォルト",
     "tabTip": "{{host}} の {{title}}",

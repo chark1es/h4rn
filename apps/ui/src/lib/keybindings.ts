@@ -44,6 +44,7 @@ export type CommandId =
   | "thread.undo"
   | "guest.share"
   | "terminal.toggle"
+  | "terminal.focusControls"
   | "panel.changes"
   | "panel.subagents"
   | "panel.files"
@@ -254,6 +255,16 @@ export const COMMANDS: readonly CommandSpec[] = [
     id: "terminal.toggle",
     group: "Panels",
     binding: "mod+`",
+    inInputs: true,
+  },
+  {
+    // From xterm (which keeps Tab and Shift+Tab for the shell) back to the
+    // terminal list, or to "+" when there is none. F6 is the usual pane key;
+    // readline and common shells leave Ctrl+Shift+F6 alone, and the terminal
+    // controller lets this chord through to the app.
+    id: "terminal.focusControls",
+    group: "Panels",
+    binding: "mod+shift+f6",
     inInputs: true,
   },
   {
@@ -514,6 +525,11 @@ const KEY_DISPLAY: Record<string, string> = {
   escape: "Esc",
 };
 
+/** A single character or a function key (`f6`) in capitals; other names as is. */
+function capKey(key: string): string {
+  return key.length === 1 || /^f([1-9]|1[0-2])$/.test(key) ? key.toUpperCase() : key;
+}
+
 /** Keycap labels, one per key: `["⌘", "⇧", "N"]` or `["Ctrl", "Shift", "N"]`. */
 export function chordKeys(binding: string, apple = isApplePlatform): string[] {
   const chord = parseChord(binding);
@@ -522,9 +538,7 @@ export function chordKeys(binding: string, apple = isApplePlatform): string[] {
   if (chord.mod) keys.push(apple ? "⌘" : "Ctrl");
   if (chord.alt) keys.push(apple ? "⌥" : "Alt");
   if (chord.shift) keys.push(apple ? "⇧" : "Shift");
-  keys.push(
-    KEY_DISPLAY[chord.key] ?? (chord.key.length === 1 ? chord.key.toUpperCase() : chord.key),
-  );
+  keys.push(KEY_DISPLAY[chord.key] ?? capKey(chord.key));
   return keys;
 }
 
@@ -555,7 +569,7 @@ export function ariaKeyShortcut(binding: string, apple = isApplePlatform): strin
     chord.mod ? (apple ? "Meta" : "Control") : null,
     chord.alt ? "Alt" : null,
     chord.shift ? "Shift" : null,
-    ARIA_KEYS[chord.key] ?? (chord.key.length === 1 ? chord.key.toUpperCase() : chord.key),
+    ARIA_KEYS[chord.key] ?? capKey(chord.key),
   ]
     .filter(Boolean)
     .join("+");

@@ -363,6 +363,7 @@
     "tabs": "Terminals",
     "new": "New terminal",
     "chooseShell": "Choose a shell",
+    "controlsHint": "{{shortcut}} moves focus here from the terminal",
     "defaultShell": "Default shell",
     "defaultHint": "Default",
     "tabTip": "{{title}} on {{host}}",

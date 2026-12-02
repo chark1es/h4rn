@@ -54,7 +54,8 @@ vi.mock("./TerminalView", () => ({
       props.onShell?.(props.shell?.path ?? fakes.spawned);
       props.onTitle?.("Administrator: C:\\WINDOWS\\system32\\cmd.exe");
     }, []);
-    return null;
+    // Stands in for xterm's input, which keeps Tab for the shell.
+    return <textarea aria-label="Terminal input" />;
   },
 }));
 
@@ -77,7 +78,14 @@ vi.mock("@/lib/store/appStore", async (importOriginal) => {
   return { ...actual, getClient: () => client };
 });
 
+import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { TerminalPanel } from "./TerminalPanel";
+
+/** The app's global shortcut handler, as the shell mounts it. */
+function Shortcuts() {
+  useKeyboardShortcuts();
+  return null;
+}
 
 const shell = (name: string, path: string, args: string[] = [], isDefault = false) => ({
   id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
@@ -409,5 +417,60 @@ describe("TerminalPanel", () => {
     } finally {
       Element.prototype.scrollIntoView = original;
     }
+  });
+  it("moves focus from the terminal to its row with the focus-controls chord", async () => {
+    render(
+      <>
+        <Shortcuts />
+        <TerminalPanel
+          threadId="thread_1"
+          host="host_1"
+          cwd={"C:\\Users\\ada\\code"}
+          onClose={() => {}}
+        />
+      </>,
+    );
+    await screen.findByRole("tab", { name: /cmd/ });
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
+
+    // The list says how to get back to it.
+    const list = screen.getByRole("tablist", { name: "Terminals" });
+    expect(list.getAttribute("aria-keyshortcuts")).toMatch(/^(Control|Meta)\+Shift\+F6$/);
+    expect(list.getAttribute("title")).toMatch(/F6 moves focus here from the terminal$/);
+
+    // Focus in the active terminal's input: Tab is not the app's.
+    // Only the active terminal's view is shown.
+    const input = screen.getByRole("textbox", { name: "Terminal input" });
+    input.focus();
+    const tab = fireEvent.keyDown(input, { key: "Tab", code: "Tab" });
+    expect(tab).toBe(true);
+    expect(document.activeElement).toBe(input);
+
+    // The chord lands on the active terminal's row.
+    fireEvent.keyDown(input, { key: "F6", code: "F6", ctrlKey: true, shiftKey: true });
+    expect(document.activeElement).toBe(tabs[1]);
+  });
+
+  it("moves focus to + when no terminal is open", async () => {
+    render(
+      <>
+        <Shortcuts />
+        <TerminalPanel
+          threadId="thread_1"
+          host="host_1"
+          cwd={"C:\\Users\\ada\\code"}
+          onClose={() => {}}
+        />
+      </>,
+    );
+    await screen.findByRole("tab", { name: /cmd/ });
+    fireEvent.click(screen.getByRole("button", { name: /^Close cmd/ }));
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    fireEvent.keyDown(document.body, { key: "F6", code: "F6", ctrlKey: true, shiftKey: true });
+    // The column's "+", not the empty state's button.
+    expect(document.activeElement).toBe(document.querySelector(".q-term-side [data-term-new]"));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("New terminal");
   });
 });

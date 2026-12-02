@@ -2895,7 +2895,8 @@
   justify-content: flex-start;
   gap: 8px;
   height: 28px;
-  padding: 0 4px 0 8px;
+  padding-block: 0;
+  padding-inline: 8px 4px;
   border-radius: 6px;
   color: var(--fg-2);
   font-size: 12px;

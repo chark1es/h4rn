@@ -377,6 +377,7 @@
     "tabs": "Terminales",
     "new": "Nueva terminal",
     "chooseShell": "Elegir una shell",
+    "controlsHint": "{{shortcut}} mueve el foco aquí desde la terminal",
     "defaultShell": "Shell predeterminada",
     "defaultHint": "Predeterminada",
     "tabTip": "{{title}} en {{host}}",

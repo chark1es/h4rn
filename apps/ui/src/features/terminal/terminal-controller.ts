@@ -17,6 +17,7 @@ import {
 import type { H4rnClient } from "@/lib/client/client";
 import { H4rnRequestError } from "@/lib/client/errors";
 import { i18n } from "@/lib/i18n";
+import { isFocusControlsChord } from "./focus-controls";
 import type { TerminalQueryReply } from "./terminal-reply";
 import { registerTerminalQueryHooks, TerminalQueryTracker } from "./terminal-reply";
 import { isDarkTheme, terminalTheme } from "./theme";
@@ -291,6 +292,9 @@ export class TerminalController {
       }),
     );
     term.attachCustomKeyEventHandler((event) => {
+      // The app's "focus terminal controls" chord is the way out of xterm,
+      // which keeps Tab and Shift+Tab for the shell: let it reach the app.
+      if (isFocusControlsChord(event)) return false;
       if (event.type !== "keydown") return true;
       const modifier = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
