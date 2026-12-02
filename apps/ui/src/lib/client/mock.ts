@@ -10,6 +10,8 @@ import {
 import { BinaryKind, decodeFrame, encodeFrame } from "@/features/attachments/frames";
 import { createMockFs } from "@/features/ide/mockFs";
 import type {
+  AccountLimit,
+  AccountLimitsReport,
   AcpAgent,
   AcpAgentSpec,
   AgentState,
@@ -31,6 +33,7 @@ import type {
   Item,
   LimitStatus,
   LimitsReport,
+  LimitWindow,
   McpImportPreview,
   McpRequest,
   McpServerInput,
@@ -3370,10 +3373,7 @@ class MockDaemon {
         this.ok(frame.id, { type: "limits", report: this.limitsReport() });
         return;
       case "get_account_limits":
-        this.ok(frame.id, {
-          type: "account_limits",
-          report: { sources: [], checked_at: new Date().toISOString() },
-        });
+        this.ok(frame.id, { type: "account_limits", report: this.accountLimitsReport() });
         return;
       case "pairing_confirmations":
         this.ok(frame.id, { type: "pairing_confirmations", confirmations: [] });
@@ -4718,6 +4718,199 @@ class MockDaemon {
 
   private limitsReport(): LimitsReport {
     return { limits: this.limitHistory, policy: this.resumePolicy };
+  }
+
+  /**
+   * What a daemon with Codex and Claude Code signed in locally and OpenCode
+   * routed through a CLIProxyAPI profile would report: every account state
+   * the Limits view draws, with reset times relative to now.
+   */
+  private accountLimitsReport(): AccountLimitsReport {
+    const MIN = 60_000;
+    // Built at runtime so no address-shaped literal sits in the source.
+    const email = (user: string) => [user, "example.com"].join("@");
+    const limitWindow = (
+      id: string,
+      overrides: Partial<LimitWindow> & Pick<LimitWindow, "kind">,
+    ): LimitWindow => ({
+      id,
+      label: null,
+      used_percent: null,
+      used: null,
+      limit: null,
+      unit: null,
+      window_minutes: null,
+      resets_at: null,
+      observed: false,
+      observed_at: null,
+      ...overrides,
+    });
+    const fiveHour = (used: number, resetsIn: number) =>
+      limitWindow("five_hour", {
+        kind: "session",
+        used_percent: used,
+        window_minutes: 300,
+        resets_at: iso(resetsIn),
+      });
+    const weekly = (used: number, resetsIn: number) =>
+      limitWindow("seven_day", {
+        kind: "weekly",
+        used_percent: used,
+        window_minutes: 10_080,
+        resets_at: iso(resetsIn),
+      });
+    const checked = iso(-2 * MIN);
+    const account = (
+      fields: Partial<AccountLimit> & Pick<AccountLimit, "id" | "provider">,
+    ): AccountLimit => ({
+      harness: null,
+      label: null,
+      plan: null,
+      state: "ok",
+      detail: null,
+      windows: [],
+      cooling_until: null,
+      reset_credits: null,
+      checked_at: checked,
+      ...fields,
+    });
+    const seenAt = iso(-12 * MIN);
+    return {
+      checked_at: checked,
+      sources: [
+        {
+          id: "local",
+          kind: "local",
+          label: "",
+          harnesses: ["claude_code", "codex"],
+          state: "ok",
+          detail: null,
+          checked_at: checked,
+          accounts: [
+            account({
+              id: "codex",
+              provider: "codex",
+              harness: "codex",
+              label: email("dev"),
+              plan: "Plus",
+              reset_credits: 2,
+              windows: [fiveHour(38, 2 * HOUR + 4 * MIN), weekly(61, 3 * DAY + 5 * HOUR)],
+            }),
+            account({
+              id: "claude-code",
+              provider: "claude",
+              harness: "claude_code",
+              label: email("dev"),
+              plan: "Max",
+              windows: [
+                fiveHour(92, HOUR + 12 * MIN),
+                weekly(40, 4 * DAY + 2 * HOUR),
+                limitWindow("seven_day:opus", {
+                  kind: "weekly",
+                  label: "Opus",
+                  used_percent: 100,
+                  window_minutes: 10_080,
+                  resets_at: iso(4 * DAY + 2 * HOUR),
+                }),
+              ],
+            }),
+          ],
+        },
+        {
+          id: "home",
+          kind: "proxy",
+          label: "home",
+          harnesses: ["opencode"],
+          state: "ok",
+          detail: null,
+          checked_at: checked,
+          accounts: [
+            account({
+              id: "3",
+              provider: "claude",
+              harness: "claude_code",
+              label: email("work"),
+              plan: "Max",
+              windows: [fiveHour(12, 3 * HOUR + 40 * MIN), weekly(55, 2 * DAY + 9 * HOUR)],
+            }),
+            account({
+              id: "4",
+              provider: "claude",
+              harness: "claude_code",
+              label: email("side-project"),
+              plan: "Pro",
+              cooling_until: iso(47 * MIN),
+              windows: [fiveHour(100, 47 * MIN), weekly(83, 5 * DAY + 3 * HOUR)],
+            }),
+            account({
+              id: "5",
+              provider: "codex",
+              harness: "codex",
+              label: email("ci"),
+              plan: "Pro",
+              windows: [
+                limitWindow("primary", {
+                  kind: "session",
+                  used_percent: 22,
+                  window_minutes: 300,
+                  resets_at: iso(3 * HOUR + 18 * MIN),
+                  observed: true,
+                  observed_at: seenAt,
+                }),
+                limitWindow("secondary", {
+                  kind: "weekly",
+                  used_percent: 47,
+                  window_minutes: 10_080,
+                  resets_at: iso(6 * DAY + 4 * HOUR),
+                  observed: true,
+                  observed_at: seenAt,
+                }),
+              ],
+            }),
+            account({
+              id: "6",
+              provider: "synthetic",
+              label: "synthetic-main",
+              plan: "Standard",
+              windows: [
+                limitWindow("subscription:requests", {
+                  kind: "session",
+                  label: "Requests",
+                  used_percent: 18,
+                  window_minutes: 300,
+                  resets_at: iso(4 * HOUR + 10 * MIN),
+                }),
+                limitWindow("credits:weekly", {
+                  kind: "credits",
+                  label: "Weekly credits",
+                  used: 7.6,
+                  limit: 20,
+                  unit: "USD",
+                  resets_at: iso(2 * DAY + 6 * HOUR),
+                }),
+              ],
+            }),
+            account({
+              id: "7",
+              provider: "claude",
+              harness: "claude_code",
+              label: email("old"),
+              state: "disabled",
+            }),
+          ],
+        },
+        {
+          id: "lab",
+          kind: "proxy",
+          label: "lab",
+          harnesses: [],
+          state: "management_key_missing",
+          detail: "no management key is saved for this profile",
+          checked_at: checked,
+          accounts: [],
+        },
+      ],
+    };
   }
 
   private attachmentsFor(ids: string[]): Attachment[] {
