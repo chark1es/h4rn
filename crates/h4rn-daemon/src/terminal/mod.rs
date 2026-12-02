@@ -82,6 +82,14 @@ pub enum TerminalError {
     /// The request was well formed but cannot be served.
     #[error("{0}")]
     Invalid(String),
+    /// The request names a host this daemon does not run.
+    #[error("host {host} is not served by this daemon ({served})")]
+    WrongHost {
+        /// The host the request named.
+        host: HostId,
+        /// The host this daemon serves.
+        served: HostId,
+    },
     /// The process or PTY could not be started.
     #[error("could not start terminal: {0}")]
     Spawn(String),
@@ -103,6 +111,11 @@ impl TerminalError {
                 ProtoErrorCode::InvalidRequest,
                 message,
                 "Send an absolute working directory that exists on the host",
+            ),
+            Self::WrongHost { host, served } => ProtoError::new(
+                ProtoErrorCode::InvalidRequest,
+                format!("host {host} is not served by this daemon ({served})"),
+                "Send terminal requests for that host to the daemon that runs it",
             ),
             Self::Spawn(message) => ProtoError::new(
                 ProtoErrorCode::Internal,
@@ -210,10 +223,10 @@ impl TerminalManager {
         if *host == self.host {
             Ok(())
         } else {
-            Err(TerminalError::Invalid(format!(
-                "host {host} is not served by this daemon ({})",
-                self.host
-            )))
+            Err(TerminalError::WrongHost {
+                host: host.clone(),
+                served: self.host.clone(),
+            })
         }
     }
 

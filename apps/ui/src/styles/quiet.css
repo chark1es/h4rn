@@ -2920,6 +2920,13 @@
 .sel > .q-ttab-x {
   opacity: 1;
 }
+/* A touch screen has no hover to reveal it, and a hidden control must not
+   take a tap, so every row of the terminal list shows its close control. */
+@media (pointer: coarse) {
+  .q-ttab-row > .q-ttab-x {
+    opacity: 1;
+  }
+}
 .q-term-meta {
   min-width: 0;
   margin-right: 6px;

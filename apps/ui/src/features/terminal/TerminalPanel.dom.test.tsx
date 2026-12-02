@@ -23,7 +23,14 @@ const fakes = vi.hoisted(() => ({
   failOpen: false,
   /** When set, `terminal_shells` answers come from here instead. */
   shellsAnswer: null as (() => Promise<TerminalShell[]>) | null,
+  /** Renders the phone layout. */
+  phone: false,
 }));
+
+vi.mock("@/hooks/use-media-query", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/use-media-query")>();
+  return { ...actual, useIsPhone: () => fakes.phone };
+});
 
 vi.mock("./TerminalView", () => ({
   TerminalView: (props: ViewProps) => {
@@ -96,6 +103,7 @@ beforeEach(() => {
   fakes.shells = WINDOWS_SHELLS;
   fakes.failOpen = false;
   fakes.shellsAnswer = null;
+  fakes.phone = false;
 });
 
 async function menuItems(): Promise<Array<string | null>> {
@@ -252,5 +260,29 @@ describe("TerminalPanel", () => {
     });
     const tabs = screen.getAllByRole("tab");
     expect(tabs.at(-1)?.textContent).toContain("Ubuntu (WSL)");
+  });
+  it("on a phone, + opens the default and asks again until there is a choice", async () => {
+    fakes.phone = true;
+    fakes.shells = [shell("zsh", "/bin/zsh", [], true)];
+    renderPanel();
+    const asked = () => fakes.requests.filter((request) => request.type === "terminal_shells");
+    await waitFor(() => expect(asked()).toHaveLength(1));
+
+    // Only the default: + opens it directly, and asks for the list again.
+    fakes.shells = [shell("zsh", "/bin/zsh", [], true), shell("fish", "/usr/bin/fish")];
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    });
+    expect(fakes.views.at(-1)?.shell ?? null).toBeNull();
+    expect(asked()).toHaveLength(2);
+
+    // Now there is a choice: the same control opens the shell menu.
+    const chooser = await screen.findByRole("button", { name: "Choose a shell" });
+    expect(screen.queryByRole("button", { name: "New terminal" })).toBeNull();
+    await act(async () => {
+      fireEvent.click(chooser);
+    });
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["zshDefault", "fish"]);
   });
 });

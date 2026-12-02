@@ -205,13 +205,16 @@ export function TerminalPanel({
                 {t("terminal.thread")}
               </button>
               <span className="ttl">{t("terminal.title")}</span>
+              {/* With other shells, "+" lists them; with only the default it
+                  opens it directly and asks for the list again, so a shell
+                  installed since shows a menu on the next press. */}
               {others.length > 0 ? (
                 <Menu
                   onOpenChange={(open) => {
                     if (open) refreshShells();
                   }}
                 >
-                  <MenuTrigger className="navbtn" aria-label={t("terminal.new")}>
+                  <MenuTrigger className="navbtn" aria-label={t("terminal.chooseShell")}>
                     <PlusIcon className="q-icon s22" strokeWidth={1.5} aria-hidden />
                   </MenuTrigger>
                   <MenuContent align="end" className="w-56">
@@ -223,7 +226,10 @@ export function TerminalPanel({
                   type="button"
                   className="navbtn"
                   aria-label={t("terminal.new")}
-                  onClick={() => addTab(null)}
+                  onClick={() => {
+                    addTab(null);
+                    refreshShells();
+                  }}
                 >
                   <PlusIcon className="q-icon s22" strokeWidth={1.5} aria-hidden />
                 </button>

@@ -101,8 +101,14 @@ pub fn parse_etc_shells(contents: &str) -> Vec<String> {
 
 /// Unix candidates: `/etc/shells` entries that exist, then the extra shells
 /// found on `PATH`. Each is named after its executable.
+///
+/// A `PATH` hit under a relative entry (`./bin`) is made absolute against
+/// `cwd`, the daemon's working directory, because the terminal starts in
+/// another directory; it is not canonicalised, so the name it runs under is
+/// kept. With no `cwd` such a hit is dropped.
 pub fn unix_candidates(
     etc_shells: &str,
+    cwd: Option<&str>,
     exists: impl Fn(&str) -> bool,
     on_path: impl Fn(&str) -> Option<String>,
 ) -> Vec<Candidate> {
@@ -112,11 +118,29 @@ pub fn unix_candidates(
         .map(|path| Candidate::new(shell_name(&path), path))
         .collect();
     for binary in UNIX_PATH_SHELLS {
-        if let Some(path) = on_path(binary) {
+        if let Some(path) = on_path(binary).and_then(|path| unix_absolute(&path, cwd)) {
             candidates.push(Candidate::new(shell_name(&path), path));
         }
     }
     candidates
+}
+
+/// `path` joined onto `cwd` when it is relative, without its `.` parts;
+/// `None` when it is relative and `cwd` is unknown or relative.
+fn unix_absolute(path: &str, cwd: Option<&str>) -> Option<String> {
+    if path.starts_with('/') {
+        return Some(path.to_owned());
+    }
+    let cwd = cwd.filter(|cwd| cwd.starts_with('/'))?;
+    let mut joined = cwd.trim_end_matches('/').to_owned();
+    for part in path
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+    {
+        joined.push('/');
+        joined.push_str(part);
+    }
+    Some(joined)
 }
 
 /// The Windows environment values detection reads.
@@ -132,11 +156,37 @@ pub struct WindowsEnv {
     pub program_files_x86: Option<String>,
     /// `%LOCALAPPDATA%`, where Git's per-user installer puts `Programs\Git`.
     pub local_app_data: Option<String>,
-    /// `pwsh.exe` as found on `PATH`.
-    pub pwsh_on_path: Option<String>,
-    /// `git.exe` as found on `PATH`, which locates a Git for Windows install
-    /// in any folder.
-    pub git_on_path: Option<String>,
+    /// The `PATH` directories, in order. `pwsh.exe` is looked up there, and
+    /// `git.exe`, which locates a Git for Windows install in any folder.
+    pub path: Vec<String>,
+}
+
+/// The first `dir\file` that exists, for an exact file name such as
+/// `pwsh.exe`, in `PATH` order.
+///
+/// Unlike a `PATHEXT` lookup, a `pwsh.cmd` or `git.cmd` wrapper never
+/// matches: a batch file cannot be a PTY's process without `cmd`. Relative
+/// directories are skipped, since the terminal starts in another folder.
+pub fn find_on_windows_path(
+    dirs: &[String],
+    file: &str,
+    exists: impl Fn(&str) -> bool,
+) -> Option<String> {
+    dirs.iter()
+        .map(|dir| dir.trim().trim_matches('"'))
+        .filter(|dir| is_windows_absolute(dir))
+        .map(|dir| win_join(dir, &[file]))
+        .find(|path| exists(path))
+}
+
+/// Whether `path` is `X:\...` or a `\\server\share` path.
+fn is_windows_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    drive || path.starts_with(r"\\") || path.starts_with("//")
 }
 
 /// Where `wsl.exe` lives for `env`, when `%SystemRoot%` is known.
@@ -149,9 +199,9 @@ pub fn wsl_path(env: &WindowsEnv) -> Option<String> {
 /// Windows candidates: Command Prompt, Windows PowerShell, PowerShell 7, Git
 /// Bash and WSL, each only when its executable exists.
 ///
-/// `wsl_distros` is `Some` with the distro names when `wsl.exe -l -q`
-/// succeeded, or `None` when listing failed; a failed listing still offers a
-/// plain `WSL` entry if `wsl.exe` exists.
+/// `wsl_distros` is `Some` with the distro names (see [`wsl_distros`]), or
+/// `None` when listing timed out; a slow listing still offers a plain `WSL`
+/// entry if `wsl.exe` exists.
 pub fn windows_candidates(
     env: &WindowsEnv,
     exists: impl Fn(&str) -> bool,
@@ -181,7 +231,7 @@ pub fn windows_candidates(
         }
     }
 
-    let pwsh = non_empty(&env.pwsh_on_path).or_else(|| {
+    let pwsh = find_on_windows_path(&env.path, "pwsh.exe", &exists).or_else(|| {
         program_files
             .as_deref()
             .map(|dir| win_join(dir, &["PowerShell", "7", "pwsh.exe"]))
@@ -191,7 +241,7 @@ pub fn windows_candidates(
         candidates.push(Candidate::new("PowerShell 7", pwsh));
     }
 
-    if let Some(bash) = git_bash_paths(env)
+    if let Some(bash) = git_bash_paths(env, &exists)
         .into_iter()
         .find(|path| !is_wsl_bash(path) && exists(path))
     {
@@ -216,10 +266,12 @@ pub fn windows_candidates(
 
 /// Where Git Bash may be, most specific first: the install that owns the
 /// `git.exe` on `PATH`, then the machine-wide installs, then the per-user one.
-fn git_bash_paths(env: &WindowsEnv) -> Vec<String> {
+fn git_bash_paths(env: &WindowsEnv, exists: impl Fn(&str) -> bool) -> Vec<String> {
     let non_empty = |value: &Option<String>| value.clone().filter(|value| !value.trim().is_empty());
     let mut paths = Vec::new();
-    if let Some(root) = non_empty(&env.git_on_path).and_then(|git| git_root(&git)) {
+    if let Some(root) =
+        find_on_windows_path(&env.path, "git.exe", exists).and_then(|git| git_root(&git))
+    {
         paths.push(win_join(&root, &["bin", "bash.exe"]));
     }
     for dir in [&env.program_files, &env.program_files_x86]
@@ -261,6 +313,38 @@ fn git_root(git: &str) -> Option<String> {
 /// Bash.
 fn is_wsl_bash(path: &str) -> bool {
     windows_path_key(path).ends_with("\\system32\\bash.exe")
+}
+
+/// How a `wsl.exe -l -q` run ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WslListing {
+    /// It did not answer in time; a cold WSL VM can be slow to start.
+    TimedOut,
+    /// It could not be started.
+    Failed,
+    /// It exited.
+    Exited {
+        /// Whether it exited with status 0.
+        success: bool,
+        /// What it wrote to stdout.
+        stdout: Vec<u8>,
+    },
+}
+
+/// The distros a listing offers, or `None` when the listing timed out and a
+/// plain `WSL` entry stands in for them.
+///
+/// A listing that fails or exits non-zero (no distro installed, or the WSL
+/// feature off) offers nothing: a plain `WSL` entry would only open an error.
+pub fn wsl_distros(listing: WslListing) -> Option<Vec<String>> {
+    match listing {
+        WslListing::TimedOut => None,
+        WslListing::Failed | WslListing::Exited { success: false, .. } => Some(Vec::new()),
+        WslListing::Exited {
+            success: true,
+            stdout,
+        } => Some(decode_wsl_list(&stdout)),
+    }
 }
 
 /// Distro names from `wsl.exe -l -q` output.
@@ -404,7 +488,10 @@ mod unix {
 
     pub(super) fn detect_blocking(default: &str) -> Vec<TerminalShell> {
         let etc_shells = std::fs::read_to_string("/etc/shells").unwrap_or_default();
-        let candidates = unix_candidates(&etc_shells, is_executable, |binary| {
+        let cwd = std::env::current_dir()
+            .ok()
+            .map(|dir| dir.to_string_lossy().into_owned());
+        let candidates = unix_candidates(&etc_shells, cwd.as_deref(), is_executable, |binary| {
             crate::doctor::find_in_path(binary).map(|path| path.to_string_lossy().into_owned())
         });
         finish(default, candidates, |path| {
@@ -428,7 +515,9 @@ mod windows {
     use std::process::Stdio;
     use std::time::Duration;
 
-    use super::{WindowsEnv, decode_wsl_list, finish, windows_candidates, windows_path_key};
+    use super::{
+        WindowsEnv, WslListing, finish, windows_candidates, windows_path_key, wsl_distros,
+    };
     use h4rn_protocol::TerminalShell;
 
     /// How long `wsl.exe -l -q` may take before the entry falls back to a
@@ -446,14 +535,18 @@ mod windows {
             program_files: var("ProgramFiles"),
             program_files_x86: var("ProgramFiles(x86)"),
             local_app_data: var("LOCALAPPDATA"),
-            pwsh_on_path: crate::doctor::find_in_path("pwsh")
-                .map(|path| path.to_string_lossy().into_owned()),
-            git_on_path: crate::doctor::find_in_path("git")
-                .map(|path| path.to_string_lossy().into_owned()),
+            path: std::env::var_os("PATH")
+                .map(|path| {
+                    std::env::split_paths(&path)
+                        .map(|dir| dir.to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
-    /// Distro names, or `None` when `wsl.exe` is missing, fails or is slow.
+    /// Distro names, or `None` when `wsl.exe` is missing or too slow (see
+    /// [`wsl_distros`]).
     pub(super) async fn list_wsl_distros() -> Option<Vec<String>> {
         let wsl = super::wsl_path(&env())?;
         if !Path::new(&wsl).is_file() {
@@ -467,14 +560,15 @@ mod windows {
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .creation_flags(CREATE_NO_WINDOW);
-        let output = tokio::time::timeout(WSL_LIST_TIMEOUT, command.output())
-            .await
-            .ok()?
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| decode_wsl_list(&output.stdout))
+        let listing = match tokio::time::timeout(WSL_LIST_TIMEOUT, command.output()).await {
+            Err(_) => WslListing::TimedOut,
+            Ok(Err(_)) => WslListing::Failed,
+            Ok(Ok(output)) => WslListing::Exited {
+                success: output.status.success(),
+                stdout: output.stdout,
+            },
+        };
+        wsl_distros(listing)
     }
 
     pub(super) fn detect_blocking(default: &str, wsl: Option<Vec<String>>) -> Vec<TerminalShell> {
@@ -525,6 +619,7 @@ mod tests {
         let contents = "/bin/sh\n/bin/bash\n/bin/tcsh\n";
         let candidates = unix_candidates(
             contents,
+            None,
             |path| path != "/bin/tcsh",
             |binary| (binary == "fish").then(|| "/usr/local/bin/fish".to_owned()),
         );
@@ -534,9 +629,41 @@ mod tests {
     }
 
     #[test]
+    fn unix_path_hits_under_a_relative_entry_become_absolute() {
+        // PATH=./user-bin:bin: the hits are relative to the daemon's cwd.
+        let on_path = |binary: &str| match binary {
+            "fish" => Some("./user-bin/fish".to_owned()),
+            "nu" => Some("bin/nu".to_owned()),
+            "pwsh" => Some("/opt/pwsh/pwsh".to_owned()),
+            _ => None,
+        };
+        let candidates = unix_candidates("", Some("/srv/h4rn/"), |_| true, on_path);
+        let paths: Vec<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/srv/h4rn/user-bin/fish",
+                "/srv/h4rn/bin/nu",
+                "/opt/pwsh/pwsh"
+            ]
+        );
+        // Not canonicalised: a link keeps the name it is run under.
+        assert_eq!(
+            unix_absolute("../sh", Some("/srv")).as_deref(),
+            Some("/srv/../sh")
+        );
+
+        // Without a known cwd a relative hit is dropped, never kept relative.
+        let candidates = unix_candidates("", None, |_| true, on_path);
+        let paths: Vec<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, vec!["/opt/pwsh/pwsh"]);
+        assert_eq!(unix_absolute("bin/nu", Some("relative")), None);
+    }
+
+    #[test]
     fn unix_default_comes_first_and_duplicates_collapse() {
         let contents = "/bin/sh\n/bin/bash\n/usr/bin/bash\n/bin/zsh\n/usr/bin/zsh\n";
-        let candidates = unix_candidates(contents, |_| true, |_| None);
+        let candidates = unix_candidates(contents, None, |_| true, |_| None);
         // Merged /usr: /bin is a link to /usr/bin.
         let canonical = |path: &str| {
             path.replacen("/bin/", "/usr/bin/", 1)
@@ -562,7 +689,7 @@ mod tests {
         // Debian: /bin/sh is a link to dash, and sh and dash behave
         // differently by argv[0], so both are offered.
         let contents = "/bin/sh\n/usr/bin/dash\n/bin/bash\n/usr/bin/bash\n";
-        let candidates = unix_candidates(contents, |_| true, |_| None);
+        let candidates = unix_candidates(contents, None, |_| true, |_| None);
         let canonical = |path: &str| match path {
             "/bin/sh" | "/usr/bin/dash" => "/usr/bin/dash".to_owned(),
             "/bin/bash" | "/usr/bin/bash" => "/usr/bin/bash".to_owned(),
@@ -578,7 +705,7 @@ mod tests {
         assert_eq!(shells[2].path, "/bin/bash");
 
         // A default of dash borrows dash's name and leaves sh listed.
-        let candidates = unix_candidates(contents, |_| true, |_| None);
+        let candidates = unix_candidates(contents, None, |_| true, |_| None);
         let shells = finish("/usr/bin/dash", candidates, canonical);
         assert_eq!(names(&shells), vec!["dash", "sh", "bash"]);
     }
@@ -661,10 +788,11 @@ mod tests {
             comspec: None,
             system_root: None,
             program_files: Some(r"C:\Program Files".into()),
-            pwsh_on_path: Some(r"C:\Tools\pwsh.exe".into()),
+            path: vec![r"C:\Tools".into()],
             ..WindowsEnv::default()
         };
         let candidates = windows_candidates(&env, |_| true, None);
+        assert_eq!(candidates[0].path, r"C:\Tools\pwsh.exe");
         // The daemon's fallback default is the bare command `pwsh`.
         let shells = finish("pwsh", candidates, windows_path_key);
         assert_eq!(names(&shells), vec!["PowerShell 7", "Git Bash"]);
@@ -673,12 +801,56 @@ mod tests {
     }
 
     #[test]
-    fn windows_finds_git_bash_from_git_on_path() {
+    fn windows_skips_cmd_wrappers_on_path() {
+        // A shim folder first on PATH holds pwsh.cmd and git.cmd; the real
+        // executables are further along or in their install folders.
         let env = WindowsEnv {
-            git_on_path: Some(r"D:\Tools\Git\cmd\git.exe".into()),
+            path: vec![
+                r"C:\Users\ada\shims".into(),
+                r"relative\bin".into(),
+                r"D:\Git\cmd".into(),
+            ],
             ..windows_env()
         };
-        let installed = [r"C:\WINDOWS\system32\cmd.exe", r"D:\Tools\Git\bin\bash.exe"];
+        let installed = [
+            r"C:\Users\ada\shims\pwsh.cmd",
+            r"C:\Users\ada\shims\git.cmd",
+            r"relative\bin\pwsh.exe",
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            r"D:\Git\cmd\git.exe",
+            r"D:\Git\bin\bash.exe",
+        ];
+        let candidates = windows_candidates(&env, |path| installed.contains(&path), None);
+        let paths: Vec<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                r"C:\Program Files\PowerShell\7\pwsh.exe",
+                r"D:\Git\bin\bash.exe"
+            ]
+        );
+
+        assert_eq!(
+            find_on_windows_path(&env.path, "git.exe", |path| installed.contains(&path)),
+            Some(r"D:\Git\cmd\git.exe".to_owned())
+        );
+        assert!(is_windows_absolute(r"\\server\share\bin"));
+        assert!(is_windows_absolute("C:/Tools"));
+        assert!(!is_windows_absolute(r"C:Tools"));
+        assert!(!is_windows_absolute(""));
+    }
+
+    #[test]
+    fn windows_finds_git_bash_from_git_on_path() {
+        let env = WindowsEnv {
+            path: vec![r"D:\Tools\Git\cmd".into()],
+            ..windows_env()
+        };
+        let installed = [
+            r"C:\WINDOWS\system32\cmd.exe",
+            r"D:\Tools\Git\cmd\git.exe",
+            r"D:\Tools\Git\bin\bash.exe",
+        ];
         let candidates = windows_candidates(&env, |path| installed.contains(&path), None);
         let shells = finish(r"C:\WINDOWS\system32\cmd.exe", candidates, windows_path_key);
         assert_eq!(names(&shells), vec!["cmd", "Git Bash"]);
@@ -731,14 +903,19 @@ mod tests {
         // Only System32's bash.exe (the WSL launcher) exists, and git.exe on
         // PATH is a shim: no Git Bash entry.
         let env = WindowsEnv {
-            git_on_path: Some(r"C:\scoop\shims\git.exe".into()),
+            path: vec![r"C:\scoop\shims".into()],
             program_files_x86: Some(r"C:\Program Files (x86)".into()),
             local_app_data: Some(r"C:\Users\ada\AppData\Local".into()),
             ..windows_env()
         };
         let launcher = r"C:\WINDOWS\System32\bash.exe";
-        assert!(windows_candidates(&env, |path| path == launcher, None).is_empty());
-        assert!(git_bash_paths(&env).iter().all(|path| !is_wsl_bash(path)));
+        let exists = |path: &str| path == launcher || path == r"C:\scoop\shims\git.exe";
+        assert!(windows_candidates(&env, exists, None).is_empty());
+        assert!(
+            git_bash_paths(&env, exists)
+                .iter()
+                .all(|path| !is_wsl_bash(path))
+        );
         assert!(is_wsl_bash(r"c:/windows/system32/BASH.EXE"));
         assert!(!is_wsl_bash(r"C:\Program Files\Git\bin\bash.exe"));
     }
@@ -770,6 +947,38 @@ mod tests {
             decode_wsl_list(&utf16(output, false)),
             vec!["Ubuntu-22.04", "Debian"]
         );
+    }
+
+    #[test]
+    fn only_a_slow_wsl_listing_falls_back_to_a_plain_entry() {
+        assert_eq!(wsl_distros(WslListing::TimedOut), None);
+        // No distro installed, or the WSL feature off: wsl.exe exits non-zero.
+        let off = WslListing::Exited {
+            success: false,
+            stdout: utf16(
+                "Windows Subsystem for Linux has no installed distributions.",
+                true,
+            ),
+        };
+        assert_eq!(wsl_distros(off), Some(Vec::new()));
+        assert_eq!(wsl_distros(WslListing::Failed), Some(Vec::new()));
+        let listed = WslListing::Exited {
+            success: true,
+            stdout: utf16("Ubuntu\r\n", true),
+        };
+        assert_eq!(wsl_distros(listed), Some(vec!["Ubuntu".to_owned()]));
+
+        // What each outcome offers once wsl.exe exists.
+        let wsl = r"C:\WINDOWS\System32\wsl.exe";
+        let offered = |listing| {
+            let distros = wsl_distros(listing);
+            windows_candidates(&windows_env(), |path| path == wsl, distros.as_deref())
+                .into_iter()
+                .map(|candidate| candidate.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(offered(WslListing::TimedOut), vec!["WSL"]);
+        assert!(offered(WslListing::Failed).is_empty());
     }
 
     #[test]

@@ -447,9 +447,29 @@ async fn lists_installed_shells_with_the_default_first() {
         .await
         .expect_err("another host is rejected");
     assert!(
-        format!("{error:?}").contains("not served by this daemon"),
+        error.message.contains("not served by this daemon"),
         "{error:?}"
     );
+    // The hint is about the host, not a working directory.
+    let hint = error.hint.clone().unwrap_or_default();
+    assert!(hint.contains("daemon that runs it"), "{error:?}");
+    assert!(!hint.contains("working directory"), "{error:?}");
+
+    // Opening a terminal on another host reads the same.
+    let open_error = client
+        .request(ClientRequest::TerminalOpen {
+            thread_id: None,
+            host: HostId::new("host_elsewhere"),
+            cwd: "/".to_owned(),
+            shell: None,
+            args: Vec::new(),
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .expect_err("another host is rejected");
+    assert_eq!(open_error.message, error.message);
+    assert_eq!(open_error.hint, error.hint);
     daemon.stop().await;
 }
 
