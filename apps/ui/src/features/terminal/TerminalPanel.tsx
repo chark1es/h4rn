@@ -12,6 +12,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { EntityAvatar } from "@/components/agent/EntityAvatar";
+import { Kbd } from "@/components/ui/kbd";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import type { TerminalShell } from "@/gen";
@@ -116,7 +117,9 @@ export function TerminalPanel({
         const target =
           root.querySelector<HTMLElement>('.q-ttab-row.sel [role="tab"]') ??
           root.querySelector<HTMLElement>("[data-term-new]");
-        target?.focus();
+        if (!target) return false;
+        target.focus();
+        return true;
       },
     });
   }, [hidden]);
@@ -309,6 +312,17 @@ export function TerminalPanel({
               {online ? t("terminal.live") : t("terminal.offline")}
             </span>
             <span className="grow" />
+            {/* How to get from xterm (which keeps Tab) to the list; the
+                phone's note row under the output is hidden on desktops. */}
+            {controlsBinding ? (
+              <span className="q-term-hint q-faint" aria-hidden>
+                <Trans
+                  t={t}
+                  i18nKey="terminal.reachControls"
+                  components={{ kbd: <Kbd>{chordText(controlsBinding)}</Kbd> }}
+                />
+              </span>
+            ) : null}
 
             {searchOpen ? (
               <input
@@ -363,8 +377,12 @@ export function TerminalPanel({
               <TabsList
                 variant="bare"
                 aria-label={t("terminal.tabs")}
-                aria-keyshortcuts={ariaKeyShortcut(controlsBinding)}
-                title={t("terminal.controlsHint", { shortcut: chordText(controlsBinding) })}
+                aria-keyshortcuts={controlsBinding ? ariaKeyShortcut(controlsBinding) : undefined}
+                title={
+                  controlsBinding
+                    ? t("terminal.controlsHint", { shortcut: chordText(controlsBinding) })
+                    : undefined
+                }
                 className="q-ttabs-v"
               >
                 {tabs.map((tab) => {

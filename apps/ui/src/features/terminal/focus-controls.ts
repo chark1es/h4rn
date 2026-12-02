@@ -1,4 +1,4 @@
-import { chordFromEvent, matchCommand } from "@/lib/keybindings";
+import { bindingFor, chordFromEvent, chordText, matchCommand } from "@/lib/keybindings";
 
 /**
  * "Focus terminal controls" (ADR-063): xterm keeps Tab and Shift+Tab for the
@@ -10,8 +10,11 @@ import { chordFromEvent, matchCommand } from "@/lib/keybindings";
 type Controls = {
   /** The panel's root, to tell which panel holds focus. */
   root: HTMLElement;
-  /** Moves focus to the active terminal's row, or to "+" when there is none. */
-  focus: () => void;
+  /**
+   * Moves focus to the active terminal's row, or to "+" when there is none;
+   * `false` when neither is there.
+   */
+  focus: () => boolean;
 };
 
 const panels = new Set<Controls>();
@@ -24,15 +27,24 @@ export function registerTerminalControls(controls: Controls): () => void {
   };
 }
 
-/** Runs the command; `false` when no terminal panel is shown. */
+/**
+ * Runs the command; `false` (the key is left alone) when no terminal panel
+ * is shown, a modal dialog is open, or the panel has nothing to focus.
+ */
 export function focusTerminalControls(): boolean {
-  const active = typeof document === "undefined" ? null : document.activeElement;
+  if (typeof document === "undefined") return false;
+  // Focus must not leave a modal (command palette, shortcuts, any dialog).
+  if (document.querySelector('[role="dialog"][aria-modal="true"]')) return false;
+  const active = document.activeElement;
   const all = [...panels];
   const target =
     all.find((controls) => active !== null && controls.root.contains(active)) ?? all[0];
-  if (!target) return false;
-  target.focus();
-  return true;
+  return target ? target.focus() : false;
+}
+
+/** The focus-controls chord as text ("Ctrl+Shift+F6"), or `""` when unbound. */
+export function focusControlsText(): string {
+  return chordText(bindingFor("terminal.focusControls"));
 }
 
 /** Whether a key event is the "focus terminal controls" chord (any phase). */

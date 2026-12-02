@@ -9,10 +9,12 @@ import {
   RefreshCwIcon,
   WifiOffIcon,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { H4rnClient } from "@/lib/client/client";
+import { useKeybindingsVersion } from "@/lib/keybindings";
 import { cn } from "@/lib/utils";
+import { focusControlsText } from "./focus-controls";
 
 import {
   TerminalController,
@@ -89,6 +91,11 @@ export function TerminalView({
   statusRef.current = status;
   const [attempt, setAttempt] = useState(0);
   const [ctrlArmed, setCtrlArmed] = useState(false);
+  // xterm keeps Tab, so its input says which chord leads back to the panel's
+  // controls; empty when that command is unbound.
+  const hintId = useId();
+  useKeybindingsVersion();
+  const controlsShortcut = focusControlsText();
 
   // `attempt` is a retry counter: bumping it tears the controller down and
   // starts a fresh xterm/session, which is the only reason it is a dependency.
@@ -107,6 +114,7 @@ export function TerminalView({
       cwd,
       element,
       shell: shellRef.current,
+      inputDescribedBy: hintId,
       reducedMotion,
       onStatus: setStatus,
       onShell: (spawned) => shellCallbackRef.current?.(spawned),
@@ -176,6 +184,9 @@ export function TerminalView({
           role="application"
           aria-label={t("terminal.session")}
         />
+        <span id={hintId} className="sr-only">
+          {controlsShortcut ? t("terminal.reachControlsText", { shortcut: controlsShortcut }) : ""}
+        </span>
 
         {showOpening ? (
           <div

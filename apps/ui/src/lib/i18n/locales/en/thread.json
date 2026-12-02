@@ -364,6 +364,8 @@
     "new": "New terminal",
     "chooseShell": "Choose a shell",
     "controlsHint": "{{shortcut}} moves focus here from the terminal",
+    "reachControls": "<kbd/> to reach terminal controls",
+    "reachControlsText": "{{shortcut}} to reach terminal controls",
     "defaultShell": "Default shell",
     "defaultHint": "Default",
     "tabTip": "{{title}} on {{host}}",

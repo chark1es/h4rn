@@ -42,6 +42,8 @@ export type TerminalControllerOptions = {
   element: HTMLElement;
   /** Shell to spawn; omitted or `null` opens the host default. */
   shell?: TerminalShellChoice | null;
+  /** Id of the element that describes xterm's input (the way out of it). */
+  inputDescribedBy?: string;
   reducedMotion?: boolean;
   onStatus?: (status: TerminalStatus) => void;
   /** The executable the daemon actually spawned, once the terminal opens. */
@@ -126,6 +128,10 @@ export class TerminalController {
     });
     this.term = term;
     term.open(options.element);
+    // xterm's input announces how to leave it (ADR-063).
+    if (options.inputDescribedBy) {
+      term.textarea?.setAttribute("aria-describedby", options.inputDescribedBy);
+    }
 
     const fit = new FitAddon();
     term.loadAddon(fit);

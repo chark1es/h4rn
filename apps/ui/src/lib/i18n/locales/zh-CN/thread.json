@@ -350,6 +350,8 @@
     "new": "新建终端",
     "chooseShell": "选择 shell",
     "controlsHint": "按 {{shortcut}} 可从终端将焦点移到这里",
+    "reachControls": "按 <kbd/> 前往终端控件",
+    "reachControlsText": "按 {{shortcut}} 前往终端控件",
     "defaultShell": "默认 shell",
     "defaultHint": "默认",
     "tabTip": "{{host}} 上的 {{title}}",

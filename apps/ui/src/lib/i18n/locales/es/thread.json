@@ -378,6 +378,8 @@
     "new": "Nueva terminal",
     "chooseShell": "Elegir una shell",
     "controlsHint": "{{shortcut}} mueve el foco aquí desde la terminal",
+    "reachControls": "<kbd/> para ir a los controles de la terminal",
+    "reachControlsText": "{{shortcut}} para ir a los controles de la terminal",
     "defaultShell": "Shell predeterminada",
     "defaultHint": "Predeterminada",
     "tabTip": "{{title}} en {{host}}",

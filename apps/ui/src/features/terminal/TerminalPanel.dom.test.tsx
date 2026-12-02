@@ -435,6 +435,10 @@ describe("TerminalPanel", () => {
     const tabs = screen.getAllByRole("tab");
     expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
 
+    // The header says how to leave the terminal, with the bound chord.
+    expect(document.querySelector(".q-term-head .q-term-hint")?.textContent).toBe(
+      "Ctrl+Shift+F6 to reach terminal controls",
+    );
     // The list says how to get back to it.
     const list = screen.getByRole("tablist", { name: "Terminals" });
     expect(list.getAttribute("aria-keyshortcuts")).toMatch(/^(Control|Meta)\+Shift\+F6$/);
@@ -447,6 +451,15 @@ describe("TerminalPanel", () => {
     const tab = fireEvent.keyDown(input, { key: "Tab", code: "Tab" });
     expect(tab).toBe(true);
     expect(document.activeElement).toBe(input);
+
+    // Not while a modal dialog is open.
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    fireEvent.keyDown(input, { key: "F6", code: "F6", ctrlKey: true, shiftKey: true });
+    expect(document.activeElement).toBe(input);
+    dialog.remove();
 
     // The chord lands on the active terminal's row.
     fireEvent.keyDown(input, { key: "F6", code: "F6", ctrlKey: true, shiftKey: true });

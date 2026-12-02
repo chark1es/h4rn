@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   bindingFor,
@@ -109,5 +109,38 @@ describe("keybindings", () => {
     expect(bindingFor("thread.settle")).toBe("mod+shift+s");
     expect(bindingFor("thread.pin")).toBe("mod+alt+p");
     expect(bindingFor("thread.undo")).toBe("mod+z");
+  });
+});
+
+describe("a saved binding on a chord that became another command's default", () => {
+  it("leaves the newer default unbound instead of shadowing it", async () => {
+    // Saved before "Focus terminal controls" took Ctrl+Shift+F6 as its default.
+    const saved = JSON.stringify({ "sidebar.toggle": "mod+shift+f6" });
+    vi.stubGlobal("window", {
+      localStorage: { getItem: () => saved, setItem: () => undefined },
+    });
+    vi.resetModules();
+    try {
+      const keys = await import("./keybindings");
+      const controls = await import("@/features/terminal/focus-controls");
+      expect(keys.bindingFor("sidebar.toggle")).toBe("mod+shift+f6");
+      expect(keys.bindingFor("terminal.focusControls")).toBe("");
+      const chord = keys.chordFromEvent(press("F6", "F6", { shiftKey: true }));
+      expect(chord ? keys.matchCommand(chord) : null).toBe("sidebar.toggle");
+      // Nothing advertises the chord, and xterm keeps it.
+      expect(controls.focusControlsText()).toBe("");
+      expect(keys.ariaKeyShortcut(keys.bindingFor("terminal.focusControls"))).toBeUndefined();
+      expect(
+        controls.isFocusControlsChord({
+          ...press("F6", "F6", { shiftKey: true }),
+          type: "keydown",
+        } as KeyboardEvent),
+      ).toBe(false);
+      // Other defaults are untouched.
+      expect(keys.bindingFor("terminal.toggle")).toBe("mod+`");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
   });
 });

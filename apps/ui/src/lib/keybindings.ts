@@ -437,8 +437,21 @@ function commit(next: Partial<Record<CommandId, string>>): void {
   for (const listener of listeners) listener();
 }
 
+/**
+ * The chord that runs `id` now, or `""` when it has none: a saved binding
+ * wins over another command's default, so a default that a saved binding
+ * already uses (saved before that default existed) is given up rather than
+ * shadowed. Every display and match goes through here, so an unbound
+ * command shows no shortcut and never matches.
+ */
 export function bindingFor(id: CommandId): string {
-  return overrides[id] ?? commandSpec(id).binding;
+  const saved = overrides[id];
+  if (saved !== undefined) return saved;
+  const fallback = commandSpec(id).binding;
+  for (const [other, binding] of Object.entries(overrides)) {
+    if (other !== id && binding === fallback) return "";
+  }
+  return fallback;
 }
 
 export function isCustomized(id: CommandId): boolean {

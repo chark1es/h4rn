@@ -235,6 +235,7 @@ export function runCommand(id: CommandId, state: State = getState()): boolean {
       toggleTerminal();
       return true;
     case "terminal.focusControls":
+      if (state.ui.paletteOpen || state.ui.shortcutsOpen) return false;
       return focusTerminalControls();
     case "panel.changes":
       if (!inThreadView) return false;

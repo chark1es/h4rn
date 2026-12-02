@@ -56,6 +56,13 @@ const fakes = vi.hoisted(() => {
       return { dispose: () => undefined };
     }
     keyHandler: ((event: KeyboardEvent) => boolean) | null = null;
+    /** xterm's helper textarea, as far as the controller touches it. */
+    textarea = {
+      attributes: new Map<string, string>(),
+      setAttribute(name: string, value: string) {
+        this.attributes.set(name, value);
+      },
+    };
     attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void {
       this.keyHandler = handler;
     }
@@ -161,6 +168,7 @@ async function startController(
     requests?: Array<Record<string, unknown>>;
     shell?: TerminalShellChoice | null;
     onShell?: (shell: string) => void;
+    inputDescribedBy?: string;
   } = {},
 ) {
   const controller = new TerminalController();
@@ -173,6 +181,7 @@ async function startController(
     element: { clientWidth: 0, clientHeight: 0 } as HTMLElement,
     shell: extra.shell ?? null,
     ...(extra.onShell ? { onShell: extra.onShell } : {}),
+    ...(extra.inputDescribedBy ? { inputDescribedBy: extra.inputDescribedBy } : {}),
   });
   const term = fakes.FakeTerminal.last;
   if (!term) throw new Error("xterm was not created");
@@ -280,6 +289,12 @@ describe("terminal controller query replies", () => {
     expect(term.keyHandler?.(key({ key: "Tab", code: "Tab" }))).toBe(true);
     expect(term.keyHandler?.(key({ key: "Tab", code: "Tab", shiftKey: true }))).toBe(true);
     expect(term.keyHandler?.(key({ key: "F6", code: "F6" }))).toBe(true);
+    controller.dispose();
+  });
+
+  it("points xterm's input at the description it is given", async () => {
+    const { controller, term } = await startController([], 0, { inputDescribedBy: "hint-1" });
+    expect(term.textarea.attributes.get("aria-describedby")).toBe("hint-1");
     controller.dispose();
   });
 

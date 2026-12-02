@@ -3318,8 +3318,14 @@ Once a session has focus, the "Focus terminal controls" command
 (Ctrl+Shift+F6, ⌘⇧F6 on a Mac, rebindable in Settings → Shortcuts) moves
 focus back to the active terminal's row, or to `+` when none is open; the
 terminal controller lets that chord past xterm, and Tab and Shift+Tab still
-go to the shell. The list announces the chord (`aria-keyshortcuts` and its
-tooltip). Picking one sends
+go to the shell. The chord is announced where it is needed: xterm's input is
+`aria-describedby` a hidden "Ctrl+Shift+F6 to reach terminal controls", the
+desktop header shows the same hint in faint text, and the list carries
+`aria-keyshortcuts` and a tooltip. A saved binding wins over another
+command's default, so if a binding saved earlier already uses the chord,
+this command is unbound: no hint, and xterm keeps the key. The command does
+nothing while a modal dialog (the command palette, the shortcuts dialog) is
+open. Picking one sends
 its `path` and `args` to `TerminalOpen`; nothing new is needed there. A tab is
 labelled with the shell's short name and OSC titles no longer replace it
 (they become the tab's tooltip). An older daemon cannot parse the request

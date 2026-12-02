@@ -2957,6 +2957,19 @@
 .q-term-meta .q-num {
   font-variant-numeric: tabular-nums;
 }
+/* The way out of xterm (ADR-063): quiet, and the first thing to give way on a
+   narrow panel. */
+.q-term-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-inline-end: 6px;
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+  flex: 0 1 auto;
+}
 
 .q-term-body {
   flex: 1;
