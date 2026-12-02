@@ -3272,3 +3272,32 @@ clears it and keeps the text. The client waits 15 minutes for a worktree start's
 generous wait, not a bound on how long a start can take. Correctness comes
 from the start id, so a start that outlives the wait is asked again safely. Against a
 daemon below `thread_lifecycle` 5 the client sends no id and never resends.
+
+## ADR-063: The daemon reports installed shells; the terminal picks one
+
+**Status:** Accepted
+
+A new terminal always ran the host default (`$SHELL`, or `%ComSpec%` on
+Windows), and its tab showed whatever the shell or its OSC title said, which on
+Windows was `C:\WINDOWS\system32\cmd.exe`. People on Windows want PowerShell,
+PowerShell 7, Git Bash or a WSL distro, and people everywhere want a tab that
+says `zsh` or `cmd`.
+
+The UI cannot know what is installed on a remote host, so the daemon reports
+it: `TerminalShells { host }` returns `TerminalShell` entries (stable `id`,
+short `name`, `path`, `args`), the host default first with `default` set.
+On Unix the candidates are the executable entries of `/etc/shells` (without
+`nologin` and `false`) plus `fish`, `nu`, `pwsh` and `xonsh` on `PATH`. On
+Windows they are Command Prompt, Windows PowerShell, PowerShell 7, Git Bash
+and one entry per WSL distro from `wsl.exe -l -q` (with a 2 s limit; a plain
+`WSL` entry when listing fails). Entries are deduplicated by real executable
+and arguments and by name, and the default keeps the exact path
+`TerminalOpen` spawns without a `shell`. Detection runs off the async runtime
+in pure, input-driven functions so the Windows rules are tested on Linux.
+
+The terminal drawer opens a new tab from a split button on the right of its
+header: `+` opens the default, the chevron lists the shells. Picking one sends
+its `path` and `args` to `TerminalOpen`; nothing new is needed there. A tab is
+labelled with the shell's short name and OSC titles no longer replace it
+(they become the tab's tooltip). Against an older daemon the request fails,
+the menu shows only the default, and `+` opens it as before.
