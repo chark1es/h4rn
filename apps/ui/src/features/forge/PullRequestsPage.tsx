@@ -5,6 +5,9 @@ import {
   CircleXIcon,
   ExternalLinkIcon,
   EyeIcon,
+  GitMergeIcon,
+  GitPullRequestClosedIcon,
+  GitPullRequestDraftIcon,
   GitPullRequestIcon,
   HandIcon,
   LoaderCircleIcon,
@@ -217,6 +220,19 @@ function ChecksActions({
       </span>
     </div>
   );
+}
+
+/** The list row's leading glyph: the PR's state at a glance, like the forge. */
+function PrStateIcon({ state }: { state: ForgePullRequest["summary"]["state"] }) {
+  const Icon =
+    state === "draft"
+      ? GitPullRequestDraftIcon
+      : state === "merged"
+        ? GitMergeIcon
+        : state === "closed"
+          ? GitPullRequestClosedIcon
+          : GitPullRequestIcon;
+  return <Icon className="q-icon s14" strokeWidth={1.75} aria-hidden />;
 }
 
 function CheckIcon({ status }: { status: string }) {
@@ -616,29 +632,31 @@ export function PullRequestsPage() {
                   className="q-row"
                   onClick={() => setSelected(pr.number)}
                 >
-                  <span className="q-row-st" style={{ color: "var(--fg-2)" }}>
-                    <GitPullRequestIcon className="q-icon s14" aria-hidden />
+                  <span className={`q-row-st q-pr-st ${pr.state}`}>
+                    <PrStateIcon state={pr.state} />
                   </span>
                   <span className="q-row-main">
                     <span className="q-row-l1">
                       <span className="q-row-title">{pr.title}</span>
-                      <span className="q-row-time">#{pr.number}</span>
+                      <span className="q-pr-num q-num">#{pr.number}</span>
                     </span>
                     <span className="q-row-l2">
-                      <span className="q-row-meta">
-                        {pr.head_branch} → {pr.base_branch}
-                      </span>
-                      <span className={`q-row-status q-pr-state ${state.tone}`}>{state.label}</span>
-                      {checks ? (
-                        <span
-                          className={`q-row-status q-pr-checks ${pr.checks === "failing" ? "danger" : ""}`}
-                        >
-                          {checks}
+                      <span className={`q-pr-state ${state.tone}`}>{state.label}</span>
+                      <span className="q-pr-branch" title={`${pr.head_branch} → ${pr.base_branch}`}>
+                        <span className="q-pr-head-ref">{pr.head_branch}</span>
+                        <span className="q-pr-arrow" aria-hidden>
+                          →
                         </span>
-                      ) : null}
-                      {review ? (
-                        <span className={`q-row-status q-pr-review ${review.tone}`}>
-                          {review.label}
+                        <span className="q-pr-base-ref">{pr.base_branch}</span>
+                      </span>
+                      {checks || review ? (
+                        <span className="q-pr-signals">
+                          {checks ? (
+                            <span className={`q-pr-checks ${pr.checks}`}>{checks}</span>
+                          ) : null}
+                          {review ? (
+                            <span className={`q-pr-review ${review.tone}`}>{review.label}</span>
+                          ) : null}
                         </span>
                       ) : null}
                     </span>
@@ -1341,14 +1359,15 @@ function PrDetail({
             })}
           </div>
         </div>
-        <button
-          type="button"
+        <a
           className="q-btn secondary"
-          onClick={() => window.open(pr.summary.web_url, "_blank", "noopener")}
+          href={pr.summary.web_url}
+          target="_blank"
+          rel="noopener noreferrer"
         >
-          <ExternalLinkIcon className="q-icon s14" aria-hidden />{" "}
+          <ExternalLinkIcon className="q-icon s14" aria-hidden />
           {t("detail.openOn", { forge: forgeLabel(repo.forge) })}
-        </button>
+        </a>
       </header>
 
       <div className="q-page">
@@ -1398,7 +1417,7 @@ function PrDetail({
                     <b>{pr.summary.author}</b> · {formatAge(pr.created_at)}
                   </div>
                   {pr.body ? (
-                    <Markdown text={pr.body} />
+                    <Markdown text={pr.body} forgeHtml />
                   ) : (
                     <p className="q-faint">{t("conversation.noDescription")}</p>
                   )}
@@ -1428,7 +1447,7 @@ function PrDetail({
                             <span className="q-faint"> · {t("conversation.sending")}</span>
                           ) : null}
                         </div>
-                        <Markdown text={comment.body} />
+                        <Markdown text={comment.body} forgeHtml />
                       </div>
                     ))}
 
@@ -1470,7 +1489,7 @@ function PrDetail({
                                 <span className="q-faint"> · {t("conversation.sending")}</span>
                               ) : null}
                             </div>
-                            <Markdown text={comment.body} />
+                            <Markdown text={comment.body} forgeHtml />
                           </div>
                         ))}
                         {replyOpen[thread.thread_id] ||
@@ -1567,12 +1586,22 @@ function PrDetail({
                           placeholder={t("conversation.commentOn", { number })}
                           value={commentDraft}
                           onChange={(event) => setCommentDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key === "Enter" &&
+                              (event.metaKey || event.ctrlKey) &&
+                              !event.nativeEvent.isComposing
+                            ) {
+                              event.preventDefault();
+                              void submitComment();
+                            }
+                          }}
                         />
-                        <div className="q-comp-f">
-                          <span className="grow" />
-                          <span className="q-faint" style={{ fontSize: 12 }}>
-                            {forgeLabel(repo.forge)}
+                        <div className="q-comp-f q-pr-comp-f">
+                          <span className="q-pr-comp-note">
+                            {t("conversation.postsTo", { forge: forgeLabel(repo.forge) })}
                           </span>
+                          <span className="grow" />
                           <button
                             type="button"
                             className="q-btn primary"
@@ -1674,15 +1703,16 @@ function PrDetail({
                         ) : null}
                         <span className="q-faint num">{duration(check.duration_ms)}</span>
                         {check.details_url ? (
-                          <button
-                            type="button"
+                          // A real link: the desktop shell hands `target=_blank`
+                          // clicks to the OS browser, but drops `window.open`.
+                          <a
                             className="q-btn ghost"
-                            onClick={() =>
-                              window.open(check.details_url ?? "", "_blank", "noopener")
-                            }
+                            href={check.details_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
                           >
                             {t("checks.viewLog")}
-                          </button>
+                          </a>
                         ) : null}
                       </div>
                     ))}

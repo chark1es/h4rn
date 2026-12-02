@@ -125,6 +125,7 @@
     "commentOn": "Comment on #{{number}}",
     "posting": "Posting…",
     "comment": "Comment",
+    "postsTo": "Markdown · posts to {{forge}}",
     "you": "you"
   },
   "commits": {

@@ -123,6 +123,7 @@
     "commentOn": "评论 #{{number}}",
     "posting": "正在发布…",
     "comment": "评论",
+    "postsTo": "支持 Markdown · 发布到 {{forge}}",
     "you": "你"
   },
   "commits": {

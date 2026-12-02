@@ -1199,7 +1199,7 @@ function IssueDetail({
         />
       ) : (
         <div className="q-issue-description">
-          <Markdown text={body || t("detail.noDescription")} />
+          <Markdown text={body || t("detail.noDescription")} forgeHtml />
         </div>
       )}
       {canWrite && (capabilities.labels || capabilities.assignees) ? (
@@ -1337,7 +1337,7 @@ function IssueDetail({
                 <b>{item.author || t("detail.someone")}</b>
                 <span className="q-faint">{relativeIssueAge(item.created_at)}</span>
               </header>
-              <Markdown text={item.body} />
+              <Markdown text={item.body} forgeHtml />
             </div>
           ) : (
             <div key={item.id} className="q-issue-comment">
@@ -1345,7 +1345,7 @@ function IssueDetail({
                 <b>{item.author || t("detail.someone")}</b>
                 <span className="q-faint">{relativeIssueAge(item.created_at)}</span>
               </header>
-              <Markdown text={item.body} />
+              <Markdown text={item.body} forgeHtml />
             </div>
           ),
         )}
