@@ -61,6 +61,7 @@ import {
   newStartId,
   openNewThread,
   startIdsSupported,
+  startRunning,
   startThread,
   useApp,
 } from "@/lib/store/appStore";
@@ -83,6 +84,12 @@ const THINKING_KEYS = {
   codex: "newThread.thinking.reasoningEffort",
   antigravity: "newThread.thinking.modelLevel",
 } as const;
+
+/** A saved start's first line, short enough for one note. */
+function savedStartPrompt(start: PendingDraftStart): string {
+  const line = start.input.prompt.split("\n")[0]?.trim() ?? "";
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
 
 /** A path with one separator style and no trailing separators, for comparison. */
 function folderKey(path: string): string {
@@ -189,6 +196,12 @@ export function NewThreadView() {
    */
   const [startingId, setStartingId] = useState<string | null>(null);
   const starting = startingId !== null;
+  /**
+   * A start saved for this slot that this window is not running (it was
+   * sent before a reload, or from another tab). It is shown, and sent again
+   * only when the person presses Start: opening the draft never jumps away.
+   */
+  const [savedStart, setSavedStart] = useState<PendingDraftStart | null>(null);
   /** Host + folder slot the prompt box is showing; one per open. */
   const sessionRef = useRef<NewThreadDraftSession | null>(null);
   /** The preset is applied once per target; later host-list refreshes must not reset the form. */
@@ -240,6 +253,7 @@ export function NewThreadView() {
       setOriginError(null);
       // The slot's saved start (if any) keeps running; the next open shows it.
       setStartingId(null);
+      setSavedStart(null);
       return;
     }
     if (sessionRef.current === null) {
@@ -503,13 +517,15 @@ export function NewThreadView() {
       ? t("newThread.reconnectToStart")
       : !boundHost || !hostEligible(boundHost)
         ? t("newThread.noHostAvailable")
-        : !preset
-          ? t("newThread.chooseFirst")
-          : !model.trim()
-            ? t("common:models.chooseFirst")
-            : !prompt.trim() && attachments.attachments.length === 0
-              ? t("newThread.describeFirst")
-              : null);
+        : savedStart
+          ? null
+          : !preset
+            ? t("newThread.chooseFirst")
+            : !model.trim()
+              ? t("common:models.chooseFirst")
+              : !prompt.trim() && attachments.attachments.length === 0
+                ? t("newThread.describeFirst")
+                : null);
   const canStart = !starting && disabledReason === null;
 
   /**
@@ -554,21 +570,42 @@ export function NewThreadView() {
     [attachments.clear],
   );
 
-  // A start saved for the slot on screen is still waiting for its answer:
-  // Start stays busy, and the same start is sent again (a reload or a
-  // reconnect lost the first answer). The daemon runs a start id once.
+  /**
+   * Sends a saved start again under its own start id, which the daemon runs
+   * at most once: it answers with the thread that start made, or its refusal.
+   */
+  const resendSaved = useCallback(
+    async (pending: PendingDraftStart) => {
+      setSavedStart(null);
+      const result = await runStart(pending, pending.input, pending.startId);
+      if (result.ok) settleStarted(pending.submission, pending.input.chat === true);
+      else if (result.error.code === "origin_unavailable") setOriginError(result.error);
+    },
+    [runStart, settleStarted],
+  );
+
+  // A start saved for the slot on screen has not answered yet. One this
+  // window is still running is joined, so Start stays busy. Any other (sent
+  // before a reload, or from another tab) is only shown: Start sends it
+  // again, never the open itself.
   useEffect(() => {
     if (!open || !boundHost) return;
     const pending = readPendingDraftStart(boundHost, workspace);
-    if (!pending) return;
-    void runStart(pending, pending.input, pending.startId).then((result) => {
-      if (result.ok) settleStarted(pending.submission, pending.input.chat === true);
-      else if (result.error.code === "origin_unavailable") setOriginError(result.error);
-    });
-  }, [open, boundHost, workspace, runStart, settleStarted]);
+    if (pending && startRunning(pending.startId)) {
+      setSavedStart(null);
+      void resendSaved(pending);
+      return;
+    }
+    setSavedStart(pending);
+  }, [open, boundHost, workspace, resendSaved]);
 
   const submit = async (options: { fromOrigin?: boolean } = {}) => {
-    if (starting || attachments.blockedReason || !preset) return;
+    if (starting || attachments.blockedReason) return;
+    if (savedStart) {
+      await resendSaved(savedStart);
+      return;
+    }
+    if (!preset) return;
     // Cmd+Enter with no host yet: nothing has been committed or saved.
     const session = draftSession();
     const draft = session.submission(target() || CHAT_DRAFT_SLOT);
@@ -917,6 +954,11 @@ export function NewThreadView() {
               </div>
             </div>
           ) : null}
+          {savedStart && !starting ? (
+            <p role="status" className="m-0 px-1 text-xs text-fg-2">
+              {t("newThread.savedStart", { prompt: savedStartPrompt(savedStart) })}
+            </p>
+          ) : null}
 
           <fieldset
             aria-label={t("newThread.composer")}
@@ -1003,7 +1045,13 @@ export function NewThreadView() {
                 disabled={!canStart}
                 onClick={() => void submit()}
                 title={disabledReason ?? undefined}
-                aria-label={starting ? t("newThread.starting") : t("newThread.start")}
+                aria-label={
+                  starting
+                    ? t("newThread.starting")
+                    : savedStart
+                      ? t("newThread.checkStart")
+                      : t("newThread.start")
+                }
               >
                 <ArrowUpIcon className="q-icon" strokeWidth={2} aria-hidden />
               </button>

@@ -67,6 +67,8 @@ const mock = vi.hoisted(() => {
     /** Whether the daemon takes start ids (`thread_lifecycle` 5). */
     startIds: true,
     startCounter: 0,
+    /** Start ids this window is running, as the real store tracks them. */
+    running: new Set<string>(),
   };
 });
 
@@ -79,8 +81,18 @@ vi.mock("@/features/projects/store", async (importOriginal) => ({
 vi.mock("@/lib/store/appStore", () => ({
   getClient: () => ({ request: mock.request }),
   useApp: (selector: (state: unknown) => unknown) => selector(mock.state),
-  startThread: async (input: Record<string, unknown>) =>
-    (await mock.createThread(input)) ? { ok: true } : { ok: false, error: mock.startError },
+  startThread: async (input: Record<string, unknown>) => {
+    const startId = typeof input.startId === "string" ? input.startId : null;
+    if (startId) mock.running.add(startId);
+    try {
+      return (await mock.createThread(input))
+        ? { ok: true }
+        : { ok: false, error: mock.startError };
+    } finally {
+      if (startId) mock.running.delete(startId);
+    }
+  },
+  startRunning: (startId: string) => mock.running.has(startId),
   closeNewThread: mock.closeNewThread,
   openNewThread: mock.openNewThread,
   startIdsSupported: () => mock.startIds,
@@ -244,6 +256,7 @@ describe("NewThreadView drafts", () => {
     mock.createThread.mockReset();
     mock.startIds = true;
     mock.startCounter = 0;
+    mock.running.clear();
     mock.startError = { code: "conflict", message: "refused", hint: null };
     mock.closeNewThread.mockReset();
     mock.openNewThread.mockReset();
@@ -1178,7 +1191,7 @@ describe("NewThreadView drafts", () => {
     expect(readPendingDraftStart("host_a", DEFAULT_NEW_THREAD_WORKSPACE)).toBeNull();
   });
 
-  it("sends a start saved before a reload again under its start id", async () => {
+  it("shows a start saved before a reload, and sends it again only on Start", async () => {
     mock.createThread.mockResolvedValue(true);
     writeNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE, "saved prompt");
     flushDrafts();
@@ -1204,6 +1217,17 @@ describe("NewThreadView drafts", () => {
     mock.state.localHostId = "host_a";
 
     render(<NewThreadView />);
+
+    // Opening the draft only shows the saved start; it never jumps away.
+    await screen.findByText(/An earlier start here may still be running: “saved prompt”/);
+    expect(mock.createThread).not.toHaveBeenCalled();
+    expect(readPendingDraftStart("host_a", DEFAULT_NEW_THREAD_WORKSPACE)?.startId).toBe(
+      "start-before-reload",
+    );
+
+    const check = screen.getByRole("button", { name: "Check on the earlier start" });
+    expect((check as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(check);
 
     await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
     expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({

@@ -72,7 +72,8 @@ All notable changes to h4rn are recorded here. The format follows
   appeared. Each Start now carries its own start id, saved with the draft, and the server runs a
   start id once: asking again joins the start still running or returns the thread it already
   made, even after a server restart. Until it answers the draft says **Starting…**, and h4rn asks
-  again on its own after a timeout, a reconnect or a reopen. A thread started on another device
+  again on its own after a timeout or a reconnect. A start left over from before a reload is shown
+  on the draft with its prompt, and Start checks on it before anything new is sent. A thread started on another device
   never takes the place of yours in the list.
 - **A collapsed sidebar can always be brought back.** On the inbox, pull requests, issues, usage
   and settings, hiding the sidebar left no button to show it again, and ⌘B/Ctrl+B did nothing while

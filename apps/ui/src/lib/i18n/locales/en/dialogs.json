@@ -83,6 +83,8 @@
     "startShortcut": "start",
     "starting": "Starting…",
     "start": "Start",
+    "checkStart": "Check on the earlier start",
+    "savedStart": "An earlier start here may still be running: “{{prompt}}”. Start checks on it before anything new is sent.",
     "reconnectToStart": "Reconnect to start a thread.",
     "noHostAvailable": "No online host is available.",
     "describeFirst": "Describe the task first.",

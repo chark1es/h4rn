@@ -81,6 +81,8 @@
     "startShortcut": "開始",
     "starting": "開始しています…",
     "start": "開始",
+    "checkStart": "以前の開始を確認",
+    "savedStart": "以前の開始がまだ実行中の可能性があります:「{{prompt}}」。開始を押すと、新しく送信する前にその状況を確認します。",
     "reconnectToStart": "スレッドを開始するには再接続してください。",
     "noHostAvailable": "利用できるオンラインのホストがありません。",
     "describeFirst": "先にタスクを説明してください。",

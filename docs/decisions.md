@@ -3201,9 +3201,12 @@ older client or daemon) can only take a row that has none. `hello`'s
 `thread_lifecycle` 5 says a daemon does all this.
 
 The new-thread draft makes the id when Start is pressed and saves it with the
-draft's slot (host and folder), with what it sent. While it is saved, Start says
-Starting…, and a timeout, a reconnect, a reopen or a reload sends the same
-request with the same id until the daemon answers; a refusal clears it and
-keeps the text. The client's wait for a worktree start covers the daemon's
+draft's slot (host and folder), with what it sent. While it runs, Start says
+Starting…, and a timeout or a reconnect sends the same request with the same id
+until the daemon answers; a reopen in the same window joins it. A saved start
+this window is not running (sent before a reload, or from another tab) is only
+shown on the draft with its prompt: Start sends it again, never the open
+itself, so opening New thread does not jump to an older thread. A refusal
+clears it and keeps the text. The client's wait for a worktree start covers the daemon's
 whole budget (15 minutes), but correctness no longer depends on it. Against a
 daemon below `thread_lifecycle` 5 the client sends no id and never resends.
