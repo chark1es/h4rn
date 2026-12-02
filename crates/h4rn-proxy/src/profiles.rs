@@ -219,6 +219,7 @@ impl ResolvedProfile {
                 .map(|key| ProxyAccessKey {
                     id: key.id.clone(),
                     label: key.label.clone(),
+                    has_secret: Some(key.secret.is_some()),
                 })
                 .collect(),
             harnesses: self.harnesses.clone(),
@@ -1827,6 +1828,27 @@ mod tests {
         duplicate.access_keys.push(key_draft("Cheap", "secret-3"));
         assert!(store.add(duplicate).is_err());
         assert!(store.all().is_empty());
+    }
+
+    #[test]
+    fn each_key_says_whether_its_secret_is_stored() {
+        let secrets = Arc::new(MemorySecretStore::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+        let profile = store.add(multi("home")).expect("add");
+        secrets
+            .delete(&key_secret(profile.id.as_str(), "k1"))
+            .expect("lose the secret");
+        let public = store.get(&profile.id).expect("profile").public(None);
+        assert_eq!(
+            public
+                .access_keys
+                .iter()
+                .map(|key| key.has_secret)
+                .collect::<Vec<_>>(),
+            [Some(true), Some(false)]
+        );
+        assert!(public.has_api_key, "one key still has a secret");
     }
 
     #[test]

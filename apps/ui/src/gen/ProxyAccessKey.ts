@@ -14,4 +14,10 @@ id: string,
 /**
  * Human label, unique within its profile.
  */
-label: string, };
+label: string, 
+/**
+ * Whether the daemon could read the key's secret: `false` when none is
+ * stored or the secret store could not be read. Absent from a daemon
+ * that predates the field.
+ */
+has_secret?: boolean | null, };

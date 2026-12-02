@@ -14,6 +14,7 @@ import {
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ChipSelect } from "@/components/common/ChipSelect";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -607,6 +608,9 @@ function AccessKeyRow({
   const host = useHostName();
   const [mode, setMode] = useState<"view" | "rename" | "replace">("view");
   const [value, setValue] = useState("");
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  // Only a daemon that read the secret says it is stored.
+  const stored = accessKey.has_secret === true;
   const users = harnessesUsing(profile, accessKey);
   const close = () => {
     setMode("view");
@@ -646,10 +650,17 @@ function AccessKeyRow({
       <div className="ctl">
         {mode === "view" ? (
           <>
-            <span className="q-secret">
-              <KeyRoundIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-              {t("proxy.storedOn", { host })}
-            </span>
+            {stored ? (
+              <span className="q-secret">
+                <KeyRoundIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+                {t("proxy.storedOn", { host })}
+              </span>
+            ) : (
+              <span className="q-secret q-warn" title={t("proxy.keys.missingHint", { host })}>
+                <TriangleAlertIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+                {t("proxy.keys.missing")}
+              </span>
+            )}
             <button
               type="button"
               className="q-btn secondary"
@@ -678,20 +689,24 @@ function AccessKeyRow({
                   {t("proxy.keys.rename")}
                 </MenuItem>
                 <MenuSeparator />
-                <MenuItem
-                  icon={<Trash2Icon />}
-                  destructive
-                  onClick={() =>
-                    void updateProxyProfile(
-                      profile.id,
-                      proxyPatch({ remove_access_keys: [accessKey.id] }),
-                    )
-                  }
-                >
+                <MenuItem icon={<Trash2Icon />} destructive onClick={() => setConfirmRemove(true)}>
                   {t("common:remove")}
                 </MenuItem>
               </MenuContent>
             </Menu>
+            <ConfirmDialog
+              open={confirmRemove}
+              title={t("proxy.keys.removeTitle", { label: accessKey.label })}
+              description={t("proxy.keys.removeDescription", { host })}
+              confirmLabel={t("proxy.keys.removeButton")}
+              onOpenChange={setConfirmRemove}
+              onConfirm={() =>
+                void updateProxyProfile(
+                  profile.id,
+                  proxyPatch({ remove_access_keys: [accessKey.id] }),
+                )
+              }
+            />
           </>
         ) : (
           <form

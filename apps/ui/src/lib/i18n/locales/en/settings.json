@@ -898,7 +898,12 @@
       "addShort": "Add",
       "newTitle": "New key",
       "newHint": "A label, and the key from the proxy",
-      "newLabelLabel": "New key label"
+      "newLabelLabel": "New key label",
+      "missing": "Missing or unreadable",
+      "missingHint": "No key is stored on {{host}}, or {{host}} could not read it. Replace it to store it again.",
+      "removeTitle": "Remove the access key “{{label}}”?",
+      "removeDescription": "Its key is deleted from {{host}}. A harness that used it switches to the profile’s first remaining key.",
+      "removeButton": "Remove key"
     },
     "noTrouble": "No trouble found. h4rn can read models and usage from this profile.",
     "build": {

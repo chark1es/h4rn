@@ -882,7 +882,12 @@
       "addShort": "添加",
       "newTitle": "新密钥",
       "newHint": "一个标签，以及代理提供的密钥",
-      "newLabelLabel": "新密钥的标签"
+      "newLabelLabel": "新密钥的标签",
+      "missing": "缺失或无法读取",
+      "missingHint": "{{host}} 上没有保存密钥，或 {{host}} 无法读取它。替换后会重新保存。",
+      "removeTitle": "移除访问密钥“{{label}}”？",
+      "removeDescription": "它的密钥会从 {{host}} 删除。使用它的 harness 会改用该配置的第一个剩余密钥。",
+      "removeButton": "移除密钥"
     },
     "noTrouble": "未发现问题。h4rn 可以从此配置读取模型和用量。",
     "build": {

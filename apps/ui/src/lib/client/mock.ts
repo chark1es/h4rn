@@ -1826,8 +1826,8 @@ function mockProxyProfile(): ProxyProfile {
     has_management_key: true,
     has_api_key: true,
     access_keys: [
-      { id: "k0", label: "main" },
-      { id: "k1", label: "cheap" },
+      { id: "k0", label: "main", has_secret: true },
+      { id: "k1", label: "cheap", has_secret: true },
     ],
     harnesses: [
       mockHarnessRow("claude_code", true, true, null),
@@ -3663,7 +3663,11 @@ class MockDaemon {
             : body.profile.api_key
               ? [{ label: "Default", key: body.profile.api_key }]
               : [];
-        const access_keys = drafts.map((draft, index) => ({ id: `k${index}`, label: draft.label }));
+        const access_keys = drafts.map((draft, index) => ({
+          id: `k${index}`,
+          label: draft.label,
+          has_secret: true,
+        }));
         const profile: ProxyProfile = {
           id: `prx_${this.proxyProfiles.length + 1}`,
           name: body.profile.name,
@@ -3699,7 +3703,12 @@ class MockDaemon {
           .filter((key) => !removed.has(key.id))
           .map((key) => {
             const update = patch.update_access_keys.find((candidate) => candidate.id === key.id);
-            return update?.label ? { ...key, label: update.label } : key;
+            if (!update) return key;
+            return {
+              ...key,
+              label: update.label ?? key.label,
+              has_secret: update.key ? true : (key.has_secret ?? null),
+            };
           });
         let next_key = Math.max(-1, ...keys.map((key) => Number(key.id.slice(1)))) + 1;
         const added = [
@@ -3707,7 +3716,10 @@ class MockDaemon {
           ...patch.add_access_keys,
         ];
         for (const draft of added) {
-          access_keys = [...access_keys, { id: `k${next_key}`, label: draft.label }];
+          access_keys = [
+            ...access_keys,
+            { id: `k${next_key}`, label: draft.label, has_secret: true },
+          ];
           next_key += 1;
         }
         const labels = access_keys.map((key) => key.label.toLowerCase());

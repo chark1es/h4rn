@@ -103,7 +103,10 @@ Access keys:
   adds a "Default" key to a profile with none) and `clear_api_key` removes the first key, so an
   older client edits the key it knows. The daemon validates the whole patch first: an unknown id,
   a blank or duplicate label, or a blank key rejects it and nothing changes.
-- Removing a key sends every harness toggle that used it back to the first key.
+- Removing a key sends every harness toggle that used it back to the first key. Settings asks
+  before it removes one.
+- Each `ProxyAccessKey` carries `has_secret`: `false` when no secret is stored for it or the secret
+  store could not read it, which Settings shows instead of "stored on <host>".
 - `ProxyHarnessOverride.access_key` is the toggle's choice (`null` = the first key), and
   `ProxyModelCatalog.access_key` says which key a catalogue was read with.
 - To change only a harness's key, resend its current `enabled` with the new `access_key`.

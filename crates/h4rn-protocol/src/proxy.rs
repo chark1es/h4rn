@@ -264,6 +264,12 @@ pub struct ProxyAccessKey {
     pub id: String,
     /// Human label, unique within its profile.
     pub label: String,
+    /// Whether the daemon could read the key's secret: `false` when none is
+    /// stored or the secret store could not be read. Absent from a daemon
+    /// that predates the field.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub has_secret: Option<bool>,
 }
 
 /// A new access key: its label and secret.

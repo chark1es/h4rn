@@ -882,7 +882,12 @@
       "addShort": "追加",
       "newTitle": "新しいキー",
       "newHint": "ラベルと、プロキシのキー",
-      "newLabelLabel": "新しいキーのラベル"
+      "newLabelLabel": "新しいキーのラベル",
+      "missing": "見つからないか読み取れません",
+      "missingHint": "{{host}} にキーが保存されていないか、{{host}} が読み取れませんでした。置き換えると再度保存されます。",
+      "removeTitle": "アクセスキー「{{label}}」を削除しますか？",
+      "removeDescription": "このキーは {{host}} から削除されます。このキーを使っていた harness は、プロファイルに残っている最初のキーに切り替わります。",
+      "removeButton": "キーを削除"
     },
     "noTrouble": "問題は見つかりませんでした。h4rn はこのプロファイルからモデルと使用量を読み取れます。",
     "build": {

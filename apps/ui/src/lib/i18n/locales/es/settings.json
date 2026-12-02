@@ -914,7 +914,12 @@
       "addShort": "Añadir",
       "newTitle": "Clave nueva",
       "newHint": "Una etiqueta y la clave del proxy",
-      "newLabelLabel": "Etiqueta de la clave nueva"
+      "newLabelLabel": "Etiqueta de la clave nueva",
+      "missing": "Falta o no se puede leer",
+      "missingHint": "No hay ninguna clave guardada en {{host}}, o {{host}} no pudo leerla. Sustitúyela para guardarla de nuevo.",
+      "removeTitle": "¿Quitar la clave de acceso «{{label}}»?",
+      "removeDescription": "Su clave se borra de {{host}}. Un harness que la usaba pasa a la primera clave que quede en el perfil.",
+      "removeButton": "Quitar clave"
     },
     "noTrouble": "No hay problemas. h4rn puede leer modelos y uso de este perfil.",
     "build": {
