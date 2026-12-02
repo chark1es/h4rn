@@ -12,6 +12,15 @@
 //! - Every profile is a source. Its `harnesses` are the installed harnesses
 //!   it routes; a profile none routes is still listed, after the others.
 //!
+//! A report is published (returned, broadcast, pushed to connect) only
+//! once every proxy source in it is still current: each read carries the
+//! profile revision it was made under, and the check is made after the last
+//! wait, right before the report goes out. A source an edit superseded on
+//! the way is read again under the new revision, so an old proxy's accounts
+//! never reach a client or connect under the edited profile. Publications
+//! that share (a refresh, a background read) run one at a time, so an older
+//! snapshot is never pushed over a newer one.
+//!
 //! Each source is cached for [`CACHE_TTL`]. Concurrent requests share one
 //! read per source, and a `refresh` reads again at most once every
 //! [`REFRESH_INTERVAL`] per source, so a view-only device cannot make the
@@ -79,6 +88,24 @@ const MAX_SUPERSEDED_READS: usize = 3;
 /// One source's read: `None` for a local source with nothing to report, or
 /// a profile that no longer exists.
 type SourceRead = Option<AccountLimitSource>;
+
+/// A read and the profile revision it was made under (0 for local).
+#[derive(Clone)]
+struct Versioned {
+    read: SourceRead,
+    generation: u64,
+}
+
+/// This machine's sources as read, with what publishing them depends on.
+struct LocalRead {
+    report: AccountLimitsReport,
+    /// The cache keys of the sources whose read failed and may succeed on a
+    /// retry.
+    failed: HashSet<String>,
+    /// Each proxy source's id, plan and the revision its read was made
+    /// under.
+    versions: Vec<(String, Plan, u64)>,
+}
 
 /// What one source covers in this report.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,6 +211,12 @@ pub struct AccountLimitService {
     remote: Option<Arc<dyn RemoteLimits>>,
     /// Held across a connect read, so concurrent reports share one.
     remote_read: tokio::sync::Mutex<Option<RemoteRead>>,
+    /// Held across a publication that shares (push and broadcast), so two
+    /// never interleave.
+    publishing: tokio::sync::Mutex<()>,
+    /// Held across a settings save and the poller's notification, so the
+    /// interval the poller runs on is always the one on disk.
+    saving: Mutex<()>,
 }
 
 impl std::fmt::Debug for AccountLimitService {
@@ -215,6 +248,8 @@ impl AccountLimitService {
             changes,
             remote,
             remote_read: tokio::sync::Mutex::new(None),
+            publishing: tokio::sync::Mutex::new(()),
+            saving: Mutex::new(()),
         });
         let mut events = proxy.subscribe();
         let weak: Weak<Self> = Arc::downgrade(&service);
@@ -247,17 +282,67 @@ impl AccountLimitService {
     /// A `refresh` also pushes the new report to subscribers and this
     /// machine's snapshot to connect.
     pub async fn report(self: &Arc<Self>, refresh: bool) -> AccountLimitsReport {
-        let (local, _) = self
-            .local_report(if refresh { Refresh::All } else { Refresh::None })
-            .await;
-        if refresh {
-            self.push(&local).await;
+        let refresh_kind = if refresh { Refresh::All } else { Refresh::None };
+        self.publish(refresh_kind, refresh).await.0
+    }
+
+    /// Reads this machine's sources, merges other machines' in and, when
+    /// `share`, pushes this machine's snapshot and broadcasts the report.
+    /// Answers the report and the keys of the sources that failed.
+    ///
+    /// The report goes out only once every proxy source in it is still the
+    /// profile revision it was read under, checked after the last wait: one
+    /// that an edit superseded is read again. After
+    /// [`MAX_SUPERSEDED_READS`] tries a still-superseded source is left out.
+    async fn publish(
+        self: &Arc<Self>,
+        refresh: Refresh,
+        share: bool,
+    ) -> (AccountLimitsReport, HashSet<String>) {
+        let _turn = if share {
+            Some(self.publishing.lock().await)
+        } else {
+            None
+        };
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let mut local = self.local_report(refresh.clone()).await;
+            if share {
+                // A retry corrects what the last attempt pushed.
+                self.push(&local.report, attempt > 1).await;
+            }
+            let (this, snapshots, state) = self.remote_snapshots().await;
+            // The publication point: nothing below waits, so no edit can
+            // land between this check and the report going out.
+            let superseded = self.superseded(&local.versions);
+            if !superseded.is_empty() && attempt < MAX_SUPERSEDED_READS {
+                continue;
+            }
+            if !superseded.is_empty() {
+                local
+                    .report
+                    .sources
+                    .retain(|source| !superseded.contains(&source.id));
+                // Connect may hold a superseded snapshot: the next
+                // publication pushes whatever the gap.
+                self.lock().pushed_at = None;
+            }
+            let merged = merge::merge(&local.report, &this, &snapshots, Some(state));
+            if share {
+                let _ = self.changes.send(merged.clone());
+            }
+            return (merged, local.failed);
         }
-        let merged = self.merged(&local).await;
-        if refresh {
-            let _ = self.changes.send(merged.clone());
-        }
-        merged
+    }
+
+    /// The ids of the proxy sources whose profile changed since their read.
+    fn superseded(&self, versions: &[(String, Plan, u64)]) -> HashSet<String> {
+        versions
+            .iter()
+            .filter(|(_, plan, generation)| self.generation(plan) != *generation)
+            .map(|(id, _, _)| id.clone())
+            .collect()
     }
 
     /// Every merged report a background read or a refresh produced.
@@ -276,6 +361,12 @@ impl AccountLimitService {
         &self,
         settings: AccountLimitsSettings,
     ) -> Result<AccountLimitsSettings, String> {
+        // One save at a time, through the poller's notification: the last
+        // interval written is the one the poller runs on.
+        let _saving = self
+            .saving
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let saved = self.settings.set(settings)?;
         self.interval.send_replace(saved.refresh_interval);
         Ok(saved)
@@ -307,21 +398,14 @@ impl AccountLimitService {
             poller::Poll::Full => Refresh::All,
             poller::Poll::RetryFailed => Refresh::Keys(self.lock().failed.clone()),
         };
-        let (local, failed) = self.local_report(refresh).await;
+        let (_, failed) = self.publish(refresh, true).await;
         let any_failed = !failed.is_empty();
         self.lock().failed = failed;
-        self.push(&local).await;
-        let merged = self.merged(&local).await;
-        let _ = self.changes.send(merged);
         any_failed
     }
 
-    /// This machine's own sources, and the cache keys of the ones whose read
-    /// failed and may succeed on a retry.
-    async fn local_report(
-        self: &Arc<Self>,
-        refresh: Refresh,
-    ) -> (AccountLimitsReport, HashSet<String>) {
+    /// This machine's own sources.
+    async fn local_report(self: &Arc<Self>, refresh: Refresh) -> LocalRead {
         let plans = self.plans();
         let reads = futures::future::join_all(plans.iter().map(|plan| {
             let refresh = refresh.covers(&plan.key());
@@ -331,14 +415,24 @@ impl AccountLimitService {
         let failed: HashSet<String> = plans
             .iter()
             .zip(&reads)
-            .filter(|(_, read)| read.as_ref().is_some_and(read_failed))
+            .filter(|(_, read)| read.read.as_ref().is_some_and(read_failed))
             .map(|(plan, _)| plan.key())
+            .collect();
+        let versions = plans
+            .iter()
+            .zip(&reads)
+            .filter_map(|(plan, read)| match plan {
+                Plan::Proxy { id, .. } => {
+                    Some((id.as_str().to_owned(), plan.clone(), read.generation))
+                }
+                Plan::Local(_) => None,
+            })
             .collect();
         let mut sources: Vec<AccountLimitSource> = plans
             .into_iter()
             .zip(reads)
             .filter_map(|(plan, read)| {
-                let mut source = read?;
+                let mut source = read.read?;
                 if let Plan::Proxy { harnesses, .. } = plan {
                     source.harnesses = harnesses;
                 }
@@ -351,18 +445,16 @@ impl AccountLimitService {
             AccountLimitSourceKind::Proxy if !source.harnesses.is_empty() => 1,
             AccountLimitSourceKind::Proxy => 2,
         });
-        let local = AccountLimitsReport {
+        let report = AccountLimitsReport {
             sources,
             checked_at: Utc::now(),
             remote_state: None,
         };
-        (local, failed)
-    }
-
-    /// `local` merged with every other machine's snapshot.
-    async fn merged(&self, local: &AccountLimitsReport) -> AccountLimitsReport {
-        let (this, snapshots, state) = self.remote_snapshots().await;
-        merge::merge(local, &this, &snapshots, Some(state))
+        LocalRead {
+            report,
+            failed,
+            versions,
+        }
     }
 
     /// Other machines' snapshots from connect, cached for [`REMOTE_TTL`]
@@ -451,7 +543,9 @@ impl AccountLimitService {
     /// Stores this machine's own sources on connect: at most once per
     /// [`remote::PUSH_MIN_GAP`], never to a connect without the routes, and
     /// never other machines' data.
-    async fn push(&self, local: &AccountLimitsReport) {
+    ///
+    /// `force` skips the gap: a correction of the last push.
+    async fn push(&self, local: &AccountLimitsReport, force: bool) {
         let Some(remote) = &self.remote else {
             return;
         };
@@ -460,9 +554,10 @@ impl AccountLimitService {
         }
         {
             let mut state = self.lock();
-            if state
-                .pushed_at
-                .is_some_and(|at| at.elapsed() < remote::PUSH_MIN_GAP)
+            if !force
+                && state
+                    .pushed_at
+                    .is_some_and(|at| at.elapsed() < remote::PUSH_MIN_GAP)
             {
                 return;
             }
@@ -535,49 +630,64 @@ impl AccountLimitService {
     /// is never cached, a new caller starts a read of its own, and a caller
     /// that was waiting on it reads again, so an old proxy's accounts are
     /// never shown or pushed under the edited profile.
-    async fn source(self: &Arc<Self>, plan: Plan, refresh: bool) -> SourceRead {
+    ///
+    /// Whether the answer came from the cache or a read, it is checked
+    /// against the profile's revision as it is after the answer was taken,
+    /// and the caller checks it again when it publishes.
+    async fn source(self: &Arc<Self>, plan: Plan, refresh: bool) -> Versioned {
         let key = plan.key();
         let mut attempts = 0;
         loop {
             attempts += 1;
             let generation = self.generation(&plan);
-            let mut done = {
+            let cached_or_done = {
                 let mut state = self.lock();
-                if let Some(cached) = state.cache.get(&key)
-                    && cached.generation == generation
-                {
-                    let age = cached.at.elapsed();
-                    let limit = if refresh { REFRESH_INTERVAL } else { CACHE_TTL };
-                    if age < limit {
-                        return cached.read.clone();
+                let limit = if refresh { REFRESH_INTERVAL } else { CACHE_TTL };
+                match state.cache.get(&key) {
+                    Some(cached) if cached.generation == generation && cached.at.elapsed() < limit => {
+                        Ok(cached.read.clone())
                     }
-                }
-                match state.inflight.get(&key) {
-                    Some(inflight) if inflight.generation == generation => inflight.done.clone(),
-                    _ => self.start_read(&mut state, &plan, &key, generation),
+                    _ => Err(match state.inflight.get(&key) {
+                        Some(inflight) if inflight.generation == generation => {
+                            inflight.done.clone()
+                        }
+                        _ => self.start_read(&mut state, &plan, &key, generation),
+                    }),
                 }
             };
-            let read = match done.wait_for(Option::is_some).await {
-                Ok(read) => read.clone().flatten(),
-                // The read's task ended without an answer (it panicked).
-                Err(_) => {
-                    let mut state = self.lock();
-                    if state
-                        .inflight
-                        .get(&key)
-                        .is_some_and(|inflight| inflight.generation == generation)
-                    {
-                        state.inflight.remove(&key);
+            let read = match cached_or_done {
+                Ok(read) => read,
+                Err(mut done) => match done.wait_for(Option::is_some).await {
+                    Ok(read) => read.clone().flatten(),
+                    // The read's task ended without an answer (it panicked).
+                    Err(_) => {
+                        let mut state = self.lock();
+                        if state
+                            .inflight
+                            .get(&key)
+                            .is_some_and(|inflight| inflight.generation == generation)
+                        {
+                            state.inflight.remove(&key);
+                        }
+                        return Versioned {
+                            read: None,
+                            generation,
+                        };
                     }
-                    return None;
-                }
+                },
             };
+            // An edit may have landed between reading the revision and
+            // taking the answer (from the cache before the clearing task
+            // ran, or from a read in flight).
             if self.generation(&plan) == generation {
-                return read;
+                return Versioned { read, generation };
             }
             if attempts >= MAX_SUPERSEDED_READS {
                 // Never an answer about superseded settings.
-                return None;
+                return Versioned {
+                    read: None,
+                    generation: self.generation(&plan),
+                };
             }
         }
     }
@@ -1251,6 +1361,153 @@ mod tests {
             1,
             "the old proxy was read once"
         );
+    }
+
+    fn profile_draft(name: &str, server: &wiremock::MockServer) -> h4rn_protocol::ProxyProfileDraft {
+        h4rn_protocol::ProxyProfileDraft {
+            name: name.into(),
+            base_url: format!("{}/v1", server.uri()),
+            management_key: Some(["mgmt", "fixture"].join("-")),
+            api_key: None,
+            access_keys: Vec::new(),
+            default: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_edit_after_one_source_answered_and_before_the_report_goes_out_is_honoured() {
+        // Profile A answers at once; B takes a while. A's management key is
+        // removed after A answered and before B does: the report and the
+        // pushed snapshot must not carry A's old accounts.
+        let fast = hub("fast-proxy", Duration::ZERO).await;
+        let slow = hub("slow-proxy", Duration::from_millis(800)).await;
+        let remote = FakeRemote::new(Some("m-this"), Ok(Vec::new()));
+        let (service, _dir) = service(Some(Arc::clone(&remote)));
+        let a = service
+            .proxy
+            .add_profile(profile_draft("a", &fast))
+            .expect("profile a");
+        service
+            .proxy
+            .add_profile(profile_draft("b", &slow))
+            .expect("profile b");
+        let mut changes = service.subscribe();
+        let pending = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.report(true).await }
+        });
+        while slow.received_requests().await.unwrap_or_default().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // A has answered (and is cached) by now; B is still on its way.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            service.lock().cache.contains_key(&format!("proxy:{}", a.id)),
+            "A answered before the edit"
+        );
+        service
+            .proxy
+            .update_profile(
+                &a.id,
+                h4rn_protocol::ProxyProfilePatch {
+                    name: None,
+                    base_url: None,
+                    management_key: None,
+                    clear_management_key: true,
+                    api_key: None,
+                    clear_api_key: false,
+                    default: None,
+                    add_access_keys: Vec::new(),
+                    update_access_keys: Vec::new(),
+                    remove_access_keys: Vec::new(),
+                },
+            )
+            .expect("edit");
+        let report = pending.await.expect("report");
+        let source = |report: &AccountLimitsReport, id: &str| -> (AccountLimitSourceState, Vec<String>) {
+            let source = report
+                .sources
+                .iter()
+                .find(|source| source.id == id)
+                .unwrap_or_else(|| panic!("{id} in {report:?}"));
+            (
+                source.state,
+                source.accounts.iter().map(|a| a.id.clone()).collect(),
+            )
+        };
+        assert_eq!(
+            source(&report, a.id.as_str()),
+            (AccountLimitSourceState::ManagementKeyMissing, Vec::new()),
+            "{report:?}"
+        );
+        let b = report
+            .sources
+            .iter()
+            .find(|source| source.label == "b")
+            .expect("b");
+        assert_eq!(b.accounts[0].id, "slow-proxy");
+        // The broadcast is the same report, and every push that went out
+        // last carries no account of A's old proxy.
+        assert_eq!(changes.recv().await.expect("frame"), report);
+        let pushed = remote.pushes();
+        let last = pushed.last().expect("pushed");
+        assert_eq!(
+            source(last, a.id.as_str()),
+            (AccountLimitSourceState::ManagementKeyMissing, Vec::new())
+        );
+        assert_eq!(
+            fast.received_requests().await.unwrap_or_default().len(),
+            1,
+            "A was not read again: it has no key now"
+        );
+    }
+
+    #[test]
+    fn concurrent_interval_saves_leave_the_poller_on_the_saved_interval() {
+        let dir = tempfile::tempdir().expect("dir");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let _entered = runtime.enter();
+        let (service, _proxy_dir) = runtime.block_on(async { service(None) });
+        // The service under test, with a store on disk.
+        let service = Arc::new(AccountLimitService {
+            catalog: Arc::clone(&service.catalog),
+            hosts: Arc::clone(&service.hosts),
+            proxy: Arc::clone(&service.proxy),
+            state: Mutex::new(State::default()),
+            settings: AccountLimitsSettingsStore::open(dir.path()),
+            interval: watch::channel(AccountLimitsInterval::FiveMinutes).0,
+            changes: broadcast::channel(CHANGES_CAPACITY).0,
+            remote: None,
+            remote_read: tokio::sync::Mutex::new(None),
+            publishing: tokio::sync::Mutex::new(()),
+            saving: Mutex::new(()),
+        });
+        let choices = [
+            AccountLimitsInterval::Off,
+            AccountLimitsInterval::OneMinute,
+            AccountLimitsInterval::FiveMinutes,
+            AccountLimitsInterval::FifteenMinutes,
+        ];
+        for _ in 0..20 {
+            std::thread::scope(|scope| {
+                for choice in choices {
+                    let service = Arc::clone(&service);
+                    scope.spawn(move || {
+                        service
+                            .set_settings(AccountLimitsSettings {
+                                refresh_interval: choice,
+                            })
+                            .expect("save");
+                    });
+                }
+            });
+            let on_disk = AccountLimitsSettingsStore::open(dir.path()).get();
+            assert_eq!(service.settings(), on_disk);
+            assert_eq!(*service.interval.borrow(), on_disk.refresh_interval);
+        }
     }
 
     #[test]

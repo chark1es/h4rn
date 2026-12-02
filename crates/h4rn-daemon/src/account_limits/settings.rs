@@ -7,7 +7,8 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
 
 use h4rn_protocol::AccountLimitsSettings;
 
@@ -18,7 +19,13 @@ pub const SETTINGS_FILE: &str = "account-limits-settings.json";
 pub struct AccountLimitsSettingsStore {
     path: Option<PathBuf>,
     value: RwLock<AccountLimitsSettings>,
+    /// Held across a save, from the file write to the in-memory value, so
+    /// the value is always the last one written.
+    saving: Mutex<()>,
 }
+
+/// Names each staging file apart, so two saves never write the same one.
+static STAGED: AtomicU64 = AtomicU64::new(0);
 
 impl AccountLimitsSettingsStore {
     /// Opens `<data_dir>/account-limits-settings.json`.
@@ -48,6 +55,7 @@ impl AccountLimitsSettingsStore {
         Self {
             path: Some(path),
             value: RwLock::new(value),
+            saving: Mutex::new(()),
         }
     }
 
@@ -56,6 +64,7 @@ impl AccountLimitsSettingsStore {
         Self {
             path: None,
             value: RwLock::new(AccountLimitsSettings::default()),
+            saving: Mutex::new(()),
         }
     }
 
@@ -69,6 +78,10 @@ impl AccountLimitsSettingsStore {
 
     /// Saves `settings`, returning what was saved.
     pub fn set(&self, settings: AccountLimitsSettings) -> Result<AccountLimitsSettings, String> {
+        let _saving = self
+            .saving
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(path) = &self.path {
             let bytes = serde_json::to_vec_pretty(&settings)
                 .map_err(|error| format!("could not encode account-limit settings: {error}"))?;
@@ -90,7 +103,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .ok_or_else(|| format!("{} has no parent folder", path.display()))?;
     std::fs::create_dir_all(parent)
         .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    let staged = path.with_file_name(format!(".{SETTINGS_FILE}.{}.tmp", std::process::id()));
+    let staged = path.with_file_name(format!(
+        ".{SETTINGS_FILE}.{}.{}.tmp",
+        std::process::id(),
+        STAGED.fetch_add(1, Ordering::Relaxed)
+    ));
     {
         let mut file = std::fs::File::create(&staged)
             .map_err(|error| format!("could not write {}: {error}", staged.display()))?;
