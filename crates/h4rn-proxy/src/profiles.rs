@@ -493,6 +493,63 @@ impl ProfileStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Applies a change: writes and clears secrets, then saves `next`, and
+    /// only then makes it the state.
+    ///
+    /// All or nothing in practice. Each touched secret is read first (a
+    /// store that cannot say what it holds stops the change before anything
+    /// is written); a failed write puts back the secrets already changed;
+    /// and a failed save writes the old state again, so the key file never
+    /// keeps a change the profile file refused (the next start would apply
+    /// it), before putting the secrets back.
+    fn commit(
+        &self,
+        state: &mut StoredState,
+        next: StoredState,
+        writes: &[(String, String)],
+        clears: &[String],
+    ) -> Result<(), ProxyError> {
+        let mut previous = Vec::with_capacity(writes.len() + clears.len());
+        for name in writes.iter().map(|(name, _)| name).chain(clears) {
+            previous.push((name.clone(), self.secrets.get(name)?));
+        }
+        let restore = |changed: usize| {
+            for (name, value) in previous[..changed].iter().rev() {
+                let undone = match value {
+                    Some(value) => self.secrets.set(name, value),
+                    None => self.secrets.delete(name),
+                };
+                if let Err(error) = undone {
+                    tracing::warn!(%error, "could not put back a proxy secret after a failed change");
+                }
+            }
+        };
+        let mut changed = 0;
+        for (name, value) in writes {
+            if let Err(error) = self.secrets.set(name, value) {
+                restore(changed);
+                return Err(error);
+            }
+            changed += 1;
+        }
+        for name in clears {
+            if let Err(error) = self.secrets.delete(name) {
+                restore(changed);
+                return Err(error);
+            }
+            changed += 1;
+        }
+        if let Err(error) = self.persist(&next, WriteOrder::KeysFirst) {
+            if let Err(error) = self.persist(state, WriteOrder::KeysFirst) {
+                tracing::warn!(%error, "could not restore the proxy profile files after a failed save");
+            }
+            restore(changed);
+            return Err(error);
+        }
+        *state = next;
+        Ok(())
+    }
+
     /// Writes both metadata files, in `order`.
     fn persist(&self, state: &StoredState, order: WriteOrder) -> Result<(), ProxyError> {
         let main = MainFile {
@@ -706,14 +763,12 @@ impl ProfileStore {
         }
         ensure_unique_labels(&profile.access_keys)?;
 
-        // Secrets first: a profile is never saved pointing at a key the
-        // store failed to keep.
-        if let Some(value) = &management_key {
-            self.secrets
-                .set(&secret_key(&id, MANAGEMENT_SECRET), value)?;
-        }
-        for (key_id, secret) in &writes {
-            self.secrets.set(&key_secret(&id, key_id), secret)?;
+        let mut secret_writes: Vec<(String, String)> = writes
+            .into_iter()
+            .map(|(key_id, secret)| (key_secret(&id, &key_id), secret))
+            .collect();
+        if let Some(value) = management_key {
+            secret_writes.push((secret_key(&id, MANAGEMENT_SECRET), value));
         }
 
         let mut next = state.clone();
@@ -724,8 +779,7 @@ impl ProfileStore {
             }
         }
         next.profiles.push(profile);
-        self.persist(&next, WriteOrder::KeysFirst)?;
-        *state = next;
+        self.commit(&mut state, next, &secret_writes, &[])?;
         drop(state);
         Ok(self.get(&ProxyProfileId::new(id)).expect("just inserted"))
     }
@@ -771,20 +825,21 @@ impl ProfileStore {
             first.default = true;
         }
 
-        // New secrets before the metadata that points at them; removed
-        // secrets only once nothing points at them.
-        if let Some(value) = &management {
-            self.secrets
-                .set(&secret_key(id.as_str(), MANAGEMENT_SECRET), value)?;
+        // New secrets before the metadata that points at them, all undone if
+        // anything fails; removed keys' secrets only once nothing points at
+        // them.
+        let mut secret_writes: Vec<(String, String)> = keys
+            .writes
+            .iter()
+            .map(|(key_id, secret)| (key_secret(id.as_str(), key_id), secret.clone()))
+            .collect();
+        let mut secret_clears = Vec::new();
+        if let Some(value) = management {
+            secret_writes.push((secret_key(id.as_str(), MANAGEMENT_SECRET), value));
         } else if patch.clear_management_key {
-            self.secrets
-                .delete(&secret_key(id.as_str(), MANAGEMENT_SECRET))?;
+            secret_clears.push(secret_key(id.as_str(), MANAGEMENT_SECRET));
         }
-        for (key_id, secret) in &keys.writes {
-            self.secrets.set(&key_secret(id.as_str(), key_id), secret)?;
-        }
-        self.persist(&next, WriteOrder::KeysFirst)?;
-        *state = next;
+        self.commit(&mut state, next, &secret_writes, &secret_clears)?;
         for key_id in &keys.deletes {
             match self.secrets.delete(&key_secret(id.as_str(), key_id)) {
                 // `k0` was marked retired before the write; with its secret
@@ -2174,5 +2229,118 @@ mod tests {
             .expect("set");
         let store = ProfileStore::open(dir.path(), secrets).expect("reopen");
         assert_eq!(store.get(&id).expect("profile").access_keys[0].id, "k0");
+    }
+
+    /// A store that refuses to write any secret whose name contains `refuse`.
+    #[derive(Debug, Default)]
+    struct PickyStore {
+        inner: MemorySecretStore,
+        refuse: std::sync::Mutex<Option<String>>,
+    }
+
+    impl SecretStore for PickyStore {
+        fn get(&self, key: &str) -> Result<Option<String>, ProxyError> {
+            self.inner.get(key)
+        }
+        fn set(&self, key: &str, value: &str) -> Result<(), ProxyError> {
+            let refuse = self.refuse.lock().expect("lock").clone();
+            if refuse.is_some_and(|part| key.contains(&part)) {
+                return Err(ProxyError::new(ProxyErrorKind::Secret, "refused"));
+            }
+            self.inner.set(key, value)
+        }
+        fn delete(&self, key: &str) -> Result<(), ProxyError> {
+            self.inner.delete(key)
+        }
+    }
+
+    #[test]
+    fn a_patch_whose_later_secret_fails_puts_back_the_earlier_ones() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = Arc::new(PickyStore::default());
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+        let profile = store.add(multi("home")).expect("add");
+        let files = |dir: &Path| {
+            (
+                std::fs::read_to_string(dir.join(METADATA_FILE)).expect("profiles"),
+                std::fs::read_to_string(dir.join(KEYS_FILE)).expect("keys"),
+            )
+        };
+        let before = files(dir.path());
+        // The new key (k2) is written after k0's replacement, and refused.
+        *secrets.refuse.lock().expect("lock") = Some("api-key/k2".into());
+        let error = store
+            .update(
+                &profile.id,
+                ProxyProfilePatch {
+                    api_key: Some("secret-replaced".into()),
+                    management_key: Some("mgmt-replaced".into()),
+                    add_access_keys: vec![key_draft("spare", "secret-spare")],
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect_err("refused");
+        assert_eq!(error.kind, ProxyErrorKind::Secret);
+        let reread = store.get(&profile.id).expect("profile");
+        assert_eq!(reread.api_key(), Some("secret-main"), "k0 is put back");
+        assert_eq!(reread.management_key.as_deref(), Some("mgmt"));
+        assert_eq!(reread.access_keys.len(), 2);
+        assert_eq!(files(dir.path()), before);
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_no_key_file_for_the_next_start_to_apply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = Arc::new(MemorySecretStore::new());
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+        let profile = store.add(multi("home")).expect("add");
+        let keys_before = std::fs::read_to_string(dir.path().join(KEYS_FILE)).expect("keys");
+        // The key file can be written, the profile file cannot: its temp
+        // path is taken by a directory.
+        let blocker = dir.path().join(METADATA_FILE).with_extension("json.tmp");
+        std::fs::create_dir(&blocker).expect("blocker");
+        let error = store
+            .update(
+                &profile.id,
+                ProxyProfilePatch {
+                    api_key: Some("secret-replaced".into()),
+                    add_access_keys: vec![key_draft("spare", "secret-spare")],
+                    remove_access_keys: vec!["k1".into()],
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect_err("the save fails");
+        assert_eq!(error.kind, ProxyErrorKind::Secret);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(KEYS_FILE)).expect("keys"),
+            keys_before,
+            "the key file is back to the old state"
+        );
+        assert_eq!(
+            secrets
+                .get("proxy/proxy_0/api-key")
+                .expect("get")
+                .as_deref(),
+            Some("secret-main")
+        );
+        assert_eq!(
+            secrets.get("proxy/proxy_0/api-key/k2").expect("get"),
+            None,
+            "the new key's secret is gone again"
+        );
+        // A restart sees the profile as it was.
+        drop(store);
+        std::fs::remove_dir(&blocker).expect("unblock");
+        let store = ProfileStore::open(dir.path(), secrets).expect("reopen");
+        let reread = store.get(&profile.id).expect("profile");
+        assert_eq!(
+            reread
+                .access_keys
+                .iter()
+                .map(|key| key.label.as_str())
+                .collect::<Vec<_>>(),
+            ["main", "cheap"]
+        );
+        assert_eq!(reread.api_key(), Some("secret-main"));
     }
 }
