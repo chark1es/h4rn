@@ -1131,7 +1131,16 @@
     "observed_other": "{{count}} limits observed",
     "failoverOn": "failover on",
     "failoverOff": "failover off",
-    "savePolicy": "Save policy"
+    "savePolicy": "Save policy",
+    "accountLimits": "Account limits",
+    "checkLimits": "Check account limits",
+    "checkLimitsHint": "How often h4rn reads each account in the background",
+    "interval": {
+      "off": "Off",
+      "one_minute": "Every minute",
+      "five_minutes": "Every 5 minutes",
+      "fifteen_minutes": "Every 15 minutes"
+    }
   },
   "forges": {
     "title": "Forges",

@@ -1110,7 +1110,16 @@
     "observed_other": "已记录 {{count}} 次限额",
     "failoverOn": "故障转移已开启",
     "failoverOff": "故障转移已关闭",
-    "savePolicy": "保存策略"
+    "savePolicy": "保存策略",
+    "accountLimits": "账户限额",
+    "checkLimits": "检查账户限额",
+    "checkLimitsHint": "h4rn 在后台读取每个账户的频率",
+    "interval": {
+      "off": "关闭",
+      "one_minute": "每分钟",
+      "five_minutes": "每 5 分钟",
+      "fifteen_minutes": "每 15 分钟"
+    }
   },
   "forges": {
     "title": "代码托管平台",

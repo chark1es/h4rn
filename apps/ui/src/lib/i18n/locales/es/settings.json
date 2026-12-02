@@ -1152,7 +1152,16 @@
     "observed_other": "{{count}} límites observados",
     "failoverOn": "conmutación activada",
     "failoverOff": "conmutación desactivada",
-    "savePolicy": "Guardar política"
+    "savePolicy": "Guardar política",
+    "accountLimits": "Límites de cuenta",
+    "checkLimits": "Comprobar límites de cuenta",
+    "checkLimitsHint": "Cada cuánto lee h4rn cada cuenta en segundo plano",
+    "interval": {
+      "off": "Desactivado",
+      "one_minute": "Cada minuto",
+      "five_minutes": "Cada 5 minutos",
+      "fifteen_minutes": "Cada 15 minutos"
+    }
   },
   "forges": {
     "title": "Forjas",

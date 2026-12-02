@@ -1110,7 +1110,16 @@
     "observed_other": "上限を {{count}} 件検出",
     "failoverOn": "フェイルオーバー オン",
     "failoverOff": "フェイルオーバー オフ",
-    "savePolicy": "ポリシーを保存"
+    "savePolicy": "ポリシーを保存",
+    "accountLimits": "アカウントの上限",
+    "checkLimits": "アカウントの上限を確認",
+    "checkLimitsHint": "h4rn がバックグラウンドで各アカウントを読み取る間隔",
+    "interval": {
+      "off": "オフ",
+      "one_minute": "1 分ごと",
+      "five_minutes": "5 分ごと",
+      "fifteen_minutes": "15 分ごと"
+    }
   },
   "forges": {
     "title": "Forge",

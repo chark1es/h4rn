@@ -2,7 +2,13 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AccountLimit, AccountLimitsReport, LimitWindow } from "@/gen";
+import type {
+  AccountLimit,
+  AccountLimitMachine,
+  AccountLimitSource,
+  AccountLimitsReport,
+  LimitWindow,
+} from "@/gen";
 import { setLocalePreference } from "@/lib/i18n";
 
 const NOW = Date.parse("2026-03-10T12:00:00Z");
@@ -18,6 +24,7 @@ const mock = vi.hoisted(() => ({
     ui: { selectedThreadId: null as string | null },
     threads: {} as Record<string, unknown>,
     localHostId: "atlas",
+    hosts: {} as Record<string, unknown>,
   },
   requests: [] as Array<{ type: string; refresh?: boolean }>,
   responses: {} as Record<string, unknown>,
@@ -41,6 +48,7 @@ vi.mock("@/lib/store/appStore", () => ({
 vi.mock("@/lib/client/frames", () => ({ onUsageFrame: () => () => undefined }));
 
 const { UsagePage } = await import("./UsagePage");
+const { AutoResumeSettings } = await import("./AutoResumeSettings");
 const { resetUsageStoreForTests } = await import("./usageStore");
 
 function limitWindow(id: string, fields: Partial<LimitWindow>): LimitWindow {
@@ -226,6 +234,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
+  mock.app.hosts = {};
   mock.requests = [];
   mock.navigate = vi.fn();
   mock.responses = {
@@ -350,5 +359,204 @@ describe("the Limits view", () => {
     expect(screen.getByText("あと 2時間14分 でリセット")).toBeTruthy();
     expect(screen.getByText("リセットクレジット 2 件")).toBeTruthy();
     expect(screen.getByText("週次 · Opus")).toBeTruthy();
+  });
+});
+
+const here: AccountLimitMachine = {
+  id: "mch_atlas",
+  label: "atlas",
+  local: true,
+  observed_at: at(-2 * MIN),
+};
+const orion: AccountLimitMachine = {
+  id: "mch_orion",
+  label: "orion",
+  local: false,
+  observed_at: at(-20 * MIN),
+};
+
+function source(fields: Partial<AccountLimitSource> & Pick<AccountLimitSource, "id">) {
+  return {
+    kind: "local",
+    label: "",
+    harnesses: [],
+    state: "ok",
+    detail: null,
+    checked_at: at(-2 * MIN),
+    machine: null,
+    hub: null,
+    stale: false,
+    accounts: [],
+    ...fields,
+  } satisfies AccountLimitSource;
+}
+
+const merged: AccountLimitsReport = {
+  checked_at: at(-2 * MIN),
+  remote_state: "ok",
+  sources: [
+    source({
+      id: "local",
+      harnesses: ["codex", "opencode", "antigravity"],
+      accounts: [
+        account({
+          id: "codex",
+          provider: "codex",
+          harness: "codex",
+          label: email("dev"),
+          identity: "openai:email:x",
+          machines: [here, orion],
+          also_in: [{ source_id: "local", kind: "local", label: "", machine: orion }],
+          windows: [limitWindow("five_hour", { used_percent: 10, window_minutes: 300 })],
+        }),
+        account({
+          id: "opencode-go",
+          provider: "opencode-go",
+          harness: "opencode",
+          label: "OpenCode Go",
+          windows: [
+            limitWindow("go_rolling", { used_percent: 24, window_minutes: 300 }),
+            limitWindow("go_monthly", { kind: "monthly", used_percent: 31 }),
+          ],
+        }),
+        account({
+          id: "antigravity",
+          provider: "antigravity",
+          harness: "antigravity",
+          label: email("dev"),
+          state: "error",
+          detail_code: "sign_in_expired",
+          detail: "Antigravity's saved sign-in has expired; run an Antigravity turn to renew it",
+        }),
+      ],
+    }),
+    source({
+      id: "local",
+      harnesses: ["claude_code"],
+      checked_at: at(-20 * MIN),
+      machine: orion,
+      stale: true,
+      accounts: [
+        account({
+          id: "claude-code",
+          harness: "claude_code",
+          label: email("orion"),
+          machines: [orion],
+          windows: [limitWindow("five_hour", { used_percent: 46, window_minutes: 300 })],
+        }),
+      ],
+    }),
+    source({
+      id: "lab",
+      kind: "proxy",
+      label: "lab",
+      harnesses: ["opencode"],
+      machine: orion,
+      accounts: [account({ id: "9", label: email("lab"), also_in: [] })],
+    }),
+  ],
+};
+
+describe("the Limits view across machines", () => {
+  it("lists another machine's accounts under its name, once per account", async () => {
+    mock.responses.get_account_limits = { type: "account_limits", report: merged };
+    await openLimits();
+    const local = section("This machine");
+    expect(within(local).getByText("Also on orion")).toBeTruthy();
+    // OpenCode Go is named once, with its harness's mark.
+    expect(within(local).getAllByText("OpenCode Go")).toHaveLength(1);
+    expect(within(local).getByText("Monthly")).toBeTruthy();
+    expect(
+      within(local).getByText("Sign-in expired — run a turn in Antigravity to renew it"),
+    ).toBeTruthy();
+
+    const remote = section("orion");
+    const aside = remote.querySelector(".aside") as HTMLElement;
+    expect(within(aside).getByText("as of 20 minutes ago")).toBeTruthy();
+    expect(aside.textContent?.endsWith("·Claude Code")).toBe(true);
+    expect(within(remote).getByText(email("orion"))).toBeTruthy();
+    expect(within(remote).queryByText("Also on orion")).toBeNull();
+
+    // A proxy profile read by another machine says whose it is.
+    expect(section("lab").querySelector(".aside")?.textContent).toBe("orion·CLIProxyAPI·OpenCode");
+  });
+
+  it("says quietly when other machines are missing, only if there are others", async () => {
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: { ...report, remote_state: "signed_out" },
+    };
+    mock.app.hosts = { atlas: {} };
+    await openLimits();
+    expect(screen.queryByText(/showing this machine only/i)).toBeNull();
+    cleanup();
+
+    resetUsageStoreForTests();
+    mock.app.hosts = { atlas: {}, orion: {} };
+    await openLimits();
+    expect(
+      screen.getByText(
+        "Showing this machine only — sign in to Connect to include your other machines",
+      ),
+    ).toBeTruthy();
+    cleanup();
+
+    resetUsageStoreForTests();
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: { ...report, remote_state: "unreachable" },
+    };
+    await openLimits();
+    expect(screen.getByText("Couldn't reach Connect; showing this machine only")).toBeTruthy();
+  });
+});
+
+describe("the background check setting", () => {
+  beforeEach(() => {
+    mock.responses.get_limits = {
+      type: "limits",
+      report: {
+        limits: [],
+        policy: { failover: false, max_wait_ms: 6 * HOUR, prompt: "Continue.", jitter_ms: 15_000 },
+      },
+    };
+    mock.responses.get_account_limits_settings = {
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+    };
+  });
+
+  it("shows the daemon's interval beside the auto-resume policy", async () => {
+    render(<AutoResumeSettings />);
+    expect(await screen.findByText("Check account limits")).toBeTruthy();
+    expect(
+      await screen.findByRole("combobox", { name: "Check account limits: Every 5 minutes" }),
+    ).toBeTruthy();
+    expect(screen.getByText("How often h4rn reads each account in the background")).toBeTruthy();
+    expect(mock.requests).toContainEqual({ type: "get_account_limits_settings" });
+  });
+
+  it("says why a change was refused and keeps the daemon's value", async () => {
+    const { setAccountLimitsInterval } = await import("./usageStore");
+    render(<AutoResumeSettings />);
+    await screen.findByRole("combobox", { name: "Check account limits: Every 5 minutes" });
+    mock.responses.set_account_limits_settings = undefined;
+    const original = mock.responses;
+    mock.responses = new Proxy(original, {
+      get(target, key: string) {
+        if (key === "set_account_limits_settings") {
+          throw new Error("This device may only view this machine's settings.");
+        }
+        return target[key];
+      },
+    });
+    await act(async () => {
+      await setAccountLimitsInterval("off");
+    });
+    mock.responses = original;
+    expect(screen.getByText("This device may only view this machine's settings.")).toBeTruthy();
+    expect(
+      screen.getByRole("combobox", { name: "Check account limits: Every 5 minutes" }),
+    ).toBeTruthy();
   });
 });

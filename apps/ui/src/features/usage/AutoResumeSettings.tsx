@@ -2,10 +2,17 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChipSelect } from "@/components/common/ChipSelect";
 import { Switch } from "@/components/ui/switch";
-import type { AutoResumePolicy } from "@/gen";
+import type { AccountLimitsInterval, AutoResumePolicy } from "@/gen";
+import { errorWords } from "@/lib/client/errors";
 import { formatDuration, formatNumber } from "@/lib/i18n";
 import { useApp } from "@/lib/store/appStore";
-import { loadLimits, setAutoResumePolicy, useUsage } from "./usageStore";
+import {
+  loadAccountLimitsSettings,
+  loadLimits,
+  setAccountLimitsInterval,
+  setAutoResumePolicy,
+  useUsage,
+} from "./usageStore";
 
 const WAIT_CHOICES: Array<{ amount: number; unit: "minute" | "hour"; ms: number }> = [
   { amount: 30, unit: "minute", ms: 30 * 60_000 },
@@ -24,6 +31,56 @@ function Toggle({
   onChange: (next: boolean) => void;
 }) {
   return <Switch checked={checked} aria-label={label} onCheckedChange={() => onChange(!checked)} />;
+}
+
+const INTERVALS: AccountLimitsInterval[] = ["off", "one_minute", "five_minutes", "fifteen_minutes"];
+
+/**
+ * How often the daemon reads every account in the background. It saves on
+ * pick, apart from the policy's draft; a refused change (a device without
+ * admin scope) goes back to the daemon's value and says why.
+ */
+function AccountLimitsCheck() {
+  const { t } = useTranslation("settings");
+  const settings = useUsage((state) => state.accountLimitsSettings);
+  const saving = useUsage((state) => state.accountLimitsSettingsSaving);
+  const error = useUsage((state) => state.accountLimitsSettingsError);
+  const connection = useApp((state) => state.connection.status);
+
+  useEffect(() => {
+    if (connection === "online") void loadAccountLimitsSettings();
+  }, [connection]);
+
+  return (
+    <div className="q-group">
+      <h2>{t("resume.accountLimits")}</h2>
+      <div className="q-field">
+        <div className="lab">
+          <div className="t">{t("resume.checkLimits")}</div>
+          <div className="s">{t("resume.checkLimitsHint")}</div>
+        </div>
+        <div className="ctl">
+          {settings ? (
+            <ChipSelect<AccountLimitsInterval>
+              label={t("resume.checkLimits")}
+              value={settings.refresh_interval}
+              disabled={saving}
+              options={INTERVALS.map((interval) => ({
+                value: interval,
+                label: t(`resume.interval.${interval}`),
+              }))}
+              onChange={(next) => {
+                if (next !== settings.refresh_interval) void setAccountLimitsInterval(next);
+              }}
+            />
+          ) : (
+            <div className="q-skel h-8 w-36" />
+          )}
+        </div>
+      </div>
+      {error ? <p className="q-danger text-xs mt-2">{errorWords(error).message}</p> : null}
+    </div>
+  );
 }
 
 /**
@@ -186,6 +243,7 @@ export function AutoResumeSettings() {
           </p>
         ) : null}
       </div>
+      <AccountLimitsCheck />
     </div>
   );
 }
