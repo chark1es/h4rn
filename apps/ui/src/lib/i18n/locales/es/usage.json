@@ -109,6 +109,7 @@
     "account": "cuenta",
     "limited": "Limitado",
     "limitedAt": "Limitado · {{percent}}",
+    "used": "{{percent}} usado",
     "resets": "Se restablece: {{time}} · en {{countdown}}",
     "resetsNow": "Se restablece ahora",
     "noReset": "No se ha indicado hora de restablecimiento.",

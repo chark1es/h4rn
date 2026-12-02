@@ -107,6 +107,7 @@
     "account": "アカウント",
     "limited": "上限到達",
     "limitedAt": "上限到達 · {{percent}}",
+    "used": "{{percent}} 使用済み",
     "resets": "{{time}} にリセット · あと {{countdown}}",
     "resetsNow": "まもなくリセット",
     "noReset": "リセット時刻は報告されていません。",

@@ -108,6 +108,7 @@
     "account": "account",
     "limited": "Limited",
     "limitedAt": "Limited · {{percent}}",
+    "used": "{{percent}} used",
     "resets": "Resets {{time}} · in {{countdown}}",
     "resetsNow": "Resets now",
     "noReset": "No reset time reported.",

@@ -540,7 +540,7 @@ function LimitRow({ limit }: { limit: LimitStatus }) {
     limit.limit > 0
       ? consumed >= 100
         ? t("limits.limitedAt", { percent: formatPercent(consumed) })
-        : formatPercent(consumed)
+        : t("limits.used", { percent: formatPercent(consumed) })
       : t("limits.limited");
   const tone = consumed >= 100 ? "danger" : consumed >= 75 ? "warn" : "";
   const harness = limit.harness ?? thread?.harness ?? "claude_code";
@@ -565,10 +565,8 @@ function LimitRow({ limit }: { limit: LimitStatus }) {
           {label}
         </span>
       </div>
-      <div className={cn("q-meter", tone)}>
-        <i style={{ width: `${limit.limit > 0 ? Math.max(consumed, 2) : 100}%` }} />
-      </div>
-      <div className="q-faint num" style={{ fontSize: 12, marginTop: 5 }}>
+      {/* No meter: account meters above show what is left, so a used-fill bar here would read backwards. */}
+      <div className="q-faint num" style={{ fontSize: 12 }}>
         {limit.reset_at
           ? Date.parse(limit.reset_at) <= now
             ? t("limits.resetsNow")

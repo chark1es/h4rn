@@ -107,6 +107,7 @@
     "account": "账户",
     "limited": "已受限",
     "limitedAt": "已受限 · {{percent}}",
+    "used": "已用 {{percent}}",
     "resets": "{{time}} 重置 · 还有 {{countdown}}",
     "resetsNow": "即将重置",
     "noReset": "未报告重置时间。",
