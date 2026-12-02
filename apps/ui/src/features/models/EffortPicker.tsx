@@ -70,10 +70,14 @@ export function EffortPicker({
   if (levels.length === 0 && !showFast) return null;
 
   const current = value === null ? t("common:default") : effortLabel(value);
-  const summary = [
-    levels.length > 0 ? `${t("controls.effort")}: ${current}` : null,
-    fast?.value ? t("common:fast") : null,
-  ]
+  // With no level to name, Fast is all the control holds; say so even when
+  // it is off, so the trigger always has a name.
+  const fastPart = fast?.value
+    ? t("common:fast")
+    : levels.length === 0
+      ? `${t("common:fast")}: ${t("common:off")}`
+      : null;
+  const summary = [levels.length > 0 ? `${t("controls.effort")}: ${current}` : null, fastPart]
     .filter(Boolean)
     .join(" · ");
 
@@ -86,9 +90,7 @@ export function EffortPicker({
         title={summary}
         data-effort-trigger=""
       >
-        {levels.length > 0 ? (
-          <GaugeIcon className="q-icon s14 shrink-0" strokeWidth={1.5} aria-hidden />
-        ) : null}
+        <GaugeIcon className="q-icon s14 shrink-0" strokeWidth={1.5} aria-hidden />
         {value !== null ? <span className="truncate">{effortLabel(value)}</span> : null}
         {fast?.value ? (
           <ZapIcon className="q-icon s14 shrink-0 fill-current" strokeWidth={1.5} aria-hidden />
