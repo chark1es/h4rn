@@ -18,7 +18,9 @@
     "allProjects": "新しいスレッド…",
     "noHostYet": "ホストがまだありませんか？<pair>デバイスをペアリング</pair>するか、そのマシンで <code>{{command}}</code> を実行してください。",
     "failed": "{{host}} でスレッドを開始できませんでした。",
-    "nothingRunning": "何も実行されていません。"
+    "nothingRunning": "何も実行されていません。",
+    "stillStarting": "{{host}} でまだ開始中です。",
+    "stillStartingHint": "ブランチの取得には数分かかることがあります。準備ができるとスレッドがここで開きます。もう一度開始する必要はありません。"
   },
   "phoneIde": {
     "title": "IDE はデスクトップ向けの表示です。",

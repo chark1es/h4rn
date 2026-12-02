@@ -3,7 +3,7 @@ import type { HostSummary, ThreadSummary } from "@/gen";
 
 const fake = vi.hoisted(() => {
   const response: { current: unknown } = { current: null };
-  const request = vi.fn(async (_request: unknown) => response.current);
+  const request = vi.fn(async (_request: unknown, _options?: unknown) => response.current);
   // The connection hooks `startConnection` registers; a test fires `ready`.
   const ready: { current: ((info: unknown) => void) | null } = { current: null };
   const client = {
@@ -26,7 +26,7 @@ vi.mock("@/lib/client/config", () => ({
 
 import { onManualPlacement } from "@/features/notifications/placement";
 import { setConfirmUnpin } from "@/features/threads/settings";
-import { H4rnRequestError, protoError } from "@/lib/client/errors";
+import { clientProto, H4rnRequestError, protoError } from "@/lib/client/errors";
 import type { EventEnvelope } from "@/lib/client/types";
 import { drafts, flushDrafts, readThreadDraft } from "@/lib/drafts";
 import { publishHostSwitches } from "@/lib/host-switch";
@@ -71,6 +71,7 @@ import {
   togglePin,
   unpinThread,
   unsettleThread,
+  WORKTREE_START_TIMEOUT_MS,
 } from "./appStore";
 
 function hostSummary(hostId: string): HostSummary {
@@ -520,6 +521,57 @@ describe("new-thread draft starts", () => {
       start_from_origin: true,
     });
     expect(fake.request.mock.calls[1]?.[0]).not.toHaveProperty("chat");
+  });
+
+  it("gives a worktree start the daemon's fetch budget, not the 10 s default", async () => {
+    fake.request.mockRejectedValueOnce(new H4rnRequestError(protoError("internal", "no")));
+    await startThread({ ...input, worktree: true, startFromOrigin: true });
+    expect(fake.request.mock.calls[0]?.[1]).toEqual({ timeoutMs: WORKTREE_START_TIMEOUT_MS });
+    // Two minutes of ls-remote and two of fetch must fit.
+    expect(WORKTREE_START_TIMEOUT_MS).toBeGreaterThan(240_000);
+  });
+
+  it("keeps a start whose reply timed out, and finishes it when the daemon announces the thread", async () => {
+    openNewThread({ host: "draft_host", workspace: "/tmp/project" });
+    fake.request.mockRejectedValueOnce(
+      new H4rnRequestError(
+        clientProto("internal", "requestTimeout", {
+          params: { request: "create_thread", seconds: 300 },
+        }),
+      ),
+    );
+    let settled = false;
+    const started = startThread({ ...input, worktree: true, startFromOrigin: true }).then(
+      (result) => {
+        settled = true;
+        return result;
+      },
+    );
+    await vi.waitFor(() => expect(lastToast()?.variant).toBe("info"));
+    await Promise.resolve();
+
+    // Not a failure: the optimistic row and the draft stay, Start stays busy.
+    expect(settled).toBe(false);
+    const [pending] = getState().pendingCreates;
+    expect(pending).toBeDefined();
+    expect(getState().threads[pending?.tempId ?? ""]).toBeDefined();
+    expect(getState().ui.newThreadOpen).toBe(true);
+
+    store.setState(
+      applyEvent(getState(), {
+        seq: 41,
+        event: {
+          type: "thread_upserted",
+          ...threadSummary({ threadId: "th_late", host: "draft_host" }),
+          title: "start here",
+        },
+      }),
+    );
+    expect(await started).toEqual({ ok: true });
+    expect(getState().pendingCreates).toEqual([]);
+    expect(getState().threads[pending?.tempId ?? ""]).toBeUndefined();
+    expect(getState().ui.newThreadOpen).toBe(false);
+    expect(getState().ui.route).toEqual({ kind: "thread", threadId: "th_late" });
   });
 
   it("leaves an unreachable remote to the draft instead of a toast", async () => {

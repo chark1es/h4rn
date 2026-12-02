@@ -28,7 +28,7 @@ import type {
 import { isTurnRunning } from "@/lib/agent";
 import type { H4rnClient } from "@/lib/client/client";
 import { createClientFromEnv, readBootConfig } from "@/lib/client/config";
-import { toProtoError } from "@/lib/client/errors";
+import { clientSource, toProtoError } from "@/lib/client/errors";
 import type { ConnectionSnapshot, EventEnvelope } from "@/lib/client/types";
 import { drafts, moveLocalThreadDraft } from "@/lib/drafts";
 import { type HostSwitches, onHostSwitchNews, withConnectSwitches } from "@/lib/host-switch";
@@ -2797,6 +2797,31 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
 }
 
 /**
+ * How long a start that makes a worktree may take before the client stops
+ * waiting for the reply. A start from origin can spend two minutes asking the
+ * remote for its default branch and two more fetching it
+ * (`worktrees/create.rs`), and then still has to add the checkout.
+ */
+export const WORKTREE_START_TIMEOUT_MS = 300_000;
+
+/**
+ * Resolves once the daemon's `thread_upserted` has replaced the optimistic
+ * row `tempId` (see [`applyEvent`]), which is how a start whose reply never
+ * reached this client still ends.
+ */
+function untilCreateReconciled(tempId: ThreadId): Promise<void> {
+  const settled = () => !getState().pendingCreates.some((pending) => pending.tempId === tempId);
+  if (settled()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = store.subscribe(() => {
+      if (!settled()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+/**
  * Starts a thread and opens it, like [`createThread`], returning the daemon's
  * refusal when there is one.
  *
@@ -2805,6 +2830,11 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
  * seconds) and closes only once the thread exists. A start-from-origin that
  * cannot reach its remote is left to the draft, which offers to start from
  * the local branch instead; every other refusal is a toast.
+ *
+ * A reply that does not come in time is not a failure: the daemon may still
+ * be fetching, and dropping the row would invite a second start (and a second
+ * worktree). The optimistic row stays, a toast says the start is still
+ * running, and this resolves when the daemon announces the thread.
  */
 export async function startThread(input: CreateThreadInput): Promise<StartThreadResult> {
   const state = getState();
@@ -2871,22 +2901,25 @@ export async function startThread(input: CreateThreadInput): Promise<StartThread
   navigate({ kind: "thread", threadId: tempId }, keep);
 
   try {
-    const response = await getClient().request({
-      type: "create_thread",
-      host: input.host,
-      harness: input.harness,
-      agent_id: input.agentId ?? null,
-      workspace_path: input.workspacePath,
-      model: input.model,
-      prompt: input.prompt,
-      attachments: (input.attachments ?? []).map((attachment) => attachment.id),
-      runtime_mode: input.runtimeMode ?? "approval_required",
-      reasoning_effort: input.reasoningEffort ?? null,
-      fast: input.fast ?? false,
-      worktree: input.worktree ?? null,
-      ...(input.startFromOrigin ? { start_from_origin: true } : {}),
-      ...(input.chat ? { chat: true } : {}),
-    });
+    const response = await getClient().request(
+      {
+        type: "create_thread",
+        host: input.host,
+        harness: input.harness,
+        agent_id: input.agentId ?? null,
+        workspace_path: input.workspacePath,
+        model: input.model,
+        prompt: input.prompt,
+        attachments: (input.attachments ?? []).map((attachment) => attachment.id),
+        runtime_mode: input.runtimeMode ?? "approval_required",
+        reasoning_effort: input.reasoningEffort ?? null,
+        fast: input.fast ?? false,
+        worktree: input.worktree ?? null,
+        ...(input.startFromOrigin ? { start_from_origin: true } : {}),
+        ...(input.chat ? { chat: true } : {}),
+      },
+      input.worktree ? { timeoutMs: WORKTREE_START_TIMEOUT_MS } : {},
+    );
     if (response.type === "thread_created") {
       reconcileCreatedThread(tempId, response.thread_id, response.summary);
     }
@@ -2894,6 +2927,18 @@ export async function startThread(input: CreateThreadInput): Promise<StartThread
     return { ok: true };
   } catch (error) {
     const proto = toProtoError(error);
+    if (clientSource(proto)?.kind === "requestTimeout") {
+      pushToast({
+        variant: "info",
+        title: i18n.t("shell:start.stillStarting", {
+          host: getState().hosts[input.host]?.name ?? input.host,
+        }),
+        description: i18n.t("shell:start.stillStartingHint"),
+      });
+      await untilCreateReconciled(tempId);
+      if (input.fromDraft) setUi({ newThreadOpen: false });
+      return { ok: true };
+    }
     const current = getState();
     setState({
       ...current,

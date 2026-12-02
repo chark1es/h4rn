@@ -18,7 +18,9 @@
     "allProjects": "New thread…",
     "noHostYet": "No host yet? <pair>Pair a device</pair> or run <code>{{command}}</code> on the machine.",
     "failed": "Couldn't start the thread on {{host}}.",
-    "nothingRunning": "Nothing is running."
+    "nothingRunning": "Nothing is running.",
+    "stillStarting": "Still starting on {{host}}.",
+    "stillStartingHint": "Getting the branch can take a few minutes. The thread opens here when it's ready; there's no need to start it again."
   },
   "phoneIde": {
     "title": "The IDE is a desktop view.",

@@ -18,7 +18,9 @@
     "allProjects": "Nuevo hilo…",
     "noHostYet": "¿Aún no tienes un host? <pair>Vincula un dispositivo</pair> o ejecuta <code>{{command}}</code> en la máquina.",
     "failed": "No se pudo iniciar el hilo en {{host}}.",
-    "nothingRunning": "No hay nada en ejecución."
+    "nothingRunning": "No hay nada en ejecución.",
+    "stillStarting": "Todavía se está iniciando en {{host}}.",
+    "stillStartingHint": "Obtener la rama puede tardar unos minutos. El hilo se abrirá aquí cuando esté listo; no hace falta iniciarlo de nuevo."
   },
   "phoneIde": {
     "title": "El IDE es una vista de escritorio.",
