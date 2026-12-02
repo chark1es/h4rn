@@ -438,6 +438,7 @@ impl ProjectService {
             &busy,
             &leftovers,
             &self.chats_root(),
+            &|leftover| self.reclaim_leftover(leftover),
         )
         .await?;
 
@@ -593,6 +594,22 @@ impl ProjectService {
             }
         };
         let _ = tokio::time::timeout(SHUTDOWN_CLONE_WAIT, all).await;
+    }
+
+    /// Removes h4rn's own half-finished clone so a new clone can go there.
+    ///
+    /// The check and the removal happen under the clone list's lock, the
+    /// lock a new clone is registered under, so a folder that belongs to a
+    /// running clone (one that started after the caller looked) is never
+    /// removed.
+    fn reclaim_leftover(&self, leftover: &Unfinished) -> bool {
+        let jobs = lock(&self.clones);
+        if jobs.values().any(|job| {
+            job.clone.state == CloneState::Running && same_folder(&job.path, &leftover.path)
+        }) {
+            return false;
+        }
+        discard_partial(&leftover.path, leftover.fresh)
     }
 
     /// Records a clone as started; it stays recorded until its folder is a
@@ -971,7 +988,8 @@ async fn occupant(path: &Path, url: &str) -> Occupant {
 /// lands on it is refused.
 ///
 /// A half-cloned folder of this repository is cloned into again only when
-/// `leftovers` records it as h4rn's own unfinished clone; anything else
+/// `leftovers` records it as h4rn's own unfinished clone and `reclaim`
+/// removed it (it refuses a folder a running clone owns); anything else
 /// counts as occupied.
 async fn clone_destination(
     parent: &Path,
@@ -980,6 +998,7 @@ async fn clone_destination(
     busy: &[PathBuf],
     leftovers: &[Unfinished],
     reserved: &Path,
+    reclaim: &(dyn Fn(&Unfinished) -> bool + Send + Sync),
 ) -> Result<Destination, ProtoError> {
     const TYPE_ONE: &str = "Open Advanced and type a folder name.";
     let explicit = folder.is_some();
@@ -1023,7 +1042,7 @@ async fn clone_destination(
             Occupant::Same => return Ok(Destination::Reuse(path)),
             Occupant::Partial => {
                 if let Some(leftover) = leftovers.iter().find(|known| known.path == path)
-                    && discard_partial(&path, leftover.fresh)
+                    && reclaim(leftover)
                 {
                     return Ok(Destination::Clone {
                         path,
@@ -1671,6 +1690,81 @@ mod tests {
         assert!(
             lock(&projects.unfinished).is_empty(),
             "a finished clone is no longer recorded"
+        );
+    }
+
+    fn running_job(path: &Path) -> CloneJob {
+        let (cancel, _) = watch::channel(false);
+        let (_, ended) = watch::channel(false);
+        CloneJob {
+            clone: ProjectClone {
+                clone_id: "cln_running".into(),
+                host: HostId::new("host_test"),
+                url: "https://example.invalid/acme/api.git".into(),
+                path: path.display().to_string(),
+                state: CloneState::Running,
+                stage: CloneStage::Receiving,
+                stage_percent: None,
+                percent: None,
+                received_bytes: None,
+                bytes_per_second: None,
+                stalled: false,
+                error: None,
+                project: None,
+                reused: false,
+                started_at: Utc::now(),
+                finished_at: None,
+            },
+            cancel,
+            ended,
+            path: path.to_path_buf(),
+            ended_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_running_clone_folder_is_never_reclaimed_as_a_leftover() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let url = "https://example.invalid/acme/api.git";
+        let partial = home.path().join("h4rn/api");
+        if std::process::Command::new("git")
+            .arg("--version")
+            .status()
+            .is_err()
+        {
+            eprintln!("git is not available; skipping the clone test");
+            return;
+        }
+        half_clone(&partial, url);
+        let projects = service(data.path(), home.path());
+        let leftover = Unfinished {
+            path: partial.clone(),
+            fresh: true,
+        };
+        projects.note_unfinished(leftover.clone());
+        // A clone into the folder started after the caller listed the busy
+        // folders: it is running now, and its folder looks half-cloned.
+        lock(&projects.clones).insert("cln_running".into(), running_job(&partial));
+
+        let destination = clone_destination(
+            &home.path().join("h4rn"),
+            url,
+            None,
+            &[],
+            &[leftover],
+            &home.path().join("h4rn/chats"),
+            &|leftover| projects.reclaim_leftover(leftover),
+        )
+        .await;
+
+        assert!(
+            !matches!(&destination, Ok(Destination::Clone { path, .. }) if *path == partial),
+            "{destination:?}"
+        );
+        assert!(
+            partial.join(".git").exists(),
+            "the running clone's folder is left alone"
         );
     }
 
