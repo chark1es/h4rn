@@ -18,10 +18,23 @@
 //! daemon spawn CLIs or call providers in a loop. Sources are read side by
 //! side; a read runs on its own task, so a client that disconnects does not
 //! cancel it for the others waiting on it.
+//!
+//! Round two (ADR-064) adds three things around those reads:
+//!
+//! - [`poller`]: every source is read in the background on this machine's
+//!   interval, and each read is pushed to subscribed clients as an
+//!   `AccountLimitsChanged` frame;
+//! - [`remote`]: a signed-in daemon pushes its own sources to h4rn-connect
+//!   and reads every other machine's latest snapshot;
+//! - [`merge`]: the answer lists each account once across machines and
+//!   sources.
 
 pub mod merge;
+pub mod poller;
+pub mod remote;
+pub mod settings;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -29,11 +42,17 @@ use chrono::Utc;
 use h4rn_harness::HarnessError;
 use h4rn_protocol::{
     AccountLimit, AccountLimitSource, AccountLimitSourceKind, AccountLimitSourceState,
-    AccountLimitState, AccountLimitsReport, HarnessKind, ProxyEvent, ProxyProfileId,
+    AccountLimitState, AccountLimitsInterval, AccountLimitsMachineSnapshot,
+    AccountLimitsRemoteState, AccountLimitsReport, AccountLimitsSettings, HarnessKind, ProxyEvent,
+    ProxyProfileId,
 };
 use h4rn_proxy::ProxyService;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
+
+use self::remote::{REMOTE_TIMEOUT, REMOTE_TTL, RemoteError, RemoteLimits, UNSUPPORTED_TTL};
+use self::settings::AccountLimitsSettingsStore;
 
 use crate::harnesses::{HarnessCatalog, all_harness_kinds};
 use crate::hosts::HostInventory;
@@ -93,7 +112,43 @@ struct State {
     cache: HashMap<String, Cached>,
     /// The read running for each key; it settles with `Some(read)`.
     inflight: HashMap<String, watch::Receiver<Option<SourceRead>>>,
+    /// The sources that failed in the last background read.
+    failed: HashSet<String>,
+    /// When this machine's snapshot was last pushed.
+    pushed_at: Option<Instant>,
 }
+
+/// Which sources a report reads again instead of taking from the cache.
+#[derive(Clone, Debug)]
+enum Refresh {
+    /// None: the cache answers while it is fresh.
+    None,
+    /// Every source (still at most once per [`REFRESH_INTERVAL`]).
+    All,
+    /// Only these sources.
+    Keys(HashSet<String>),
+}
+
+impl Refresh {
+    fn covers(&self, key: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Keys(keys) => keys.contains(key),
+        }
+    }
+}
+
+/// The last read of other machines' snapshots.
+struct RemoteRead {
+    at: Instant,
+    state: AccountLimitsRemoteState,
+    snapshots: Vec<AccountLimitsMachineSnapshot>,
+}
+
+/// How many reports a slow subscriber may fall behind; only the newest
+/// matters.
+const CHANGES_CAPACITY: usize = 8;
 
 /// Reads and caches account limits for the Usage page.
 pub struct AccountLimitService {
@@ -101,6 +156,12 @@ pub struct AccountLimitService {
     hosts: Arc<HostInventory>,
     proxy: Arc<ProxyService>,
     state: Mutex<State>,
+    settings: AccountLimitsSettingsStore,
+    interval: watch::Sender<AccountLimitsInterval>,
+    changes: broadcast::Sender<AccountLimitsReport>,
+    remote: Option<Arc<dyn RemoteLimits>>,
+    /// Held across a connect read, so concurrent reports share one.
+    remote_read: tokio::sync::Mutex<Option<RemoteRead>>,
 }
 
 impl std::fmt::Debug for AccountLimitService {
@@ -117,12 +178,21 @@ impl AccountLimitService {
         catalog: Arc<dyn HarnessCatalog>,
         hosts: Arc<HostInventory>,
         proxy: Arc<ProxyService>,
+        settings: AccountLimitsSettingsStore,
+        remote: Option<Arc<dyn RemoteLimits>>,
     ) -> Arc<Self> {
+        let (interval, _) = watch::channel(settings.get().refresh_interval);
+        let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
         let service = Arc::new(Self {
             catalog,
             hosts,
             proxy: Arc::clone(&proxy),
             state: Mutex::new(State::default()),
+            settings,
+            interval,
+            changes,
+            remote,
+            remote_read: tokio::sync::Mutex::new(None),
         });
         let mut events = proxy.subscribe();
         let weak: Weak<Self> = Arc::downgrade(&service);
@@ -148,13 +218,100 @@ impl AccountLimitService {
         service
     }
 
-    /// Every source, local first, then the profiles that serve a harness,
-    /// then the ones that serve none.
+    /// Every account, this machine's sources first (local, then the
+    /// profiles that serve a harness, then the ones that serve none), then
+    /// other machines', each account listed once.
+    ///
+    /// A `refresh` also pushes the new report to subscribers and this
+    /// machine's snapshot to connect.
     pub async fn report(self: &Arc<Self>, refresh: bool) -> AccountLimitsReport {
+        let (local, _) = self
+            .local_report(if refresh { Refresh::All } else { Refresh::None })
+            .await;
+        if refresh {
+            self.push(&local).await;
+        }
+        let merged = self.merged(&local).await;
+        if refresh {
+            let _ = self.changes.send(merged.clone());
+        }
+        merged
+    }
+
+    /// Every merged report a background read or a refresh produced.
+    pub fn subscribe(&self) -> broadcast::Receiver<AccountLimitsReport> {
+        self.changes.subscribe()
+    }
+
+    /// This machine's settings.
+    pub fn settings(&self) -> AccountLimitsSettings {
+        self.settings.get()
+    }
+
+    /// Saves this machine's settings; a new interval re-plans the next
+    /// background read.
+    pub fn set_settings(
+        &self,
+        settings: AccountLimitsSettings,
+    ) -> Result<AccountLimitsSettings, String> {
+        let saved = self.settings.set(settings)?;
+        self.interval.send_replace(saved.refresh_interval);
+        Ok(saved)
+    }
+
+    /// Starts the background reads (see [`poller`]).
+    pub fn start_polling(self: &Arc<Self>) -> JoinHandle<()> {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(poller::run(
+            self.interval.subscribe(),
+            poller::FIRST_POLL_DELAY,
+            poller::RETRY_DELAY,
+            move |kind| {
+                let weak = weak.clone();
+                async move {
+                    match weak.upgrade() {
+                        Some(service) => service.poll(kind).await,
+                        None => false,
+                    }
+                }
+            },
+        ))
+    }
+
+    /// One background read: every source, or only the ones that failed.
+    /// Answers whether any source failed.
+    async fn poll(self: &Arc<Self>, kind: poller::Poll) -> bool {
+        let refresh = match kind {
+            poller::Poll::Full => Refresh::All,
+            poller::Poll::RetryFailed => Refresh::Keys(self.lock().failed.clone()),
+        };
+        let (local, failed) = self.local_report(refresh).await;
+        let any_failed = !failed.is_empty();
+        self.lock().failed = failed;
+        self.push(&local).await;
+        let merged = self.merged(&local).await;
+        let _ = self.changes.send(merged);
+        any_failed
+    }
+
+    /// This machine's own sources, and the cache keys of the ones whose read
+    /// failed and may succeed on a retry.
+    async fn local_report(
+        self: &Arc<Self>,
+        refresh: Refresh,
+    ) -> (AccountLimitsReport, HashSet<String>) {
         let plans = self.plans();
-        let reads =
-            futures::future::join_all(plans.iter().map(|plan| self.source(plan.clone(), refresh)))
-                .await;
+        let reads = futures::future::join_all(plans.iter().map(|plan| {
+            let refresh = refresh.covers(&plan.key());
+            self.source(plan.clone(), refresh)
+        }))
+        .await;
+        let failed: HashSet<String> = plans
+            .iter()
+            .zip(&reads)
+            .filter(|(_, read)| read.as_ref().is_some_and(read_failed))
+            .map(|(plan, _)| plan.key())
+            .collect();
         let mut sources: Vec<AccountLimitSource> = plans
             .into_iter()
             .zip(reads)
@@ -177,7 +334,135 @@ impl AccountLimitService {
             checked_at: Utc::now(),
             remote_state: None,
         };
-        merge::merge(&local, &merge::ThisMachine::default(), &[], None)
+        (local, failed)
+    }
+
+    /// `local` merged with every other machine's snapshot.
+    async fn merged(&self, local: &AccountLimitsReport) -> AccountLimitsReport {
+        let (this, snapshots, state) = self.remote_snapshots().await;
+        merge::merge(local, &this, &snapshots, Some(state))
+    }
+
+    /// Other machines' snapshots from connect, cached for [`REMOTE_TTL`]
+    /// (an older connect for [`UNSUPPORTED_TTL`]).
+    async fn remote_snapshots(
+        &self,
+    ) -> (
+        merge::ThisMachine,
+        Vec<AccountLimitsMachineSnapshot>,
+        AccountLimitsRemoteState,
+    ) {
+        let signed_out = (
+            merge::ThisMachine::default(),
+            Vec::new(),
+            AccountLimitsRemoteState::SignedOut,
+        );
+        let Some(remote) = &self.remote else {
+            return signed_out;
+        };
+        let Some(machine_id) = remote.machine_id() else {
+            return signed_out;
+        };
+        let mut cached = self.remote_read.lock().await;
+        let fresh = cached.as_ref().is_some_and(|read| {
+            let ttl = if read.state == AccountLimitsRemoteState::Unsupported {
+                UNSUPPORTED_TTL
+            } else {
+                REMOTE_TTL
+            };
+            read.at.elapsed() < ttl
+        });
+        if !fresh {
+            let fetched = tokio::time::timeout(REMOTE_TIMEOUT, remote.fetch())
+                .await
+                .unwrap_or_else(|_| Err(RemoteError::Failed("connect did not answer".into())));
+            let (state, snapshots) = match fetched {
+                Ok(snapshots) => (AccountLimitsRemoteState::Ok, snapshots),
+                Err(RemoteError::SignedOut) => (AccountLimitsRemoteState::SignedOut, Vec::new()),
+                Err(RemoteError::Unsupported) => {
+                    tracing::debug!(
+                        "connect has no account-limit routes; showing this machine only"
+                    );
+                    (AccountLimitsRemoteState::Unsupported, Vec::new())
+                }
+                Err(RemoteError::Failed(error)) => {
+                    // A failed read answers from what was last read, if any.
+                    tracing::debug!(%error, "could not read other machines' account limits");
+                    let previous = cached
+                        .take()
+                        .filter(|read| read.state == AccountLimitsRemoteState::Ok)
+                        .map(|read| read.snapshots)
+                        .unwrap_or_default();
+                    (AccountLimitsRemoteState::Unreachable, previous)
+                }
+            };
+            *cached = Some(RemoteRead {
+                at: Instant::now(),
+                state,
+                snapshots,
+            });
+        }
+        let read = cached.as_ref().expect("just filled");
+        let label = read
+            .snapshots
+            .iter()
+            .find(|snapshot| snapshot.machine_id == machine_id)
+            .map(|snapshot| snapshot.machine_name.clone())
+            .unwrap_or_default();
+        (
+            merge::ThisMachine {
+                id: machine_id,
+                label,
+            },
+            read.snapshots.clone(),
+            read.state,
+        )
+    }
+
+    /// Stores this machine's own sources on connect: at most once per
+    /// [`remote::PUSH_MIN_GAP`], never to a connect without the routes, and
+    /// never other machines' data.
+    async fn push(&self, local: &AccountLimitsReport) {
+        let Some(remote) = &self.remote else {
+            return;
+        };
+        if remote.machine_id().is_none() {
+            return;
+        }
+        {
+            let mut state = self.lock();
+            if state
+                .pushed_at
+                .is_some_and(|at| at.elapsed() < remote::PUSH_MIN_GAP)
+            {
+                return;
+            }
+            state.pushed_at = Some(Instant::now());
+        }
+        if let Ok(cached) = self.remote_read.try_lock()
+            && cached.as_ref().is_some_and(|read| {
+                read.state == AccountLimitsRemoteState::Unsupported
+                    && read.at.elapsed() < UNSUPPORTED_TTL
+            })
+        {
+            return;
+        }
+        let snapshot = snapshot_of(local);
+        match tokio::time::timeout(REMOTE_TIMEOUT, remote.push(&snapshot)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(RemoteError::Unsupported)) => {
+                tracing::debug!("connect has no account-limit routes; not sharing this machine's");
+                *self.remote_read.lock().await = Some(RemoteRead {
+                    at: Instant::now(),
+                    state: AccountLimitsRemoteState::Unsupported,
+                    snapshots: Vec::new(),
+                });
+            }
+            Ok(Err(error)) => {
+                tracing::debug!(?error, "could not share this machine's account limits");
+            }
+            Err(_) => tracing::debug!("connect did not take this machine's account limits in time"),
+        }
     }
 
     /// What each source covers right now.
@@ -368,6 +653,32 @@ impl AccountLimitService {
     }
 }
 
+/// Whether a source's read failed in a way a retry may fix: the source
+/// itself, or one of its accounts, errored (an expired sign-in needs the
+/// person, not a retry).
+fn read_failed(source: &AccountLimitSource) -> bool {
+    source.state == AccountLimitSourceState::Unreachable
+        || source.accounts.iter().any(|account| {
+            account.state == AccountLimitState::Error && account.detail_code.is_none()
+        })
+}
+
+/// What this machine shares with connect: its own sources as read, without
+/// any merge.
+fn snapshot_of(local: &AccountLimitsReport) -> AccountLimitsReport {
+    let mut snapshot = local.clone();
+    snapshot.remote_state = None;
+    for source in &mut snapshot.sources {
+        source.machine = None;
+        source.stale = false;
+        for account in &mut source.accounts {
+            account.machines.clear();
+            account.also_in.clear();
+        }
+    }
+    snapshot
+}
+
 /// Whether `kind` keeps using its own signed-in account while a proxy
 /// toggle routes it.
 ///
@@ -409,5 +720,255 @@ mod tests {
         };
         // A profile's read does not depend on which harnesses it serves.
         assert_eq!(proxy.key(), unrouted.key());
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
+    use h4rn_harness::FakeHarness;
+    use h4rn_harness::account_limits::identity::codex_identity;
+    use h4rn_protocol::AccountLimitsInterval;
+
+    use crate::harnesses::StaticHarnessCatalog;
+
+    /// Connect, as the service sees it.
+    struct FakeRemote {
+        machine_id: Option<String>,
+        fetch: Result<Vec<AccountLimitsMachineSnapshot>, RemoteError>,
+        fetches: AtomicUsize,
+        pushes: Mutex<Vec<AccountLimitsReport>>,
+    }
+
+    impl FakeRemote {
+        fn new(
+            machine_id: Option<&str>,
+            fetch: Result<Vec<AccountLimitsMachineSnapshot>, RemoteError>,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                machine_id: machine_id.map(str::to_owned),
+                fetch,
+                fetches: AtomicUsize::new(0),
+                pushes: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn pushes(&self) -> Vec<AccountLimitsReport> {
+            self.pushes.lock().expect("pushes").clone()
+        }
+    }
+
+    #[async_trait]
+    impl RemoteLimits for FakeRemote {
+        fn machine_id(&self) -> Option<String> {
+            self.machine_id.clone()
+        }
+
+        async fn push(&self, report: &AccountLimitsReport) -> Result<(), RemoteError> {
+            self.pushes.lock().expect("pushes").push(report.clone());
+            match &self.fetch {
+                Err(RemoteError::Unsupported) => Err(RemoteError::Unsupported),
+                _ => Ok(()),
+            }
+        }
+
+        async fn fetch(&self) -> Result<Vec<AccountLimitsMachineSnapshot>, RemoteError> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            self.fetch.clone()
+        }
+    }
+
+    fn address() -> String {
+        format!("{}@{}", "someone", "example.test")
+    }
+
+    /// A service over one fake Codex CLI signed in to `address()`.
+    fn service(remote: Option<Arc<FakeRemote>>) -> (Arc<AccountLimitService>, tempfile::TempDir) {
+        let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+        harness.account_limits().set(AccountLimit {
+            id: "codex".into(),
+            provider: "codex".into(),
+            label: Some(address()),
+            identity: codex_identity(&address(), None),
+            checked_at: Utc::now(),
+            ..AccountLimit::default()
+        });
+        let catalog: Arc<dyn HarnessCatalog> =
+            Arc::new(StaticHarnessCatalog::with(Arc::new(harness)));
+        let hosts = Arc::new(HostInventory::detect(Arc::clone(&catalog)));
+        hosts.set_installed(vec![HarnessKind::Codex]);
+        let dir = tempfile::tempdir().expect("dir");
+        let proxy = Arc::new(
+            ProxyService::open(
+                dir.path(),
+                Arc::new(h4rn_proxy::MemorySecretStore::new()),
+                h4rn_proxy::DEFAULT_CAPABILITY_TTL,
+            )
+            .expect("proxy"),
+        );
+        let service = AccountLimitService::new(
+            catalog,
+            hosts,
+            proxy,
+            AccountLimitsSettingsStore::in_memory(),
+            remote.map(|remote| remote as Arc<dyn RemoteLimits>),
+        );
+        (service, dir)
+    }
+
+    fn orion() -> AccountLimitsMachineSnapshot {
+        AccountLimitsMachineSnapshot {
+            machine_id: "m-orion".into(),
+            machine_name: "orion".into(),
+            received_at: Utc::now(),
+            stale: false,
+            report: AccountLimitsReport {
+                sources: vec![AccountLimitSource {
+                    id: LOCAL_ID.into(),
+                    kind: AccountLimitSourceKind::Local,
+                    accounts: vec![AccountLimit {
+                        id: "codex".into(),
+                        provider: "codex".into(),
+                        identity: codex_identity(&address(), None),
+                        checked_at: Utc::now(),
+                        ..AccountLimit::default()
+                    }],
+                    checked_at: Utc::now(),
+                    ..AccountLimitSource::default()
+                }],
+                ..AccountLimitsReport::default()
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn without_connect_the_report_is_this_machine_only() {
+        let (service, _dir) = service(None);
+        let report = service.report(false).await;
+        assert_eq!(
+            report.remote_state,
+            Some(AccountLimitsRemoteState::SignedOut)
+        );
+        assert_eq!(report.sources.len(), 1);
+        let account = &report.sources[0].accounts[0];
+        assert_eq!(account.machines.len(), 1);
+        assert!(account.machines[0].local);
+
+        // Signed out: connect is never asked.
+        let remote = FakeRemote::new(None, Ok(vec![orion()]));
+        let (service, _dir) = super::tests::service(Some(Arc::clone(&remote)));
+        let report = service.report(true).await;
+        assert_eq!(
+            report.remote_state,
+            Some(AccountLimitsRemoteState::SignedOut)
+        );
+        assert_eq!(remote.fetches.load(Ordering::SeqCst), 0);
+        assert!(remote.pushes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn other_machines_are_merged_in_and_only_this_machine_is_pushed() {
+        let mut own = orion();
+        own.machine_id = "m-this".into();
+        own.machine_name = "atlas".into();
+        let remote = FakeRemote::new(Some("m-this"), Ok(vec![own, orion()]));
+        let (service, _dir) = service(Some(Arc::clone(&remote)));
+        let mut changes = service.subscribe();
+        let report = service.report(true).await;
+        assert_eq!(report.remote_state, Some(AccountLimitsRemoteState::Ok));
+        // orion's only account is this machine's: its source is dropped.
+        assert_eq!(report.sources.len(), 1, "{report:?}");
+        let account = &report.sources[0].accounts[0];
+        let machines: Vec<(&str, &str, bool)> = account
+            .machines
+            .iter()
+            .map(|m| (m.id.as_str(), m.label.as_str(), m.local))
+            .collect();
+        assert_eq!(
+            machines,
+            [("m-this", "atlas", true), ("m-orion", "orion", false)]
+        );
+        assert_eq!(account.also_in.len(), 1);
+        // The refresh went out to subscribers, merged.
+        assert_eq!(changes.recv().await.expect("frame"), report);
+        // What was pushed is this machine's own read, unmerged.
+        let pushed = remote.pushes();
+        assert_eq!(pushed.len(), 1);
+        assert_eq!(pushed[0].remote_state, None);
+        assert!(pushed[0].sources[0].accounts[0].machines.is_empty());
+        assert!(pushed[0].sources[0].accounts[0].also_in.is_empty());
+        // The connect read is cached; a second report does not ask again.
+        service.report(false).await;
+        assert_eq!(remote.fetches.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_older_connect_is_left_alone_and_an_unreachable_one_degrades() {
+        let remote = FakeRemote::new(Some("m-this"), Err(RemoteError::Unsupported));
+        let (service, _dir) = service(Some(Arc::clone(&remote)));
+        let report = service.report(true).await;
+        assert_eq!(
+            report.remote_state,
+            Some(AccountLimitsRemoteState::Unsupported)
+        );
+        assert_eq!(report.sources.len(), 1);
+        // The push's 404 is remembered: no read, and no second push.
+        assert_eq!(remote.fetches.load(Ordering::SeqCst), 0);
+        service.lock().pushed_at = None;
+        service.poll(poller::Poll::Full).await;
+        assert_eq!(remote.pushes().len(), 1);
+        assert_eq!(remote.fetches.load(Ordering::SeqCst), 0);
+
+        let remote = FakeRemote::new(
+            Some("m-this"),
+            Err(RemoteError::Failed("connection refused".into())),
+        );
+        let (service, _dir) = super::tests::service(Some(Arc::clone(&remote)));
+        let report = service.report(false).await;
+        assert_eq!(
+            report.remote_state,
+            Some(AccountLimitsRemoteState::Unreachable)
+        );
+        assert_eq!(report.sources.len(), 1, "this machine still answers");
+    }
+
+    #[tokio::test]
+    async fn a_background_read_is_broadcast_and_the_interval_is_saved() {
+        let (service, _dir) = service(None);
+        let mut changes = service.subscribe();
+        assert!(!service.poll(poller::Poll::Full).await, "nothing failed");
+        let report = changes.recv().await.expect("frame");
+        assert_eq!(report.sources[0].accounts[0].id, "codex");
+        let mut interval = service.interval.subscribe();
+        let saved = service
+            .set_settings(AccountLimitsSettings {
+                refresh_interval: AccountLimitsInterval::OneMinute,
+            })
+            .expect("save");
+        assert_eq!(saved.refresh_interval, AccountLimitsInterval::OneMinute);
+        assert_eq!(service.settings(), saved);
+        assert!(interval.has_changed().expect("open"));
+        assert_eq!(
+            *interval.borrow_and_update(),
+            AccountLimitsInterval::OneMinute
+        );
+    }
+
+    #[test]
+    fn only_a_retryable_failure_is_retried() {
+        let mut source = AccountLimitSource {
+            accounts: vec![AccountLimit {
+                state: AccountLimitState::Error,
+                ..AccountLimit::default()
+            }],
+            ..AccountLimitSource::default()
+        };
+        assert!(read_failed(&source));
+        source.accounts[0].detail_code = Some(h4rn_protocol::AccountLimitDetailCode::SignInExpired);
+        assert!(!read_failed(&source), "an expired sign-in needs the person");
+        source.accounts.clear();
+        source.state = AccountLimitSourceState::Unreachable;
+        assert!(read_failed(&source));
+        source.state = AccountLimitSourceState::ManagementKeyRejected;
+        assert!(!read_failed(&source));
     }
 }

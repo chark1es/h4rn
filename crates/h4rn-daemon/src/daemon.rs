@@ -833,6 +833,12 @@ impl DaemonBuilder {
             Arc::clone(&catalog),
             Arc::clone(&hosts),
             Arc::clone(&proxy),
+            crate::account_limits::settings::AccountLimitsSettingsStore::open(
+                &self.config.data_dir,
+            ),
+            remote.as_ref().map(|remote| {
+                Arc::clone(&remote.client) as Arc<dyn crate::account_limits::remote::RemoteLimits>
+            }),
         );
 
         let relay_dialer = Arc::new(crate::remote::RelayDialer::new());
@@ -1282,6 +1288,7 @@ impl Daemon {
         // waiting for the next topology report, which may never come while the
         // peer set is stable.
         remote_tasks.push(tokio::spawn(mcp.peers().run_retries()));
+        remote_tasks.push(self.account_limits.start_polling());
         remote_tasks.push(tokio::spawn(proxy_usage_ingest_loop(
             Arc::clone(&self.proxy),
             Arc::clone(&self.meter),

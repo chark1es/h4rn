@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::server::Connection;
 
+pub(super) mod account_limits;
 pub(super) mod acp_agents;
 pub(super) mod alerts;
 pub(super) mod forge;
@@ -89,6 +90,7 @@ declare_services! {
     Mcp => mcp,
     Subagents => subagents,
     Usage => usage,
+    AccountLimits => account_limits,
     HarnessVersions => harness_versions,
     HarnessModels => harness_models,
     AcpAgents => acp_agents,

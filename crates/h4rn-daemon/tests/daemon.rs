@@ -6678,3 +6678,82 @@ async fn account_limits_follow_routing_between_the_local_cli_and_a_proxy_profile
     assert_eq!(report.sources[0].harnesses, [HarnessKind::Codex]);
     assert_eq!(limits.reads(), 1, "the routed CLI is not probed");
 }
+
+#[tokio::test]
+async fn account_limits_push_a_frame_on_refresh_and_keep_their_interval() {
+    use h4rn_protocol::{
+        AccountLimit, AccountLimitsInterval, AccountLimitsRemoteState, AccountLimitsSettings,
+    };
+
+    let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+    harness.account_limits().set(AccountLimit {
+        id: "codex".into(),
+        provider: "codex".into(),
+        ..AccountLimit::default()
+    });
+    let daemon = boot_inner(ThreadManagerOptions::default(), harness, true).await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+
+    // Not signed in to connect: this machine only, and the report says so.
+    let report = account_limits(&mut client, false).await;
+    assert_eq!(
+        report.remote_state,
+        Some(AccountLimitsRemoteState::SignedOut)
+    );
+    assert!(report.sources[0].accounts[0].machines[0].local);
+
+    // A refresh answers and also reaches every subscriber as a frame.
+    let id = client
+        .send(ClientRequest::GetAccountLimits { refresh: true })
+        .await;
+    let (mut answered, mut pushed) = (None, None);
+    while answered.is_none() || pushed.is_none() {
+        match client.read_frame().await {
+            ServerFrame::Response { id: got, result } if got == id => {
+                answered = Some(result.expect("account limits"));
+            }
+            ServerFrame::AccountLimitsChanged { report } => pushed = Some(report),
+            _ => {}
+        }
+    }
+    match answered {
+        Some(ResponseBody::AccountLimits { report }) => {
+            assert_eq!(Some(report), pushed, "the frame carries the same report");
+        }
+        other => panic!("unexpected GetAccountLimits response: {other:?}"),
+    }
+
+    let settings = |response| match response {
+        ResponseBody::AccountLimitsSettings { settings } => settings,
+        other => panic!("unexpected account-limit settings response: {other:?}"),
+    };
+    let current = settings(
+        client
+            .request(ClientRequest::GetAccountLimitsSettings)
+            .await
+            .expect("get settings"),
+    );
+    assert_eq!(current.refresh_interval, AccountLimitsInterval::FiveMinutes);
+    let saved = settings(
+        client
+            .request(ClientRequest::SetAccountLimitsSettings {
+                settings: AccountLimitsSettings {
+                    refresh_interval: AccountLimitsInterval::FifteenMinutes,
+                },
+            })
+            .await
+            .expect("set settings"),
+    );
+    assert_eq!(
+        saved.refresh_interval,
+        AccountLimitsInterval::FifteenMinutes
+    );
+    let reread = settings(
+        client
+            .request(ClientRequest::GetAccountLimitsSettings)
+            .await
+            .expect("get settings"),
+    );
+    assert_eq!(reread, saved);
+}

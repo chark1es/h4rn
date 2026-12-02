@@ -17,11 +17,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Utc;
 use h4rn_protocol::{
-    AuditIngestRequest, ConnectDeviceKind, ConnectMeResponse, ConnectSessionTokens,
-    DeviceGrantPollRequest, DeviceGrantPollResponse, DeviceGrantStartRequest,
-    DeviceGrantStartResponse, DeviceGrantStatus, DeviceRegistration, MachineAddressesUpdate,
-    MachineHostInput, MachineHostsUpdate, PairingClaimRequest, PairingClaimResponse,
-    PairingCreateRequest, PairingCreateResponse, UsageSyncRequest, UsageSyncResponse,
+    AccountLimitsMachineSnapshot, AccountLimitsReport, AccountLimitsSnapshots, AuditIngestRequest,
+    ConnectDeviceKind, ConnectMeResponse, ConnectSessionTokens, DeviceGrantPollRequest,
+    DeviceGrantPollResponse, DeviceGrantStartRequest, DeviceGrantStartResponse, DeviceGrantStatus,
+    DeviceRegistration, MachineAddressesUpdate, MachineHostInput, MachineHostsUpdate,
+    PairingClaimRequest, PairingClaimResponse, PairingCreateRequest, PairingCreateResponse,
+    UsageSyncRequest, UsageSyncResponse,
 };
 use h4rn_transport::keys::{DeviceIdentity, FileKeyStore, KeyStore as _};
 use reqwest::Method;
@@ -29,6 +30,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::credentials::Credentials;
+use crate::account_limits::remote::{RemoteError, RemoteLimits};
 use crate::hosts;
 
 /// How early a token is refreshed before it expires.
@@ -789,6 +791,23 @@ impl ConnectClient {
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<reqwest::Response> {
+        let response = self.authorized_any(method, path, body).await?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            bail!("h4rn-connect returned status {status}: {text}");
+        }
+        Ok(response)
+    }
+
+    /// Sends a proof-authenticated request, refreshing the token once on a
+    /// 401, and returns whatever connect answered.
+    async fn authorized_any(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<reqwest::Response> {
         let mut refreshed = false;
         loop {
             let token = self.fresh_access_token().await?;
@@ -800,13 +819,36 @@ impl ConnectClient {
                 self.refresh().await?;
                 continue;
             }
-            if !response.status().is_success() {
-                let status = response.status();
-                let text = response.text().await.unwrap_or_default();
-                bail!("h4rn-connect returned status {status}: {text}");
-            }
             return Ok(response);
         }
+    }
+
+    /// An account-limits call (ADR-064): 404 from a connect that predates
+    /// the routes is [`RemoteError::Unsupported`]; nothing from the body is
+    /// kept but the parsed reply.
+    async fn account_limits_call(
+        &self,
+        method: Method,
+        body: Option<Vec<u8>>,
+    ) -> std::result::Result<reqwest::Response, RemoteError> {
+        if !self.is_logged_in() {
+            return Err(RemoteError::SignedOut);
+        }
+        let response = self
+            .authorized_any(method, ACCOUNT_LIMITS_PATH, body)
+            .await
+            .map_err(|error| RemoteError::Failed(format!("{error:#}")))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(RemoteError::Unsupported);
+        }
+        if !status.is_success() {
+            return Err(RemoteError::Failed(format!(
+                "h4rn-connect answered HTTP {}",
+                status.as_u16()
+            )));
+        }
+        Ok(response)
     }
 
     async fn authorized_json<T: DeserializeOwned>(
@@ -838,6 +880,32 @@ impl ConnectClient {
             .context("serialise request body")?;
         self.authorized(method, path, bytes).await?;
         Ok(())
+    }
+}
+
+/// Connect's account-limits route (ADR-064).
+const ACCOUNT_LIMITS_PATH: &str = "/v1/account-limits";
+
+#[async_trait::async_trait]
+impl RemoteLimits for ConnectClient {
+    fn machine_id(&self) -> Option<String> {
+        ConnectClient::machine_id(self)
+    }
+
+    async fn push(&self, report: &AccountLimitsReport) -> std::result::Result<(), RemoteError> {
+        let body = serde_json::to_vec(report)
+            .map_err(|error| RemoteError::Failed(format!("could not encode: {error}")))?;
+        self.account_limits_call(Method::PUT, Some(body)).await?;
+        Ok(())
+    }
+
+    async fn fetch(&self) -> std::result::Result<Vec<AccountLimitsMachineSnapshot>, RemoteError> {
+        let response = self.account_limits_call(Method::GET, None).await?;
+        let snapshots: AccountLimitsSnapshots = response
+            .json()
+            .await
+            .map_err(|_| RemoteError::Failed("h4rn-connect sent an unreadable reply".into()))?;
+        Ok(snapshots.machines)
     }
 }
 
