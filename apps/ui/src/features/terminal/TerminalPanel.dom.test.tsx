@@ -54,8 +54,16 @@ vi.mock("./TerminalView", () => ({
       props.onShell?.(props.shell?.path ?? fakes.spawned);
       props.onTitle?.("Administrator: C:\\WINDOWS\\system32\\cmd.exe");
     }, []);
-    // Stands in for xterm's input, which keeps Tab for the shell.
-    return <textarea aria-label="Terminal input" />;
+    // Stands in for xterm's input, which keeps Tab for the shell, and for
+    // the output's own controls (Retry).
+    return (
+      <>
+        <div className="terminal-surface">
+          <textarea aria-label="Terminal input" />
+        </div>
+        <button type="button">Try again</button>
+      </>
+    );
   },
 }));
 
@@ -446,8 +454,14 @@ describe("TerminalPanel", () => {
     // Focus in the active terminal's input: Tab is not the app's.
     // Only the active terminal's view is shown.
     const input = screen.getByRole("textbox", { name: "Terminal input" });
+    // Not for the output's Retry button, only for xterm itself.
+    act(() => screen.getByRole("button", { name: "Try again" }).focus());
+    expect(hint()).toBeNull();
     act(() => input.focus());
     expect(hint()).toBe("Ctrl+Shift+F6 to reach terminal controls");
+    act(() => screen.getByRole("button", { name: "Try again" }).focus());
+    expect(hint()).toBeNull();
+    act(() => input.focus());
     const tab = fireEvent.keyDown(input, { key: "Tab", code: "Tab" });
     expect(tab).toBe(true);
     expect(document.activeElement).toBe(input);

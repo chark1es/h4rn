@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 
-import { focusTerminalControls, registerTerminalControls } from "./focus-controls";
+import { rebind, resetAllBindings, resetBinding } from "@/lib/keybindings";
+import { focusTerminalControls, leavesTerminal, registerTerminalControls } from "./focus-controls";
 
 const cleanups: Array<() => void> = [];
 
@@ -17,7 +18,11 @@ function panel(focus: () => boolean) {
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  resetAllBindings();
 });
+
+const keydown = (init: KeyboardEventInit) =>
+  new KeyboardEvent("keydown", { cancelable: true, ...init });
 
 describe("focusTerminalControls", () => {
   it("does nothing without a shown panel", () => {
@@ -73,5 +78,39 @@ describe("focusTerminalControls", () => {
     cleanups.push(() => dialog.remove());
     expect(focusTerminalControls()).toBe(false);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("leavesTerminal", () => {
+  it("keeps Tab and Shift+Tab for the shell while the command has a chord", () => {
+    panel(() => true);
+    expect(leavesTerminal(keydown({ key: "Tab", code: "Tab" }))).toBe(false);
+    expect(leavesTerminal(keydown({ key: "Tab", code: "Tab", shiftKey: true }))).toBe(false);
+    expect(leavesTerminal(keydown({ key: "F6", code: "F6", ctrlKey: true, shiftKey: true }))).toBe(
+      true,
+    );
+  });
+
+  it("lets Shift+Tab out and moves focus when every chord is taken", () => {
+    rebind("terminal.focusControls", "mod+shift+f9");
+    rebind("sidebar.toggle", "mod+shift+f6");
+    rebind("panel.toggle", "mod+shift+f7");
+    rebind("view.toggle", "mod+shift+f8");
+    resetBinding("terminal.focusControls");
+    const calls: string[] = [];
+    panel(() => {
+      calls.push("focus");
+      return true;
+    });
+    // Plain Tab still completes in the shell.
+    expect(leavesTerminal(keydown({ key: "Tab", code: "Tab" }))).toBe(false);
+    const event = keydown({ key: "Tab", code: "Tab", shiftKey: true });
+    expect(leavesTerminal(event)).toBe(true);
+    expect(calls).toEqual(["focus"]);
+    expect(event.defaultPrevented).toBe(true);
+    // Shift+Tab with another modifier is still the shell's.
+    expect(
+      leavesTerminal(keydown({ key: "Tab", code: "Tab", shiftKey: true, ctrlKey: true })),
+    ).toBe(false);
   });
 });

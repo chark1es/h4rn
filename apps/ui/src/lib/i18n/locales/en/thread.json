@@ -366,7 +366,7 @@
     "controlsHint": "{{shortcut}} moves focus here from the terminal",
     "reachControls": "<kbd/> to reach terminal controls",
     "reachControlsText": "{{shortcut}} to reach terminal controls",
-    "setControls": "Set a shortcut for {{command}} in Settings → Shortcuts",
+    "setControls": "Shift+Tab to reach terminal controls · set a shortcut in Settings → Shortcuts",
     "defaultShell": "Default shell",
     "defaultHint": "Default",
     "tabTip": "{{title}} on {{host}}",

@@ -71,6 +71,24 @@ export function focusControlsHint(): { shortcut: string; text: string } {
       };
 }
 
+/**
+ * Whether xterm must leave `event` alone because it takes focus out of the
+ * terminal: the "focus terminal controls" chord, which the app's shortcut
+ * handler runs, or, only while that command has no chord at all, Shift+Tab,
+ * which runs the command here. Plain Tab, and Shift+Tab while a chord is
+ * bound, stay with the shell.
+ */
+export function leavesTerminal(event: KeyboardEvent): boolean {
+  if (isFocusControlsChord(event)) return true;
+  const shiftTab =
+    event.key === "Tab" && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+  if (!shiftTab || bindingFor("terminal.focusControls") !== "") return false;
+  // Moved: keep the browser from moving focus again. Not moved (a modal is
+  // open): the browser's own Shift+Tab still leaves xterm.
+  if (event.type === "keydown" && focusTerminalControls()) event.preventDefault();
+  return true;
+}
+
 /** Whether a key event is the "focus terminal controls" chord (any phase). */
 export function isFocusControlsChord(event: KeyboardEvent): boolean {
   const chord = chordFromEvent(event);

@@ -3294,8 +3294,9 @@ it keeps the name it runs under). On Windows they are Command Prompt, Windows
 PowerShell, PowerShell 7 (`pwsh.exe` on `PATH`, else
 `%ProgramFiles%\PowerShell\7`), Git Bash (found from the `git.exe` on `PATH`,
 `%ProgramFiles%`, `%ProgramFiles(x86)%` or the per-user
-`%LOCALAPPDATA%\Programs\Git`, never `System32\bash.exe`) and one entry per
-WSL distro from `wsl.exe -l -q`. `PATH` lookups on Windows match the exact
+`%LOCALAPPDATA%\Programs\Git`, never `System32\bash.exe`), Nushell
+(`nu.exe` on `PATH`, named `nu` as on Unix) and one entry per WSL distro from
+`wsl.exe -l -q`. `PATH` lookups on Windows match the exact
 `.exe` name in absolute folders only, so a `pwsh.cmd` or `git.cmd` wrapper,
 which a PTY cannot start without `cmd`, is skipped. `wsl.exe -l -q` has a 2 s
 limit: when it runs out a plain `WSL` entry stands in (a cold VM can be slow),
@@ -3327,9 +3328,11 @@ keyboard way out of xterm, its default falls back to Ctrl+Shift+F7, then
 Ctrl+Shift+F8, when a binding saved on another command holds the previous
 one (not Ctrl+Alt+F-keys, which switch consoles on Linux). The one
 effective binding feeds the hint, `aria-keyshortcuts`, matching and xterm's
-pass-through alike. Only if all three are taken is it unbound, and the hint
-then says to set one in Settings → Shortcuts, where the row names the
-command holding its default. The command does nothing while any
+pass-through alike. Only if all three are taken is it unbound; then, and
+only then, Shift+Tab leaves xterm for the terminal controls (plain Tab stays
+with the shell), and the hint says so and points to Settings → Shortcuts,
+where the row names the command holding its default and Reset names the
+chord it would actually restore. The command does nothing while any
 `aria-modal` dialog is open, and reports success only when focus moved. Picking one sends
 its `path` and `args` to `TerminalOpen`; nothing new is needed there. A tab is
 labelled with the shell's short name and OSC titles no longer replace it

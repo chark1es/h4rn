@@ -180,6 +180,8 @@
     "pressNew": "新しいショートカットを押してください。Esc でキャンセルします。",
     "resetLabel": "{{command}} を {{shortcut}} にリセット",
     "resetTitle": "{{shortcut}} にリセット",
+    "resetLabelUnset": "{{command}} を既定値にリセット",
+    "resetTitleUnset": "既定値にリセット",
     "recordingLabel": "{{command}} のショートカットを記録中",
     "changeLabel": "{{command}} のショートカットを変更（現在は {{shortcut}}）",
     "pressKeys": "キーを押してください…"

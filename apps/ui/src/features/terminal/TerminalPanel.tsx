@@ -114,9 +114,12 @@ export function TerminalPanel({
   useEffect(() => {
     const output = outputRef.current;
     if (!hasTabs || !output) return;
-    const onIn = () => setOutputFocused(true);
+    // xterm itself, not the output's other controls (Retry, Reconnect).
+    const inXterm = (target: EventTarget | null) =>
+      target instanceof Element && output.contains(target) && !!target.closest(".terminal-surface");
+    const onIn = (event: FocusEvent) => setOutputFocused(inXterm(event.target));
     const onOut = (event: FocusEvent) => {
-      if (!output.contains(event.relatedTarget as Node | null)) setOutputFocused(false);
+      if (!inXterm(event.relatedTarget)) setOutputFocused(false);
     };
     output.addEventListener("focusin", onIn);
     output.addEventListener("focusout", onOut);

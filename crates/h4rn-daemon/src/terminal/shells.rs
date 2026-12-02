@@ -262,6 +262,11 @@ pub fn windows_candidates(
         candidates.push(Candidate::new("Git Bash", bash).with_args(&["--login", "-i"]));
     }
 
+    // Nushell, named as on Unix; only the exact `nu.exe` (see above).
+    if let Some(nu) = find_on_windows_path(&env.path, "nu.exe", &exists) {
+        candidates.push(Candidate::new("nu", nu));
+    }
+
     if let Some(wsl) = wsl_path(env).filter(|path| exists(path)) {
         match wsl_distros {
             Some(distros) => {
@@ -825,7 +830,8 @@ mod tests {
         assert_eq!(candidates[0].path, r"C:\Tools\pwsh.exe");
         // The daemon's fallback default is the bare command `pwsh`.
         let shells = finish("pwsh", candidates, windows_path_key);
-        assert_eq!(names(&shells), vec!["PowerShell 7", "Git Bash"]);
+        // Everything "exists" here, so C:\Tools\nu.exe is offered too.
+        assert_eq!(names(&shells), vec!["PowerShell 7", "Git Bash", "nu"]);
         assert_eq!(shells[0].path, "pwsh");
         assert!(shells[0].default);
     }
@@ -933,6 +939,36 @@ mod tests {
         ];
         let candidates = windows_candidates(&env, |path| installed.contains(&path), None);
         assert_eq!(candidates[0].path, r"C:\Program Files\Git\bin\bash.exe");
+    }
+
+    #[test]
+    fn windows_offers_nushell_from_path() {
+        let env = WindowsEnv {
+            path: vec![
+                r"C:\Users\ada\shims".into(),
+                r"C:\Users\ada\.cargo\bin".into(),
+                r"C:\Program Files\nu\bin".into(),
+            ],
+            ..windows_env()
+        };
+        // A nu.cmd shim is skipped; the first real nu.exe is offered as on Unix.
+        let installed = [
+            r"C:\WINDOWS\system32\cmd.exe",
+            r"C:\Program Files\Git\bin\bash.exe",
+            r"C:\Users\ada\shims\nu.cmd",
+            r"C:\Users\ada\.cargo\bin\nu.exe",
+            r"C:\Program Files\nu\bin\nu.exe",
+        ];
+        let candidates = windows_candidates(&env, |path| installed.contains(&path), None);
+        let shells = finish(r"C:\WINDOWS\system32\cmd.exe", candidates, windows_path_key);
+        assert_eq!(names(&shells), vec!["cmd", "Git Bash", "nu"]);
+        assert_eq!(shells[2].path, r"C:\Users\ada\.cargo\bin\nu.exe");
+        assert!(shells[2].args.is_empty());
+
+        // Nushell as the default (a bare `nu`) is listed once.
+        let candidates = windows_candidates(&env, |path| installed.contains(&path), None);
+        let shells = finish("nu", candidates, windows_path_key);
+        assert_eq!(names(&shells), vec!["nu", "cmd", "Git Bash"]);
     }
 
     #[test]

@@ -76,6 +76,7 @@ import {
   useLocalePreference,
 } from "@/lib/i18n";
 import {
+  bindingAfterReset,
   bindingFor,
   COMMAND_GROUPS,
   COMMANDS,
@@ -782,6 +783,8 @@ function ShortcutRow({
   const unbound = bindingFor(command.id) === "";
   // Its default is held by a binding saved on another command.
   const taken = defaultTakenBy(command.id);
+  // What Reset gives: the default, a fallback, or nothing when all are taken.
+  const afterReset = bindingAfterReset(command.id);
 
   useEffect(() => {
     if (!recording) return;
@@ -843,11 +846,16 @@ function ShortcutRow({
             className="q-btn ghost"
             style={{ height: 24 }}
             onClick={() => resetBinding(command.id)}
-            aria-label={t("shortcuts.resetLabel", {
-              command: name,
-              shortcut: chordText(command.binding),
-            })}
-            title={t("shortcuts.resetTitle", { shortcut: chordText(command.binding) })}
+            aria-label={
+              afterReset
+                ? t("shortcuts.resetLabel", { command: name, shortcut: chordText(afterReset) })
+                : t("shortcuts.resetLabelUnset", { command: name })
+            }
+            title={
+              afterReset
+                ? t("shortcuts.resetTitle", { shortcut: chordText(afterReset) })
+                : t("shortcuts.resetTitleUnset")
+            }
           >
             {t("common:reset")}
           </button>

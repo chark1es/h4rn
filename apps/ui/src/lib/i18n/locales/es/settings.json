@@ -184,6 +184,8 @@
     "pressNew": "Pulsa el nuevo atajo. Esc cancela.",
     "resetLabel": "Restablecer {{command}} a {{shortcut}}",
     "resetTitle": "Restablecer a {{shortcut}}",
+    "resetLabelUnset": "Restablecer {{command}} al valor predeterminado",
+    "resetTitleUnset": "Restablecer al valor predeterminado",
     "recordingLabel": "Grabando un atajo para {{command}}",
     "changeLabel": "Cambiar el atajo de {{command}}, ahora {{shortcut}}",
     "pressKeys": "Pulsa las teclas…"

@@ -169,7 +169,7 @@ describe("a saved binding on a chord that became another command's default", () 
     expect(keys.bindingFor("terminal.focusControls")).toBe("");
     expect(controls.focusControlsText()).toBe("");
     expect(controls.focusControlsHint().text).toBe(
-      "Set a shortcut for Focus terminal controls in Settings → Shortcuts",
+      "Shift+Tab to reach terminal controls · set a shortcut in Settings → Shortcuts",
     );
     keys.resetAllBindings();
   });

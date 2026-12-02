@@ -79,3 +79,28 @@ describe("Settings → Shortcuts when a default chord is taken", () => {
     expect(button.textContent).toBe("Not set");
   });
 });
+
+describe("Settings → Shortcuts reset", () => {
+  it("names the chord a reset would actually give", () => {
+    rebind("terminal.focusControls", "mod+shift+f9");
+    rebind("sidebar.toggle", "mod+shift+f6");
+    render(<SettingsPage section="shortcuts" />);
+    // F6 is held by Toggle sidebar, so a reset lands on the F7 fallback.
+    const reset = screen.getByRole("button", {
+      name: "Reset Focus terminal controls to Ctrl+Shift+F7",
+    });
+    expect(reset.getAttribute("title")).toBe("Reset to Ctrl+Shift+F7");
+  });
+
+  it("says Reset to default when a reset would leave it unset", () => {
+    rebind("terminal.focusControls", "mod+shift+f9");
+    rebind("sidebar.toggle", "mod+shift+f6");
+    rebind("panel.toggle", "mod+shift+f7");
+    rebind("view.toggle", "mod+shift+f8");
+    render(<SettingsPage section="shortcuts" />);
+    const reset = screen.getByRole("button", {
+      name: "Reset Focus terminal controls to default",
+    });
+    expect(reset.getAttribute("title")).toBe("Reset to default");
+  });
+});

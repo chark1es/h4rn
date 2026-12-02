@@ -466,8 +466,14 @@ function savedOnOther(binding: string, id: CommandId): CommandId | null {
  * shortcut and never matches.
  */
 export function bindingFor(id: CommandId): string {
-  const saved = overrides[id];
-  if (saved !== undefined) return saved;
+  return overrides[id] ?? bindingAfterReset(id);
+}
+
+/**
+ * The chord `id` would have without its own saved binding: its default, or
+ * the first free fallback, or `""`. What Settings' Reset would give it.
+ */
+export function bindingAfterReset(id: CommandId): string {
   const spec = commandSpec(id);
   for (const candidate of [spec.binding, ...(spec.fallbacks ?? [])]) {
     if (!savedOnOther(candidate, id)) return candidate;

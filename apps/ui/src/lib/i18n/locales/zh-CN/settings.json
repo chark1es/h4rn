@@ -180,6 +180,8 @@
     "pressNew": "按下新的快捷键。按 Esc 取消。",
     "resetLabel": "将 {{command}} 重置为 {{shortcut}}",
     "resetTitle": "重置为 {{shortcut}}",
+    "resetLabelUnset": "将 {{command}} 重置为默认值",
+    "resetTitleUnset": "重置为默认值",
     "recordingLabel": "正在为 {{command}} 录制快捷键",
     "changeLabel": "修改 {{command}} 的快捷键，当前为 {{shortcut}}",
     "pressKeys": "请按键…"

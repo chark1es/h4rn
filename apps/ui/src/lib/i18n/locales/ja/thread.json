@@ -352,7 +352,7 @@
     "controlsHint": "{{shortcut}} でターミナルからここにフォーカスを移動",
     "reachControls": "<kbd/> でターミナルの操作へ移動",
     "reachControlsText": "{{shortcut}} でターミナルの操作へ移動",
-    "setControls": "設定 → ショートカットで「{{command}}」のショートカットを設定してください",
+    "setControls": "Shift+Tab でターミナルの操作へ移動 · 設定 → ショートカットでショートカットを設定できます",
     "defaultShell": "デフォルトのシェル",
     "defaultHint": "デフォルト",
     "tabTip": "{{host}} の {{title}}",

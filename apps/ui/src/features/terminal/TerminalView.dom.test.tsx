@@ -56,7 +56,7 @@ describe("TerminalView", () => {
     const input = await screen.findByRole("textbox", { name: "Terminal input" });
     const id = input.getAttribute("aria-describedby") as string;
     expect(document.getElementById(id)?.textContent).toBe(
-      "Set a shortcut for Focus terminal controls in Settings → Shortcuts",
+      "Shift+Tab to reach terminal controls · set a shortcut in Settings → Shortcuts",
     );
   });
 });
