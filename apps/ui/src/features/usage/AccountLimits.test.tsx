@@ -25,6 +25,7 @@ const mock = vi.hoisted(() => ({
     threads: {} as Record<string, unknown>,
     localHostId: "atlas",
     hosts: {} as Record<string, unknown>,
+    hostSwitches: {} as Record<string, unknown>,
   },
   requests: [] as Array<{ type: string; refresh?: boolean }>,
   responses: {} as Record<string, unknown>,
@@ -83,6 +84,9 @@ function account(fields: Partial<AccountLimit> & Pick<AccountLimit, "id">): Acco
     detail_code: null,
     machines: [],
     also_in: [],
+    aliases: [],
+    read_on: null,
+    stale: false,
     checked_at: at(-2 * MIN),
     ...fields,
   };
@@ -235,6 +239,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   mock.app.hosts = {};
+  mock.app.hostSwitches = {};
   mock.requests = [];
   mock.navigate = vi.fn();
   mock.responses = {
@@ -487,12 +492,14 @@ describe("the Limits view across machines", () => {
       report: { ...report, remote_state: "signed_out" },
     };
     mock.app.hosts = { atlas: {} };
+    mock.app.hostSwitches = {};
     await openLimits();
     expect(screen.queryByText(/showing this machine only/i)).toBeNull();
     cleanup();
 
+    // Two Connect machines with one host each: the other machine counts.
     resetUsageStoreForTests();
-    mock.app.hosts = { atlas: {}, orion: {} };
+    mock.app.hostSwitches = { mch_atlas: {}, mch_orion: {} };
     await openLimits();
     expect(
       screen.getByText(
@@ -502,6 +509,20 @@ describe("the Limits view across machines", () => {
     cleanup();
 
     resetUsageStoreForTests();
+    mock.app.hostSwitches = {};
+    mock.app.hosts = { atlas: {}, orion: {} };
+    await openLimits();
+    expect(
+      screen.getByText(
+        "Showing this machine only — sign in to Connect to include your other machines",
+      ),
+    ).toBeTruthy();
+    cleanup();
+
+    // A daemon signed in to Connect that cannot reach it says so, even
+    // when this device knows of no other machine.
+    resetUsageStoreForTests();
+    mock.app.hosts = { atlas: {} };
     mock.responses.get_account_limits = {
       type: "account_limits",
       report: { ...report, remote_state: "unreachable" },
@@ -509,6 +530,45 @@ describe("the Limits view across machines", () => {
     await openLimits();
     expect(screen.getByText("Couldn't reach Connect; showing this machine only")).toBeTruthy();
     cleanup();
+
+    resetUsageStoreForTests();
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: { ...report, remote_state: "unsupported" },
+    };
+    await openLimits();
+    expect(
+      screen.getByText(
+        "Your Connect server doesn't share account limits yet; showing this machine only",
+      ),
+    ).toBeTruthy();
+    cleanup();
+
+    // Another machine's reading folded into this machine's section is still
+    // another machine's, shown as last seen.
+    resetUsageStoreForTests();
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...report,
+        remote_state: "unreachable",
+        sources: [
+          ...report.sources.slice(0, 1),
+          source({
+            id: "home",
+            kind: "proxy",
+            label: "home",
+            accounts: [account({ id: "1", machines: [orion] })],
+          }),
+        ],
+      },
+    };
+    await openLimits();
+    expect(
+      screen.getByText("Couldn't reach Connect; other machines are shown as last seen"),
+    ).toBeTruthy();
+    cleanup();
+    mock.app.hosts = { atlas: {}, orion: {} };
 
     // Still showing the other machines last read: the line says so.
     resetUsageStoreForTests();
@@ -544,6 +604,37 @@ describe("the Limits view across machines", () => {
     await openLimits();
     const aside = section("home").querySelector(".aside") as HTMLElement;
     expect(within(aside).getByText("as of 20 minutes ago")).toBeTruthy();
+  });
+
+  it("dates an account whose reading came from another machine's old snapshot", async () => {
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...merged,
+        sources: [
+          ...merged.sources.slice(0, 1),
+          source({
+            id: "home",
+            kind: "proxy",
+            label: "home",
+            checked_at: at(-1 * MIN),
+            accounts: [
+              account({
+                id: "1",
+                label: email("hub"),
+                machines: [orion],
+                stale: true,
+                read_on: { ...orion, observed_at: at(-20 * MIN) },
+              }),
+            ],
+          }),
+        ],
+      },
+    };
+    await openLimits();
+    const home = section("home");
+    expect(within(home.querySelector(".aside") as HTMLElement).queryByText(/as of/)).toBeNull();
+    expect(within(home).getByText("as of 20 minutes ago")).toBeTruthy();
   });
 });
 

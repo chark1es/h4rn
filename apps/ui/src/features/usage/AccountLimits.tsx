@@ -79,23 +79,36 @@ export function AccountLimitsChecked() {
   );
 }
 
+/** Whether a report still carries any other machine's reading, as a section or folded into one. */
+export function showsOtherMachines(sources: AccountLimitSource[]): boolean {
+  return sources.some(
+    (source) =>
+      (source.machine && !source.machine.local) ||
+      source.accounts.some((account) => account.machines.some((machine) => !machine.local)),
+  );
+}
+
 /**
  * One quiet line when other machines' accounts are missing: signed out of
  * Connect, Connect unreachable, or a Connect too old to share them. Nothing
- * while every machine is in, or when the user only has this machine.
+ * while every machine is in.
+ *
+ * Unreachable and unsupported are only reported by a daemon signed in to
+ * Connect, so they always show. Signed out shows only when the user has other
+ * machines: more than one Connect machine or more than one host here.
  */
 export function AccountLimitsRemoteNote({ phone = false }: { phone?: boolean }) {
   const { t } = useTranslation("usage");
   const remote = useUsage((state) => state.accountLimits?.remote_state ?? null);
   // While Connect cannot be reached the daemon keeps showing the other
   // machines it last read, marked stale; the line says which it is.
-  const showsOthers = useUsage(
+  const showsOthers = useUsage((state) => showsOtherMachines(state.accountLimits?.sources ?? []));
+  const otherMachines = useApp(
     (state) =>
-      state.accountLimits?.sources.some((source) => source.machine && !source.machine.local) ??
-      false,
+      Object.keys(state.hostSwitches ?? {}).length > 1 || Object.keys(state.hosts ?? {}).length > 1,
   );
-  const otherHosts = useApp((state) => Object.keys(state.hosts ?? {}).length > 1);
-  if (!remote || remote === "ok" || !otherHosts) return null;
+  if (!remote || remote === "ok") return null;
+  if (remote === "signed_out" && !otherMachines) return null;
   const text =
     remote === "unreachable" && showsOthers
       ? t("accountLimits.remote.unreachableStale")
@@ -190,7 +203,8 @@ function SourceAside({ source, now }: { source: AccountLimitSource; now: number 
   // A stale section is shown as of its read, whether another machine's or
   // this machine's proxy folded from another machine's old snapshot.
   if (source.stale) {
-    const seen = source.machine?.observed_at || source.checked_at;
+    // The section's own read time: a folded hub's is the reading machine's.
+    const seen = source.checked_at;
     parts.push({
       key: "stale",
       node: (
@@ -351,7 +365,7 @@ function Account({
           ) : null}
           {account.plan ? <span className="plan">{account.plan}</span> : null}
         </span>
-        <AccountMeta account={account} now={now} />
+        <AccountMeta account={account} sourceStale={source.stale} now={now} />
       </div>
       {account.windows.length > 0 && !disabled ? (
         <div className="q-lw-list">
@@ -401,8 +415,19 @@ function AlsoOn({ account, now }: { account: AccountLimit; now: number }) {
  * The facts beside the account's name: where else it was found, then what
  * changes what it can do now (cooling, disabled, observed, credits).
  */
-function AccountMeta({ account, now }: { account: AccountLimit; now: number }) {
+function AccountMeta({
+  account,
+  sourceStale,
+  now,
+}: {
+  account: AccountLimit;
+  sourceStale: boolean;
+  now: number;
+}) {
   const { t } = useTranslation("usage");
+  // A reading folded in from another machine's old snapshot is dated by
+  // that reading, unless the whole section already says how old it is.
+  const staleAt = account.stale && !sourceStale ? (account.read_on?.observed_at ?? null) : null;
   const cooling =
     account.cooling_until && Date.parse(account.cooling_until) > now ? account.cooling_until : null;
   const observedAt = account.windows
@@ -427,7 +452,17 @@ function AccountMeta({ account, now }: { account: AccountLimit; now: number }) {
   if (account.state === "disabled") {
     items.push(<span key="disabled">{t("accountLimits.disabled")}</span>);
   }
-  if (observedAt && account.state !== "disabled") {
+  if (staleAt && account.state !== "disabled") {
+    items.push(
+      <Tip
+        key="stale"
+        type="description"
+        label={t("accountLimits.staleHint", { time: absoluteDateTime(staleAt) })}
+      >
+        <span>{t("accountLimits.observed", { when: formatRelativeTime(staleAt, now) })}</span>
+      </Tip>,
+    );
+  } else if (observedAt && account.state !== "disabled") {
     items.push(
       <Tip key="observed" type="description" label={t("accountLimits.observedHint")}>
         <span>{t("accountLimits.observed", { when: formatRelativeTime(observedAt, now) })}</span>
