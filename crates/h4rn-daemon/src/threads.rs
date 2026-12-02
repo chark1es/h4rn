@@ -4668,6 +4668,13 @@ impl ThreadManager {
         let _ = self.inner.proxy.set(proxy);
     }
 
+    /// The CLIProxyAPI credential a new session of `harness` would use, as a
+    /// person reads it ("CLIProxyAPI: home · cheap"), when a toggle routes
+    /// the harness through a profile. Reads no secret.
+    pub fn proxy_credential_label(&self, harness: HarnessKind) -> Option<String> {
+        self.inner.proxy.get()?.credential_label(harness)
+    }
+
     /// Installs the MCP endpoint/token provider. Called once by the daemon
     /// after the hub's loopback endpoint is bound.
     pub fn set_mcp_provider(&self, provider: Arc<dyn McpSessionProvider>) {
@@ -10989,6 +10996,7 @@ impl ThreadManager {
         let options = match proxy
             .eligible_failovers(
                 &applied.profile_id,
+                applied.access_key.as_deref(),
                 &model,
                 &h4rn_protocol::ProxyFailoverPolicy::default(),
             )
@@ -13480,7 +13488,7 @@ impl Inner {
             // The cached catalogue is the only place a context window is
             // known; without it the footer simply omits the fill bar.
             context_window = proxy
-                .cached_models(&applied.profile_id)
+                .cached_models(&applied.profile_id, applied.access_key.as_deref())
                 .and_then(|catalog| {
                     catalog
                         .models
@@ -17772,6 +17780,7 @@ impl Inner {
             && let Ok(Some(choice)) = proxy
                 .pick_failover(
                     &applied.profile_id,
+                    applied.access_key.as_deref(),
                     &model,
                     &h4rn_protocol::ProxyFailoverPolicy::default(),
                 )
@@ -20900,11 +20909,12 @@ mod tests {
                 base_url: "http://127.0.0.1:9".into(),
                 management_key: None,
                 api_key: None,
+                access_keys: Vec::new(),
                 default: true,
             })
             .expect("profile");
         proxy
-            .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true)
+            .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true, None)
             .expect("toggle");
         let (harness, sessions) = FakeHarness::new().with_session_count();
         let host = HostId::new("host_test");

@@ -7,7 +7,9 @@
 //!    401/403 means they exist and the response headers identify the build.
 //! 3. Authenticated route probes (`/usage-queue`, `/v8/config`,
 //!    `/v8/performance`, `/api-key-usage`, `/auth-files`, quota providers).
-//! 4. Header-selected model-shape probes (`/v1/models` twice, `/v1beta/models`).
+//! 4. Header-selected model-shape probes (`/v1/models` twice, `/v1beta/models`),
+//!    once per stored access key. A model shape counts as present when any
+//!    key reads it; a rejected key is reported by its label.
 //!
 //! A 404 only means "absent" once step 2 established that management routes
 //! are live at all; otherwise "disabled" and "absent" are indistinguishable.
@@ -26,19 +28,53 @@ use serde_json::Value;
 /// Timeout for one probe request.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 
+/// One client access key to probe the model routes with.
+#[derive(Clone, Default)]
+pub struct ProbeKey {
+    /// The label diagnostics name it by; `None` for an unnamed key.
+    pub label: Option<String>,
+    /// The key, when stored. A labelled key without one is reported, not
+    /// probed: without a key the proxy would only say it was rejected.
+    pub secret: Option<String>,
+    /// The secret store could not be read for this key (as opposed to it
+    /// holding none).
+    pub unreadable: bool,
+}
+
+impl std::fmt::Debug for ProbeKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeKey")
+            .field("label", &self.label)
+            .field("has_secret", &self.secret.is_some())
+            .field("unreadable", &self.unreadable)
+            .finish()
+    }
+}
+
 /// What to probe.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ProbeTarget {
     /// Root URL without a trailing slash.
     pub base_url: String,
     /// Management key, when stored.
     pub management_key: Option<String>,
-    /// Client API key, when stored.
-    pub api_key: Option<String>,
+    /// Client access keys, in order. With none, the client routes are
+    /// probed once without a key.
+    pub access_keys: Vec<ProbeKey>,
+}
+
+impl std::fmt::Debug for ProbeTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeTarget")
+            .field("base_url", &self.base_url)
+            .field("has_management_key", &self.management_key.is_some())
+            .field("access_keys", &self.access_keys)
+            .finish()
+    }
 }
 
 impl ProbeTarget {
-    /// Builds a target.
+    /// Builds a target with at most one unnamed client key.
     pub fn new(
         base_url: impl Into<String>,
         management_key: Option<String>,
@@ -47,8 +83,23 @@ impl ProbeTarget {
         Self {
             base_url: base_url.into(),
             management_key,
-            api_key,
+            access_keys: api_key
+                .map(|secret| {
+                    vec![ProbeKey {
+                        label: None,
+                        secret: Some(secret),
+                        unreadable: false,
+                    }]
+                })
+                .unwrap_or_default(),
         }
+    }
+
+    /// Replaces the client keys with labelled ones.
+    #[must_use]
+    pub fn with_access_keys(mut self, keys: Vec<ProbeKey>) -> Self {
+        self.access_keys = keys;
+        self
     }
 }
 
@@ -352,8 +403,118 @@ async fn probe_models(
     capabilities: &mut ProxyCapabilities,
     diagnostics: &mut Vec<ProxyDiagnostic>,
 ) {
+    let keys = if target.access_keys.is_empty() {
+        vec![ProbeKey::default()]
+    } else {
+        target.access_keys.clone()
+    };
+    // Read only to tell a key the fork restricts (`client-keys[].models`)
+    // from a proxy that simply serves nothing, when a key lists no models.
+    let config = match target.management_key.as_deref() {
+        Some(key)
+            if matches!(
+                capabilities.management,
+                ProxyManagementAccess::Available | ProxyManagementAccess::Open
+            ) =>
+        {
+            crate::models::read_management_config(http, key, &target.base_url).await
+        }
+        _ => None,
+    };
+    // Statuses of `/v1/models` that were not about the key (404, 5xx), per
+    // probed key: reported once for the route when every key saw the same,
+    // by key otherwise.
+    let mut probed = 0;
+    let mut route_failures: Vec<(Option<String>, StatusCode)> = Vec::new();
+    for key in &keys {
+        // A named key with no secret to send: say so instead of probing
+        // keyless and reporting the proxy's rejection.
+        if let (Some(label), None) = (&key.label, &key.secret) {
+            diagnostics.push(if key.unreadable {
+                ProxyDiagnostic::new(
+                    ProxyDiagnosticLevel::Error,
+                    "client_key_unreadable",
+                    format!("the secret for key “{label}” could not be read on this host"),
+                    Some("Unlock the OS keychain on this host, or replace the key".into()),
+                )
+            } else {
+                ProxyDiagnostic::new(
+                    ProxyDiagnosticLevel::Error,
+                    "client_key_missing",
+                    format!("no secret is stored for key “{label}” on this host"),
+                    Some("Replace the key to store it again".into()),
+                )
+            });
+            continue;
+        }
+        let restricted = config.as_ref().is_some_and(|config| {
+            key.secret
+                .as_deref()
+                .is_some_and(|secret| crate::models::key_allowlist(config, secret).is_some())
+        });
+        probed += 1;
+        match probe_key_models(
+            http,
+            &target.base_url,
+            key,
+            restricted,
+            capabilities,
+            diagnostics,
+        )
+        .await
+        {
+            // The route itself is unreachable; every other key would say so
+            // again.
+            KeyProbe::Unreachable => break,
+            KeyProbe::RouteStatus(status) => route_failures.push((key.label.clone(), status)),
+            KeyProbe::Done => {}
+        }
+    }
+    let shared = route_failures
+        .first()
+        .map(|(_, status)| *status)
+        .filter(|first| {
+            route_failures.len() == probed
+                && route_failures.iter().all(|(_, status)| status == first)
+        });
+    match shared {
+        Some(status) => diagnostics.push(auth_diagnostic(status, "client model list", None)),
+        None => {
+            for (label, status) in route_failures {
+                diagnostics.push(auth_diagnostic(
+                    status,
+                    "client model list",
+                    label.as_deref(),
+                ));
+            }
+        }
+    }
+}
+
+/// How one key's model probe ended.
+enum KeyProbe {
+    /// The model route answered (whatever it said about the key).
+    Done,
+    /// `/v1/models` failed for a reason that is not the key (404, 5xx).
+    RouteStatus(StatusCode),
+    /// The model route could not be reached at all.
+    Unreachable,
+}
+
+/// Probes the three model shapes with one key, folding what it saw into
+/// `capabilities` and reporting a rejected key. A route failure that is not
+/// about the key is returned for the caller to report once.
+async fn probe_key_models(
+    http: &Client,
+    base_url: &str,
+    key: &ProbeKey,
+    restricted: bool,
+    capabilities: &mut ProxyCapabilities,
+    diagnostics: &mut Vec<ProxyDiagnostic>,
+) -> KeyProbe {
+    let secret = key.secret.as_deref();
     // OpenAI shape: no identifying header at all.
-    let openai = match client_get(http, &format!("{}/v1/models", target.base_url), target).await {
+    let openai = match client_get(http, &format!("{base_url}/v1/models"), secret, None).await {
         Ok(response) => response,
         Err(_) => {
             diagnostics.push(ProxyDiagnostic::new(
@@ -362,42 +523,72 @@ async fn probe_models(
                 "the client model list could not be read",
                 Some("Check the client API key and the proxy's /v1 route".into()),
             ));
-            return;
+            return KeyProbe::Unreachable;
         }
     };
+    let mut outcome = KeyProbe::Done;
     if openai.status().is_success() {
         let value = openai.json::<Value>().await.unwrap_or(Value::Null);
-        capabilities.openai_models = value
-            .get("data")
-            .and_then(Value::as_array)
-            .is_some_and(|data| !data.is_empty());
-        capabilities.fork_model_enrichment = value
-            .get("data")
-            .and_then(Value::as_array)
-            .is_some_and(|data| {
-                data.iter().any(|entry| {
-                    entry.get("max_output_length").is_some()
-                        || entry.get("reasoning_parameters").is_some()
-                })
+        let data = value.get("data").and_then(Value::as_array);
+        let listed = data.is_some_and(|data| !data.is_empty());
+        capabilities.openai_models |= listed;
+        capabilities.fork_model_enrichment |= data.is_some_and(|data| {
+            data.iter().any(|entry| {
+                entry.get("max_output_length").is_some()
+                    || entry.get("reasoning_parameters").is_some()
+            })
+        });
+        if !listed && let Some(label) = &key.label {
+            // Blame the key only when the fork's config restricts it;
+            // otherwise the proxy may simply have nothing configured.
+            diagnostics.push(if restricted {
+                ProxyDiagnostic::new(
+                    ProxyDiagnosticLevel::Warning,
+                    "client_key_no_models",
+                    format!(
+                        "the access key “{label}” lists no models: its `client-keys` model list \
+                         matches none the proxy serves"
+                    ),
+                    Some(
+                        "Check that the key's `client-keys[].models` names models the proxy serves"
+                            .into(),
+                    ),
+                )
+            } else {
+                ProxyDiagnostic::new(
+                    ProxyDiagnosticLevel::Warning,
+                    "client_key_no_models",
+                    format!("the proxy lists no models for the access key “{label}”"),
+                    Some("Check that the proxy has a provider or credential configured".into()),
+                )
             });
+        }
+    } else if matches!(
+        openai.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ) {
+        diagnostics.push(auth_diagnostic(
+            openai.status(),
+            "client model list",
+            key.label.as_deref(),
+        ));
     } else {
-        diagnostics.push(auth_diagnostic(openai.status(), "client model list"));
+        outcome = KeyProbe::RouteStatus(openai.status());
     }
 
     // Claude shape: Anthropic-Version selects the format, not the path.
-    let claude = client_get_with_header(
+    let claude = client_get(
         http,
-        &format!("{}/v1/models", target.base_url),
-        target,
-        "anthropic-version",
-        "2023-06-01",
+        &format!("{base_url}/v1/models"),
+        secret,
+        Some(("anthropic-version", "2023-06-01")),
     )
     .await;
     if let Ok(response) = claude
         && response.status().is_success()
     {
         let value = response.json::<Value>().await.unwrap_or(Value::Null);
-        capabilities.claude_models =
+        capabilities.claude_models |=
             value
                 .get("data")
                 .and_then(Value::as_array)
@@ -411,36 +602,56 @@ async fn probe_models(
     }
 
     // Gemini shape.
-    if let Ok(response) =
-        client_get(http, &format!("{}/v1beta/models", target.base_url), target).await
+    if let Ok(response) = client_get(http, &format!("{base_url}/v1beta/models"), secret, None).await
         && response.status().is_success()
     {
         let value = response.json::<Value>().await.unwrap_or(Value::Null);
-        capabilities.gemini_models = value
+        capabilities.gemini_models |= value
             .get("models")
             .and_then(Value::as_array)
             .is_some_and(|models| !models.is_empty());
     }
+    outcome
 }
 
-fn auth_diagnostic(status: StatusCode, what: &str) -> ProxyDiagnostic {
+fn auth_diagnostic(status: StatusCode, what: &str, label: Option<&str>) -> ProxyDiagnostic {
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ProxyDiagnostic::new(
             ProxyDiagnosticLevel::Error,
             "client_key_rejected",
-            format!("the proxy rejected the client API key for the {what}"),
-            Some("Replace the API key on this profile with one from `access.api-keys`".into()),
+            match label {
+                Some(label) => {
+                    format!("the proxy rejected the access key “{label}” for the {what}")
+                }
+                None => format!("the proxy rejected the client API key for the {what}"),
+            },
+            Some(match label {
+                Some(_) => "Replace this access key with one from `access.api-keys` or \
+                            `client-keys`, or remove it from the profile"
+                    .into(),
+                None => {
+                    "Replace the API key on this profile with one from `access.api-keys`".into()
+                }
+            }),
         ),
         StatusCode::NOT_FOUND => ProxyDiagnostic::new(
             ProxyDiagnosticLevel::Warning,
             "client_route_absent",
-            format!("{what} returned 404"),
+            match label {
+                Some(label) => format!("{what} returned 404 for the access key “{label}”"),
+                None => format!("{what} returned 404"),
+            },
             Some("Check that the base URL points at the CLIProxyAPI listener root".into()),
         ),
         status => ProxyDiagnostic::new(
             ProxyDiagnosticLevel::Warning,
             "client_route_status",
-            format!("{what} returned HTTP {status}"),
+            match label {
+                Some(label) => {
+                    format!("{what} returned HTTP {status} for the access key “{label}”")
+                }
+                None => format!("{what} returned HTTP {status}"),
+            },
             Some("Retry; if this persists, check the proxy's logs".into()),
         ),
     }
@@ -460,27 +671,19 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-async fn client_get(http: &Client, url: &str, target: &ProbeTarget) -> reqwest::Result<Response> {
-    let request = http.get(url).timeout(PROBE_TIMEOUT);
-    let request = match target.api_key.as_deref() {
-        Some(key) => request.header(AUTHORIZATION, bearer(key)),
-        None => request,
-    };
-    request.send().await
-}
-
-async fn client_get_with_header(
+async fn client_get(
     http: &Client,
     url: &str,
-    target: &ProbeTarget,
-    name: &'static str,
-    value: &'static str,
+    secret: Option<&str>,
+    header: Option<(&'static str, &'static str)>,
 ) -> reqwest::Result<Response> {
-    let request = http.get(url).timeout(PROBE_TIMEOUT).header(name, value);
-    let request = match target.api_key.as_deref() {
-        Some(key) => request.header(AUTHORIZATION, bearer(key)),
-        None => request,
-    };
+    let mut request = http.get(url).timeout(PROBE_TIMEOUT);
+    if let Some((name, value)) = header {
+        request = request.header(name, value);
+    }
+    if let Some(key) = secret {
+        request = request.header(AUTHORIZATION, bearer(key));
+    }
     request.send().await
 }
 

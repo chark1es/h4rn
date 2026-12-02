@@ -3,6 +3,20 @@
 All notable changes to h4rn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## Unreleased
+
+### Added
+
+- **Several CLIProxyAPI access keys per profile, chosen per harness.** A profile now keeps a list
+  of labelled access keys instead of one, and each harness picks the key it sends, so Claude Code
+  can use a key the proxy limits to Claude models while OpenCode uses a cheaper one. Settings →
+  CLIProxyAPI lists the keys (rename, replace, remove, add), offers a key next to each harness's
+  switch when there is more than one, and shows each key's own model list, since a CLIProxyAPI
+  fork with `client-keys` lists different models per key. A harness's model picker, failover
+  choices and context window come from its key's catalogue, and Test probes every key and names a
+  rejected one by its label. An existing profile's key becomes one key labelled "Default" with
+  the same stored secret, and older clients keep working: they see and change the first key.
+
 ## 1.3.0 — 2026-12-01
 
 A release for thread management and hosts. Threads are kept the way T3 Code keeps them: pinned,

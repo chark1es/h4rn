@@ -27,6 +27,7 @@ async fn profile(
             base_url: server.uri(),
             management_key: management_key.map(str::to_owned),
             api_key: Some("sk-client".into()),
+            access_keys: Vec::new(),
             default: true,
         })
         .expect("add");
@@ -70,7 +71,7 @@ async fn all_three_response_shapes_merge_into_one_catalogue() {
         .await;
 
     let (_dir, profile) = profile(&server, None).await;
-    let catalog = list_models(&reqwest::Client::new(), &profile)
+    let catalog = list_models(&reqwest::Client::new(), &profile, None)
         .await
         .expect("catalogue");
     assert!(!catalog.aliases_merged);
@@ -156,7 +157,7 @@ async fn management_aliases_are_merged_without_copying_credentials() {
         .await;
 
     let (_dir, profile) = profile(&server, Some("mgmt-secret")).await;
-    let catalog = list_models(&reqwest::Client::new(), &profile)
+    let catalog = list_models(&reqwest::Client::new(), &profile, None)
         .await
         .expect("catalogue");
     assert!(catalog.aliases_merged);
@@ -201,7 +202,7 @@ async fn a_rejected_client_key_is_an_unauthorized_error() {
             .await;
     }
     let (_dir, profile) = profile(&server, None).await;
-    let error = list_models(&reqwest::Client::new(), &profile)
+    let error = list_models(&reqwest::Client::new(), &profile, None)
         .await
         .expect_err("unauthorized");
     assert_eq!(error.kind, h4rn_proxy::ProxyErrorKind::Unauthorized);
@@ -221,7 +222,7 @@ async fn an_empty_proxy_is_an_upstream_error_with_a_hint() {
             .await;
     }
     let (_dir, profile) = profile(&server, None).await;
-    let error = list_models(&reqwest::Client::new(), &profile)
+    let error = list_models(&reqwest::Client::new(), &profile, None)
         .await
         .expect_err("empty");
     assert_eq!(error.kind, h4rn_proxy::ProxyErrorKind::Upstream);
@@ -264,13 +265,20 @@ mod cached {
             .await;
     }
 
+    /// A service over `dir`. Its secret store outlives the service, as a
+    /// keychain outlives a daemon restart.
     fn open(dir: &std::path::Path) -> ProxyService {
-        ProxyService::open(
-            dir,
-            Arc::new(MemorySecretStore::new()),
-            DEFAULT_CAPABILITY_TTL,
-        )
-        .expect("service")
+        static STORES: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Arc<MemorySecretStore>>>,
+        > = std::sync::OnceLock::new();
+        let secrets = STORES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(dir.to_path_buf())
+            .or_default()
+            .clone();
+        ProxyService::open(dir, secrets, DEFAULT_CAPABILITY_TTL).expect("service")
     }
 
     #[tokio::test]
@@ -286,12 +294,13 @@ mod cached {
                 base_url: server.uri(),
                 management_key: None,
                 api_key: Some(key()),
+                access_keys: Vec::new(),
                 default: true,
             })
             .expect("profile")
             .id;
         let started = std::time::Instant::now();
-        let catalog = service.models(&id).await.expect("models");
+        let catalog = service.models(&id, None).await.expect("models");
         // Three sequential reads would take at least 3 × the delay.
         assert!(
             started.elapsed() < delay * 5 / 2,
@@ -319,11 +328,12 @@ mod cached {
                     base_url: server.uri(),
                     management_key: None,
                     api_key: Some(key()),
+                    access_keys: Vec::new(),
                     default: true,
                 })
                 .expect("profile")
                 .id;
-            service.models(&id).await.expect("models");
+            service.models(&id, None).await.expect("models");
             service.catalogs_persisted().await;
             id
         };
@@ -334,7 +344,10 @@ mod cached {
         // A restarted service answers from disk without touching the proxy.
         server.reset().await;
         let service = open(dir.path());
-        let cached = service.models_cached(&id, false).await.expect("cached");
+        let cached = service
+            .models_cached(&id, None, false)
+            .await
+            .expect("cached");
         assert!(cached.models.iter().any(|model| model.id == "served-model"));
         assert!(
             server
@@ -345,8 +358,8 @@ mod cached {
         );
 
         // A refresh that fails keeps the last catalogue.
-        assert!(service.models_cached(&id, true).await.is_err());
-        assert!(service.cached_models(&id).is_some());
+        assert!(service.models_cached(&id, None, true).await.is_err());
+        assert!(service.cached_models(&id, None).is_some());
 
         // Editing the profile drops it, on disk too.
         service
@@ -355,18 +368,14 @@ mod cached {
                 h4rn_protocol::ProxyProfilePatch {
                     name: Some("renamed".into()),
                     base_url: None,
-                    management_key: None,
-                    clear_management_key: false,
-                    api_key: None,
-                    clear_api_key: false,
-                    default: None,
+                    ..h4rn_protocol::ProxyProfilePatch::empty()
                 },
             )
             .expect("update");
-        assert!(service.cached_models(&id).is_none());
+        assert!(service.cached_models(&id, None).is_none());
         service.catalogs_persisted().await;
         let reopened = open(dir.path());
-        assert!(reopened.cached_models(&id).is_none());
+        assert!(reopened.cached_models(&id, None).is_none());
     }
 
     fn draft(base_url: String) -> ProxyProfileDraft {
@@ -375,6 +384,7 @@ mod cached {
             base_url,
             management_key: None,
             api_key: Some(key()),
+            access_keys: Vec::new(),
             default: true,
         }
     }
@@ -409,9 +419,9 @@ mod cached {
         let mut events = service.subscribe();
 
         let (first, second, third) = tokio::join!(
-            service.models(&id),
-            service.models(&id),
-            service.models(&id)
+            service.models(&id, None),
+            service.models(&id, None),
+            service.models(&id, None)
         );
         for catalog in [first, second, third] {
             assert_eq!(catalog.expect("models").models[0].id, "served-model");
@@ -449,7 +459,7 @@ mod cached {
         let read = tokio::spawn({
             let service = Arc::clone(&service);
             let id = id.clone();
-            async move { service.models(&id).await }
+            async move { service.models(&id, None).await }
         });
         // Edit the profile while the read against the old proxy is running.
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -459,18 +469,14 @@ mod cached {
                 h4rn_protocol::ProxyProfilePatch {
                     name: None,
                     base_url: Some(new.uri()),
-                    management_key: None,
-                    clear_management_key: false,
-                    api_key: None,
-                    clear_api_key: false,
-                    default: None,
+                    ..h4rn_protocol::ProxyProfilePatch::empty()
                 },
             )
             .expect("update");
 
         let catalog = read.await.expect("join").expect("models");
         assert_eq!(catalog.models[0].id, "new-model", "the read restarted");
-        let cached = service.cached_models(&id).expect("cached");
+        let cached = service.cached_models(&id, None).expect("cached");
         assert!(cached.models.iter().all(|model| model.id != "old-model"));
         service.catalogs_persisted().await;
         let on_disk = std::fs::read_to_string(dir.path().join("proxy-models.json")).expect("file");
@@ -498,7 +504,7 @@ mod cached {
         let read = tokio::spawn({
             let service = Arc::clone(&service);
             let id = id.clone();
-            async move { service.models(&id).await }
+            async move { service.models(&id, None).await }
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
         service
@@ -507,11 +513,7 @@ mod cached {
                 h4rn_protocol::ProxyProfilePatch {
                     name: None,
                     base_url: Some(new.uri()),
-                    management_key: None,
-                    clear_management_key: false,
-                    api_key: None,
-                    clear_api_key: false,
-                    default: None,
+                    ..h4rn_protocol::ProxyProfilePatch::empty()
                 },
             )
             .expect("update");
@@ -521,5 +523,241 @@ mod cached {
             .expect("join")
             .expect("the old URL's error is not reported");
         assert_eq!(catalog.models[0].id, "new-model");
+    }
+
+    fn two_key_draft(base_url: String, main: &str, cheap: &str) -> ProxyProfileDraft {
+        ProxyProfileDraft {
+            name: "home".into(),
+            base_url,
+            management_key: None,
+            api_key: None,
+            access_keys: vec![
+                h4rn_protocol::ProxyAccessKeyDraft {
+                    label: "main".into(),
+                    key: main.into(),
+                },
+                h4rn_protocol::ProxyAccessKeyDraft {
+                    label: "cheap".into(),
+                    key: cheap.into(),
+                },
+            ],
+            default: true,
+        }
+    }
+
+    /// Serves `model` on `/v1/models` only to `key`.
+    async fn serving_to(server: &MockServer, key: &str, model: &str) {
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                format!("Bearer {key}").as_str(),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": model}]})),
+            )
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn each_access_key_has_its_own_catalogue() {
+        let main = ["main", "-access-", "key"].concat();
+        let cheap = ["cheap", "-access-", "key"].concat();
+        let server = MockServer::start().await;
+        serving_to(&server, &main, "main-model").await;
+        serving_to(&server, &cheap, "cheap-model").await;
+        Mock::given(method("GET"))
+            .and(path("/v1beta/models"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id = {
+            let service = open(dir.path());
+            let id = service
+                .add_profile(two_key_draft(server.uri(), &main, &cheap))
+                .expect("profile")
+                .id;
+            let first = service.models(&id, None).await.expect("first key");
+            assert_eq!(first.access_key.as_deref(), Some("k0"));
+            assert_eq!(first.models[0].id, "main-model");
+            let second = service.models(&id, Some("k1")).await.expect("second key");
+            assert_eq!(second.access_key.as_deref(), Some("k1"));
+            assert_eq!(second.models[0].id, "cheap-model");
+            // Both are cached, separately.
+            assert_eq!(service.model_ids(&id, Some("k0")), ["main-model"]);
+            assert_eq!(service.model_ids(&id, Some("k1")), ["cheap-model"]);
+            // A request naming an unknown key is refused, cached or not.
+            for refresh in [false, true] {
+                let error = service
+                    .models_cached(&id, Some("k9"), refresh)
+                    .await
+                    .expect_err("unknown key");
+                assert_eq!(error.kind, h4rn_proxy::ProxyErrorKind::InvalidRequest);
+            }
+            service.catalogs_persisted().await;
+            id
+        };
+        let on_disk = std::fs::read_to_string(dir.path().join("proxy-models.json")).expect("file");
+        assert!(!on_disk.contains(&main));
+        assert!(!on_disk.contains(&cheap));
+
+        // Both survive a restart; removing a key drops only its catalogue
+        // (the edit drops the profile's, as any edit does).
+        let service = open(dir.path());
+        assert_eq!(service.model_ids(&id, Some("k1")), ["cheap-model"]);
+        assert_eq!(service.model_ids(&id, None), ["main-model"]);
+        service
+            .update_profile(
+                &id,
+                h4rn_protocol::ProxyProfilePatch {
+                    remove_access_keys: vec!["k1".into()],
+                    ..h4rn_protocol::ProxyProfilePatch::empty()
+                },
+            )
+            .expect("remove key");
+        assert!(service.cached_models(&id, Some("k1")).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failover_picks_from_the_catalogue_of_the_named_key() {
+        let main = ["main", "-access-", "key"].concat();
+        let cheap = ["cheap", "-access-", "key"].concat();
+        let server = MockServer::start().await;
+        for (key, models) in [
+            (&main, ["claude-main-a", "claude-main-b"]),
+            (&cheap, ["claude-cheap-a", "claude-cheap-b"]),
+        ] {
+            Mock::given(method("GET"))
+                .and(path("/v1/models"))
+                .and(wiremock::matchers::header(
+                    "authorization",
+                    format!("Bearer {key}").as_str(),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    json!({"data": models.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()}),
+                ))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/v1beta/models"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = open(dir.path());
+        let id = service
+            .add_profile(two_key_draft(server.uri(), &main, &cheap))
+            .expect("profile")
+            .id;
+        let policy = h4rn_protocol::ProxyFailoverPolicy::default();
+        let cheap_pick = service
+            .pick_failover(&id, Some("k1"), "claude-cheap-a", &policy)
+            .await
+            .expect("pick")
+            .expect("a choice");
+        assert_eq!(cheap_pick.model, "claude-cheap-b");
+        let first_pick = service
+            .pick_failover(&id, None, "claude-main-a", &policy)
+            .await
+            .expect("pick")
+            .expect("a choice");
+        assert_eq!(first_pick.model, "claude-main-b");
+        let error = service
+            .pick_failover(&id, Some("k9"), "claude-main-a", &policy)
+            .await
+            .expect_err("unknown key");
+        assert_eq!(error.kind, h4rn_proxy::ProxyErrorKind::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn a_catalogue_file_from_before_access_keys_is_kept_for_the_first_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id = {
+            let service = open(dir.path());
+            service
+                .add_profile(draft("https://proxy.example".into()))
+                .expect("profile")
+                .id
+        };
+        // The pre-change layout: one catalogue per profile, no key.
+        let legacy = json!({
+            "catalogs": {
+                id.as_str(): {
+                    "profile_id": id.as_str(),
+                    "models": [{
+                        "id": "legacy-model", "display_name": null, "shape": "open_ai",
+                        "source": "open_ai", "alias_of": null, "owned_by": null,
+                        "context_length": null, "max_output_tokens": null,
+                        "fork_enriched": false
+                    }],
+                    "aliases_merged": false,
+                    "fetched_at": "2026-11-01T00:00:00Z"
+                },
+                "proxy_gone": {
+                    "profile_id": "proxy_gone",
+                    "models": [],
+                    "aliases_merged": false,
+                    "fetched_at": "2026-11-01T00:00:00Z"
+                }
+            }
+        });
+        std::fs::write(
+            dir.path().join("proxy-models.json"),
+            serde_json::to_vec(&legacy).expect("json"),
+        )
+        .expect("write");
+        let service = open(dir.path());
+        let cached = service.cached_models(&id, None).expect("migrated");
+        assert_eq!(cached.access_key.as_deref(), Some("k0"));
+        assert_eq!(cached.models[0].id, "legacy-model");
+    }
+
+    #[tokio::test]
+    async fn a_restricted_key_is_not_offered_an_alias_it_cannot_use() {
+        let restricted = ["restricted", "-access-", "key"].concat();
+        let management = ["mgmt", "-fixture"].concat();
+        let server = MockServer::start().await;
+        serving_to(&server, &restricted, "gpt-6.1-sol").await;
+        Mock::given(method("GET"))
+            .and(path("/v1beta/models"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v0/management/config"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "client-keys": [{"name": "cheap", "key": restricted, "models": ["gpt-*"]}],
+                "oauth": {"model-alias": {"claude": [
+                    {"name": "claude-sonnet-5", "alias": "sonnet"},
+                    {"name": "gpt-6.1-sol", "alias": "gpt-fast"}
+                ]}}
+            })))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = open(dir.path());
+        let id = service
+            .add_profile(ProxyProfileDraft {
+                management_key: Some(management),
+                api_key: Some(restricted.clone()),
+                ..draft(server.uri())
+            })
+            .expect("profile")
+            .id;
+        let catalog = service.models(&id, None).await.expect("models");
+        let ids: Vec<&str> = catalog
+            .models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect();
+        assert_eq!(ids, ["gpt-6.1-sol", "gpt-fast"]);
+        assert!(
+            !serde_json::to_string(&catalog)
+                .expect("json")
+                .contains(&restricted)
+        );
     }
 }

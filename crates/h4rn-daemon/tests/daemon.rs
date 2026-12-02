@@ -4036,6 +4036,7 @@ async fn a_scheduled_resume_records_the_proxy_failover_choice() {
                 base_url: server.uri(),
                 management_key: Some("mgmt-secret".into()),
                 api_key: Some("sk-client".into()),
+                access_keys: Vec::new(),
                 default: true,
             },
         })
@@ -4050,6 +4051,7 @@ async fn a_scheduled_resume_records_the_proxy_failover_choice() {
             profile_id: profile.id.clone(),
             harness: HarnessKind::ClaudeCode,
             enabled: true,
+            access_key: None,
         })
         .await
         .expect("enable proxy for Claude Code");
@@ -4306,6 +4308,7 @@ async fn limited_thread_on_a_proxy(
                 base_url: server.uri(),
                 management_key: Some("mgmt-secret".into()),
                 api_key: Some("sk-client".into()),
+                access_keys: Vec::new(),
                 default: true,
             },
         })
@@ -4320,6 +4323,7 @@ async fn limited_thread_on_a_proxy(
             profile_id: profile.id.clone(),
             harness: HarnessKind::ClaudeCode,
             enabled: true,
+            access_key: None,
         })
         .await
         .expect("enable proxy for Claude Code");
@@ -4639,6 +4643,187 @@ async fn thread_summary_names_the_workspace_branch() {
 }
 
 #[tokio::test]
+async fn each_harness_toggle_chooses_an_access_key_over_the_wire() {
+    use serde_json::json;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let main = ["main", "-access-", "key"].concat();
+    let cheap = ["cheap", "-access-", "key"].concat();
+    let server = wiremock::MockServer::start().await;
+    for (key, model) in [(&main, "main-model"), (&cheap, "cheap-model")] {
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(header("authorization", format!("Bearer {key}").as_str()))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": model}]})),
+            )
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/v1beta/models"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    let daemon = boot().await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+
+    let profile = match client
+        .request(ClientRequest::AddProxyProfile {
+            profile: ProxyProfileDraft {
+                name: "home".into(),
+                base_url: server.uri(),
+                management_key: None,
+                api_key: None,
+                access_keys: vec![
+                    h4rn_protocol::ProxyAccessKeyDraft {
+                        label: "main".into(),
+                        key: main.clone(),
+                    },
+                    h4rn_protocol::ProxyAccessKeyDraft {
+                        label: "cheap".into(),
+                        key: cheap.clone(),
+                    },
+                ],
+                default: true,
+            },
+        })
+        .await
+        .expect("add proxy profile")
+    {
+        ResponseBody::ProxyProfile { profile } => profile,
+        other => panic!("unexpected AddProxyProfile response: {other:?}"),
+    };
+    let rendered = serde_json::to_string(&profile).expect("json");
+    assert!(!rendered.contains(&main) && !rendered.contains(&cheap));
+    let cheap_id = profile
+        .access_keys
+        .iter()
+        .find(|key| key.label == "cheap")
+        .expect("cheap key")
+        .id
+        .clone();
+
+    // An unknown key is refused; a known one is kept on the toggle.
+    let refused = client
+        .request(ClientRequest::SetProxyHarnessOverride {
+            profile_id: profile.id.clone(),
+            harness: HarnessKind::Opencode,
+            enabled: true,
+            access_key: Some("k-unknown".into()),
+        })
+        .await
+        .expect_err("unknown key");
+    assert_eq!(refused.code, ProtoErrorCode::InvalidRequest);
+    let routed = match client
+        .request(ClientRequest::SetProxyHarnessOverride {
+            profile_id: profile.id.clone(),
+            harness: HarnessKind::Opencode,
+            enabled: true,
+            access_key: Some(cheap_id.clone()),
+        })
+        .await
+        .expect("choose the cheap key")
+    {
+        ResponseBody::ProxyProfile { profile } => profile,
+        other => panic!("unexpected response: {other:?}"),
+    };
+    let toggle = routed
+        .harnesses
+        .iter()
+        .find(|row| row.harness == HarnessKind::Opencode)
+        .expect("opencode row");
+    assert!(toggle.enabled);
+    assert_eq!(toggle.access_key.as_deref(), Some(cheap_id.as_str()));
+
+    // An unknown key's catalogue is refused rather than read as the first.
+    let refused = client
+        .request(ClientRequest::ListProxyModels {
+            profile_id: profile.id.clone(),
+            refresh: false,
+            access_key: Some("k-unknown".into()),
+        })
+        .await
+        .expect_err("unknown key");
+    assert_eq!(refused.code, ProtoErrorCode::InvalidRequest);
+
+    // Each key's catalogue, and the first key's when none is named.
+    for (access_key, expected) in [
+        (Some(cheap_id.clone()), "cheap-model"),
+        (None, "main-model"),
+    ] {
+        match client
+            .request(ClientRequest::ListProxyModels {
+                profile_id: profile.id.clone(),
+                refresh: true,
+                access_key: access_key.clone(),
+            })
+            .await
+            .expect("models")
+        {
+            ResponseBody::ProxyModels { catalog } => {
+                assert_eq!(catalog.models[0].id, expected);
+                assert!(catalog.access_key.is_some());
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    // A failover for this harness picks from its key's catalogue; an
+    // unknown key is refused rather than read as the first.
+    let pick = |access_key: Option<String>| ClientRequest::PickProxyFailover {
+        profile_id: profile.id.clone(),
+        current_model: "some-other-model".into(),
+        policy: h4rn_protocol::ProxyFailoverPolicy::default(),
+        access_key,
+    };
+    let refused = client
+        .request(pick(Some("k-unknown".into())))
+        .await
+        .expect_err("unknown key");
+    assert_eq!(refused.code, ProtoErrorCode::InvalidRequest);
+    for (access_key, expected) in [
+        (Some(cheap_id.clone()), "cheap-model"),
+        (None, "main-model"),
+    ] {
+        match client.request(pick(access_key)).await.expect("pick") {
+            ResponseBody::ProxyFailover { choice } => {
+                assert_eq!(choice.expect("a choice").model, expected);
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    // Removing the key sends the toggle back to the first key.
+    let updated = match client
+        .request(ClientRequest::UpdateProxyProfile {
+            profile_id: profile.id.clone(),
+            patch: h4rn_protocol::ProxyProfilePatch {
+                remove_access_keys: vec![cheap_id],
+                ..h4rn_protocol::ProxyProfilePatch::empty()
+            },
+        })
+        .await
+        .expect("remove key")
+    {
+        ResponseBody::ProxyProfile { profile } => profile,
+        other => panic!("unexpected response: {other:?}"),
+    };
+    assert_eq!(updated.access_keys.len(), 1);
+    let toggle = updated
+        .harnesses
+        .iter()
+        .find(|row| row.harness == HarnessKind::Opencode)
+        .expect("opencode row");
+    assert!(toggle.enabled);
+    assert_eq!(toggle.access_key, None);
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn applying_proxy_overrides_drops_the_sessions_of_routed_harnesses() {
     let server = wiremock::MockServer::start().await;
     mock_proxy_catalog(&server).await;
@@ -4654,6 +4839,7 @@ async fn applying_proxy_overrides_drops_the_sessions_of_routed_harnesses() {
                 base_url: server.uri(),
                 management_key: Some("mgmt-secret".into()),
                 api_key: Some("sk-client".into()),
+                access_keys: Vec::new(),
                 default: true,
             },
         })
@@ -4706,6 +4892,7 @@ async fn applying_proxy_overrides_drops_the_sessions_of_routed_harnesses() {
             profile_id: profile.id.clone(),
             harness: HarnessKind::ClaudeCode,
             enabled: true,
+            access_key: None,
         })
         .await
         .expect("enable proxy for Claude Code");

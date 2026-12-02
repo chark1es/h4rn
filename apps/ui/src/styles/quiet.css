@@ -3973,6 +3973,25 @@
   color: var(--fg-2);
   white-space: nowrap;
 }
+/* Access keys entered with a new profile: label, key, remove. */
+.q-keydrafts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.q-keydrafts .row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.q-keydrafts .lbl {
+  flex: 0 0 140px;
+}
+@media (max-width: 639px) {
+  .q-keydrafts .lbl {
+    flex-basis: 110px;
+  }
+}
 .q-probe {
   display: grid;
   grid-template-columns: 18px 150px 1fr;

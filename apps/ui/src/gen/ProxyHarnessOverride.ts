@@ -15,6 +15,11 @@ harness: HarnessKind,
  */
 enabled: boolean, 
 /**
+ * The access key this harness uses, by id; `None` means the profile's
+ * first key. Absent from an older daemon.
+ */
+access_key?: string | null, 
+/**
  * Whether the recipe has been verified in this repository.
  */
 verified: boolean, 

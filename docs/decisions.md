@@ -3056,3 +3056,57 @@ its main host is off: the desktop app talks to its own daemon that way, and
 refusing it would leave nothing on that machine able to switch the host back
 on. The client-side refusal and the relay refusal cover connecting from
 elsewhere.
+
+## ADR-058: A proxy profile holds several access keys; each harness chooses one
+
+**Status:** Accepted
+
+A CLIProxyAPI fork adds `client-keys` entries (`{name, key, models[], disabled}`): a key with a
+non-empty `models` list may only use those models (anything else fails `403
+model_not_allowed`), and `/v1/models` lists only what the calling key may use. People use this to
+give each tool its own budget, for example a key limited to Claude models for Claude Code and a
+cheap key for OpenCode. A profile that held one client key (ADR-015) could not express that.
+
+**What a profile holds.** An ordered list of access keys, each `{id, label}` in the metadata file
+and its secret in the secret store (ADR-016) under its own name. A profile's first key (one added
+to a profile with no keys) is always `k0`, whose secret keeps the name the single key had before
+access keys, so an older daemon after a downgrade still finds a key for every profile that has
+one. Every other id (`k1`, `k2`, …) comes from a per-profile counter and is never reused, so a
+removed key's id can never point at a new secret; `k0` is reused only once no key is left, when
+the harness choices that named the old one have already been reset.
+Labels are required, trimmed, at most 64 characters and unique within the profile ignoring case.
+Clients only ever see ids and labels.
+
+**Who chooses.** Each harness toggle stores the id of the key it uses; none (or a key that was
+removed) means the profile's first key. The choice is per harness, not per model: that was the
+person's decision, it matches how they think about budgets ("OpenCode is the cheap one"), and it
+keeps a session's credential fixed for its whole life, so the env a session starts with never has
+to change mid-thread. Routing by model (pick whichever key admits the requested model) is a
+possible later mode; it needs the allowlists up front, which only a management key can read.
+
+**What follows the key.** The session's environment carries the chosen key. Catalogues are cached
+per profile and key, because the fork lists different models per key, and a harness's model
+picker, failover candidates (`PickProxyFailover` names the key) and context-window lookup all
+read its key's catalogue. Aliases from
+the management config are merged into a key's catalogue only when that key's `client-keys`
+allowlist admits them, matched with the fork's own glob rules, so a picker never offers a model
+the key would be refused; a key with no `client-keys` entry is unrestricted, as on upstream. Test
+probes the client routes with every key, keeps one capabilities value (a model shape counts when
+any key reads it) and names a rejected key by its label, never its secret.
+
+**Compatibility.** A metadata file from before access keys is migrated when it is opened: a
+profile with the old `api-key` secret gets one key, `k0`, labelled "Default", whose secret keeps
+the old name, so nothing is re-encrypted and an older daemon still finds it. A cached catalogue
+from before becomes `k0`'s. Keys and the per-harness choices are kept in a file of their own,
+`proxy-access-keys.json`, which older daemons never read or write; `proxy-profiles.json` keeps
+exactly the layout they expect. So running an older daemon for a while loses nothing: on the next
+start the daemon reconciles the two files. A profile the older daemon removed takes its keys'
+secrets with it, one it added is migrated like any old profile, and `k0` follows the `api-key`
+secret the older daemon may have replaced, cleared or set (it is dropped only when the store says
+the secret is gone, never on a read error; the daemon's secret store now reports a keychain that
+could not answer as a read error rather than as a missing secret). Profile ids only ever grow, so
+a removed profile's keys cannot attach to a new one. Every new protocol field has a serde default: an older client's
+`api_key` / `clear_api_key` act on the first key, its toggle requests leave the key choice alone,
+and its catalogue reads get the first key's. The tradeoff is that a profile's keys and the
+harnesses that use them are now two lists to keep straight; removing a key quietly moves its
+harnesses to the first key rather than turning them off, which Settings shows on each row.

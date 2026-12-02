@@ -862,6 +862,33 @@
     "newKey": "新しいキー",
     "newKeyLabel": "新しい{{label}}",
     "replace": "置き換え",
+    "keys": {
+      "title": "アクセスキー",
+      "hint": "harness がプロキシに送るキーです。下の各 harness はこのうち 1 つを使います。プロキシはキーごとに使えるモデルを制限できるため、キーごとにモデル一覧があります。",
+      "none": "アクセスキーはまだありません。harness はキーなしでプロキシに接続します。",
+      "defaultLabel": "デフォルト",
+      "labelPlaceholder": "ラベル",
+      "labelLabel": "キー {{index}} のラベル",
+      "secretLabel": "{{label}} のキー",
+      "removeDraft": "{{label}} を削除",
+      "addAnother": "キーをもう 1 つ追加",
+      "usedBy": "{{harnesses}} が使用",
+      "unused": "どの harness も使っていません",
+      "rename": "名前を変更",
+      "renameLabel": "{{label}} の名前を変更",
+      "replaceLabel": "{{label}} のキーを置き換え",
+      "actions": "{{label}} の操作",
+      "add": "キーを追加",
+      "addShort": "追加",
+      "newTitle": "新しいキー",
+      "newHint": "ラベルと、プロキシのキー",
+      "newLabelLabel": "新しいキーのラベル",
+      "missing": "見つからないか読み取れません",
+      "missingHint": "{{host}} にキーが保存されていないか、{{host}} が読み取れませんでした。置き換えると再度保存されます。",
+      "removeTitle": "アクセスキー「{{label}}」を削除しますか？",
+      "removeDescription": "このキーは {{host}} から削除されます。このキーを使っていた harness は、プロファイルに残っている最初のキーに切り替わります。",
+      "removeButton": "キーを削除"
+    },
     "noTrouble": "問題は見つかりませんでした。h4rn はこのプロファイルからモデルと使用量を読み取れます。",
     "build": {
       "notTested": "未テスト",
@@ -922,7 +949,8 @@
       "fromResponses_other": "レスポンスから {{count}} 件",
       "fromAliases_other": "レスポンス + エイリアスから {{count}} 件",
       "refreshTitle": "{{profile}} のモデルをもう一度読み込む",
-      "refreshAria": "モデルを更新"
+      "refreshAria": "モデルを更新",
+      "keyLabel": "アクセスキー"
     },
     "add": {
       "button": "プロファイルを追加",
@@ -941,7 +969,9 @@
       "own": "自身の認証情報",
       "routeLabel": "{{harness}} を CLIProxyAPI 経由でルーティング",
       "preview": "{{harness}} の設定プレビュー",
-      "storedOn": "{{host}} に保存済み"
+      "storedOn": "{{host}} に保存済み",
+      "routedWith": "ルーティング中 · {{key}}",
+      "keyLabel": "{{harness}} のアクセスキー"
     },
     "apply": {
       "interruptsOne": "{{host}} の <em>{{title}}</em> を中断します。",

@@ -63,10 +63,11 @@ pub(super) async fn handle(
         ClientRequest::ListProxyModels {
             profile_id,
             refresh,
+            access_key,
         } => conn
             .state
             .proxy
-            .models_cached(&profile_id, refresh)
+            .models_cached(&profile_id, access_key.as_deref(), refresh)
             .await
             .map(|catalog| ResponseBody::ProxyModels { catalog })
             .map_err(h4rn_proxy::ProxyError::into_proto),
@@ -74,10 +75,11 @@ pub(super) async fn handle(
             profile_id,
             harness,
             enabled,
+            access_key,
         } => conn
             .state
             .proxy
-            .set_harness_override(&profile_id, harness, enabled)
+            .set_harness_override(&profile_id, harness, enabled, access_key)
             .map(|profile| ResponseBody::ProxyProfile { profile })
             .map_err(h4rn_proxy::ProxyError::into_proto),
         ClientRequest::ApplyProxyOverrides { profile_id } => {
@@ -117,10 +119,11 @@ pub(super) async fn handle(
             profile_id,
             current_model,
             policy,
+            access_key,
         } => conn
             .state
             .proxy
-            .pick_failover(&profile_id, &current_model, &policy)
+            .pick_failover(&profile_id, access_key.as_deref(), &current_model, &policy)
             .await
             .map(|choice| ResponseBody::ProxyFailover { choice })
             .map_err(h4rn_proxy::ProxyError::into_proto),
