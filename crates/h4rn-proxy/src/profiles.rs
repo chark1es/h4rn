@@ -910,6 +910,23 @@ impl ProfileStore {
         })
     }
 
+    /// For the profile routing `kind`: its name, the label of the key the
+    /// toggle uses, and whether it has more than one key. Reads no secret.
+    pub fn route_labels(&self, kind: HarnessKind) -> Option<(String, Option<String>, bool)> {
+        let state = self.read();
+        let chosen = routed(&state, kind)?;
+        let toggle = harness(&chosen.harnesses, kind.slug());
+        let key = chosen.effective_key(toggle.access_key.as_deref());
+        let label = key.and_then(|id| {
+            chosen
+                .access_keys
+                .iter()
+                .find(|stored| stored.id == id)
+                .map(|stored| stored.label.clone())
+        });
+        Some((chosen.name.clone(), label, chosen.access_keys.len() > 1))
+    }
+
     /// The profile and toggle that should serve `kind`.
     ///
     /// The default profile wins when its toggle is on; otherwise the first
@@ -2792,6 +2809,13 @@ mod tests {
         };
         let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
         secrets.take();
+
+        // A subagent's credential label reads nothing.
+        assert_eq!(
+            store.route_labels(HarnessKind::Codex),
+            Some(("home".into(), Some("cheap".into()), true))
+        );
+        assert!(secrets.take().is_empty());
 
         // A session reads its own key and nothing else.
         let active = store.active_for(HarnessKind::Codex).expect("routed");

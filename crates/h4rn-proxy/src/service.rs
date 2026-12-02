@@ -186,10 +186,20 @@ impl AppliedOverride {
     /// cheap").
     #[must_use]
     pub fn credential_label(&self) -> String {
-        match (&self.access_key_label, self.several_keys) {
-            (Some(key), true) => format!("CLIProxyAPI: {} · {key}", self.profile_name),
-            _ => format!("CLIProxyAPI: {}", self.profile_name),
-        }
+        credential_label(
+            &self.profile_name,
+            self.access_key_label.as_deref(),
+            self.several_keys,
+        )
+    }
+}
+
+/// "CLIProxyAPI: home", or "CLIProxyAPI: home · cheap" when the profile has
+/// several keys.
+fn credential_label(profile: &str, key: Option<&str>, several_keys: bool) -> String {
+    match (key, several_keys) {
+        (Some(key), true) => format!("CLIProxyAPI: {profile} · {key}"),
+        _ => format!("CLIProxyAPI: {profile}"),
     }
 }
 
@@ -347,6 +357,14 @@ impl ProxyService {
     /// uses. Reads no secret.
     pub fn routed(&self, kind: HarnessKind) -> Option<ProxyRoute> {
         self.store.route_for(kind)
+    }
+
+    /// The credential a new session of `kind` would use, as a person reads
+    /// it (see [`AppliedOverride::credential_label`]), when a toggle routes
+    /// it. Reads no secret.
+    pub fn credential_label(&self, kind: HarnessKind) -> Option<String> {
+        let (profile, key, several) = self.store.route_labels(kind)?;
+        Some(credential_label(&profile, key.as_deref(), several))
     }
 
     /// Reads (and caches) the merged model catalogue one access key sees.

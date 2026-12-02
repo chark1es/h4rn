@@ -350,6 +350,16 @@ fn each_harness_session_carries_its_own_access_key() {
     );
     assert_eq!(claude.access_key.as_deref(), Some("k1"));
     assert_eq!(claude.credential_label(), "CLIProxyAPI: home · cheap");
+    // The same label without reading a secret, for a subagent's detail.
+    assert_eq!(
+        service.credential_label(HarnessKind::ClaudeCode).as_deref(),
+        Some("CLIProxyAPI: home · cheap")
+    );
+    assert_eq!(
+        service.credential_label(HarnessKind::Codex).as_deref(),
+        Some("CLIProxyAPI: home · main")
+    );
+    assert_eq!(service.credential_label(HarnessKind::Opencode), None);
 
     let codex = service
         .override_for(HarnessKind::Codex, MODEL)
@@ -403,4 +413,8 @@ fn a_single_key_profile_names_no_key_in_its_credential() {
         .override_for(HarnessKind::ClaudeCode, MODEL)
         .expect("override");
     assert_eq!(applied.credential_label(), "CLIProxyAPI: local");
+    assert_eq!(
+        service.credential_label(HarnessKind::ClaudeCode).as_deref(),
+        Some("CLIProxyAPI: local")
+    );
 }

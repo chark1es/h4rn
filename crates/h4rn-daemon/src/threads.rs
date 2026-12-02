@@ -4670,12 +4670,9 @@ impl ThreadManager {
 
     /// The CLIProxyAPI credential a new session of `harness` would use, as a
     /// person reads it ("CLIProxyAPI: home · cheap"), when a toggle routes
-    /// the harness through a profile.
+    /// the harness through a profile. Reads no secret.
     pub fn proxy_credential_label(&self, harness: HarnessKind) -> Option<String> {
-        let proxy = self.inner.proxy.get()?;
-        proxy
-            .override_for(harness, "")
-            .map(|applied| applied.credential_label())
+        self.inner.proxy.get()?.credential_label(harness)
     }
 
     /// Installs the MCP endpoint/token provider. Called once by the daemon
