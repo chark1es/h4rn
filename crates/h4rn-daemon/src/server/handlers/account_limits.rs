@@ -4,7 +4,7 @@
 use h4rn_protocol::{ClientRequest, ProtoError, ProtoErrorCode, ResponseBody, ServerFrame, Topic};
 use tokio::task::JoinHandle;
 
-use crate::server::Connection;
+use crate::server::{AppState, Connection};
 use crate::server::forward::{
     ForwardConfig, ForwardContext, ForwardFrame, FullPolicy, LagPolicy, forward_loop,
 };
@@ -19,6 +19,29 @@ pub(super) fn matches(request: &ClientRequest) -> bool {
     )
 }
 
+/// Requests whose answer can take as long as the slowest source.
+///
+/// A report waits on every CLI, proxy profile and connect (up to the
+/// per-source backstops), so handling it on the connection's receive loop
+/// would hold every other request on that socket behind it. The server
+/// spawns these after the scope check and writes the frame when they finish.
+pub(in crate::server) fn defers_reply(request: &ClientRequest) -> bool {
+    matches!(request, ClientRequest::GetAccountLimits { .. })
+}
+
+/// Answers one deferred request, off the connection's receive loop.
+pub(in crate::server) async fn handle_deferred(
+    state: &AppState,
+    request: ClientRequest,
+) -> Result<ResponseBody, ProtoError> {
+    match request {
+        ClientRequest::GetAccountLimits { refresh } => Ok(ResponseBody::AccountLimits {
+            report: state.account_limits.report(refresh).await,
+        }),
+        other => Err(crate::server::not_implemented(&other)),
+    }
+}
+
 /// Handles one account-limits request.
 pub(super) async fn handle(
     conn: &Connection,
@@ -26,9 +49,10 @@ pub(super) async fn handle(
 ) -> Result<ResponseBody, ProtoError> {
     let service = &conn.state.account_limits;
     match request {
-        ClientRequest::GetAccountLimits { refresh } => Ok(ResponseBody::AccountLimits {
-            report: service.report(refresh).await,
-        }),
+        // The read loop defers this; handling one here is the same work.
+        request @ ClientRequest::GetAccountLimits { .. } => {
+            handle_deferred(&conn.state, request).await
+        }
         ClientRequest::GetAccountLimitsSettings => Ok(ResponseBody::AccountLimitsSettings {
             settings: service.settings(),
         }),

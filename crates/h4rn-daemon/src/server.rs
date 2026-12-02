@@ -1660,6 +1660,23 @@ impl Connection {
         let result: Result<ResponseBody, ProtoError> = match handlers::Service::of(&body) {
             // A probe starts a process and can take seconds. It answers from its
             // own task, so this socket keeps serving frames meanwhile.
+            // A Limits read can wait on CLIs, proxies and connect for tens
+            // of seconds; it answers from its own task too, so a prompt or a
+            // usage read sent meanwhile on this socket is not held behind it.
+            Some(_) if handlers::account_limits::defers_reply(&body) => {
+                let state = self.state.clone();
+                let tx = self.tx.clone();
+                let frame_limit = self.frame_limit();
+                tokio::spawn(async move {
+                    let frame =
+                        match handlers::account_limits::handle_deferred(&state, body).await {
+                            Ok(body) => response_frame(id, body, frame_limit),
+                            Err(error) => error_frame(id, error),
+                        };
+                    let _ = tx.send(Outbound::Text(frame)).await;
+                });
+                return None;
+            }
             Some(_) if handlers::acp_agents::defers_reply(&body) => {
                 let state = self.state.clone();
                 let tx = self.tx.clone();

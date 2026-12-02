@@ -6682,6 +6682,50 @@ async fn account_limits_follow_routing_between_the_local_cli_and_a_proxy_profile
 }
 
 #[tokio::test]
+async fn a_slow_account_limits_read_does_not_hold_up_other_requests_on_its_connection() {
+    use h4rn_protocol::AccountLimit;
+
+    let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+    let limits = harness.account_limits();
+    limits.set(AccountLimit {
+        id: "codex".into(),
+        provider: "codex".into(),
+        ..AccountLimit::default()
+    });
+    // The CLI does not answer until the test says so.
+    let gate = limits.hold();
+    let daemon = boot_inner(ThreadManagerOptions::default(), harness, true).await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+
+    let slow = client
+        .send(ClientRequest::GetAccountLimits { refresh: false })
+        .await;
+    while limits.reads() == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The same socket keeps answering while the read is held open.
+    let settings = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.request(ClientRequest::GetAccountLimitsSettings),
+    )
+    .await
+    .expect("a second request is answered while the read is held")
+    .expect("settings");
+    assert!(matches!(
+        settings,
+        ResponseBody::AccountLimitsSettings { .. }
+    ));
+    gate.release();
+    match client.response(slow).await.expect("account limits") {
+        ResponseBody::AccountLimits { report } => {
+            assert_eq!(report.sources[0].accounts[0].id, "codex");
+        }
+        other => panic!("unexpected GetAccountLimits response: {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn account_limits_push_a_frame_on_refresh_and_keep_their_interval() {
     use h4rn_protocol::{
         AccountLimit, AccountLimitsInterval, AccountLimitsRemoteState, AccountLimitsSettings,
