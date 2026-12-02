@@ -29,6 +29,7 @@ import { InboxStart } from "@/features/newThread/InboxStart";
 import { NewThreadView } from "@/features/newThread/NewThreadView";
 import { PreviewPanel } from "@/features/preview/PreviewPanel";
 import { AddProjectDialog } from "@/features/projects/AddProjectDialog";
+import { loadProjects } from "@/features/projects/store";
 import { AppUpdateRestartDialog } from "@/features/updates/SidebarUpdatePill";
 import { UsagePage } from "@/features/usage/UsagePage";
 import { useIsPhone } from "@/hooks/use-media-query";
@@ -122,6 +123,12 @@ function ShellLayout() {
   useEffect(() => {
     ensureMcpEvents();
   }, []);
+  // The thread header names a saved project, so the registry loads even while
+  // the sidebar (which reloads it when it opens) is closed.
+  const localHostId = useApp((state) => state.localHostId);
+  useEffect(() => {
+    if (localHostId) void loadProjects();
+  }, [localHostId]);
   const isThread = route.kind === "thread";
   const pairing = route.kind === "placeholder" && route.surface === "pairing";
   const surface =
