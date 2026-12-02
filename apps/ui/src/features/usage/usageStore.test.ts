@@ -10,10 +10,20 @@ const applyLimitObservation = vi.fn();
 const clients = vi.hoisted(() => ({
   current: null as unknown,
   changed: null as ((client: unknown) => void) | null,
+  /** The bound client's ready listener: a reconnect calls it. */
+  ready: null as ((info: { reconnected: boolean }) => void) | null,
+  onReady(listener: (info: { reconnected: boolean }) => void) {
+    clients.ready = listener;
+    return () => {
+      if (clients.ready === listener) clients.ready = null;
+    };
+  },
 }));
 
+const defaultClient = { request, onReady: clients.onReady };
+
 vi.mock("@/lib/store/appStore", () => ({
-  getClient: () => clients.current ?? { request },
+  getClient: () => clients.current ?? defaultClient,
   onClientChange: (listener: (client: unknown) => void) => {
     clients.changed = listener;
     return () => {
@@ -607,12 +617,12 @@ describe("switching machines", () => {
   beforeEach(() => {
     request.mockReset();
     resetUsageStoreForTests();
-    clients.current = { request, name: "a" };
+    clients.current = { request, name: "a", onReady: clients.onReady };
     startUsageWatch();
   });
 
   function switchClient(name: string): unknown {
-    const next = { request, name };
+    const next = { request, name, onReady: clients.onReady };
     clients.current = next;
     clients.changed?.(next);
     return next;
@@ -688,5 +698,37 @@ describe("switching machines", () => {
     // And back: the capability is asked afresh, not remembered.
     switchClient("a");
     expect(getUsageState().accountLimitsUnsupported).toBe(false);
+  });
+
+  it("takes a restarted daemon's reports after a reconnect, though its revision and clock are behind", () => {
+    const client = switchClient("b");
+    const report = (label: string, revision: number, checkedAt: string): AccountLimitsReport => ({
+      ...stamped(label, checkedAt),
+      config_revision: revision,
+    });
+    // The old daemon's clock ran an hour fast; an edit raised its revision.
+    pushed?.(report("old daemon", 1_000, "2026-12-01T10:00:00Z"), client);
+    proxied?.({ type: "profiles_changed", profiles: [], config_revision: 1_001 });
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    pushed?.(report("old daemon, refreshed", 1_001, "2026-12-01T10:01:00Z"), client);
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+
+    // A first ready is not a reconnect: nothing changes.
+    clients.ready?.({ reconnected: false });
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+
+    // The clock is corrected and the daemon restarts: the transport
+    // reconnects, and the new daemon's revision and times are both lower.
+    clients.ready?.({ reconnected: true });
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    pushed?.(report("restarted", 900, "2026-12-01T09:05:00Z"), client);
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("restarted");
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+    // From then on the usual order holds again.
+    pushed?.(report("delayed", 900, "2026-12-01T09:04:00Z"), client);
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("restarted");
+    proxied?.({ type: "profiles_changed", profiles: [], config_revision: 901 });
+    pushed?.(report("pre-edit", 900, "2026-12-01T09:06:00Z"), client);
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("restarted");
   });
 });

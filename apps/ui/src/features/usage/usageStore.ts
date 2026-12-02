@@ -167,6 +167,13 @@ let clientGeneration = 0;
  * one (a frame queued before the edit and delivered after it) is dropped.
  */
 let configRevision = 0;
+/**
+ * Set by a reconnect: the daemon may have restarted, so its configuration
+ * revision (seeded from its clock) and its report times may both be behind
+ * the ones seen before. The next report is taken whatever its time, and the
+ * revision starts over.
+ */
+let reconnectedSinceReport = false;
 
 /**
  * Forgets everything the Limits view learned from the previous client: its
@@ -178,6 +185,7 @@ function forgetAccountLimits(): void {
   clientGeneration += 1;
   accountLimitsRequest += 1;
   configRevision = 0;
+  reconnectedSinceReport = false;
   patch({
     accountLimits: null,
     accountLimitsLoading: false,
@@ -342,10 +350,14 @@ function coversLatestEdit(report: AccountLimitsReport): boolean {
  * the latest proxy edit; `true` when it was taken.
  */
 function takeAccountLimits(report: AccountLimitsReport, extra: Partial<UsageState> = {}): boolean {
-  if (!coversLatestEdit(report) || !isNewerAccountLimits(report, state.accountLimits)) {
+  if (
+    !coversLatestEdit(report) ||
+    (!reconnectedSinceReport && !isNewerAccountLimits(report, state.accountLimits))
+  ) {
     if (Object.keys(extra).length > 0) patch(extra);
     return false;
   }
+  reconnectedSinceReport = false;
   patch({
     ...extra,
     accountLimits: report,
@@ -604,6 +616,23 @@ export async function setAutoResumePolicy(policy: AutoResumePolicy): Promise<boo
 }
 
 let watching = false;
+let unbindReady: (() => void) | null = null;
+
+/**
+ * Follows `client`'s reconnects. A reconnect may reach a restarted daemon,
+ * whose revision and clock can be behind the old one's (a clock corrected
+ * backwards): the revision starts over, the next report is taken whatever
+ * its time, and the report shown is no longer fresh.
+ */
+function followReconnects(client: ReturnType<typeof getClient>): void {
+  unbindReady?.();
+  unbindReady = client.onReady((info) => {
+    if (!info.reconnected || client !== getClient()) return;
+    configRevision = 0;
+    reconnectedSinceReport = true;
+    patch({ accountLimitsLoadedAt: null });
+  });
+}
 
 /** Subscribes once for the life of the app; ticks arrive outside the journal. */
 export function startUsageWatch(): void {
@@ -611,7 +640,11 @@ export function startUsageWatch(): void {
   watching = true;
   // A new client talks to another machine (or the same one afresh): what
   // the Limits view showed is forgotten and read again from it.
-  onClientChange(() => forgetAccountLimits());
+  onClientChange((client) => {
+    forgetAccountLimits();
+    followReconnects(client);
+  });
+  followReconnects(getClient());
   // Each background read and each refresh arrives whole; an older one is
   // dropped, and so is one a replaced client received.
   onAccountLimitsFrame((report, source) => {
@@ -676,5 +709,6 @@ export function resetUsageStoreForTests(): void {
   reportRequest += 1;
   accountLimitsRequest += 1;
   configRevision = 0;
+  reconnectedSinceReport = false;
   for (const listener of listeners) listener();
 }
