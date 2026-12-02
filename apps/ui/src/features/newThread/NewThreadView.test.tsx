@@ -1402,6 +1402,13 @@ describe("NewThreadView drafts", () => {
       name: "Start the worktree from the remote's default branch",
     });
     expect(origin.getAttribute("aria-checked")).toBe("true");
+    // The hint belongs to the switch: focusing it describes it, and its
+    // name stays its own.
+    act(() => origin.focus());
+    await waitFor(() => expect(origin.getAttribute("aria-describedby")).toBeTruthy());
+    const hint = document.getElementById(origin.getAttribute("aria-describedby") ?? "");
+    expect(hint?.textContent).toContain("Fetches the remote first");
+    expect(origin.getAttribute("aria-labelledby")).toBeNull();
     fireEvent.change(textarea(), { target: { value: "build it" } });
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
 

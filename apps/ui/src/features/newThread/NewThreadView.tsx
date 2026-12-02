@@ -809,13 +809,15 @@ export function NewThreadView() {
               className="w-36 min-w-0 bg-transparent font-mono text-xs text-fg outline-none placeholder:font-sans placeholder:text-fg-3"
             />
           </label>
-          <Tip label={t("newThread.branch.fromOriginHint")}>
-            <label
-              htmlFor={originSwitchId}
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 text-xs text-fg-2"
-            >
-              <RefreshCwIcon className="size-3.5 shrink-0 text-fg-3" aria-hidden />
-              {t("newThread.branch.fromOrigin")}
+          <label
+            htmlFor={originSwitchId}
+            className="inline-flex h-7 cursor-pointer items-center gap-1.5 text-xs text-fg-2"
+          >
+            <RefreshCwIcon className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+            {t("newThread.branch.fromOrigin")}
+            {/* On the switch itself: it takes focus, so the hint is read
+                with its name and shows from the keyboard too. */}
+            <Tip label={t("newThread.branch.fromOriginHint")} type="description">
               <Switch
                 id={originSwitchId}
                 checked={fromOrigin}
@@ -826,8 +828,8 @@ export function NewThreadView() {
                   setOriginError(null);
                 }}
               />
-            </label>
-          </Tip>
+            </Tip>
+          </label>
         </>
       ) : (
         <span className="min-w-0 truncate text-xs text-fg-3">
