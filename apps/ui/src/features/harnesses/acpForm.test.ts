@@ -207,5 +207,8 @@ describe("ACP picker options", () => {
     ]);
     expect(options.at(-2)?.label).toBe("DeepSeek Harness");
     expect(options.at(-1)?.label).toBe("Missing agent · not installed");
+    // A missing agent is shown but cannot be chosen.
+    expect(options.at(-2)?.disabled).toBeUndefined();
+    expect(options.at(-1)?.disabled).toBe(true);
   });
 });

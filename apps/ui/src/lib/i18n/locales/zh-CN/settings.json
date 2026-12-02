@@ -387,6 +387,7 @@
       "nameTooLong": "名称请少于 120 个字符。",
       "workspaceRequired": "请选择工作区。",
       "workspaceAbsolute": "请使用此主机上的绝对路径。",
+      "harnessNotInstalled": "请先安装此 harness，或选择一个已安装的 harness。",
       "modelRequired": "请选择模型。",
       "promptRequired": "请填写要发送的提示词。",
       "timezone": "请选择有效的 IANA 时区。",

@@ -15,12 +15,14 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { useHarnesses, useHarnessVersions } from "@/features/harnesses/harnessStore";
 import { modelSuggestions } from "@/features/models/ModelField";
 import { useModelChoice } from "@/features/models/modelChoice";
 import { useHarnessModels } from "@/features/models/modelStore";
 import type { HarnessKind, HostId, SubagentIsolation, ThreadSummary } from "@/gen";
 import { HARNESS_LABELS, HARNESS_SLUGS } from "@/lib/entities";
 import { hostEnabled } from "@/lib/host-switch";
+import { detectedHarnesses } from "@/lib/models";
 import { useApp } from "@/lib/store/appStore";
 import { localOnlyHostOptions } from "@/lib/thread-hosts";
 
@@ -76,6 +78,12 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
   const [maxMinutes, setMaxMinutes] = useState("");
   const [maxTokens, setMaxTokens] = useState("");
   const [summary, setSummary] = useState("");
+  useHarnessVersions();
+  const harnessRows = useHarnesses((value) => (value.loaded ? value.rows : null));
+  const installed = useMemo(
+    () => harnessRows?.filter((row) => row.installed !== null).map((row) => row.harness) ?? null,
+    [harnessRows],
+  );
 
   const onlineHosts = useMemo(
     () =>
@@ -145,11 +153,16 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
     if (ok) closeDelegate();
   };
 
-  const harnessChoices = (hosts[host]?.harnesses.length ? hosts[host].harnesses : HARNESSES).filter(
-    // A child has no configured agent instance, so the bare ACP kind is not
-    // startable here.
-    (kind) => kind !== "acp",
-  );
+  // Only an installed harness can run the child. A child has no configured
+  // agent instance, so the bare ACP kind is not startable here (it is not in
+  // HARNESSES).
+  const harnessChoices = detectedHarnesses(HARNESSES, installed, hosts[host]?.harnesses);
+  const harnessReady = harnessChoices.includes(harness);
+  const firstChoice = harnessChoices[0];
+  // The parent's harness may not be installed any more: move to one that is.
+  useEffect(() => {
+    if (open && !harnessReady && firstChoice) setHarness(firstChoice);
+  }, [open, harnessReady, firstChoice]);
 
   return (
     <Dialog open={open} onOpenChange={(value) => (value ? undefined : closeDelegate())}>
@@ -191,11 +204,9 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
                 )}
                 onChange={(next) => {
                   setHost(next);
-                  const options = hosts[next]?.harnesses.filter(
-                    (kind): kind is Exclude<HarnessKind, "acp"> => kind !== "acp",
-                  );
-                  const fallback = options?.[0];
-                  if (fallback && !options?.includes(harness as Exclude<HarnessKind, "acp">)) {
+                  const options = detectedHarnesses(HARNESSES, installed, hosts[next]?.harnesses);
+                  const fallback = options[0];
+                  if (fallback && !options.includes(harness)) {
                     setHarness(fallback);
                   }
                 }}
@@ -208,7 +219,10 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
               <ChipSelect
                 id="delegate-harness"
                 label={t("fields.harness")}
-                value={harness}
+                value={harnessReady ? harness : ""}
+                placeholder={
+                  installed === null ? t("newThread.detectingHarnesses") : t("newThread.noHarness")
+                }
                 className="w-40"
                 options={harnessChoices.map((option) => ({
                   value: option,
@@ -313,7 +327,10 @@ export function DelegateDialog({ thread }: { thread: ThreadSummary }) {
           <Button variant="ghost" onClick={closeDelegate}>
             {t("common:cancel")}
           </Button>
-          <Button disabled={!task.trim() || spawning || !host} onClick={() => void submit()}>
+          <Button
+            disabled={!task.trim() || spawning || !host || !harnessReady}
+            onClick={() => void submit()}
+          >
             {spawning ? (
               <LoaderIcon className="q-icon s14 q-spin" strokeWidth={1.5} aria-hidden />
             ) : null}

@@ -152,21 +152,26 @@ export function formFromAcpAgent(agent: {
 /**
  * The new-thread harness picker: built-ins first, then configured agents.
  *
- * A configured agent that is missing its executable stays listed so the
- * reason a thread cannot start is visible, not hidden behind an empty list.
+ * A configured agent that is missing its executable stays listed, disabled
+ * and marked not installed, so the person sees why it cannot be chosen
+ * rather than an agent that silently vanished.
  */
 export function acpPickerOptions(
   builtins: { value: string; label: string }[],
   agents: { id: string; name: string; installed: boolean }[],
-): { value: string; label: string }[] {
+): { value: string; label: string; disabled?: boolean }[] {
   return [
     ...builtins,
-    ...agents.map((agent) => ({
-      value: `acp:${agent.id}`,
-      label: agent.installed
-        ? agent.name
-        : i18n.t("settings:harnesses.acp.notInstalledOption", { name: agent.name }),
-    })),
+    ...agents.map((agent) =>
+      agent.installed
+        ? { value: `acp:${agent.id}`, label: agent.name }
+        : {
+            value: `acp:${agent.id}`,
+            label: i18n.t("settings:harnesses.acp.notInstalledOption", { name: agent.name }),
+            // Shown so the person sees why it is missing, but never chosen.
+            disabled: true,
+          },
+    ),
   ];
 }
 

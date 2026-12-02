@@ -396,6 +396,7 @@
       "nameTooLong": "Keep the name under 120 characters.",
       "workspaceRequired": "Choose a workspace.",
       "workspaceAbsolute": "Use an absolute path on this host.",
+      "harnessNotInstalled": "Install this harness first, or choose an installed one.",
       "modelRequired": "Choose a model.",
       "promptRequired": "Write the prompt to send.",
       "timezone": "Choose a known IANA time zone.",

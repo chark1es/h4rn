@@ -52,6 +52,8 @@
     "title": "新しいスレッド",
     "hostLocalOnly": "未対応：新しいスレッドはこのホストで実行されます",
     "noHarness": "harness が検出されません",
+    "detectingHarnesses": "harness を検出しています…",
+    "installHarnessFirst": "スレッドを開始するには harness をインストールしてください。",
     "harnesses": "Harness",
     "acpAgents": "エージェント",
     "agentFixedNoChat": "専用のフォルダーで動作するため、チャットは開始できません",

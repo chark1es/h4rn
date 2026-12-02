@@ -28,6 +28,10 @@ pub struct HostInventory {
     /// Hosts the account owner switched off in Connect (ADR-057), shared by
     /// every clone so the peer sync's update reaches the server and alerts.
     disabled: Arc<RwLock<HashSet<HostId>>>,
+    /// The harnesses last found installed on this host; `None` until the
+    /// first detection finishes. Detection runs each CLI's `--version`, so
+    /// it is remembered here rather than repeated for every host listing.
+    installed: Arc<RwLock<Option<Vec<HarnessKind>>>>,
     /// Fires when a switch changes the client host list, so every connected
     /// client re-reads it without waiting for a reconnect (ADR-057).
     changes: broadcast::Sender<()>,
@@ -54,7 +58,8 @@ impl HostInventory {
             platform: local_platform,
             online: true,
             last_seen: now,
-            harnesses: catalog.available(),
+            // Filled in by `summaries` from the installed harnesses.
+            harnesses: Vec::new(),
             latency_ms: None,
             path: None,
             enabled: true,
@@ -88,6 +93,7 @@ impl HostInventory {
             extra,
             catalog,
             disabled: Arc::default(),
+            installed: Arc::default(),
             changes: broadcast::channel(HOST_CHANGE_CAPACITY).0,
         }
     }
@@ -137,7 +143,7 @@ impl HostInventory {
         let mut local = self.local.clone();
         local.online = true;
         local.last_seen = now;
-        local.harnesses = self.catalog.available();
+        local.harnesses = self.local_harnesses();
         local.enabled = !disabled.contains(&local.host_id);
 
         let mut summaries = Vec::with_capacity(1 + self.extra.len());
@@ -232,7 +238,81 @@ impl HostInventory {
         self
     }
 
-    /// Harnesses available on this host.
+    /// The harnesses this host offers: the registered adapters whose CLI was
+    /// found. Nothing is offered until the first detection answers, so a
+    /// client is never shown a harness that may not be installed; clients
+    /// re-read the list when detection fills it in.
+    fn local_harnesses(&self) -> Vec<HarnessKind> {
+        let available = self.catalog.available();
+        let installed = self
+            .installed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match installed.as_ref() {
+            Some(installed) => available
+                .into_iter()
+                .filter(|kind| installed.contains(kind))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Records which harnesses are installed on this host, as a detection
+    /// found them. Returns whether the host list changed; when it did, every
+    /// connected client is told to re-read it.
+    pub fn set_installed(&self, kinds: impl IntoIterator<Item = HarnessKind>) -> bool {
+        let mut next: Vec<HarnessKind> = kinds.into_iter().collect();
+        next.sort_by_key(|kind| kind.slug());
+        next.dedup();
+        let before = self.local_harnesses();
+        let known_before = self
+            .installed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some();
+        {
+            let mut installed = self
+                .installed
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if installed.as_ref() == Some(&next) {
+                return false;
+            }
+            *installed = Some(next);
+        }
+        // The first answer always counts: "none installed" is news after
+        // "not detected yet", even though both list nothing.
+        if known_before && self.local_harnesses() == before {
+            return false;
+        }
+        // No client connected is not an error: the next `hello` carries the
+        // new list anyway.
+        let _ = self.changes.send(());
+        true
+    }
+
+    /// Detects which registered harnesses are installed and records them.
+    ///
+    /// Each detection runs the CLI's `--version`, so this blocks; call it off
+    /// the async runtime (`spawn_blocking`). The harnesses are probed side by
+    /// side, so it takes as long as the slowest CLI rather than their sum.
+    pub fn detect_installed(&self) -> bool {
+        let catalog = &self.catalog;
+        let installed: Vec<HarnessKind> = std::thread::scope(|scope| {
+            let probes: Vec<_> = catalog
+                .available()
+                .into_iter()
+                .map(|kind| scope.spawn(move || catalog.detect(kind).map(|_| kind)))
+                .collect();
+            probes
+                .into_iter()
+                .filter_map(|probe| probe.join().ok().flatten())
+                .collect()
+        });
+        self.set_installed(installed)
+    }
+
+    /// Harnesses with an adapter in this daemon, installed or not.
     pub fn available_harnesses(&self) -> Vec<HarnessKind> {
         self.catalog.available()
     }
@@ -415,6 +495,70 @@ mod tests {
         assert!(hosts[0].online);
         assert_eq!(hosts[0].host_id, inventory.local_id());
         assert!(inventory.is_local(&inventory.local_id()));
+    }
+
+    #[test]
+    fn the_local_host_lists_only_installed_harnesses_once_detected() {
+        use h4rn_harness::FakeHarness;
+        let catalog = std::sync::Arc::new(
+            StaticHarnessCatalog::new()
+                .and(std::sync::Arc::new(FakeHarness::new()))
+                .and(std::sync::Arc::new(
+                    FakeHarness::undetected().with_kind(HarnessKind::Codex),
+                )),
+        );
+        let inventory = HostInventory::detect(catalog);
+        let local = |inventory: &HostInventory| {
+            let mut harnesses = inventory.summaries()[0].harnesses.clone();
+            harnesses.sort_by_key(|kind| kind.slug());
+            harnesses
+        };
+        // Before detection answers, nothing is offered: a registered adapter
+        // may have no CLI behind it.
+        assert!(local(&inventory).is_empty());
+
+        let mut notices = inventory.subscribe();
+        assert!(inventory.detect_installed());
+        assert_eq!(local(&inventory), vec![HarnessKind::ClaudeCode]);
+        assert!(
+            notices.try_recv().is_ok(),
+            "clients re-read the filled-in list"
+        );
+        // The registered adapters are still reported as such.
+        assert_eq!(inventory.available_harnesses().len(), 2);
+
+        // The same answer again changes nothing and tells no one.
+        assert!(!inventory.detect_installed());
+        assert!(notices.try_recv().is_err());
+
+        // An install found later (a harness-versions listing) shows up.
+        assert!(inventory.set_installed([HarnessKind::Codex, HarnessKind::ClaudeCode]));
+        assert_eq!(
+            local(&inventory),
+            vec![HarnessKind::ClaudeCode, HarnessKind::Codex]
+        );
+        // A kind with no adapter is never listed.
+        assert!(!inventory.set_installed([
+            HarnessKind::Codex,
+            HarnessKind::ClaudeCode,
+            HarnessKind::Opencode,
+        ]));
+        assert_eq!(local(&inventory).len(), 2);
+    }
+
+    #[test]
+    fn finding_nothing_installed_is_still_news() {
+        use h4rn_harness::FakeHarness;
+        let catalog = std::sync::Arc::new(StaticHarnessCatalog::with(std::sync::Arc::new(
+            FakeHarness::undetected(),
+        )));
+        let inventory = HostInventory::detect(catalog);
+        let mut notices = inventory.subscribe();
+        // The list stays empty, but it is now known to be empty.
+        assert!(inventory.detect_installed());
+        assert!(inventory.summaries()[0].harnesses.is_empty());
+        assert!(notices.try_recv().is_ok());
+        assert!(!inventory.detect_installed());
     }
 
     #[test]

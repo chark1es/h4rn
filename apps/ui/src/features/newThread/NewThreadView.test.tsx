@@ -249,8 +249,13 @@ describe("NewThreadView drafts", () => {
     mock.harness.probes = {};
     mock.harness.probeErrors = {};
     mock.harness.probing = {};
-    mock.harness.rows = [];
-    mock.harness.loaded = false;
+    // Detection has answered: Claude Code and Codex are installed. A test
+    // about detection itself overrides these.
+    mock.harness.rows = [
+      { harness: "claude_code", installed: "2.1.329" },
+      { harness: "codex", installed: "0.171.0" },
+    ];
+    mock.harness.loaded = true;
     mock.projects = [];
     mock.home = null;
     mock.createThread.mockReset();
@@ -720,6 +725,80 @@ describe("NewThreadView drafts", () => {
     expect(pinned?.getAttribute("aria-disabled")).toBe("true");
     expect(pinned?.textContent).toContain("Runs in its own folder, so it can't start a chat");
     expect(roaming?.getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("offers only installed harnesses, and a missing agent only as unavailable", async () => {
+    mock.state.hosts = {
+      host_a: { ...host("host_a", "atlas"), harnesses: ["claude_code", "codex", "opencode"] },
+    };
+    mock.state.localHostId = "host_a";
+    // The host advertises three, but only Codex was found on this machine.
+    mock.harness.rows = [
+      { harness: "claude_code", installed: null },
+      { harness: "codex", installed: "0.171.0" },
+      { harness: "opencode", installed: null },
+    ];
+    mock.harness.agents = [
+      {
+        id: "gone",
+        name: "Gone agent",
+        command: "gone-agent",
+        env: {},
+        working_dir: { kind: "thread_workspace" },
+        installed: false,
+        models: [],
+        modes: [],
+        version: null,
+        path: null,
+      },
+    ];
+
+    render(<NewThreadView />);
+    // Claude Code is not installed, so the draft starts on Codex instead.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Harness: Codex" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Codex" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    const rows = await screen.findAllByRole("menuitemradio");
+    expect(rows.map((row) => row.textContent)).toEqual(["Codex", "Gone agent · not installed"]);
+    expect(rows[1]?.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("keeps Start disabled while no harness is installed", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.rows = [
+      { harness: "claude_code", installed: null },
+      { harness: "codex", installed: null },
+    ];
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    const start = screen.getByRole("button", { name: "Start" }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe("Install a harness to start a thread.");
+    expect(screen.getByRole("button", { name: /Harness/ }).textContent).toContain(
+      "No harness detected",
+    );
+  });
+
+  it("offers no harness until detection answers", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.rows = [];
+    mock.harness.loaded = false;
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    const start = screen.getByRole("button", { name: "Start" }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe("Detecting harnesses…");
   });
 
   it("offers Plan at creation and keeps a Plan default", async () => {

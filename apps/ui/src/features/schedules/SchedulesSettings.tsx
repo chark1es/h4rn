@@ -64,8 +64,6 @@ import {
   withKind,
 } from "./index";
 
-const BUILTIN_HARNESSES: HarnessKind[] = ["claude_code", "codex", "opencode", "antigravity"];
-
 /** A row's error line under a field. */
 function FieldError({ message }: { message?: string | undefined }) {
   if (!message) return null;
@@ -384,20 +382,34 @@ function ScheduleEditor({
   const [errors, setErrors] = useState<ScheduleFormErrors>({});
   const saving = useSchedules((state) => state.saving);
   const saveError = useSchedules((state) => state.saveError);
+  const harnessesLoaded = useHarnesses((state) => state.loaded);
   const harnessRows = useHarnesses((state) => state.rows);
   const agents = useHarnesses((state) => state.agents);
   const projects = useProjects((state) => state.projects);
-  const harnesses = useMemo(() => {
-    const installed = harnessRows
-      .filter((row) => row.installed !== null)
-      .map((row) => row.harness)
-      .filter((kind): kind is HarnessKind => kind !== "acp");
-    const list = installed.length > 0 ? [...installed] : [...BUILTIN_HARNESSES];
-    if (!list.includes(draft.harness) && draft.harness !== "acp") {
-      list.push(draft.harness);
-    }
-    return list;
-  }, [harnessRows, draft.harness]);
+  // Only an installed harness (or a configured agent whose command was found)
+  // can be chosen. Nothing counts as installed until detection answers.
+  const harnesses = useMemo(
+    () =>
+      harnessesLoaded
+        ? harnessRows
+            .filter((row) => row.installed !== null)
+            .map((row) => row.harness)
+            .filter((kind): kind is HarnessKind => kind !== "acp")
+        : [],
+    [harnessesLoaded, harnessRows],
+  );
+  const harnessInstalled =
+    draft.harness === "acp"
+      ? agents.some((agent) => agent.id === draft.agent_id && agent.installed)
+      : harnesses.includes(draft.harness);
+  // A stored task keeps the harness it was saved with even when it is no
+  // longer installed (it is shown, disabled, below); a new task moves to the
+  // first installed harness instead of starting on one that is missing.
+  const firstInstalled = harnesses[0];
+  useEffect(() => {
+    if (task || harnessInstalled || !firstInstalled) return;
+    setDraft((current) => ({ ...current, harness: firstInstalled, agent_id: null }));
+  }, [task, harnessInstalled, firstInstalled]);
 
   useEffect(() => {
     void loadHarnessVersions();
@@ -418,6 +430,13 @@ function ScheduleEditor({
   const save = async () => {
     const current = { ...draft, model };
     const found = validateDraft(current);
+    // Choosing a harness that is not installed is refused; a stored task left
+    // on its own harness may still be saved (its run reports the missing CLI).
+    const harnessChanged =
+      !task || task.harness !== current.harness || task.agent_id !== current.agent_id;
+    if (!harnessInstalled && harnessChanged) {
+      found.harness = t("schedules.validate.harnessNotInstalled");
+    }
     setErrors(found);
     if (Object.keys(found).length > 0) return;
     const saved = task
@@ -520,6 +539,7 @@ function ScheduleEditor({
       <div className="q-field">
         <div className="lab">
           <div className="t">{t("schedules.editor.harness")}</div>
+          <FieldError message={errors.harness} />
         </div>
         <div className="ctl">
           <ChipSelect<string>
@@ -527,12 +547,28 @@ function ScheduleEditor({
             value={draft.harness === "acp" ? `acp:${draft.agent_id ?? ""}` : draft.harness}
             className="w-50"
             options={[
-              ...harnesses
-                .filter((kind) => kind !== "acp")
-                .map((kind) => ({ value: kind, label: harnessLabel(kind) })),
+              ...harnesses.map((kind) => ({ value: kind, label: harnessLabel(kind) })),
+              // The task's own harness stays visible when it is not installed,
+              // but it cannot be picked again.
+              ...(draft.harness !== "acp" && !harnesses.includes(draft.harness)
+                ? [
+                    {
+                      value: draft.harness,
+                      label: t("harnesses.acp.notInstalledOption", {
+                        name: harnessLabel(draft.harness),
+                      }),
+                      disabled: true,
+                    },
+                  ]
+                : []),
               ...agents.map((agent) => ({
                 value: `acp:${agent.id}`,
-                label: `${HARNESS_LABELS.acp} · ${agent.name}`,
+                label: agent.installed
+                  ? `${HARNESS_LABELS.acp} · ${agent.name}`
+                  : t("harnesses.acp.notInstalledOption", {
+                      name: `${HARNESS_LABELS.acp} · ${agent.name}`,
+                    }),
+                ...(agent.installed ? {} : { disabled: true }),
               })),
               ...(draft.harness === "acp" &&
               draft.agent_id &&
@@ -541,6 +577,7 @@ function ScheduleEditor({
                     {
                       value: `acp:${draft.agent_id}`,
                       label: `${HARNESS_LABELS.acp} · ${draft.agent_id}`,
+                      disabled: true,
                     },
                   ]
                 : []),

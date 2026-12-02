@@ -336,13 +336,18 @@ export function NewThreadView() {
   // If detection settles and the chosen harness is not among those found,
   // move to one that is rather than leave an undetected harness selected.
   const firstChoice = harnessChoices[0];
-  const agentGone = harness === "acp" && !selectedAgent;
+  // A configured agent whose command is missing is no choice either.
+  const agentGone = harness === "acp" && !selectedAgent?.installed;
   // An agent with a fixed folder always runs there, so the daemon refuses it
   // for a chat (which gets a new folder of its own).
   const agentCannotChat = (agent: { working_dir: { kind: string } }) =>
     chat && agent.working_dir.kind === "fixed_path";
   const agentRefused =
     harness === "acp" && selectedAgent !== undefined && agentCannotChat(selectedAgent);
+  // Start needs a harness that is actually installed: a detected built-in, or
+  // a configured agent whose command was found (and that may run here).
+  const harnessReady =
+    harness === "acp" ? !agentGone && !agentRefused : harnessChoices.includes(harness);
   // Until a host is bound the view has not chosen a harness yet, so the
   // first host's harness (picked above) is not "missing".
   const harnessMissing =
@@ -519,13 +524,17 @@ export function NewThreadView() {
         ? t("newThread.noHostAvailable")
         : savedStart
           ? null
-          : !preset
-            ? t("newThread.chooseFirst")
-            : !model.trim()
-              ? t("common:models.chooseFirst")
-              : !prompt.trim() && attachments.attachments.length === 0
-                ? t("newThread.describeFirst")
-                : null);
+          : !harnessReady
+            ? installed === null
+              ? t("newThread.detectingHarnesses")
+              : t("newThread.installHarnessFirst")
+            : !preset
+              ? t("newThread.chooseFirst")
+              : !model.trim()
+                ? t("common:models.chooseFirst")
+                : !prompt.trim() && attachments.attachments.length === 0
+                  ? t("newThread.describeFirst")
+                  : null);
   const canStart = !starting && disabledReason === null;
 
   /**
@@ -733,7 +742,9 @@ export function NewThreadView() {
       <CompactPicker
         kind="harness"
         label={t("fields.harness")}
-        placeholder={t("newThread.noHarness")}
+        placeholder={
+          installed === null ? t("newThread.detectingHarnesses") : t("newThread.noHarness")
+        }
         value={harnessValue === harness && !harnessChoices.includes(harness) ? "" : harnessValue}
         groups={[
           {

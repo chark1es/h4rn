@@ -387,6 +387,7 @@
       "nameTooLong": "名前は 120 文字未満にしてください。",
       "workspaceRequired": "ワークスペースを選んでください。",
       "workspaceAbsolute": "このホスト上の絶対パスを使ってください。",
+      "harnessNotInstalled": "先にこの harness をインストールするか、インストール済みのものを選んでください。",
       "modelRequired": "モデルを選んでください。",
       "promptRequired": "送信するプロンプトを入力してください。",
       "timezone": "有効な IANA タイムゾーンを選んでください。",
