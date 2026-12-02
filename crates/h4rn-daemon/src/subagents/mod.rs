@@ -1517,6 +1517,142 @@ fn child_model(requested: Option<String>, parent: &str, same_harness: bool) -> S
 mod tests {
     use super::*;
 
+    /// A child routed through CLIProxyAPI names the key it runs on, and
+    /// shares the parent's credential only on the parent's harness.
+    #[tokio::test]
+    async fn a_routed_child_names_its_credential() {
+        use h4rn_harness::{FakeHarness, Harness};
+
+        let data = tempfile::tempdir().expect("data");
+        let workspace = tempfile::tempdir().expect("workspace");
+        let mut catalog = crate::harnesses::StaticHarnessCatalog::new();
+        for harness in [
+            Arc::new(FakeHarness::new()) as Arc<dyn Harness>,
+            Arc::new(FakeHarness::new().with_kind(HarnessKind::Codex)),
+            Arc::new(FakeHarness::new().with_kind(HarnessKind::Opencode)),
+        ] {
+            catalog.register(harness);
+        }
+        let catalog: Arc<dyn HarnessCatalog> = Arc::new(catalog);
+        let threads = Arc::new(
+            ThreadManager::open(
+                Arc::new(
+                    crate::journal::SqliteJournal::in_memory()
+                        .await
+                        .expect("journal"),
+                ),
+                Arc::clone(&catalog),
+                h4rn_protocol::HostId::new("host_local"),
+                crate::threads::ThreadManagerOptions::default(),
+                None,
+            )
+            .await
+            .expect("threads"),
+        );
+
+        // One profile, two keys: Claude Code on "cheap", Codex on the first
+        // key ("main"), OpenCode not routed.
+        let proxy = Arc::new(
+            h4rn_proxy::ProxyService::open(
+                data.path().join("proxy"),
+                Arc::new(h4rn_proxy::MemorySecretStore::new()),
+                h4rn_proxy::DEFAULT_CAPABILITY_TTL,
+            )
+            .expect("proxy"),
+        );
+        let profile = proxy
+            .add_profile(h4rn_protocol::ProxyProfileDraft {
+                name: "home".into(),
+                base_url: "http://127.0.0.1:9".into(),
+                management_key: None,
+                api_key: None,
+                access_keys: vec![
+                    h4rn_protocol::ProxyAccessKeyDraft {
+                        label: "main".into(),
+                        key: ["main", "-access-", "key"].concat(),
+                    },
+                    h4rn_protocol::ProxyAccessKeyDraft {
+                        label: "cheap".into(),
+                        key: ["cheap", "-access-", "key"].concat(),
+                    },
+                ],
+                default: true,
+            })
+            .expect("profile");
+        proxy
+            .set_harness_override(
+                &profile.id,
+                HarnessKind::ClaudeCode,
+                true,
+                Some("k1".into()),
+            )
+            .expect("claude");
+        proxy
+            .set_harness_override(&profile.id, HarnessKind::Codex, true, None)
+            .expect("codex");
+        threads.set_proxy(proxy);
+
+        let subagents = SubagentManager::in_memory(
+            Arc::clone(&threads),
+            catalog,
+            data.path().to_path_buf(),
+            SubagentOptions::default(),
+        )
+        .await
+        .expect("subagents");
+        let parent = threads
+            .create_thread(NewThread {
+                thread_id: None,
+                parent_thread_id: None,
+                subagent_id: None,
+                host: h4rn_protocol::HostId::new("host_local"),
+                harness: HarnessKind::ClaudeCode,
+                agent_id: None,
+                workspace_path: workspace.path().to_string_lossy().into_owned(),
+                model: "claude-test".into(),
+                prompt: "parent".into(),
+                attachments: Vec::new(),
+                runtime_mode: h4rn_protocol::RuntimeMode::ApprovalRequired,
+                reasoning_effort: None,
+                fast: false,
+                worktree: None,
+            })
+            .await
+            .expect("parent")
+            .thread_id;
+
+        let spawn = |harness: HarnessKind| h4rn_protocol::SpawnSubagentRequest {
+            parent_thread: parent.clone(),
+            task: "look into it".into(),
+            harness: Some(harness),
+            host: None,
+            model: Some("child-model".into()),
+            isolation: SubagentIsolation::Shared,
+            context: Default::default(),
+            budget: Default::default(),
+        };
+        let same = subagents
+            .spawn(spawn(HarnessKind::ClaudeCode))
+            .await
+            .expect("same harness");
+        assert_eq!(same.credential.label, "CLIProxyAPI: home · cheap");
+        assert!(same.credential.shared_with_parent);
+
+        let other = subagents
+            .spawn(spawn(HarnessKind::Codex))
+            .await
+            .expect("another harness");
+        assert_eq!(other.credential.label, "CLIProxyAPI: home · main");
+        assert!(!other.credential.shared_with_parent);
+
+        let direct = subagents
+            .spawn(spawn(HarnessKind::Opencode))
+            .await
+            .expect("an unrouted harness");
+        assert_eq!(direct.credential.label, "parent session credential");
+        assert!(direct.credential.shared_with_parent);
+    }
+
     #[test]
     fn a_child_inherits_only_an_absent_or_blank_model() {
         assert_eq!(child_model(None, "opus", true), "opus");
