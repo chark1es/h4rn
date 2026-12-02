@@ -9,7 +9,9 @@
 //!    connect's order; within a machine, as its report ordered them.
 //! 2. Proxy profiles with the same `hub` (one remote endpoint) are one
 //!    proxy: the first keeps its place, the others' accounts fold into it
-//!    by credential id, and the source's harnesses are joined. Loopback
+//!    by credential id, and the source's harnesses are joined. When the
+//!    first read no account itself, the one that did speaks for the source,
+//!    its staleness included. Loopback
 //!    profiles have no hub and are never folded.
 //! 3. Accounts with the same identity fold into the first one in that order.
 //!    A Codex identity without a workspace takes the workspace of the only
@@ -17,7 +19,8 @@
 //!    known it is not merged. Two accounts in one source are never folded,
 //!    and an account without an identity is never merged.
 //! 4. A folded account keeps the best reading: an `ok` one over a failed
-//!    one, then the freshest. `machines` lists every machine it was seen on
+//!    one, then the freshest. A reading of passive windows only is as fresh
+//!    as its observation, not as the fetch that returned it. `machines` lists every machine it was seen on
 //!    (this machine first) and `also_in` every other source.
 //! 5. A source left with no accounts by the folding is dropped; one that had
 //!    none to begin with (an unreachable proxy) stays.
@@ -132,6 +135,14 @@ fn fold_hubs(entries: &mut [Entry]) {
         let duplicate = std::mem::take(&mut entries[index].source);
         entries[index].removed = true;
         let target = &mut entries[kept];
+        // Whether the kept source read any account itself.
+        let readable = target.source.state == AccountLimitSourceState::Ok
+            && target.source.accounts.iter().any(|account| {
+                matches!(
+                    account.state,
+                    AccountLimitState::Ok | AccountLimitState::NoPlanLimits
+                )
+            });
         target.had_accounts |= !duplicate.accounts.is_empty();
         let source = &mut target.source;
         for harness in duplicate.harnesses {
@@ -139,14 +150,16 @@ fn fold_hubs(entries: &mut [Entry]) {
                 source.harnesses.push(harness);
             }
         }
-        source.stale &= duplicate.stale;
-        // The machine that could read the proxy speaks for it.
-        if source.state != AccountLimitSourceState::Ok
-            && duplicate.state == AccountLimitSourceState::Ok
-        {
+        // The machine that could read the proxy speaks for it, staleness
+        // and all: a source whose only readings came from an old snapshot
+        // is as old as that snapshot.
+        if !readable && duplicate.state == AccountLimitSourceState::Ok {
             source.state = duplicate.state;
             source.detail = duplicate.detail;
             source.checked_at = duplicate.checked_at;
+            source.stale = duplicate.stale;
+        } else {
+            source.stale &= duplicate.stale;
         }
         for account in duplicate.accounts {
             match source
@@ -290,18 +303,36 @@ fn same_machine(a: &AccountLimitMachine, b: &AccountLimitMachine) -> bool {
 }
 
 /// Whether `candidate` is a better reading than `current`: a usable one
-/// over a failed one, then the fresher.
+/// over a failed one, then the one that describes the later moment.
 fn better(candidate: &AccountLimit, current: &AccountLimit) -> bool {
-    let rank = |account: &AccountLimit| -> (bool, DateTime<Utc>) {
+    let rank = |account: &AccountLimit| -> (bool, Option<DateTime<Utc>>) {
         (
             matches!(
                 account.state,
                 AccountLimitState::Ok | AccountLimitState::NoPlanLimits
             ),
-            account.checked_at,
+            reading_time(account),
         )
     };
     rank(candidate) > rank(current)
+}
+
+/// The moment a reading describes. A live read is as of `checked_at`; a
+/// reading made only of passive windows (the headers of the proxy's last
+/// upstream response) is as of its oldest observation, however recently it
+/// was fetched, and one without an observation time ranks below any dated
+/// reading.
+fn reading_time(account: &AccountLimit) -> Option<DateTime<Utc>> {
+    if account.windows.is_empty() || !account.windows.iter().all(|window| window.observed) {
+        return Some(account.checked_at);
+    }
+    account
+        .windows
+        .iter()
+        .map(|window| window.observed_at)
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .min()
 }
 
 #[cfg(test)]
@@ -639,13 +670,66 @@ mod tests {
             )],
         );
         remote.stale = true;
-        let merged = merge(&report(vec![unreachable]), &this(), &[remote], None);
+        let merged = merge(
+            &report(vec![unreachable.clone()]),
+            &this(),
+            &[remote.clone()],
+            None,
+        );
         assert_eq!(merged.sources.len(), 1);
         let source = &merged.sources[0];
         assert_eq!(source.id, "home");
         assert_eq!(source.state, AccountLimitSourceState::Ok);
-        assert!(!source.stale, "this machine's own source is never stale");
+        assert!(source.stale, "every reading came from orion's old snapshot");
+        assert_eq!(source.checked_at, at(0));
         assert_eq!(source.accounts[0].machines[0].label, "orion");
+
+        // This machine read the proxy itself: its source is fresh.
+        let readable = proxy("home", Some("hub-1"), vec![account("1", None, 10.0, 0)]);
+        let merged = merge(&report(vec![readable]), &this(), &[remote], None);
+        assert!(!merged.sources[0].stale);
+    }
+
+    #[test]
+    fn an_old_passive_reading_never_replaces_a_newer_live_one() {
+        let one = codex_identity(&address("one"), None);
+        let live = account("codex", one.clone(), 10.0, 0);
+        // Fetched later, but the windows are yesterday's headers.
+        let mut passive = account("7", one.clone(), 90.0, 2);
+        passive.windows[0].observed = true;
+        passive.windows[0].observed_at = Some(at(-24 * 60));
+        let merged = merge(
+            &report(vec![local(vec![live.clone()])]),
+            &this(),
+            &[snapshot("orion", vec![proxy("lab", None, vec![passive.clone()])])],
+            None,
+        );
+        let kept = &merged.sources[0].accounts[0];
+        assert_eq!(kept.windows[0].used_percent, Some(10.0));
+        assert!(!kept.windows[0].observed);
+
+        // A passive reading without its observation time ranks lowest too.
+        passive.windows[0].observed_at = None;
+        let merged = merge(
+            &report(vec![local(vec![live.clone()])]),
+            &this(),
+            &[snapshot("orion", vec![proxy("lab", None, vec![passive.clone()])])],
+            None,
+        );
+        assert_eq!(merged.sources[0].accounts[0].windows[0].used_percent, Some(10.0));
+
+        // Observed after the live read, it is the newer reading and keeps its
+        // provenance.
+        passive.windows[0].observed_at = Some(at(1));
+        let merged = merge(
+            &report(vec![local(vec![live])]),
+            &this(),
+            &[snapshot("orion", vec![proxy("lab", None, vec![passive])])],
+            None,
+        );
+        let kept = &merged.sources[0].accounts[0];
+        assert_eq!(kept.windows[0].used_percent, Some(90.0));
+        assert!(kept.windows[0].observed);
     }
 
     #[test]

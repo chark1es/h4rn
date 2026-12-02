@@ -164,8 +164,10 @@ function SourceAside({ source, now }: { source: AccountLimitSource; now: number 
       ? formatList(source.harnesses.map(harnessLabel), "conjunction", "narrow")
       : t("accountLimits.noHarness");
   const parts: Array<{ key: string; node: React.ReactNode }> = [];
-  if (source.stale && source.machine) {
-    const seen = source.machine.observed_at || source.checked_at;
+  // A stale section is shown as of its read, whether another machine's or
+  // this machine's proxy folded from another machine's old snapshot.
+  if (source.stale) {
+    const seen = source.machine?.observed_at || source.checked_at;
     parts.push({
       key: "stale",
       node: (
