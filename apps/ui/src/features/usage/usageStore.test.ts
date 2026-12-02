@@ -6,8 +6,20 @@ const request = vi.fn();
 const applyResumeSchedule = vi.fn();
 const applyLimitObservation = vi.fn();
 
+/** The client in use; a machine switch replaces it and tells the listener. */
+const clients = vi.hoisted(() => ({
+  current: null as unknown,
+  changed: null as ((client: unknown) => void) | null,
+}));
+
 vi.mock("@/lib/store/appStore", () => ({
-  getClient: () => ({ request }),
+  getClient: () => clients.current ?? { request },
+  onClientChange: (listener: (client: unknown) => void) => {
+    clients.changed = listener;
+    return () => {
+      clients.changed = null;
+    };
+  },
   getState: () => ({
     ui: { selectedThreadId: null, route: { kind: "usage" } },
     threads: {},
@@ -17,7 +29,7 @@ vi.mock("@/lib/store/appStore", () => ({
 }));
 
 let streaming: ((event: UsageStreamEvent) => void) | null = null;
-let pushed: ((report: AccountLimitsReport) => void) | null = null;
+let pushed: ((report: AccountLimitsReport, source?: unknown) => void) | null = null;
 
 vi.mock("@/lib/client/frames", () => ({
   onUsageFrame: (listener: (event: UsageStreamEvent) => void) => {
@@ -26,7 +38,7 @@ vi.mock("@/lib/client/frames", () => ({
       streaming = null;
     };
   },
-  onAccountLimitsFrame: (listener: (report: AccountLimitsReport) => void) => {
+  onAccountLimitsFrame: (listener: (report: AccountLimitsReport, source?: unknown) => void) => {
     pushed = listener;
     return () => {
       pushed = null;
@@ -500,5 +512,93 @@ describe("live account limits", () => {
     expect(getUsageState().accountLimitsSettings?.refresh_interval).toBe("five_minutes");
     expect(getUsageState().accountLimitsSettingsError).not.toBeNull();
     expect(getUsageState().accountLimitsSettingsSaving).toBe(false);
+  });
+});
+
+describe("switching machines", () => {
+  beforeEach(() => {
+    request.mockReset();
+    resetUsageStoreForTests();
+    clients.current = { request, name: "a" };
+    startUsageWatch();
+  });
+
+  function switchClient(name: string): unknown {
+    const next = { request, name };
+    clients.current = next;
+    clients.changed?.(next);
+    return next;
+  }
+
+  function stamped(label: string, checkedAt: string): AccountLimitsReport {
+    return { ...accountLimits(label), checked_at: checkedAt };
+  }
+
+  it("forgets the old machine's report, freshness, capability and settings", async () => {
+    request.mockResolvedValueOnce({
+      type: "account_limits",
+      report: stamped("a", "2026-12-01T10:05:00Z"),
+    });
+    await loadAccountLimits();
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "one_minute" },
+    });
+    await loadAccountLimitsSettings();
+    expect(getUsageState().accountLimitsSettings).not.toBeNull();
+
+    switchClient("b");
+    expect(getUsageState().accountLimits).toBeNull();
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    expect(getUsageState().accountLimitsSettings).toBeNull();
+
+    // Within the minute a fresh view would skip: B is asked anyway, and its
+    // report stands even though B's clock is behind A's.
+    request.mockResolvedValueOnce({
+      type: "account_limits",
+      report: stamped("b", "2026-12-01T09:00:00Z"),
+    });
+    loadAccountLimitsIfStale();
+    await vi.waitFor(() => expect(getUsageState().accountLimits?.sources[0]?.label).toBe("b"));
+  });
+
+  it("drops answers and frames that the replaced client receives", async () => {
+    const old = clients.current;
+    let answerOld: (value: unknown) => void = () => undefined;
+    request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerOld = resolve;
+        }),
+    );
+    const pending = loadAccountLimits();
+    switchClient("b");
+    answerOld({ type: "account_limits", report: stamped("a", "2026-12-01T10:05:00Z") });
+    await pending;
+    expect(getUsageState().accountLimits).toBeNull();
+
+    pushed?.(stamped("a", "2026-12-01T10:06:00Z"), old);
+    expect(getUsageState().accountLimits).toBeNull();
+    pushed?.(stamped("b", "2026-12-01T09:00:00Z"), clients.current);
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("b");
+  });
+
+  it("shows an older daemon as unsupported after a switch, with nothing of the old one", async () => {
+    request.mockResolvedValueOnce({
+      type: "account_limits",
+      report: stamped("a", "2026-12-01T10:05:00Z"),
+    });
+    await loadAccountLimits();
+    switchClient("b");
+    request.mockRejectedValueOnce(
+      new H4rnRequestError(clientProto("unsupported", "accountLimitsUnsupported")),
+    );
+    loadAccountLimitsIfStale();
+    await vi.waitFor(() => expect(getUsageState().accountLimitsUnsupported).toBe(true));
+    expect(getUsageState().accountLimits).toBeNull();
+
+    // And back: the capability is asked afresh, not remembered.
+    switchClient("a");
+    expect(getUsageState().accountLimitsUnsupported).toBe(false);
   });
 });

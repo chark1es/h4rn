@@ -23,6 +23,7 @@ import {
   applyResumeSchedule,
   getState as getAppState,
   getClient,
+  onClientChange,
 } from "@/lib/store/appStore";
 
 export type RangeKey = "today" | "14d" | "30d" | "all";
@@ -147,6 +148,33 @@ let state = initialState();
 const listeners = new Set<Listener>();
 let reportRequest = 0;
 let accountLimitsRequest = 0;
+/**
+ * Moves on whenever the transport client is replaced (a machine switch,
+ * sign-in or pairing): an answer to a request made through an older client
+ * describes another machine and is dropped.
+ */
+let clientGeneration = 0;
+
+/**
+ * Forgets everything the Limits view learned from the previous client: its
+ * report (whose "This machine" is another machine now), its freshness, its
+ * capability and its settings. Requests in flight through the old client
+ * are dropped when they answer.
+ */
+function forgetAccountLimits(): void {
+  clientGeneration += 1;
+  accountLimitsRequest += 1;
+  patch({
+    accountLimits: null,
+    accountLimitsLoading: false,
+    accountLimitsError: null,
+    accountLimitsLoadedAt: null,
+    accountLimitsSettings: null,
+    accountLimitsSettingsSaving: false,
+    accountLimitsSettingsError: null,
+    accountLimitsUnsupported: false,
+  });
+}
 
 /** The daemon caches a read for about a minute; asking sooner returns the same report. */
 const ACCOUNT_LIMITS_FRESH_MS = 60_000;
@@ -329,8 +357,10 @@ export async function loadAccountLimits(refresh = false): Promise<void> {
 
 /** Reads how often the daemon checks every account. */
 export async function loadAccountLimitsSettings(): Promise<void> {
+  const generation = clientGeneration;
   try {
     const response = await getClient().request({ type: "get_account_limits_settings" });
+    if (generation !== clientGeneration) return;
     if (response.type !== "account_limits_settings") return;
     patch({
       accountLimitsSettings: response.settings,
@@ -338,6 +368,7 @@ export async function loadAccountLimitsSettings(): Promise<void> {
       accountLimitsUnsupported: false,
     });
   } catch (error) {
+    if (generation !== clientGeneration) return;
     if (isUnsupported(error)) {
       patch({ accountLimitsSettingsError: null, accountLimitsUnsupported: true });
       return;
@@ -353,6 +384,7 @@ export async function loadAccountLimitsSettings(): Promise<void> {
  */
 export async function setAccountLimitsInterval(interval: AccountLimitsInterval): Promise<boolean> {
   const previous = state.accountLimitsSettings;
+  const generation = clientGeneration;
   patch({
     accountLimitsSettings: { ...(previous ?? {}), refresh_interval: interval },
     accountLimitsSettingsSaving: true,
@@ -363,6 +395,7 @@ export async function setAccountLimitsInterval(interval: AccountLimitsInterval):
       type: "set_account_limits_settings",
       settings: { ...(previous ?? {}), refresh_interval: interval },
     });
+    if (generation !== clientGeneration) return false;
     if (response.type === "account_limits_settings") {
       patch({ accountLimitsSettings: response.settings, accountLimitsSettingsSaving: false });
       return response.settings.refresh_interval === interval;
@@ -370,6 +403,7 @@ export async function setAccountLimitsInterval(interval: AccountLimitsInterval):
     patch({ accountLimitsSettingsSaving: false });
     return false;
   } catch (error) {
+    if (generation !== clientGeneration) return false;
     patch({
       accountLimitsSettings: previous,
       accountLimitsSettingsSaving: false,
@@ -537,8 +571,13 @@ let watching = false;
 export function startUsageWatch(): void {
   if (watching) return;
   watching = true;
-  // Each background read and each refresh arrives whole; an older one is dropped.
-  onAccountLimitsFrame((report) => {
+  // A new client talks to another machine (or the same one afresh): what
+  // the Limits view showed is forgotten and read again from it.
+  onClientChange(() => forgetAccountLimits());
+  // Each background read and each refresh arrives whole; an older one is
+  // dropped, and so is one a replaced client received.
+  onAccountLimitsFrame((report, source) => {
+    if (source !== undefined && source !== getClient()) return;
     takeAccountLimits(report);
   });
   onUsageFrame((event) => {

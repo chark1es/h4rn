@@ -33,7 +33,11 @@ export function emitUsageFrame(event: UsageStreamEvent): void {
   for (const listener of usageListeners) listener(event);
 }
 
-type AccountLimitsListener = (report: AccountLimitsReport) => void;
+/**
+ * `source` is the client that received the frame, so a store can ignore a
+ * frame from a client that a machine switch has since replaced.
+ */
+type AccountLimitsListener = (report: AccountLimitsReport, source?: unknown) => void;
 
 const accountLimitsListeners = new Set<AccountLimitsListener>();
 
@@ -45,8 +49,8 @@ export function onAccountLimitsFrame(listener: AccountLimitsListener): () => voi
   };
 }
 
-export function emitAccountLimitsFrame(report: AccountLimitsReport): void {
-  for (const listener of accountLimitsListeners) listener(report);
+export function emitAccountLimitsFrame(report: AccountLimitsReport, source?: unknown): void {
+  for (const listener of accountLimitsListeners) listener(report, source);
 }
 
 export function onProxyFrame(listener: ProxyListener): () => void {

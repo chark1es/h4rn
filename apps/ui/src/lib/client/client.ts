@@ -1139,7 +1139,7 @@ export class H4rnClient {
     }
 
     if (frame.kind === "account_limits_changed") {
-      emitAccountLimitsFrame(frame.report);
+      emitAccountLimitsFrame(frame.report, this);
       return;
     }
 
