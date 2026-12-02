@@ -2818,7 +2818,7 @@
 /* On a desktop the terminal list is a column at the inline end, spanning the
    header's row and the output's. In the DOM it comes between the two, so
    keyboard focus reaches it before xterm, which keeps Tab for itself. The
-   column gives way on a narrow panel so the terminal keeps its columns. */
+   column narrows to 128px on a narrow panel; it is not hidden. */
 .q-term-main.with-side {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(128px, 20%, 168px);
@@ -2934,7 +2934,7 @@
   color: var(--fg);
 }
 /* The active terminal always shows its close control. */
-.sel > .q-ttab-x {
+.q-ttab-row.sel > .q-ttab-x {
   opacity: 1;
 }
 /* A touch screen has no hover to reveal it, and a hidden control must not

@@ -3318,8 +3318,8 @@ it), so keyboard focus reaches it before xterm, which keeps Tab for itself.
 Once a session has focus, the "Focus terminal controls" command
 (Ctrl+Shift+F6, ⌘⇧F6 on a Mac, rebindable in Settings → Shortcuts) moves
 focus back to the active terminal's row, or to `+` when none is open; the
-terminal controller lets that chord past xterm, and Tab and Shift+Tab still
-go to the shell. The chord is announced where it is needed: xterm's input is
+terminal controller lets that chord past xterm, and while the command has a
+chord, Tab and Shift+Tab still go to the shell. The chord is announced where it is needed: xterm's input is
 `aria-describedby` a hidden "Ctrl+Shift+F6 to reach terminal controls", the
 desktop header shows the same hint in faint text while the output has
 focus, and the list carries `aria-keyshortcuts` and a tooltip. A saved

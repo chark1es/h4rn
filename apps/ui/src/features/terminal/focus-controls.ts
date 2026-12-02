@@ -1,11 +1,5 @@
 import { i18n } from "@/lib/i18n";
-import {
-  bindingFor,
-  chordFromEvent,
-  chordText,
-  commandName,
-  matchCommand,
-} from "@/lib/keybindings";
+import { bindingFor, chordFromEvent, chordText, matchCommand } from "@/lib/keybindings";
 
 /**
  * "Focus terminal controls" (ADR-063): xterm keeps Tab and Shift+Tab for the
@@ -65,9 +59,7 @@ export function focusControlsHint(): { shortcut: string; text: string } {
     ? { shortcut, text: i18n.t("thread:terminal.reachControlsText", { shortcut }) }
     : {
         shortcut: "",
-        text: i18n.t("thread:terminal.setControls", {
-          command: commandName("terminal.focusControls"),
-        }),
+        text: i18n.t("thread:terminal.setControls"),
       };
 }
 
