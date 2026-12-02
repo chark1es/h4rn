@@ -323,6 +323,12 @@ export function NewThreadView() {
   // move to one that is rather than leave an undetected harness selected.
   const firstChoice = harnessChoices[0];
   const agentGone = harness === "acp" && !selectedAgent;
+  // An agent with a fixed folder always runs there, so the daemon refuses it
+  // for a chat (which gets a new folder of its own).
+  const agentCannotChat = (agent: { working_dir: { kind: string } }) =>
+    chat && agent.working_dir.kind === "fixed_path";
+  const agentRefused =
+    harness === "acp" && selectedAgent !== undefined && agentCannotChat(selectedAgent);
   // Until a host is bound the view has not chosen a harness yet, so the
   // first host's harness (picked above) is not "missing".
   const harnessMissing =
@@ -332,11 +338,11 @@ export function NewThreadView() {
     !harnessChoices.includes(harness);
   useEffect(() => {
     if (!open) return;
-    if (!harnessMissing && !agentGone) return;
+    if (!harnessMissing && !agentGone && !agentRefused) return;
     if (!firstChoice) return;
     setHarness(firstChoice);
     setAgentId(null);
-  }, [open, harnessMissing, agentGone, firstChoice]);
+  }, [open, harnessMissing, agentGone, agentRefused, firstChoice]);
 
   // The model list comes from the agent's own handshake. Probe once when the
   // picker selects it; the daemon starts the command once and stops it. A
@@ -696,7 +702,12 @@ export function NewThreadView() {
           {
             key: "agents",
             label: t("newThread.acpAgents"),
-            options: acpPickerOptions([], agents),
+            options: acpPickerOptions([], agents).map((option, index) => {
+              const agent = agents[index];
+              return agent && agentCannotChat(agent)
+                ? { ...option, disabled: true, hint: t("newThread.agentFixedNoChat") }
+                : option;
+            }),
           },
         ]}
         onChange={(next) => {

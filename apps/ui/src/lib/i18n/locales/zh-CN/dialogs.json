@@ -54,6 +54,7 @@
     "noHarness": "未检测到 harness",
     "harnesses": "Harness",
     "acpAgents": "代理",
+    "agentFixedNoChat": "它在自己的文件夹中运行，因此无法开始对话",
     "agent": {
       "readingModels": "正在读取智能体的模型…",
       "probeFailed": "{{error}} 请输入模型，或保留 `default`。",

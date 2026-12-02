@@ -54,6 +54,7 @@
     "noHarness": "harness が検出されません",
     "harnesses": "Harness",
     "acpAgents": "エージェント",
+    "agentFixedNoChat": "専用のフォルダーで動作するため、チャットは開始できません",
     "agent": {
       "readingModels": "エージェントのモデルを読み取っています…",
       "probeFailed": "{{error}} モデルを入力するか、`default` のままにしてください。",

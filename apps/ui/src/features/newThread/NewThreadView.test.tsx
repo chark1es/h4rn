@@ -666,6 +666,48 @@ describe("NewThreadView drafts", () => {
     expect(rows[0]?.getAttribute("aria-checked")).toBe("true");
   });
 
+  it("offers an agent with a fixed folder in a chat draft only as unavailable, with why", async () => {
+    mock.state.hosts = {
+      host_a: { ...host("host_a", "atlas"), harnesses: ["claude_code"] },
+    };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.newThreadPreset = { host: "host_a", chat: true };
+    mock.harness.loaded = true;
+    mock.harness.rows = [{ harness: "claude_code", installed: "2.1.329" }];
+    const agent = (id: string, name: string, workingDir: unknown) => ({
+      id,
+      name,
+      command: id,
+      env: {},
+      working_dir: workingDir,
+      installed: true,
+      models: [],
+      modes: [],
+      version: null,
+      path: `/usr/bin/${id}`,
+    });
+    mock.harness.agents = [
+      agent("pinned", "Pinned agent", { kind: "fixed_path", path: "/srv/agent-home" }),
+      agent("roaming", "Roaming agent", { kind: "thread_workspace" }),
+    ];
+
+    render(<NewThreadView />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
+    );
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    const rows = await screen.findAllByRole("menuitemradio");
+    const pinned = rows.find((row) => row.textContent?.includes("Pinned agent"));
+    const roaming = rows.find((row) => row.textContent?.includes("Roaming agent"));
+    expect(pinned?.getAttribute("aria-disabled")).toBe("true");
+    expect(pinned?.textContent).toContain("Runs in its own folder, so it can't start a chat");
+    expect(roaming?.getAttribute("aria-disabled")).not.toBe("true");
+  });
+
   it("offers Plan at creation and keeps a Plan default", async () => {
     mock.state.hosts = { host_a: host("host_a", "atlas") };
     mock.state.localHostId = "host_a";

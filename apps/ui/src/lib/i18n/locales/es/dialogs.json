@@ -56,6 +56,7 @@
     "noHarness": "No se detectó ningún harness",
     "harnesses": "Harnesses",
     "acpAgents": "Agentes",
+    "agentFixedNoChat": "Se ejecuta en su propia carpeta, así que no puede iniciar un chat",
     "agent": {
       "readingModels": "Leyendo los modelos del agente…",
       "probeFailed": "{{error}} Escribe un modelo o deja `default`.",

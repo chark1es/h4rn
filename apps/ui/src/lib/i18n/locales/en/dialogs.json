@@ -55,6 +55,7 @@
     "noHarness": "No harness detected",
     "harnesses": "Harnesses",
     "acpAgents": "Agents",
+    "agentFixedNoChat": "Runs in its own folder, so it can't start a chat",
     "agent": {
       "readingModels": "Reading the agent's models…",
       "probeFailed": "{{error}} Type a model or leave `default`.",
