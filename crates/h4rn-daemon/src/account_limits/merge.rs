@@ -12,13 +12,15 @@
 //!    by credential id, and the source's harnesses are joined. When the
 //!    first read no account itself, the one that did speaks for the source,
 //!    its staleness included. Loopback
-//!    profiles have no hub and are never folded. Whether a credential is
-//!    still there, disabled or cooling down is the hub's latest confirmed
-//!    listing's word (the newest source of that hub that listed its
-//!    credentials): a credential that listing no longer has is dropped, one
-//!    it lists as disabled is shown disabled, and its cooldown is that
-//!    listing's. Only an enabled credential's quota may come from an older
-//!    reading.
+//!    profiles have no hub and are never folded. Which account a credential
+//!    holds, and whether it is still there, disabled or cooling down, is the
+//!    hub's latest confirmed listing's word (the newest source of that hub
+//!    that listed its credentials): a credential that listing no longer has
+//!    is dropped (unless the listing may be incomplete), one it lists as
+//!    disabled is shown disabled, and its cooldown is that listing's. Only
+//!    an enabled credential's quota may come from an older reading, and only
+//!    from one of the account the listing names: an older reading of another
+//!    account is replaced by the listing's own.
 //! 3. Accounts with the same identity fold into the first one in that order.
 //!    An identity that is another reading's alias (the email of an
 //!    Antigravity account named by its Google account) stands for that
@@ -191,13 +193,27 @@ fn latest_listings(entries: &[Entry]) -> HashMap<String, Listing> {
 /// Step 2: one source per remote proxy endpoint.
 fn fold_hubs(entries: &mut [Entry]) {
     let latest = latest_listings(entries);
-    // A credential an older listing had and the latest no longer has was
-    // removed from the hub.
     for entry in entries.iter_mut() {
         let Some(listing) = entry.source.hub.as_ref().and_then(|hub| latest.get(hub)) else {
             continue;
         };
-        if listing.partial || listing.at <= entry.source.checked_at {
+        if listing.at <= entry.source.checked_at {
+            continue;
+        }
+        // The latest listing says which account each credential holds: an
+        // older reading of another account (the credential was signed in
+        // again since) is that listing's reading instead, so its quota is
+        // never shown under the account the credential holds now.
+        for account in &mut entry.source.accounts {
+            if let Some(listed) = listing.accounts.get(&account.id)
+                && kinship(account, listed) == Kinship::Peers
+            {
+                account.clone_from(listed);
+            }
+        }
+        // A credential an older listing had and the latest no longer has was
+        // removed from the hub, unless the latest may be missing some.
+        if listing.partial {
             continue;
         }
         entry
@@ -278,6 +294,9 @@ fn follow_listing(account: &mut AccountLimit, listed: &AccountLimit) {
     account.cooling_until = listed.cooling_until;
     if listed.state == AccountLimitState::Disabled && account.state != AccountLimitState::Disabled {
         account.state = AccountLimitState::Disabled;
+        if listed.label.is_some() {
+            account.label.clone_from(&listed.label);
+        }
         account.detail.clone_from(&listed.detail);
         account.detail_code = listed.detail_code;
         account.windows.clone_from(&listed.windows);
@@ -946,6 +965,102 @@ mod tests {
             &[snapshot("orion", vec![fresh])],
             None,
         ));
+    }
+
+    #[test]
+    fn a_replaced_hub_credential_never_shows_the_previous_accounts_quota() {
+        let alice = email_identity("claude", &address("alice"));
+        let bob = email_identity("claude", &address("bob"));
+        let named = |identity: &Option<String>, label: &str, used: f64, minute: i64| {
+            let mut account = account("3", identity.clone(), used, minute);
+            account.provider = "claude".into();
+            account.label = Some(address(label));
+            account
+        };
+        // An older snapshot read the credential on alice, with her quota.
+        let mut old = proxy(
+            "office",
+            Some("hub-1"),
+            vec![named(&alice, "alice", 20.0, 5)],
+        );
+        old.checked_at = at(5);
+        // The latest listing names bob; his quota request timed out.
+        let mut timed_out = named(&bob, "bob", 0.0, 10);
+        timed_out.state = AccountLimitState::Error;
+        timed_out.detail = Some("the proxy's quota request did not answer in time".into());
+        timed_out.windows.clear();
+        let mut failed = proxy("home", Some("hub-1"), vec![timed_out]);
+        failed.checked_at = at(10);
+        // The latest listing names bob and the credential is disabled.
+        let mut off = named(&bob, "bob", 0.0, 10);
+        off.state = AccountLimitState::Disabled;
+        off.windows.clear();
+        let mut disabled = proxy("home", Some("hub-1"), vec![off]);
+        disabled.checked_at = at(10);
+        // This machine is signed in to alice locally.
+        let mut alice_here = named(&alice, "alice", 30.0, 10);
+        alice_here.id = "claude_code".into();
+        for (latest, state) in [
+            (failed, AccountLimitState::Error),
+            (disabled, AccountLimitState::Disabled),
+        ] {
+            let check = |merged: &AccountLimitsReport, name: &str| {
+                let hub = merged
+                    .sources
+                    .iter()
+                    .find(|source| source.hub.is_some())
+                    .unwrap_or_else(|| panic!("{name}: the hub's row is listed: {merged:?}"));
+                let row = &hub.accounts[0];
+                assert_eq!(row.identity, bob, "{name}");
+                assert_eq!(row.label, Some(address("bob")), "{name}");
+                assert_eq!(row.state, state, "{name}");
+                assert!(row.windows.is_empty(), "{name}: no allowance of alice's");
+                assert!(!row.aliases.iter().any(|alias| Some(alias) == alice.as_ref()));
+                assert!(!row.stale, "{name}");
+                // Alice's local sign-in keeps its own row and reading.
+                let local = &merged.sources[0].accounts[0];
+                assert_eq!(local.identity, alice, "{name}");
+                assert_eq!(local.windows[0].used_percent, Some(30.0), "{name}");
+            };
+            // This machine made the latest listing; orion's is older.
+            check(
+                &merge(
+                    &report(vec![local(vec![alice_here.clone()]), latest.clone()]),
+                    &this(),
+                    &[snapshot("orion", vec![old.clone()])],
+                    None,
+                ),
+                "this machine's listing is the latest",
+            );
+            // The other way round: orion's snapshot has the latest listing.
+            let mut theirs = latest.clone();
+            theirs.id = "lab".into();
+            check(
+                &merge(
+                    &report(vec![local(vec![alice_here.clone()]), old.clone()]),
+                    &this(),
+                    &[snapshot("orion", vec![theirs])],
+                    None,
+                ),
+                "orion's listing is the latest",
+            );
+        }
+        // An older reading of the same account still lends its quota, as
+        // before, marked with where and when it was read.
+        let mut bob_old = old.clone();
+        bob_old.accounts = vec![named(&bob, "bob", 20.0, 5)];
+        let mut timed_out = named(&bob, "bob", 0.0, 10);
+        timed_out.state = AccountLimitState::Error;
+        timed_out.windows.clear();
+        let mut failed = proxy("home", Some("hub-1"), vec![timed_out]);
+        failed.checked_at = at(10);
+        let mut stale = snapshot("orion", vec![bob_old]);
+        stale.stale = true;
+        let merged = merge(&report(vec![failed]), &this(), &[stale], None);
+        let row = &merged.sources[0].accounts[0];
+        assert_eq!(row.identity, bob);
+        assert_eq!(row.windows[0].used_percent, Some(20.0));
+        assert!(row.stale);
     }
 
     #[test]
