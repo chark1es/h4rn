@@ -413,6 +413,27 @@ impl ProfileStore {
             .map(|profile| profile.effective_key(requested))
     }
 
+    /// Fails when profile `id` does not exist, or when `access_key` names a
+    /// key it does not have. Reads no secret.
+    pub fn check_key(
+        &self,
+        id: &ProxyProfileId,
+        access_key: Option<&str>,
+    ) -> Result<(), ProxyError> {
+        let state = self.read();
+        let profile = state
+            .profiles
+            .iter()
+            .find(|profile| profile.id == id.as_str())
+            .ok_or_else(|| not_found(id))?;
+        match access_key {
+            Some(key) if !profile.access_keys.iter().any(|stored| stored.id == key) => {
+                Err(unknown_key(key))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The default profile.
     pub fn default_profile(&self) -> Option<ResolvedProfile> {
         self.read()

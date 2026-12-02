@@ -65,7 +65,7 @@ re-encrypted. Key ids come from a per-profile counter and are never reused.
 | `ListProxyModels { profile_id, refresh, access_key? }` | `ProxyModels { catalog }` |
 | `SetProxyHarnessOverride { profile_id, harness, enabled, access_key? }` | `ProxyProfile { profile }` |
 | `ListProxyLimits { profile_id }` | `ProxyLimits { limits }` |
-| `PickProxyFailover { profile_id, current_model, policy }` | `ProxyFailover { choice }` |
+| `PickProxyFailover { profile_id, current_model, policy, access_key? }` | `ProxyFailover { choice }` |
 
 Access keys:
 
@@ -214,8 +214,9 @@ optionally scoped to a model, read from `/v0/management/auth-files` and exposed 
 error.
 
 `PickProxyFailover` is a pure selection over the current catalogue and cooldown snapshot. When a
-session fails over, the candidates come from the catalogue of the key its harness uses;
-`PickProxyFailover` itself reads the profile's first key.
+session fails over, the candidates come from the catalogue of the key its harness uses.
+`PickProxyFailover` takes that key as `access_key`; without it (an older client) it reads the
+profile's first key, and a key the profile does not have is rejected.
 
 | Strategy | Choice |
 |---|---|

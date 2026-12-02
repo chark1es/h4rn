@@ -954,6 +954,12 @@ pub enum ClientRequest {
         current_model: String,
         /// Selection policy.
         policy: crate::proxy::ProxyFailoverPolicy,
+        /// The access key whose catalogue the candidates come from, by id:
+        /// the key of the harness being failed over. `None` (and an older
+        /// client) uses the profile's first key; an unknown id is rejected.
+        #[serde(default)]
+        #[ts(optional)]
+        access_key: Option<String>,
     },
     /// Legacy usage query, kept for wire compatibility.
     ///
@@ -2911,6 +2917,17 @@ mod tests {
             ClientRequest::ListProxyModels {
                 access_key: None,
                 refresh: true,
+                ..
+            }
+        ));
+        let request: ClientRequest = serde_json::from_str(
+            r#"{"type":"pick_proxy_failover","profile_id":"proxy_0","current_model":"m","policy":{"strategy":"any_model","max_backoff_level":null}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            request,
+            ClientRequest::PickProxyFailover {
+                access_key: None,
                 ..
             }
         ));

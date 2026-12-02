@@ -608,6 +608,58 @@ mod cached {
     }
 
     #[tokio::test]
+    async fn a_failover_picks_from_the_catalogue_of_the_named_key() {
+        let main = ["main", "-access-", "key"].concat();
+        let cheap = ["cheap", "-access-", "key"].concat();
+        let server = MockServer::start().await;
+        for (key, models) in [
+            (&main, ["claude-main-a", "claude-main-b"]),
+            (&cheap, ["claude-cheap-a", "claude-cheap-b"]),
+        ] {
+            Mock::given(method("GET"))
+                .and(path("/v1/models"))
+                .and(wiremock::matchers::header(
+                    "authorization",
+                    format!("Bearer {key}").as_str(),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    json!({"data": models.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()}),
+                ))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/v1beta/models"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = open(dir.path());
+        let id = service
+            .add_profile(two_key_draft(server.uri(), &main, &cheap))
+            .expect("profile")
+            .id;
+        let policy = h4rn_protocol::ProxyFailoverPolicy::default();
+        let cheap_pick = service
+            .pick_failover(&id, Some("k1"), "claude-cheap-a", &policy)
+            .await
+            .expect("pick")
+            .expect("a choice");
+        assert_eq!(cheap_pick.model, "claude-cheap-b");
+        let first_pick = service
+            .pick_failover(&id, None, "claude-main-a", &policy)
+            .await
+            .expect("pick")
+            .expect("a choice");
+        assert_eq!(first_pick.model, "claude-main-b");
+        let error = service
+            .pick_failover(&id, Some("k9"), "claude-main-a", &policy)
+            .await
+            .expect_err("unknown key");
+        assert_eq!(error.kind, h4rn_proxy::ProxyErrorKind::InvalidRequest);
+    }
+
+    #[tokio::test]
     async fn a_catalogue_file_from_before_access_keys_is_kept_for_the_first_key() {
         let dir = tempfile::tempdir().expect("tempdir");
         let id = {

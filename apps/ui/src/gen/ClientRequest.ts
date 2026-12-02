@@ -937,7 +937,13 @@ current_model: string,
 /**
  * Selection policy.
  */
-policy: ProxyFailoverPolicy, } | { "type": "usage_query", 
+policy: ProxyFailoverPolicy, 
+/**
+ * The access key whose catalogue the candidates come from, by id:
+ * the key of the harness being failed over. `None` (and an older
+ * client) uses the profile's first key; an unknown id is rejected.
+ */
+access_key?: string, } | { "type": "usage_query", 
 /**
  * Optional lower bound.
  */

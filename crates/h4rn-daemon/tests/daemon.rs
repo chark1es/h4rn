@@ -4760,6 +4760,31 @@ async fn each_harness_toggle_chooses_an_access_key_over_the_wire() {
         }
     }
 
+    // A failover for this harness picks from its key's catalogue; an
+    // unknown key is refused rather than read as the first.
+    let pick = |access_key: Option<String>| ClientRequest::PickProxyFailover {
+        profile_id: profile.id.clone(),
+        current_model: "some-other-model".into(),
+        policy: h4rn_protocol::ProxyFailoverPolicy::default(),
+        access_key,
+    };
+    let refused = client
+        .request(pick(Some("k-unknown".into())))
+        .await
+        .expect_err("unknown key");
+    assert_eq!(refused.code, ProtoErrorCode::InvalidRequest);
+    for (access_key, expected) in [
+        (Some(cheap_id.clone()), "cheap-model"),
+        (None, "main-model"),
+    ] {
+        match client.request(pick(access_key)).await.expect("pick") {
+            ResponseBody::ProxyFailover { choice } => {
+                assert_eq!(choice.expect("a choice").model, expected);
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
     // Removing the key sends the toggle back to the first key.
     let updated = match client
         .request(ClientRequest::UpdateProxyProfile {

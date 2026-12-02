@@ -3082,7 +3082,8 @@ possible later mode; it needs the allowlists up front, which only a management k
 
 **What follows the key.** The session's environment carries the chosen key. Catalogues are cached
 per profile and key, because the fork lists different models per key, and a harness's model
-picker, failover candidates and context-window lookup all read its key's catalogue. Aliases from
+picker, failover candidates (`PickProxyFailover` names the key) and context-window lookup all
+read its key's catalogue. Aliases from
 the management config are merged into a key's catalogue only when that key's `client-keys`
 allowlist admits them, matched with the fork's own glob rules, so a picker never offers a model
 the key would be refused; a key with no `client-keys` entry is unrestricted, as on upstream. Test

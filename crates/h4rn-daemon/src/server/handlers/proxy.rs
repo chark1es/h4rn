@@ -119,10 +119,11 @@ pub(super) async fn handle(
             profile_id,
             current_model,
             policy,
+            access_key,
         } => conn
             .state
             .proxy
-            .pick_failover(&profile_id, None, &current_model, &policy)
+            .pick_failover(&profile_id, access_key.as_deref(), &current_model, &policy)
             .await
             .map(|choice| ResponseBody::ProxyFailover { choice })
             .map_err(h4rn_proxy::ProxyError::into_proto),

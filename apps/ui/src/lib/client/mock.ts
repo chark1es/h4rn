@@ -3877,10 +3877,33 @@ class MockDaemon {
         return;
       }
       case "pick_proxy_failover": {
+        const profile = this.proxyProfiles.find((candidate) => candidate.id === body.profile_id);
+        if (!profile) {
+          this.err(frame.id, "not_found", "That profile is gone.", "Reload profiles.");
+          return;
+        }
+        if (body.access_key && !profile.access_keys.some((key) => key.id === body.access_key)) {
+          this.err(
+            frame.id,
+            "invalid_request",
+            `this profile has no access key \`${body.access_key}\``,
+            "Refresh the profile list, then choose an existing key",
+          );
+          return;
+        }
+        // Candidates come from the catalogue of the key being failed over.
+        const accessKey = body.access_key ?? profile.access_keys[0]?.id ?? null;
+        const models =
+          this.proxyCatalogs.get(mockCatalogKey(profile.id, accessKey))?.models ??
+          mockProxyCatalog(profile.id, accessKey).models;
+        const family = body.current_model.includes("claude") ? "claude" : "codex";
+        const next =
+          models.find((model) => model.id !== body.current_model && model.id.includes(family)) ??
+          models.find((model) => model.id !== body.current_model);
         this.ok(frame.id, {
           type: "proxy_failover",
           choice: {
-            model: body.current_model.includes("claude") ? "mock-claude-a" : "mock-codex-a",
+            model: next?.id ?? body.current_model,
             account: "anthropic-work.json",
             account_label: "anthropic-work",
             reason: "Same family, lowest cooldown backoff",

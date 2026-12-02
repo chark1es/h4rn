@@ -505,7 +505,8 @@ impl ProxyService {
     }
 
     /// Picks a model the proxy can serve after a limit, from the catalogue
-    /// of `access_key` (`None`: the profile's first key).
+    /// of `access_key` (`None`: the profile's first key). A key the profile
+    /// does not have is rejected rather than read as the first.
     pub async fn pick_failover(
         &self,
         id: &ProxyProfileId,
@@ -513,6 +514,7 @@ impl ProxyService {
         current: &str,
         policy: &ProxyFailoverPolicy,
     ) -> Result<Option<ProxyFailoverChoice>, ProxyError> {
+        self.store.check_key(id, access_key)?;
         let catalog = self.models(id, access_key).await?;
         let limits = self.limits(id).await?;
         Ok(pick_failover(current, policy, &catalog.models, &limits))
