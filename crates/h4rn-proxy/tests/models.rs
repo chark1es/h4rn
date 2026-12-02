@@ -265,13 +265,20 @@ mod cached {
             .await;
     }
 
+    /// A service over `dir`. Its secret store outlives the service, as a
+    /// keychain outlives a daemon restart.
     fn open(dir: &std::path::Path) -> ProxyService {
-        ProxyService::open(
-            dir,
-            Arc::new(MemorySecretStore::new()),
-            DEFAULT_CAPABILITY_TTL,
-        )
-        .expect("service")
+        static STORES: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Arc<MemorySecretStore>>>,
+        > = std::sync::OnceLock::new();
+        let secrets = STORES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(dir.to_path_buf())
+            .or_default()
+            .clone();
+        ProxyService::open(dir, secrets, DEFAULT_CAPABILITY_TTL).expect("service")
     }
 
     #[tokio::test]

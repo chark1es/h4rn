@@ -1,8 +1,9 @@
 //! Profile metadata, per-harness toggles and secret references.
 //!
-//! Secrets live in the [`SecretStore`]; the JSON file written here contains
-//! only ids, labels, base URLs, the default flag, access-key ids and labels,
-//! and harness toggles.
+//! Secrets live in the [`SecretStore`]. `proxy-profiles.json` holds ids,
+//! labels, base URLs, the default flag and harness toggles, in the layout
+//! older daemons read and write; `proxy-access-keys.json` beside it holds
+//! each profile's access-key ids and labels and the key each harness chose.
 //!
 //! A profile holds an ordered list of client access keys. Each harness toggle
 //! may name the key it uses; a toggle that names none (or a key that was
@@ -26,9 +27,13 @@ use crate::error::{ProxyError, ProxyErrorKind};
 use crate::secret::SecretStore;
 
 const METADATA_FILE: &str = "proxy-profiles.json";
+/// Access keys and the key each harness chose. Older daemons never read or
+/// write it, so a downgrade cannot drop a key.
+const KEYS_FILE: &str = "proxy-access-keys.json";
 const MANAGEMENT_SECRET: &str = "management-key";
 const API_SECRET: &str = "api-key";
-/// The metadata layout with access keys.
+/// A profile file that may carry access keys in itself: what h4rn wrote
+/// before the key file existed. Read, never written.
 const METADATA_VERSION: u32 = 1;
 /// The first key a profile ever gets. Its secret keeps the name the single
 /// pre-access-key secret had.
@@ -92,9 +97,12 @@ impl StoredProfile {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// What the store keeps in memory, read from `proxy-profiles.json`. The
+/// key fields are read for files that kept keys in themselves; the store
+/// writes them to `proxy-access-keys.json` instead.
+#[derive(Clone, Debug, Default, Deserialize)]
 struct StoredState {
-    /// 0 for files written before access keys.
+    /// 1 when the file carries access keys in itself, else 0.
     #[serde(default)]
     version: u32,
     #[serde(default)]
@@ -243,15 +251,74 @@ pub struct ProxyRoute {
 #[derive(Debug)]
 pub struct ProfileStore {
     path: PathBuf,
+    keys_path: PathBuf,
     state: RwLock<StoredState>,
     secrets: Arc<dyn SecretStore>,
 }
 
+/// The profile file as h4rn wrote it before access keys: an older daemon
+/// reads and rewrites exactly this, so nothing about keys is kept in it.
+#[derive(Serialize)]
+struct MainFile<'a> {
+    next_id: u64,
+    profiles: Vec<MainProfile<'a>>,
+}
+
+#[derive(Serialize)]
+struct MainProfile<'a> {
+    id: &'a str,
+    name: &'a str,
+    base_url: &'a str,
+    default: bool,
+    harnesses: BTreeMap<&'a str, MainHarness>,
+}
+
+#[derive(Serialize)]
+struct MainHarness {
+    enabled: bool,
+}
+
+/// `proxy-access-keys.json`: each profile's access keys and the key each
+/// harness chose, kept apart from the profile file so an older daemon that
+/// rewrites that file cannot drop them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct KeyFile {
+    #[serde(default)]
+    profiles: BTreeMap<String, KeyEntry>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct KeyEntry {
+    /// Numbers the next access key; ids are never reused.
+    #[serde(default)]
+    next_key: u64,
+    #[serde(default)]
+    keys: Vec<StoredKey>,
+    /// Harness slug → the id of the key it chose.
+    #[serde(default)]
+    harnesses: BTreeMap<String, String>,
+}
+
+/// Which file a write lands first.
+#[derive(Clone, Copy)]
+enum WriteOrder {
+    /// Keys before the profile file: a profile is never saved naming keys
+    /// the key file does not have yet.
+    KeysFirst,
+    /// The profile file first: a removed profile disappears before its keys
+    /// do, and a key-file entry left behind is cleaned up on the next open.
+    ProfilesFirst,
+}
+
 impl ProfileStore {
-    /// Opens the metadata file, creating an empty store when absent.
+    /// Opens the metadata files, creating an empty store when absent.
     ///
-    /// A file from before access keys is migrated in memory and written
-    /// back; a failed write is retried by the next change.
+    /// Profiles live in `proxy-profiles.json`, in the layout older daemons
+    /// read and write; access keys and the key each harness chose live in
+    /// `proxy-access-keys.json` beside it. The two are reconciled here, so a
+    /// profile file an older daemon rewrote loses no key (see
+    /// [`Self::reconcile`]). Anything reconciled is written back; a failed
+    /// write is retried by the next change.
     pub fn open(dir: impl AsRef<Path>, secrets: Arc<dyn SecretStore>) -> Result<Self, ProxyError> {
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir).map_err(|_| {
@@ -261,64 +328,126 @@ impl ProfileStore {
             )
         })?;
         let path = dir.join(METADATA_FILE);
-        let state = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
-                ProxyError::new(
-                    ProxyErrorKind::InvalidRequest,
-                    format!("proxy profile metadata is invalid JSON: {error}"),
-                )
-                .with_hint("Remove or repair proxy-profiles.json in the daemon data directory")
-            })?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => StoredState {
-                version: METADATA_VERSION,
-                ..StoredState::default()
-            },
-            Err(_) => {
-                return Err(ProxyError::new(
-                    ProxyErrorKind::Secret,
-                    "could not read the proxy profile metadata file",
-                ));
-            }
-        };
+        let keys_path = dir.join(KEYS_FILE);
+        let state: StoredState = read_json(&path, METADATA_FILE)?.unwrap_or_default();
+        let keys: Option<KeyFile> = read_json(&keys_path, KEYS_FILE)?;
         let store = Self {
             path,
+            keys_path,
             state: RwLock::new(state),
             secrets,
         };
-        store.migrate();
+        store.reconcile(keys);
         Ok(store)
     }
 
-    /// Gives every profile from before access keys its one key.
+    /// Brings the profile file and the key file into one state.
     ///
-    /// The old secret becomes key `k0`, labelled "Default", under the same
-    /// secret name. A profile without that secret gets no key. When the
-    /// store cannot be read the key is kept: its secret may still be there,
-    /// and a key with none stored only reads as missing.
-    fn migrate(&self) {
+    /// - A profile with a key-file entry takes its keys and choices from it.
+    /// - A profile without one is either from a profile file that kept keys
+    ///   in itself (h4rn before the key file), whose keys move over, or one
+    ///   written by a daemon from before access keys (or added by one after
+    ///   a downgrade): its `api-key` secret becomes key `k0`, "Default".
+    /// - A key-file entry whose profile is gone was removed by an older
+    ///   daemon: the entry goes, and so do the secrets of its keys other
+    ///   than `k0` (the older daemon already deleted `api-key`).
+    /// - `k0` follows the `api-key` secret, which an older daemon may have
+    ///   replaced, cleared or set: it is dropped only when the store says the
+    ///   secret is gone (a read error keeps it), and comes back, first, when
+    ///   the secret is there but the key is not.
+    ///
+    /// Profile ids come from `next_id`, which every daemon version only ever
+    /// increments, so an entry left by a removed profile cannot be taken for
+    /// a new profile with the same id.
+    fn reconcile(&self, keys: Option<KeyFile>) {
         let mut state = self.write();
-        if state.version >= METADATA_VERSION {
-            return;
-        }
+        let had_key_file = keys.is_some();
+        let mut entries = keys.unwrap_or_default().profiles;
+        let in_file = state.version >= METADATA_VERSION;
+        let mut changed = !had_key_file && !state.profiles.is_empty();
         for profile in &mut state.profiles {
-            let legacy = self
-                .secrets
-                .get(&secret_key(&profile.id, API_SECRET))
-                .map(|value| value.is_some())
-                .unwrap_or(true);
-            if legacy && profile.access_keys.is_empty() {
-                profile.access_keys.push(StoredKey {
-                    id: FIRST_KEY_ID.into(),
-                    label: DEFAULT_KEY_LABEL.into(),
-                });
+            match entries.remove(&profile.id) {
+                Some(entry) => {
+                    profile.access_keys = entry.keys;
+                    profile.next_key = entry.next_key;
+                    for (slug, toggle) in &mut profile.harnesses {
+                        toggle.access_key = entry.harnesses.get(slug).cloned();
+                    }
+                }
+                None if in_file => changed = true,
+                None => {
+                    changed = true;
+                    profile.access_keys.clear();
+                    for toggle in profile.harnesses.values_mut() {
+                        toggle.access_key = None;
+                    }
+                    let legacy = self
+                        .secrets
+                        .get(&secret_key(&profile.id, API_SECRET))
+                        .map(|value| value.is_some())
+                        .unwrap_or(true);
+                    if legacy {
+                        profile.access_keys.push(StoredKey {
+                            id: FIRST_KEY_ID.into(),
+                            label: DEFAULT_KEY_LABEL.into(),
+                        });
+                    }
+                }
             }
+            changed |= self.follow_first_key(profile);
             profile.next_key = profile.next_key.max(1);
+            let ids: Vec<String> = profile
+                .access_keys
+                .iter()
+                .map(|key| key.id.clone())
+                .collect();
+            for toggle in profile.harnesses.values_mut() {
+                if toggle
+                    .access_key
+                    .as_ref()
+                    .is_some_and(|key| !ids.contains(key))
+                {
+                    toggle.access_key = None;
+                    changed = true;
+                }
+            }
+        }
+        for (profile, entry) in entries {
+            changed = true;
+            for key in entry.keys.iter().filter(|key| key.id != FIRST_KEY_ID) {
+                if let Err(error) = self.secrets.delete(&key_secret(&profile, &key.id)) {
+                    tracing::warn!(%error, %profile, key = %key.id, "could not delete a removed profile's access key");
+                }
+            }
         }
         state.version = METADATA_VERSION;
-        if !state.profiles.is_empty()
-            && let Err(error) = self.persist(&state)
-        {
-            tracing::warn!(%error, "could not write the migrated proxy profiles; will retry on the next change");
+        if changed && let Err(error) = self.persist(&state, WriteOrder::KeysFirst) {
+            tracing::warn!(%error, "could not write the reconciled proxy profiles; will retry on the next change");
+        }
+    }
+
+    /// Keeps key `k0` in step with the `api-key` secret it names. Returns
+    /// whether the key list changed.
+    fn follow_first_key(&self, profile: &mut StoredProfile) -> bool {
+        let stored = self.secrets.get(&secret_key(&profile.id, API_SECRET));
+        let listed = profile.access_keys.iter().any(|key| key.id == FIRST_KEY_ID);
+        match stored {
+            Ok(None) if listed => {
+                profile.access_keys.retain(|key| key.id != FIRST_KEY_ID);
+                true
+            }
+            Ok(Some(_)) if !listed => {
+                let label = unique_label(&profile.access_keys, DEFAULT_KEY_LABEL);
+                profile.access_keys.insert(
+                    0,
+                    StoredKey {
+                        id: FIRST_KEY_ID.into(),
+                        label,
+                    },
+                );
+                true
+            }
+            _ => false,
         }
     }
 
@@ -334,42 +463,65 @@ impl ProfileStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn persist(&self, state: &StoredState) -> Result<(), ProxyError> {
-        let bytes = serde_json::to_vec_pretty(state).map_err(|error| {
-            ProxyError::new(
-                ProxyErrorKind::Secret,
-                format!("could not serialise proxy profiles: {error}"),
-            )
-        })?;
-        let temporary = self.path.with_extension("json.tmp");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+    /// Writes both metadata files, in `order`.
+    fn persist(&self, state: &StoredState, order: WriteOrder) -> Result<(), ProxyError> {
+        let main = MainFile {
+            next_id: state.next_id,
+            profiles: state
+                .profiles
+                .iter()
+                .map(|profile| MainProfile {
+                    id: &profile.id,
+                    name: &profile.name,
+                    base_url: &profile.base_url,
+                    default: profile.default,
+                    harnesses: profile
+                        .harnesses
+                        .iter()
+                        .map(|(slug, toggle)| {
+                            (
+                                slug.as_str(),
+                                MainHarness {
+                                    enabled: toggle.enabled,
+                                },
+                            )
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        let keys = KeyFile {
+            profiles: state
+                .profiles
+                .iter()
+                .map(|profile| {
+                    (
+                        profile.id.clone(),
+                        KeyEntry {
+                            next_key: profile.next_key,
+                            keys: profile.access_keys.clone(),
+                            harnesses: profile
+                                .harnesses
+                                .iter()
+                                .filter_map(|(slug, toggle)| {
+                                    Some((slug.clone(), toggle.access_key.clone()?))
+                                })
+                                .collect(),
+                        },
+                    )
+                })
+                .collect(),
+        };
+        match order {
+            WriteOrder::KeysFirst => {
+                write_json(&self.keys_path, &keys)?;
+                write_json(&self.path, &main)
+            }
+            WriteOrder::ProfilesFirst => {
+                write_json(&self.path, &main)?;
+                write_json(&self.keys_path, &keys)
+            }
         }
-        let mut file = options.open(&temporary).map_err(|_| {
-            ProxyError::new(
-                ProxyErrorKind::Secret,
-                "could not write the proxy profile metadata file",
-            )
-        })?;
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|_| {
-                ProxyError::new(
-                    ProxyErrorKind::Secret,
-                    "could not write the proxy profile metadata file",
-                )
-            })?;
-        std::fs::rename(&temporary, &self.path).map_err(|_| {
-            ProxyError::new(
-                ProxyErrorKind::Secret,
-                "could not replace the proxy profile metadata file",
-            )
-        })?;
-        Ok(())
     }
 
     /// All profiles in creation order.
@@ -530,7 +682,6 @@ impl ProfileStore {
         }
 
         let mut next = state.clone();
-        next.version = METADATA_VERSION;
         next.next_id += 1;
         if profile.default {
             for existing in &mut next.profiles {
@@ -538,7 +689,7 @@ impl ProfileStore {
             }
         }
         next.profiles.push(profile);
-        self.persist(&next)?;
+        self.persist(&next, WriteOrder::KeysFirst)?;
         *state = next;
         drop(state);
         Ok(self.get(&ProxyProfileId::new(id)).expect("just inserted"))
@@ -561,7 +712,6 @@ impl ProfileStore {
             .ok_or_else(|| not_found(id))?;
 
         let mut next = state.clone();
-        next.version = METADATA_VERSION;
         let profile = &mut next.profiles[index];
         if let Some(name) = &patch.name {
             profile.name = validate_name(name)?;
@@ -598,7 +748,7 @@ impl ProfileStore {
         for (key_id, secret) in &keys.writes {
             self.secrets.set(&key_secret(id.as_str(), key_id), secret)?;
         }
-        self.persist(&next)?;
+        self.persist(&next, WriteOrder::KeysFirst)?;
         *state = next;
         drop(state);
         for key_id in &keys.deletes {
@@ -623,7 +773,7 @@ impl ProfileStore {
         {
             first.default = true;
         }
-        self.persist(&state)?;
+        self.persist(&state, WriteOrder::ProfilesFirst)?;
         drop(state);
         let _ = self
             .secrets
@@ -662,8 +812,7 @@ impl ProfileStore {
         profile
             .harnesses
             .insert(harness_kind.slug().to_owned(), entry);
-        state.version = METADATA_VERSION;
-        self.persist(&state)?;
+        self.persist(&state, WriteOrder::KeysFirst)?;
         drop(state);
         self.get(id).ok_or_else(|| not_found(id))
     }
@@ -905,6 +1054,73 @@ fn unknown_key(id: &str) -> ProxyError {
         format!("this profile has no access key `{id}`"),
     )
     .with_hint("Refresh the profile list, then choose an existing key")
+}
+
+/// `base`, or `base 2`, `base 3`… when a key already has that label.
+fn unique_label(keys: &[StoredKey], base: &str) -> String {
+    let taken = |label: &str| {
+        keys.iter()
+            .any(|key| key.label.to_lowercase() == label.to_lowercase())
+    };
+    if !taken(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|label| !taken(label))
+        .expect("an unused label")
+}
+
+/// Reads one metadata file; `None` when it does not exist.
+fn read_json<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    name: &str,
+) -> Result<Option<T>, ProxyError> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+            ProxyError::new(
+                ProxyErrorKind::InvalidRequest,
+                format!("{name} is invalid JSON: {error}"),
+            )
+            .with_hint(format!(
+                "Remove or repair {name} in the daemon data directory"
+            ))
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(ProxyError::new(
+            ProxyErrorKind::Secret,
+            format!("could not read {name}"),
+        )),
+    }
+}
+
+/// Writes one metadata file atomically: a private temp file, then rename.
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), ProxyError> {
+    let failed = || {
+        ProxyError::new(
+            ProxyErrorKind::Secret,
+            format!(
+                "could not write {}",
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(METADATA_FILE)
+            ),
+        )
+    };
+    let bytes = serde_json::to_vec_pretty(value).map_err(|_| failed())?;
+    let temporary = path.with_extension("json.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary).map_err(|_| failed())?;
+    file.write_all(&bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|_| failed())?;
+    std::fs::rename(&temporary, path).map_err(|_| failed())
 }
 
 /// The secret name of one access key. The first key keeps the name the
@@ -1245,8 +1461,14 @@ mod tests {
             Some(legacy_secret.as_str())
         );
         let raw = std::fs::read_to_string(dir.path().join(METADATA_FILE)).expect("read");
-        assert!(raw.contains("\"access_keys\""));
+        assert!(
+            !raw.contains("access_keys"),
+            "keys stay out of the profile file"
+        );
         assert!(!raw.contains(&legacy_secret));
+        let keys = std::fs::read_to_string(dir.path().join(KEYS_FILE)).expect("key file");
+        assert!(keys.contains("\"Default\""));
+        assert!(!keys.contains(&legacy_secret));
 
         // A second key gets a fresh id and its own secret name; the first
         // keeps the old one.
@@ -1496,5 +1718,297 @@ mod tests {
         assert!(!printed.contains("secret-cheap"));
         assert!(!printed.contains("mgmt"));
         assert!(printed.contains("cheap"));
+    }
+
+    /// What `proxy-profiles.json` looks like after a daemon from before
+    /// access keys rewrote it: its own types, which drop every unknown field.
+    fn old_daemon_rewrite(dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
+        #[derive(Serialize, Deserialize)]
+        struct OldHarness {
+            #[serde(default)]
+            enabled: bool,
+        }
+        #[derive(Serialize, Deserialize)]
+        struct OldProfile {
+            id: String,
+            name: String,
+            base_url: String,
+            #[serde(default)]
+            default: bool,
+            #[serde(default)]
+            harnesses: BTreeMap<String, OldHarness>,
+        }
+        #[derive(Serialize, Deserialize)]
+        struct OldState {
+            #[serde(default)]
+            next_id: u64,
+            #[serde(default)]
+            profiles: Vec<OldProfile>,
+        }
+        let path = dir.join(METADATA_FILE);
+        let old: OldState =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("old shape");
+        let mut value = serde_json::to_value(old).expect("json");
+        change(&mut value);
+        // Round-trip through the old types again, as the old daemon writes.
+        let old: OldState = serde_json::from_value(value).expect("old shape");
+        std::fs::write(&path, serde_json::to_vec_pretty(&old).expect("json")).expect("write");
+    }
+
+    fn keys_of(profile: &ResolvedProfile) -> Vec<(String, String, Option<String>)> {
+        profile
+            .access_keys
+            .iter()
+            .map(|key| (key.id.clone(), key.label.clone(), key.secret.clone()))
+            .collect()
+    }
+
+    fn choice(profile: &ResolvedProfile, kind: HarnessKind) -> Option<String> {
+        profile
+            .harnesses
+            .iter()
+            .find(|entry| entry.harness == kind)
+            .and_then(|entry| entry.access_key.clone())
+    }
+
+    #[test]
+    fn keys_and_choices_survive_an_older_daemon_rewriting_the_profile_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = Arc::new(MemorySecretStore::new());
+        let (id, before) = {
+            let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+            let profile = store.add(multi("home")).expect("add");
+            store
+                .update(
+                    &profile.id,
+                    ProxyProfilePatch {
+                        add_access_keys: vec![key_draft("spare", "secret-spare")],
+                        ..ProxyProfilePatch::empty()
+                    },
+                )
+                .expect("third key");
+            store
+                .set_harness_override(
+                    &profile.id,
+                    HarnessKind::ClaudeCode,
+                    true,
+                    Some("k1".into()),
+                )
+                .expect("claude");
+            store
+                .set_harness_override(&profile.id, HarnessKind::Opencode, false, Some("k2".into()))
+                .expect("opencode");
+            (profile.id.clone(), store.get(&profile.id).expect("profile"))
+        };
+
+        // An older daemon renames the profile and flips a toggle, writing the
+        // file in its own shape.
+        old_daemon_rewrite(dir.path(), |value| {
+            value["profiles"][0]["name"] = "renamed".into();
+            value["profiles"][0]["harnesses"]["codex"] = serde_json::json!({"enabled": true});
+        });
+        let raw = std::fs::read_to_string(dir.path().join(METADATA_FILE)).expect("read");
+        assert!(!raw.contains("access_key"));
+
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
+        let after = store.get(&id).expect("profile");
+        assert_eq!(after.name, "renamed", "the older daemon's edit is kept");
+        assert_eq!(keys_of(&after), keys_of(&before));
+        assert_eq!(
+            keys_of(&after)
+                .iter()
+                .map(|(_, label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["main", "cheap", "spare"]
+        );
+        assert_eq!(
+            choice(&after, HarnessKind::ClaudeCode).as_deref(),
+            Some("k1")
+        );
+        assert_eq!(choice(&after, HarnessKind::Opencode).as_deref(), Some("k2"));
+        assert!(store.active_for(HarnessKind::Codex).is_some());
+        // New keys keep counting past the old ones.
+        let patched = store
+            .update(
+                &id,
+                ProxyProfilePatch {
+                    add_access_keys: vec![key_draft("later", "secret-later")],
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect("add");
+        assert_eq!(patched.access_keys[3].id, "k3");
+    }
+
+    #[test]
+    fn an_older_daemon_adding_removing_or_editing_the_key_is_followed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = Arc::new(MemorySecretStore::new());
+        let (kept, gone) = {
+            let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+            let kept = store.add(multi("kept")).expect("kept").id;
+            let gone = store.add(multi("gone")).expect("gone").id;
+            (kept, gone)
+        };
+        // The older daemon removes `gone` (deleting its management and
+        // `api-key` secrets), clears `kept`'s `api-key`, and adds a profile
+        // of its own with one key.
+        secrets
+            .delete(&secret_key(gone.as_str(), API_SECRET))
+            .expect("delete");
+        secrets
+            .delete(&secret_key(gone.as_str(), MANAGEMENT_SECRET))
+            .expect("delete");
+        secrets
+            .delete(&secret_key(kept.as_str(), API_SECRET))
+            .expect("clear");
+        secrets
+            .set("proxy/proxy_2/api-key", "secret-added")
+            .expect("seed");
+        old_daemon_rewrite(dir.path(), |value| {
+            let profiles = value["profiles"].as_array_mut().expect("profiles");
+            profiles.retain(|profile| profile["id"] != gone.as_str());
+            profiles.push(serde_json::json!({
+                "id": "proxy_2", "name": "added", "base_url": "http://127.0.0.1:8319",
+                "default": false, "harnesses": {}
+            }));
+            value["next_id"] = 3.into();
+        });
+
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
+        // `k0` followed its cleared secret; `k1` stayed.
+        let reread = store.get(&kept).expect("kept");
+        assert_eq!(
+            keys_of(&reread),
+            [("k1".into(), "cheap".into(), Some("secret-cheap".into()))]
+        );
+        // The added profile is migrated like any from before access keys.
+        let added = store.get(&ProxyProfileId::new("proxy_2")).expect("added");
+        assert_eq!(
+            keys_of(&added),
+            [("k0".into(), "Default".into(), Some("secret-added".into()))]
+        );
+        // The removed profile's entry and its other secrets are gone.
+        assert!(store.get(&gone).is_none());
+        assert_eq!(
+            secrets.get(&key_secret(gone.as_str(), "k1")).expect("get"),
+            None
+        );
+        let keys = std::fs::read_to_string(dir.path().join(KEYS_FILE)).expect("key file");
+        assert!(!keys.contains(gone.as_str()));
+
+        // The older daemon sets the key again: `k0` comes back, first, under
+        // a label that does not clash.
+        drop(store);
+        secrets
+            .set(&secret_key(kept.as_str(), API_SECRET), "secret-again")
+            .expect("set");
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
+        let reread = store.get(&kept).expect("kept");
+        assert_eq!(reread.access_keys[0].id, "k0");
+        assert_eq!(reread.api_key(), Some("secret-again"));
+    }
+
+    /// A store whose reads fail, as a locked keychain does.
+    #[derive(Debug, Default)]
+    struct UnreadableStore(MemorySecretStore);
+
+    impl SecretStore for UnreadableStore {
+        fn get(&self, _key: &str) -> Result<Option<String>, ProxyError> {
+            Err(ProxyError::new(ProxyErrorKind::Secret, "locked"))
+        }
+        fn set(&self, key: &str, value: &str) -> Result<(), ProxyError> {
+            self.0.set(key, value)
+        }
+        fn delete(&self, key: &str) -> Result<(), ProxyError> {
+            self.0.delete(key)
+        }
+    }
+
+    #[test]
+    fn an_unreadable_secret_store_keeps_the_first_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let store =
+                ProfileStore::open(dir.path(), Arc::new(MemorySecretStore::new())).expect("open");
+            store.add(multi("home")).expect("add");
+        }
+        let store =
+            ProfileStore::open(dir.path(), Arc::new(UnreadableStore::default())).expect("reopen");
+        let profile = store.get(&ProxyProfileId::new("proxy_0")).expect("profile");
+        assert_eq!(
+            profile
+                .access_keys
+                .iter()
+                .map(|key| key.id.as_str())
+                .collect::<Vec<_>>(),
+            ["k0", "k1"]
+        );
+    }
+
+    #[test]
+    fn a_profile_file_that_kept_keys_in_itself_moves_them_to_the_key_file() {
+        // What this branch's earlier commits wrote: keys inside the profile
+        // file, `version: 1`, no key file.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = serde_json::json!({
+            "version": 1,
+            "next_id": 1,
+            "profiles": [{
+                "id": "proxy_0", "name": "home", "base_url": "http://127.0.0.1:8317",
+                "default": true,
+                "harnesses": {"claude-code": {"enabled": true, "access_key": "k1"}},
+                "access_keys": [{"id": "k0", "label": "main"}, {"id": "k1", "label": "cheap"}],
+                "next_key": 2
+            }]
+        });
+        std::fs::write(
+            dir.path().join(METADATA_FILE),
+            serde_json::to_vec(&file).expect("json"),
+        )
+        .expect("write");
+        let secrets = Arc::new(MemorySecretStore::new());
+        secrets
+            .set("proxy/proxy_0/api-key", "secret-main")
+            .expect("seed");
+        secrets
+            .set("proxy/proxy_0/api-key/k1", "secret-cheap")
+            .expect("seed");
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+        let profile = store.get(&ProxyProfileId::new("proxy_0")).expect("profile");
+        assert_eq!(
+            keys_of(&profile),
+            [
+                ("k0".into(), "main".into(), Some("secret-main".into())),
+                ("k1".into(), "cheap".into(), Some("secret-cheap".into())),
+            ]
+        );
+        assert_eq!(
+            choice(&profile, HarnessKind::ClaudeCode).as_deref(),
+            Some("k1")
+        );
+        let raw = std::fs::read_to_string(dir.path().join(METADATA_FILE)).expect("read");
+        assert!(!raw.contains("access_keys") && !raw.contains("version"));
+        let keys = std::fs::read_to_string(dir.path().join(KEYS_FILE)).expect("key file");
+        assert!(keys.contains("cheap"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join(KEYS_FILE))
+                .expect("metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // And it survives an older daemon from here on.
+        old_daemon_rewrite(dir.path(), |_| {});
+        drop(store);
+        let store = ProfileStore::open(dir.path(), secrets).expect("reopen");
+        let profile = store.get(&ProxyProfileId::new("proxy_0")).expect("profile");
+        assert_eq!(profile.access_keys.len(), 2);
+        assert_eq!(
+            choice(&profile, HarnessKind::ClaudeCode).as_deref(),
+            Some("k1")
+        );
     }
 }

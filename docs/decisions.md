@@ -3093,7 +3093,15 @@ any key reads it) and names a rejected key by its label, never its secret.
 **Compatibility.** A metadata file from before access keys is migrated when it is opened: a
 profile with the old `api-key` secret gets one key, `k0`, labelled "Default", whose secret keeps
 the old name, so nothing is re-encrypted and an older daemon still finds it. A cached catalogue
-from before becomes `k0`'s. Every new protocol field has a serde default: an older client's
+from before becomes `k0`'s. Keys and the per-harness choices are kept in a file of their own,
+`proxy-access-keys.json`, which older daemons never read or write; `proxy-profiles.json` keeps
+exactly the layout they expect. So running an older daemon for a while loses nothing: on the next
+start the daemon reconciles the two files. A profile the older daemon removed takes its keys'
+secrets with it, one it added is migrated like any old profile, and `k0` follows the `api-key`
+secret the older daemon may have replaced, cleared or set (it is dropped only when the store says
+the secret is gone, never on a read error; the daemon's secret store now reports a keychain that
+could not answer as a read error rather than as a missing secret). Profile ids only ever grow, so
+a removed profile's keys cannot attach to a new one. Every new protocol field has a serde default: an older client's
 `api_key` / `clear_api_key` act on the first key, its toggle requests leave the key choice alone,
 and its catalogue reads get the first key's. The tradeoff is that a profile's keys and the
 harnesses that use them are now two lists to keep straight; removing a key quietly moves its

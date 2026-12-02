@@ -37,7 +37,8 @@ research behind it, including route inventories and source citations, is in
 
 | Data | Location |
 |---|---|
-| Profile metadata (id, label, root URL, default flag, access-key ids and labels, toggles and the key each uses) | `<data-dir>/proxy/proxy-profiles.json`, `0600` |
+| Profile metadata (id, label, root URL, default flag, toggles), in the layout older daemons read and write | `<data-dir>/proxy/proxy-profiles.json`, `0600` |
+| Access keys (ids, labels, order, the per-profile id counter) and the key each harness chose | `<data-dir>/proxy/proxy-access-keys.json`, `0600` |
 | Management and client access keys | OS keychain, `service = dev.h4rn.proxy` |
 | Keys on headless hosts | `<data-dir>/proxy/secrets/*.secret`, ChaCha20-Poly1305, `0600` sibling key |
 
@@ -52,6 +53,25 @@ the profile's first key ever, `k0`, which keeps the name the single key had befo
 (`proxy/<profile>/api-key`). A metadata file written before access keys is migrated when the
 daemon opens it: a profile with that secret gets one key, `k0`, labelled "Default", and nothing is
 re-encrypted. Key ids come from a per-profile counter and are never reused.
+
+Keys live in their own file so a downgrade cannot lose them: an older daemon reads and rewrites
+`proxy-profiles.json` but never touches `proxy-access-keys.json`. Both are written atomically (a
+private temp file, then a rename). When the daemon opens them it reconciles what an older daemon
+may have changed in between:
+
+- a profile the older daemon removed loses its key-file entry, and the secrets of its keys other
+  than `k0` are deleted (the older daemon already deleted `api-key`);
+- a profile the older daemon added has no entry, so it is migrated like any profile from before
+  access keys;
+- `k0` follows the `api-key` secret: it is dropped only when the secret store says the secret is
+  gone (a store that cannot be read, such as a locked keychain, keeps it), and it comes back, first
+  in the list and under a label that does not clash, when the secret is there but the key is not;
+- a harness choice that names a key that no longer exists reads as the first key.
+
+Profile ids come from `next_id`, which every daemon version only increments, so a removed
+profile's entry can never be mistaken for a new profile with the same id. A profile file from an
+earlier build of this feature that kept keys inside itself is read once and its keys move to the
+key file.
 
 ### Protocol surface
 

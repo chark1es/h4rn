@@ -70,16 +70,26 @@ impl DaemonSecretStore {
 
 impl SecretStore for DaemonSecretStore {
     fn get(&self, key: &str) -> Result<Option<String>, ProxyError> {
-        if self.keyring
-            && let Ok(entry) = self.entry(key)
-            && let Ok(value) = entry.get_password()
-        {
-            return Ok(Some(value));
+        // Set when the keychain could not answer (locked, no service): the
+        // secret may well be in it, so "not in the file either" is a read
+        // error, not "never stored". Callers that act on a missing secret
+        // (the proxy store dropping an access key) must not see `None`.
+        let mut unanswered = false;
+        if self.keyring {
+            match self.entry(key).map(|entry| entry.get_password()) {
+                Ok(Ok(value)) => return Ok(Some(value)),
+                Ok(Err(keyring::Error::NoEntry)) => {}
+                Ok(Err(_)) | Err(_) => unanswered = true,
+            }
         }
         let bytes = h4rn_transport::read_secret_file(&self.path(key))
             .map_err(|_| secret_backend_error("read"))?;
         let Some(bytes) = bytes else {
-            return Ok(None);
+            return if unanswered {
+                Err(secret_backend_error("read"))
+            } else {
+                Ok(None)
+            };
         };
         String::from_utf8(bytes).map(Some).map_err(|_| {
             ProxyError::new(
