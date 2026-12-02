@@ -21,6 +21,17 @@ All notable changes to h4rn are recorded here. The format follows
   (falling back to v8 routes and to passive quota headers when a route is missing), and plugin
   quota comes from `quota/fetch`. Reads are cached for a minute; Refresh asks again. Recent limit
   hits and the reset history moved here from Activity (ADR-063).
+- **Limits covers OpenCode Go, Antigravity and your other machines.** This machine now lists the
+  OpenCode Go subscription (5-hour, weekly and monthly, read with the key OpenCode keeps) and the
+  Antigravity account (each model family's 5-hour and weekly quota, such as "Gemini · 5-hour"; a
+  saved sign-in that has expired says to run an Antigravity turn to renew it). Every machine signed
+  in to Connect shares its accounts, so the view adds a section per other machine, and an account
+  seen on several machines or proxies is shown once, with "Also on orion" beside it and when each
+  machine last read it in its tooltip. A machine that has not shared for over 15 minutes says how
+  old its reading is; signed out of Connect or unable to reach it, the view says it is showing this
+  machine only. Each machine checks its accounts in the background every 5 minutes by default and
+  the view updates as readings arrive; Settings → Auto-resume → **Check account limits** sets it to
+  every minute, every 15 minutes or off (ADR-064).
 - **New thread works like T3 Code's: choose a project, then type.** New thread (`⌘⇧N`, the
   sidebar, the palette) opens a searchable "New thread in…" list of your projects, most recently
   used first with the current thread's project leading, so `⌘⇧N`, `Enter` and typing is all it
