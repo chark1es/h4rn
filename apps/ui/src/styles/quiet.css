@@ -2805,8 +2805,15 @@
   min-height: 0;
   border-top: 1px solid var(--line);
   display: flex;
-  flex-direction: column;
   background: var(--bg-sunk);
+}
+/* Header and output on the left; the terminal list is a column on the right. */
+.q-term-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
 .q-term.hidden,
 .q-term[hidden] {
@@ -2821,24 +2828,70 @@
   border-bottom: 1px solid var(--line);
   flex: none;
 }
-.q-ttab {
-  display: inline-flex;
+.q-term-side {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  /* Gives way on a narrow panel so the terminal keeps its columns. */
+  width: clamp(128px, 20%, 168px);
+  min-height: 0;
+  border-inline-start: 1px solid var(--line);
+}
+/* Same height and hairline as the main header so the two read as one rule. */
+.q-term-side-head {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
+  justify-content: flex-end;
+  height: 36px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.q-term-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--fill) transparent;
+}
+.q-ttabs-v {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 6px;
+}
+.q-ttab-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  border-radius: 6px;
+  transition: background var(--duration-micro);
+}
+.q-ttab-row:hover {
+  background: var(--hover);
+}
+.q-ttab-row.sel {
+  background: var(--sel);
+}
+.q-ttab-v {
+  flex: 1;
+  justify-content: flex-start;
+  gap: 8px;
+  height: 28px;
+  padding: 0 4px 0 8px;
   border-radius: 6px;
   color: var(--fg-2);
   font-size: 12px;
   font-weight: 500;
 }
-.q-ttabs {
-  display: flex;
-  align-items: center;
-  gap: 2px;
+.q-ttab-v[aria-selected="true"] {
+  color: var(--fg);
+}
+.q-ttab-label {
   min-width: 0;
-  flex: 1;
-  overflow-x: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .q-ttab-wrap {
   display: inline-flex;
@@ -2863,10 +2916,15 @@
   background: var(--hover);
   color: var(--fg);
 }
+/* The active terminal always shows its close control. */
+.sel > .q-ttab-x {
+  opacity: 1;
+}
 .q-term-meta {
-  flex: none;
-  margin-left: auto;
+  min-width: 0;
   margin-right: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -2874,10 +2932,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.q-ttab[aria-selected="true"] {
-  background: var(--fill);
-  color: var(--fg);
-}
 .q-term-body {
   flex: 1;
   overflow: auto;

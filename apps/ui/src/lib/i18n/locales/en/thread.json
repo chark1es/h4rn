@@ -365,6 +365,7 @@
     "chooseShell": "Choose a shell",
     "defaultShell": "Default shell",
     "defaultHint": "Default",
+    "tabTip": "{{title}} on {{host}}",
     "close": "Close {{name}}",
     "find": "Find in terminal",
     "connected": "Daemon connected",

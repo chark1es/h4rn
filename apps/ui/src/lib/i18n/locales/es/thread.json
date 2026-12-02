@@ -379,6 +379,7 @@
     "chooseShell": "Elegir una shell",
     "defaultShell": "Shell predeterminada",
     "defaultHint": "Predeterminada",
+    "tabTip": "{{title}} en {{host}}",
     "close": "Cerrar {{name}}",
     "find": "Buscar en la terminal",
     "connected": "Daemon conectado",

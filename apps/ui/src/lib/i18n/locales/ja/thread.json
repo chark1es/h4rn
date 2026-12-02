@@ -351,6 +351,7 @@
     "chooseShell": "シェルを選択",
     "defaultShell": "デフォルトのシェル",
     "defaultHint": "デフォルト",
+    "tabTip": "{{host}} の {{title}}",
     "close": "{{name}} を閉じる",
     "find": "ターミナル内を検索",
     "connected": "デーモンに接続済み",

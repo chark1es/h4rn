@@ -150,80 +150,243 @@ export function TerminalPanel({
     else controller.findNext(query);
   };
 
+  /** "+" opens the host default; the chevron lists the other shells. */
+  const newControl = (
+    <span className="q-term-new">
+      <button
+        type="button"
+        aria-label={t("terminal.new")}
+        className="q-ibtn"
+        onClick={() => addTab(null)}
+      >
+        <PlusIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+      </button>
+      <Menu
+        onOpenChange={(open) => {
+          if (open) retryShells();
+        }}
+      >
+        <MenuTrigger className="q-ibtn q-term-new-more" aria-label={t("terminal.chooseShell")}>
+          <ChevronDownIcon className="q-icon s12" strokeWidth={1.5} aria-hidden />
+        </MenuTrigger>
+        <MenuContent align="end" className="w-56">
+          {shellItems}
+        </MenuContent>
+      </Menu>
+    </span>
+  );
+
+  // The body keeps the same place in the tree on a phone and on a desktop,
+  // so crossing the breakpoint never remounts (and reopens) a session.
   return (
     <section aria-label={t("terminal.panel")} className={cn("q-term", hidden && "hidden")}>
-      {isPhone ? (
-        <>
-          <div className="q-ph-nav">
-            <button
-              type="button"
-              className="navbtn"
-              aria-label={t("terminal.back")}
-              onClick={onClose}
-            >
-              <ChevronLeftIcon className="q-icon s22 -ms-1" strokeWidth={1.5} aria-hidden />
-              {t("terminal.thread")}
-            </button>
-            <span className="ttl">{t("terminal.title")}</span>
-            {others.length > 0 ? (
-              <Menu
-                onOpenChange={(open) => {
-                  if (open) retryShells();
-                }}
-              >
-                <MenuTrigger className="navbtn" aria-label={t("terminal.new")}>
-                  <PlusIcon className="q-icon s22" strokeWidth={1.5} aria-hidden />
-                </MenuTrigger>
-                <MenuContent align="end" className="w-56">
-                  {shellItems}
-                </MenuContent>
-              </Menu>
-            ) : (
+      <div className="q-term-main">
+        {isPhone ? (
+          <>
+            <div className="q-ph-nav">
               <button
                 type="button"
                 className="navbtn"
-                aria-label={t("terminal.new")}
-                onClick={() => addTab(null)}
+                aria-label={t("terminal.back")}
+                onClick={onClose}
               >
-                <PlusIcon className="q-icon s22" strokeWidth={1.5} aria-hidden />
+                <ChevronLeftIcon className="q-icon s22 -ms-1" strokeWidth={1.5} aria-hidden />
+                {t("terminal.thread")}
               </button>
-            )}
-          </div>
-          <div className="q-ph-term-meta">
-            <EntityAvatar seed={machineSeed(host)} kind="machine" label={hostName} size={14} />
-            <span>{hostName}</span>
-            <span className="q-sep">·</span>
-            <span className="q-mono">{shortPath(cwd)}</span>
-            <span className="grow" />
-            <span className="q-num">
-              {dimensions.cols || "—"} × {dimensions.rows || "—"}
+              <span className="ttl">{t("terminal.title")}</span>
+              {others.length > 0 ? (
+                <Menu
+                  onOpenChange={(open) => {
+                    if (open) retryShells();
+                  }}
+                >
+                  <MenuTrigger className="navbtn" aria-label={t("terminal.new")}>
+                    <PlusIcon className="q-icon s22" strokeWidth={1.5} aria-hidden />
+                  </MenuTrigger>
+                  <MenuContent align="end" className="w-56">
+                    {shellItems}
+                  </MenuContent>
+                </Menu>
+              ) : (
+                <button
+                  type="button"
+                  className="navbtn"
+                  aria-label={t("terminal.new")}
+                  onClick={() => addTab(null)}
+                >
+                  <PlusIcon className="q-icon s22" strokeWidth={1.5} aria-hidden />
+                </button>
+              )}
+            </div>
+            <div className="q-ph-term-meta">
+              <EntityAvatar seed={machineSeed(host)} kind="machine" label={hostName} size={14} />
+              <span>{hostName}</span>
+              <span className="q-sep">·</span>
+              <span className="q-mono">{shortPath(cwd)}</span>
+              <span className="grow" />
+              <span className="q-num">
+                {dimensions.cols || "—"} × {dimensions.rows || "—"}
+              </span>
+            </div>
+          </>
+        ) : (
+          <div className="q-term-head">
+            <span className="q-term-meta q-faint q-mono">
+              {shortPath(cwd)} ·{" "}
+              <span className="q-num">
+                {dimensions.cols || "—"} × {dimensions.rows || "—"}
+              </span>
             </span>
+            <span
+              className={cn("q-health", online ? "q-ok" : "q-danger")}
+              title={online ? t("terminal.connected") : t("terminal.disconnected")}
+              style={{ flex: "none", fontSize: 12 }}
+            >
+              <span className={cn("q-dot", online ? "on" : "off")} aria-hidden />
+              {online ? t("terminal.live") : t("terminal.offline")}
+            </span>
+            <span className="grow" />
+
+            {searchOpen ? (
+              <input
+                ref={searchRef}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    runSearch(event.shiftKey);
+                  } else if (event.key === "Escape") {
+                    setSearchOpen(false);
+                  }
+                }}
+                placeholder={t("terminal.find")}
+                aria-label={t("terminal.find")}
+                className="q-input"
+                style={{ width: 144, height: 24, flex: "none" }}
+              />
+            ) : null}
+            <button
+              type="button"
+              aria-label={t("terminal.find")}
+              aria-pressed={searchOpen}
+              className={cn("q-ibtn", searchOpen && "on")}
+              onClick={() => setSearchOpen((value) => !value)}
+            >
+              <SearchIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+            </button>
+            <button
+              type="button"
+              aria-label={t("terminal.closePanel")}
+              className="q-ibtn"
+              onClick={onClose}
+            >
+              <XIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+            </button>
           </div>
-        </>
-      ) : (
-        <div className="q-term-head">
+        )}
+
+        {tabs.length === 0 ? (
+          <div
+            style={{
+              display: "flex",
+              flex: 1,
+              minHeight: 0,
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              textAlign: "center",
+              padding: "0 24px",
+            }}
+          >
+            <TerminalIcon className="q-icon s20 q-faint" strokeWidth={1.5} aria-hidden />
+            <p style={{ margin: 0, fontWeight: 500 }}>{t("terminal.noneOpen")}</p>
+            <p className="q-faint" style={{ margin: 0, maxWidth: "48ch", fontSize: 12 }}>
+              <Trans
+                t={t}
+                i18nKey="terminal.startIn"
+                values={{ cwd, host }}
+                components={{ path: <span className="q-mono" /> }}
+              />
+            </p>
+            <button type="button" className="q-btn secondary" onClick={() => addTab(null)}>
+              <PlusIcon className="q-icon s12" strokeWidth={1.5} aria-hidden />
+              {t("terminal.new")}
+            </button>
+          </div>
+        ) : (
+          <div
+            style={{
+              position: "relative",
+              display: "flex",
+              flex: 1,
+              minHeight: 0,
+              flexDirection: "column",
+            }}
+          >
+            {tabs.map((tab) => {
+              const active = tab.key === activeKey;
+              return (
+                <div
+                  key={tab.key}
+                  style={{
+                    minHeight: 0,
+                    flex: 1,
+                    display: active ? "flex" : "none",
+                    flexDirection: "column",
+                  }}
+                >
+                  <TerminalView
+                    client={client}
+                    threadId={threadId}
+                    host={host}
+                    cwd={cwd}
+                    shell={tab.shell}
+                    active={active && !hidden}
+                    onDimensions={(next) => {
+                      if (active) setDimensions(next);
+                    }}
+                    onShell={(spawned) => updateTab(tab.key, { spawned })}
+                    onTitle={(osc) => updateTab(tab.key, { osc })}
+                    onController={(controller) => {
+                      if (controller) controllers.current.set(tab.key, controller);
+                      else controllers.current.delete(tab.key);
+                    }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {isPhone ? null : (
+        <div className="q-term-side">
+          <div className="q-term-side-head">{newControl}</div>
           <Tabs
-            className="min-w-0 flex-1 flex-row"
+            orientation="vertical"
+            className="q-term-list"
             value={activeKey}
             onValueChange={(value) => {
               if (value) setActiveKey(value);
             }}
           >
-            <TabsList variant="bare" aria-label={t("terminal.tabs")} className="q-ttabs">
-              {tabs.map((tab, index) => {
+            <TabsList variant="bare" aria-label={t("terminal.tabs")} className="q-ttabs-v">
+              {tabs.map((tab) => {
                 const label = tabLabel(tab, defaultShell);
                 return (
-                  <div key={tab.key} className="q-ttab-wrap">
-                    <TabsTab value={tab.key} className="q-ttab" title={tab.osc ?? label}>
-                      {index === 0 ? (
-                        <TerminalIcon
-                          className="q-icon s14 q-faint"
-                          strokeWidth={1.5}
-                          aria-hidden
-                        />
-                      ) : null}
-                      {label || "…"}
-                      <span className="q-faint">{hostName}</span>
+                  <div
+                    key={tab.key}
+                    className={cn("q-ttab-wrap q-ttab-row", tab.key === activeKey && "sel")}
+                  >
+                    <TabsTab
+                      value={tab.key}
+                      className="q-ttab-v"
+                      title={t("terminal.tabTip", { title: tab.osc ?? label, host: hostName })}
+                    >
+                      <TerminalIcon className="q-icon s14 q-faint" strokeWidth={1.5} aria-hidden />
+                      <span className="q-ttab-label">{label || "…"}</span>
                     </TabsTab>
                     <button
                       type="button"
@@ -238,159 +401,6 @@ export function TerminalPanel({
               })}
             </TabsList>
           </Tabs>
-
-          {searchOpen ? (
-            <input
-              ref={searchRef}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  runSearch(event.shiftKey);
-                } else if (event.key === "Escape") {
-                  setSearchOpen(false);
-                }
-              }}
-              placeholder={t("terminal.find")}
-              aria-label={t("terminal.find")}
-              className="q-input"
-              style={{ width: 144, height: 24, flex: "none" }}
-            />
-          ) : null}
-
-          <span className="q-term-meta q-faint q-mono">
-            {shortPath(cwd)} ·{" "}
-            <span className="q-num">
-              {dimensions.cols || "—"} × {dimensions.rows || "—"}
-            </span>
-          </span>
-          <span
-            className={cn("q-health", online ? "q-ok" : "q-danger")}
-            title={online ? t("terminal.connected") : t("terminal.disconnected")}
-            style={{ flex: "none", marginRight: 4, fontSize: 12 }}
-          >
-            <span className={cn("q-dot", online ? "on" : "off")} aria-hidden />
-            {online ? t("terminal.live") : t("terminal.offline")}
-          </span>
-
-          <span className="q-term-new">
-            <button
-              type="button"
-              aria-label={t("terminal.new")}
-              className="q-ibtn"
-              onClick={() => addTab(null)}
-            >
-              <PlusIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-            </button>
-            <Menu
-              onOpenChange={(open) => {
-                if (open) retryShells();
-              }}
-            >
-              <MenuTrigger
-                className="q-ibtn q-term-new-more"
-                aria-label={t("terminal.chooseShell")}
-              >
-                <ChevronDownIcon className="q-icon s12" strokeWidth={1.5} aria-hidden />
-              </MenuTrigger>
-              <MenuContent align="end" className="w-56">
-                {shellItems}
-              </MenuContent>
-            </Menu>
-          </span>
-
-          <button
-            type="button"
-            aria-label={t("terminal.find")}
-            aria-pressed={searchOpen}
-            className={cn("q-ibtn", searchOpen && "on")}
-            onClick={() => setSearchOpen((value) => !value)}
-          >
-            <SearchIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-          </button>
-          <button
-            type="button"
-            aria-label={t("terminal.closePanel")}
-            className="q-ibtn"
-            onClick={onClose}
-          >
-            <XIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-          </button>
-        </div>
-      )}
-
-      {tabs.length === 0 ? (
-        <div
-          style={{
-            display: "flex",
-            flex: 1,
-            minHeight: 0,
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-            textAlign: "center",
-            padding: "0 24px",
-          }}
-        >
-          <TerminalIcon className="q-icon s20 q-faint" strokeWidth={1.5} aria-hidden />
-          <p style={{ margin: 0, fontWeight: 500 }}>{t("terminal.noneOpen")}</p>
-          <p className="q-faint" style={{ margin: 0, maxWidth: "48ch", fontSize: 12 }}>
-            <Trans
-              t={t}
-              i18nKey="terminal.startIn"
-              values={{ cwd, host }}
-              components={{ path: <span className="q-mono" /> }}
-            />
-          </p>
-          <button type="button" className="q-btn secondary" onClick={() => addTab(null)}>
-            <PlusIcon className="q-icon s12" strokeWidth={1.5} aria-hidden />
-            {t("terminal.new")}
-          </button>
-        </div>
-      ) : (
-        <div
-          style={{
-            position: "relative",
-            display: "flex",
-            flex: 1,
-            minHeight: 0,
-            flexDirection: "column",
-          }}
-        >
-          {tabs.map((tab) => {
-            const active = tab.key === activeKey;
-            return (
-              <div
-                key={tab.key}
-                style={{
-                  minHeight: 0,
-                  flex: 1,
-                  display: active ? "flex" : "none",
-                  flexDirection: "column",
-                }}
-              >
-                <TerminalView
-                  client={client}
-                  threadId={threadId}
-                  host={host}
-                  cwd={cwd}
-                  shell={tab.shell}
-                  active={active && !hidden}
-                  onDimensions={(next) => {
-                    if (active) setDimensions(next);
-                  }}
-                  onShell={(spawned) => updateTab(tab.key, { spawned })}
-                  onTitle={(osc) => updateTab(tab.key, { osc })}
-                  onController={(controller) => {
-                    if (controller) controllers.current.set(tab.key, controller);
-                    else controllers.current.delete(tab.key);
-                  }}
-                />
-              </div>
-            );
-          })}
         </div>
       )}
     </section>

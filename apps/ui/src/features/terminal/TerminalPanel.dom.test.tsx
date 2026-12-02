@@ -96,6 +96,34 @@ describe("TerminalPanel", () => {
     expect(screen.getByText("~\\code", { exact: false })).toBeTruthy();
   });
 
+  it("lists terminals in a vertical column beside the output", async () => {
+    renderPanel();
+    await screen.findByRole("tab", { name: /cmd/ });
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+
+    const list = screen.getByRole("tablist", { name: "Terminals" });
+    expect(list.getAttribute("aria-orientation")).toBe("vertical");
+    // The new-terminal control heads the column; the header keeps only
+    // find, the cwd and size, the health dot and close-panel.
+    const column = list.closest(".q-term-side");
+    expect(column).toBeTruthy();
+    expect(column?.contains(screen.getByRole("button", { name: "New terminal" }))).toBe(true);
+    expect(column?.contains(screen.getByRole("button", { name: "Choose a shell" }))).toBe(true);
+    const head = document.querySelector(".q-term-head");
+    expect(head?.querySelector('[role="tab"]')).toBeNull();
+    expect(head?.contains(screen.getByRole("button", { name: "Close terminal panel" }))).toBe(true);
+
+    // Each row closes its own terminal.
+    expect(screen.getAllByRole("button", { name: /^Close cmd/ })).toHaveLength(2);
+
+    // Arrow keys move along the column.
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
+    tabs[1]?.focus();
+    fireEvent.keyDown(tabs[1] as HTMLElement, { key: "ArrowUp" });
+    await waitFor(() => expect(tabs[0]?.getAttribute("aria-selected")).toBe("true"));
+  });
+
   it("opens the default from + and a chosen shell from the menu", async () => {
     renderPanel();
     await waitFor(() =>

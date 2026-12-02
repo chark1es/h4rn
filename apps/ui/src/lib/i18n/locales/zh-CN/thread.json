@@ -351,6 +351,7 @@
     "chooseShell": "选择 shell",
     "defaultShell": "默认 shell",
     "defaultHint": "默认",
+    "tabTip": "{{host}} 上的 {{title}}",
     "close": "关闭 {{name}}",
     "find": "在终端中查找",
     "connected": "守护进程已连接",
