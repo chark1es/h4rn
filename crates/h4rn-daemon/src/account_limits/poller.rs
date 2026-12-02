@@ -3,9 +3,10 @@
 //! Like T3 Code's provider-status refresh: the first read comes shortly
 //! after start, then one every [`AccountLimitsInterval`] (default five
 //! minutes, or never). A read in which a source failed is followed by one
-//! re-read of just the failed sources [`RETRY_DELAY`] later. A new interval
-//! re-plans the next read from the last one, so shortening it can read at
-//! once while lengthening it never reads early.
+//! re-read of just the failed sources [`RETRY_DELAY`] later. The next read
+//! is always the last one plus the interval set *now*: a change re-plans it
+//! at once, or as soon as a read that was running when it came finishes, so
+//! shortening it can read at once while lengthening it never reads early.
 
 use std::future::Future;
 use std::time::Duration;
@@ -51,11 +52,13 @@ pub async fn run<F, Fut>(
             if interval.changed().await.is_err() {
                 return;
             }
-            if let (Some(last), Some(period)) = (last_poll, interval.borrow().period()) {
-                next = last + period;
-            }
             continue;
         };
+        // Re-planned from the setting as it is now, including a change made
+        // while the last read was running (`changed` is not watched then).
+        if let Some(last) = last_poll {
+            next = last + period;
+        }
         let (due, kind) = match retry_at {
             Some(retry) if retry < next => (retry, Poll::RetryFailed),
             _ => (next, Poll::Full),
@@ -67,7 +70,6 @@ pub async fn run<F, Fut>(
                 match kind {
                     Poll::Full => {
                         last_poll = Some(now);
-                        next = now + period;
                         retry_at = failed.then_some(now + retry_delay);
                     }
                     Poll::RetryFailed => retry_at = None,
@@ -76,9 +78,6 @@ pub async fn run<F, Fut>(
             changed = interval.changed() => {
                 if changed.is_err() {
                     return;
-                }
-                if let (Some(last), Some(period)) = (last_poll, interval.borrow().period()) {
-                    next = last + period;
                 }
             }
         }
@@ -168,6 +167,52 @@ mod tests {
         let log = taken(&log);
         assert_eq!(log.last(), Some(&(3676 + 900, Poll::Full)));
         assert_eq!(log.len(), 4);
+    }
+
+    /// Starts the loop with every read taking `hold`; returns the interval
+    /// sender and the log of when each read started.
+    fn start_slow(
+        first: AccountLimitsInterval,
+        hold: Duration,
+    ) -> (watch::Sender<AccountLimitsInterval>, Log) {
+        let (sender, receiver) = watch::channel(first);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let started = Instant::now();
+        let record = Arc::clone(&log);
+        tokio::spawn(run(receiver, FIRST_POLL_DELAY, RETRY_DELAY, move |kind| {
+            record
+                .lock()
+                .expect("log")
+                .push((started.elapsed().as_secs(), kind));
+            async move {
+                tokio::time::sleep(hold).await;
+                false
+            }
+        }));
+        (sender, log)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interval_changed_during_a_read_replans_from_that_read() {
+        // Five minutes, shortened to one while the first read (15 s → 45 s)
+        // is still running: the next read is a minute after it ended.
+        let (sender, log) = start_slow(AccountLimitsInterval::FiveMinutes, Duration::from_secs(30));
+        wait(20).await;
+        assert_eq!(taken(&log), [(15, Poll::Full)]);
+        sender.send(AccountLimitsInterval::OneMinute).expect("send");
+        wait(25 + 60 + 1).await;
+        assert_eq!(taken(&log), [(15, Poll::Full), (105, Poll::Full)]);
+
+        // Lengthened to fifteen minutes during the read at 105 s (ends at
+        // 135 s): nothing a minute later, the next one fifteen after it.
+        wait(10).await;
+        sender
+            .send(AccountLimitsInterval::FifteenMinutes)
+            .expect("send");
+        wait(900).await;
+        assert_eq!(taken(&log).len(), 2, "never early: {:?}", taken(&log));
+        wait(30).await;
+        assert_eq!(taken(&log).last(), Some(&(135 + 900, Poll::Full)));
     }
 
     #[tokio::test(start_paused = true)]
