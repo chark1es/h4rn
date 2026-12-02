@@ -70,33 +70,18 @@ impl DaemonSecretStore {
 
 impl SecretStore for DaemonSecretStore {
     fn get(&self, key: &str) -> Result<Option<String>, ProxyError> {
-        // Set when the keychain could not answer (locked, no service): the
-        // secret may well be in it, so "not in the file either" is a read
-        // error, not "never stored". Callers that act on a missing secret
-        // (the proxy store dropping an access key) must not see `None`.
-        let mut unanswered = false;
-        if self.keyring {
+        let keychain = if self.keyring {
             match self.entry(key).map(|entry| entry.get_password()) {
-                Ok(Ok(value)) => return Ok(Some(value)),
-                Ok(Err(keyring::Error::NoEntry)) => {}
-                Ok(Err(_)) | Err(_) => unanswered = true,
+                Ok(Ok(value)) => Keychain::Found(value),
+                Ok(Err(keyring::Error::NoEntry)) => Keychain::Absent,
+                Ok(Err(_)) | Err(_) => Keychain::Unanswered,
             }
-        }
-        let bytes = h4rn_transport::read_secret_file(&self.path(key))
-            .map_err(|_| secret_backend_error("read"))?;
-        let Some(bytes) = bytes else {
-            return if unanswered {
-                Err(secret_backend_error("read"))
-            } else {
-                Ok(None)
-            };
+        } else {
+            Keychain::Off
         };
-        String::from_utf8(bytes).map(Some).map_err(|_| {
-            ProxyError::new(
-                ProxyErrorKind::Secret,
-                "a stored proxy secret is not valid UTF-8",
-            )
-            .with_hint("Replace the management or API key on the affected proxy profile")
+        read_outcome(keychain, || {
+            h4rn_transport::read_secret_file(&self.path(key))
+                .map_err(|_| secret_backend_error("read"))
         })
     }
 
@@ -130,6 +115,48 @@ impl SecretStore for DaemonSecretStore {
     }
 }
 
+/// What the OS keychain said about one secret.
+#[derive(Debug)]
+enum Keychain {
+    /// Not in use on this host: the encrypted file is the only store.
+    Off,
+    /// It holds the secret.
+    Found(String),
+    /// It answered that it has no such entry.
+    Absent,
+    /// It could not answer (locked, no service, a platform error).
+    Unanswered,
+}
+
+/// Decides a read from the keychain's answer and, when that does not settle
+/// it, the encrypted file (read only then).
+///
+/// A keychain that could not answer may well hold the secret, so a file
+/// without it is a read error rather than "never stored": callers that act
+/// on a missing secret (the proxy store dropping an access key) must not
+/// see `None` then.
+fn read_outcome(
+    keychain: Keychain,
+    file: impl FnOnce() -> Result<Option<Vec<u8>>, ProxyError>,
+) -> Result<Option<String>, ProxyError> {
+    let unanswered = match keychain {
+        Keychain::Found(value) => return Ok(Some(value)),
+        Keychain::Off | Keychain::Absent => false,
+        Keychain::Unanswered => true,
+    };
+    match file()? {
+        Some(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {
+            ProxyError::new(
+                ProxyErrorKind::Secret,
+                "a stored proxy secret is not valid UTF-8",
+            )
+            .with_hint("Replace the management or API key on the affected proxy profile")
+        }),
+        None if unanswered => Err(secret_backend_error("read")),
+        None => Ok(None),
+    }
+}
+
 fn keyring_available() -> bool {
     keyring::Entry::store_status().is_ok()
 }
@@ -137,6 +164,45 @@ fn keyring_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn file(value: Option<&str>) -> impl FnOnce() -> Result<Option<Vec<u8>>, ProxyError> {
+        let value = value.map(|value| value.as_bytes().to_vec());
+        move || Ok(value)
+    }
+
+    #[test]
+    fn a_read_is_decided_by_the_keychain_then_the_file() {
+        // The keychain's own answer wins, and the file is not read.
+        let found = read_outcome(Keychain::Found("from-keychain".into()), || {
+            panic!("the file is not read when the keychain has the secret")
+        });
+        assert_eq!(found.expect("read").as_deref(), Some("from-keychain"));
+
+        // Off or a definite "no entry": the file decides, and nothing is None.
+        for keychain in [Keychain::Off, Keychain::Absent] {
+            let read = read_outcome(keychain, file(Some("from-file")));
+            assert_eq!(read.expect("read").as_deref(), Some("from-file"));
+        }
+        for keychain in [Keychain::Off, Keychain::Absent] {
+            assert_eq!(read_outcome(keychain, file(None)).expect("read"), None);
+        }
+
+        // A keychain that could not answer: the file still serves a secret
+        // it has, but its absence proves nothing.
+        let read = read_outcome(Keychain::Unanswered, file(Some("from-file")));
+        assert_eq!(read.expect("read").as_deref(), Some("from-file"));
+        let error = read_outcome(Keychain::Unanswered, file(None)).expect_err("unknown");
+        assert_eq!(error.kind, ProxyErrorKind::Secret);
+
+        // A file that cannot be read, or holds bytes that are not text, is
+        // an error whatever the keychain said short of having the secret.
+        let error = read_outcome(Keychain::Absent, || Err(secret_backend_error("read")))
+            .expect_err("unreadable file");
+        assert_eq!(error.kind, ProxyErrorKind::Secret);
+        let error =
+            read_outcome(Keychain::Off, || Ok(Some(vec![0xff, 0xfe]))).expect_err("not UTF-8");
+        assert!(error.message.contains("UTF-8"));
+    }
 
     fn store() -> (tempfile::TempDir, DaemonSecretStore) {
         let dir = tempfile::tempdir().expect("tempdir");
