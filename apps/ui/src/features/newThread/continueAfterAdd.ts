@@ -1,0 +1,47 @@
+import type { Project } from "@/gen";
+
+/**
+ * "Add project…" in the new-thread chooser opens the ordinary Add project
+ * dialog and, once a project is added, continues into a new thread there.
+ *
+ * The add names its own project ([`markAdded`]): a clone started for the new
+ * thread that finishes while the dialog shows it (including one that only
+ * reopened a project already listed), or the project an "Open folder" or
+ * "New folder" add returned. Nothing is inferred from the projects list, so a
+ * project another device adds meanwhile is never opened. When the dialog
+ * closes, the chooser continues into the named project, or, with none,
+ * gives up; "Continue in background" gives up at once (the clone's toast
+ * offers "Start a thread" instead).
+ */
+export type PendingAdd = {
+  /** The project this add finished with, while the dialog showed it. */
+  added: Project | null;
+};
+
+/**
+ * The one "Add project…" that should continue into a new thread, wherever it
+ * was chosen (the chooser, the inbox start screen). Module state, so the
+ * chooser (always mounted) can finish what the start screen began, and the
+ * clone store can tell a clone started for a new thread from any other.
+ */
+let pending: PendingAdd | null = null;
+
+/** "Add project…" was chosen to start a thread: continue once one is added. */
+export function beginAddThenThread(): void {
+  pending = { added: null };
+}
+
+/** The add waiting to continue into a new thread, if any. */
+export function pendingAdd(): PendingAdd | null {
+  return pending;
+}
+
+/** The pending add finished with `project` while the dialog showed it. */
+export function markAdded(project: Project): void {
+  if (pending) pending.added = project;
+}
+
+/** Ends the wait (it continued, was given up, or `which` is no longer current). */
+export function clearPendingAdd(which?: PendingAdd): void {
+  if (which === undefined || pending === which) pending = null;
+}

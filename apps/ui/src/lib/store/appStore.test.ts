@@ -3,7 +3,7 @@ import type { HostSummary, ThreadSummary } from "@/gen";
 
 const fake = vi.hoisted(() => {
   const response: { current: unknown } = { current: null };
-  const request = vi.fn(async (_request: unknown) => response.current);
+  const request = vi.fn(async (_request: unknown, _options?: unknown) => response.current);
   // The connection hooks `startConnection` registers; a test fires `ready`.
   const ready: { current: ((info: unknown) => void) | null } = { current: null };
   const client = {
@@ -26,7 +26,7 @@ vi.mock("@/lib/client/config", () => ({
 
 import { onManualPlacement } from "@/features/notifications/placement";
 import { setConfirmUnpin } from "@/features/threads/settings";
-import { H4rnRequestError, protoError } from "@/lib/client/errors";
+import { clientProto, H4rnRequestError, protoError } from "@/lib/client/errors";
 import type { EventEnvelope } from "@/lib/client/types";
 import { drafts, flushDrafts, readThreadDraft } from "@/lib/drafts";
 import { publishHostSwitches } from "@/lib/host-switch";
@@ -48,7 +48,9 @@ import {
   moveContext,
   moveQueuedMessage,
   moveThread,
+  navigate,
   noticeRewindFallback,
+  openNewThread,
   openThread,
   pinThread,
   planRewind,
@@ -61,6 +63,7 @@ import {
   settleThreads,
   snoozeThread,
   startConnection,
+  startThread,
   steerOldestQueued,
   store,
   syncQueueWithSummary,
@@ -68,7 +71,9 @@ import {
   togglePin,
   unpinThread,
   unsettleThread,
+  WORKTREE_START_TIMEOUT_MS,
 } from "./appStore";
+import { createThreadLog } from "./projection";
 
 function hostSummary(hostId: string): HostSummary {
   return {
@@ -445,6 +450,402 @@ describe("createThread worktrees", () => {
     const toast = lastToast();
     expect(toast?.variant).toBe("error");
     expect(toast?.description).toContain("already checked out");
+  });
+});
+
+describe("new-thread draft starts", () => {
+  beforeEach(() => {
+    fake.request.mockClear();
+    fake.response.current = null;
+    seedHosts(["draft_host"]);
+  });
+
+  const input = {
+    host: "draft_host",
+    harness: "claude_code" as const,
+    workspacePath: "/tmp/project",
+    model: "default",
+    prompt: "start here",
+    fromDraft: true,
+  };
+
+  it("asks the chooser first, and opens a target's draft straight away", () => {
+    openNewThread();
+    expect(getState().ui.newThreadChooserOpen).toBe(true);
+    expect(getState().ui.newThreadOpen).toBe(false);
+
+    openNewThread({ host: "draft_host", chat: true });
+    expect(getState().ui.newThreadChooserOpen).toBe(false);
+    expect(getState().ui.newThreadOpen).toBe(true);
+    expect(getState().ui.newThreadPreset).toEqual({ host: "draft_host", chat: true });
+
+    // Going anywhere else leaves the draft.
+    navigate({ kind: "inbox" });
+    expect(getState().ui.newThreadOpen).toBe(false);
+  });
+
+  it("keeps the draft on screen until the thread exists, then shows it", async () => {
+    openNewThread({ host: "draft_host", workspace: "/tmp/project" });
+    let answer: (value: unknown) => void = () => undefined;
+    fake.request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const started = startThread({ ...input, chat: false });
+    expect(getState().ui.newThreadOpen).toBe(true);
+    answer({
+      type: "thread_created",
+      thread_id: "th_draft",
+      turn_id: "turn_draft",
+      summary: {
+        ...threadSummary({ threadId: "th_draft", host: "draft_host" }),
+        title: "start here",
+      },
+    });
+    expect(await started).toEqual({ ok: true });
+    expect(getState().ui.newThreadOpen).toBe(false);
+    expect(getState().ui.route).toEqual({ kind: "thread", threadId: "th_draft" });
+  });
+
+  it("leaves a draft opened for another project open when a slow start lands", async () => {
+    openNewThread({ host: "draft_host", workspace: "/tmp/project" });
+    let answer: (value: unknown) => void = () => undefined;
+    fake.request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const started = startThread({ ...input, chat: false });
+    openNewThread({ host: "draft_host", workspace: "/tmp/other" });
+    answer({
+      type: "thread_created",
+      thread_id: "th_slow",
+      turn_id: "turn_slow",
+      summary: {
+        ...threadSummary({ threadId: "th_slow", host: "draft_host" }),
+        title: "start here",
+      },
+    });
+    expect(await started).toEqual({ ok: true });
+    expect(getState().ui.newThreadOpen).toBe(true);
+    expect(getState().ui.newThreadPreset).toEqual({ host: "draft_host", workspace: "/tmp/other" });
+  });
+
+  it("sends a chat and start-from-origin only when asked", async () => {
+    fake.request.mockRejectedValueOnce(new H4rnRequestError(protoError("internal", "no")));
+    await startThread({ ...input, chat: true, workspacePath: "" });
+    expect(fake.request.mock.calls[0]?.[0]).toMatchObject({ chat: true, workspace_path: "" });
+    expect(fake.request.mock.calls[0]?.[0]).not.toHaveProperty("start_from_origin");
+
+    fake.request.mockRejectedValueOnce(new H4rnRequestError(protoError("internal", "no")));
+    await startThread({ ...input, worktree: true, startFromOrigin: true });
+    expect(fake.request.mock.calls[1]?.[0]).toMatchObject({
+      worktree: true,
+      start_from_origin: true,
+    });
+    expect(fake.request.mock.calls[1]?.[0]).not.toHaveProperty("chat");
+  });
+
+  it("gives a worktree start the daemon's fetch budget, not the 10 s default", async () => {
+    fake.request.mockRejectedValueOnce(new H4rnRequestError(protoError("internal", "no")));
+    await startThread({ ...input, worktree: true, startFromOrigin: true });
+    expect(fake.request.mock.calls[0]?.[1]).toEqual({ timeoutMs: WORKTREE_START_TIMEOUT_MS });
+    // Two minutes of ls-remote and two of fetch must fit.
+    expect(WORKTREE_START_TIMEOUT_MS).toBeGreaterThan(240_000);
+  });
+
+  it("keeps a start whose reply timed out, and finishes it when the daemon announces the thread", async () => {
+    openNewThread({ host: "draft_host", workspace: "/tmp/project" });
+    fake.request.mockRejectedValueOnce(
+      new H4rnRequestError(
+        clientProto("internal", "requestTimeout", {
+          params: { request: "create_thread", seconds: 300 },
+        }),
+      ),
+    );
+    let settled = false;
+    const started = startThread({ ...input, worktree: true, startFromOrigin: true }).then(
+      (result) => {
+        settled = true;
+        return result;
+      },
+    );
+    await vi.waitFor(() => expect(lastToast()?.variant).toBe("info"));
+    await Promise.resolve();
+
+    // Not a failure: the optimistic row and the draft stay, Start stays busy.
+    expect(settled).toBe(false);
+    const [pending] = getState().pendingCreates;
+    expect(pending).toBeDefined();
+    expect(getState().threads[pending?.tempId ?? ""]).toBeDefined();
+    expect(getState().ui.newThreadOpen).toBe(true);
+
+    store.setState(
+      applyEvent(getState(), {
+        seq: 41,
+        event: {
+          type: "thread_upserted",
+          ...threadSummary({ threadId: "th_late", host: "draft_host" }),
+          title: "start here",
+        },
+      }),
+    );
+    expect(await started).toEqual({ ok: true });
+    expect(getState().pendingCreates).toEqual([]);
+    expect(getState().threads[pending?.tempId ?? ""]).toBeUndefined();
+    expect(getState().ui.newThreadOpen).toBe(false);
+    expect(getState().ui.route).toEqual({ kind: "thread", threadId: "th_late" });
+  });
+
+  it("leaves an unreachable remote to the draft instead of a toast", async () => {
+    openNewThread({ host: "draft_host", workspace: "/tmp/project" });
+    const before = shownToasts().length;
+    fake.request.mockRejectedValueOnce(
+      new H4rnRequestError(
+        protoError("origin_unavailable", "could not reach the remote `origin`: offline"),
+      ),
+    );
+    const result = await startThread({ ...input, worktree: true, startFromOrigin: true });
+    expect(result).toMatchObject({ ok: false, error: { code: "origin_unavailable" } });
+    expect(shownToasts().length).toBe(before);
+    expect(getState().ui.newThreadOpen).toBe(true);
+  });
+});
+
+describe("idempotent starts (ADR-062)", () => {
+  const input = {
+    host: "start_host",
+    harness: "claude_code" as const,
+    workspacePath: "/tmp/project",
+    model: "default",
+    prompt: "one draft",
+    worktree: true as const,
+    startFromOrigin: true,
+  };
+
+  function setConnection(status: "online" | "offline"): void {
+    const state = getState();
+    store.setState({ ...state, connection: { ...state.connection, status } });
+  }
+
+  function created(threadId: string, startId: string) {
+    return {
+      type: "thread_created",
+      thread_id: threadId,
+      turn_id: "turn_1",
+      summary: {
+        ...threadSummary({ threadId, host: "start_host" }),
+        title: "one draft",
+        start_id: startId,
+      },
+    };
+  }
+
+  beforeEach(() => {
+    fake.request.mockReset();
+    fake.request.mockImplementation(async () => fake.response.current);
+    fake.response.current = null;
+    seedHosts(["start_host"]);
+    store.setState({ ...getState(), threadLifecycle: 5, pendingCreates: [] });
+    setConnection("online");
+  });
+
+  afterEach(() => setConnection("offline"));
+
+  it("asks again with the same start id after a timeout and ends with one thread", async () => {
+    fake.request.mockRejectedValueOnce(
+      new H4rnRequestError(
+        clientProto("internal", "requestTimeout", {
+          params: { request: "create_thread", seconds: 900 },
+        }),
+      ),
+    );
+    fake.request.mockImplementationOnce(async (body: unknown) =>
+      created("th_once", (body as { start_id: string }).start_id),
+    );
+
+    const result = await startThread({ ...input, startId: "start-timeout" });
+
+    expect(result).toEqual({ ok: true });
+    const sent = fake.request.mock.calls.map(([body]) => body as Record<string, unknown>);
+    expect(sent).toHaveLength(2);
+    expect(sent.map((body) => body.start_id)).toEqual(["start-timeout", "start-timeout"]);
+    expect(getState().pendingCreates).toEqual([]);
+    expect(Object.keys(getState().threads)).toEqual(["th_once"]);
+    expect(lastToast()?.variant).toBe("info");
+  });
+
+  it("keeps the start through a dropped connection and asks again after the reconnect", async () => {
+    let resent = false;
+    fake.request.mockImplementationOnce(async () => {
+      setConnection("offline");
+      throw new H4rnRequestError(clientProto("internal", "closed"));
+    });
+    fake.request.mockImplementationOnce(async (body: unknown) => {
+      resent = true;
+      return created("th_after_drop", (body as { start_id: string }).start_id);
+    });
+
+    const started = startThread({ ...input, startId: "start-drop" });
+    await vi.waitFor(() => expect(lastToast()?.variant).toBe("info"));
+
+    // Not a failure: the row stays while the connection is down.
+    const [pending] = getState().pendingCreates;
+    expect(pending?.startId).toBe("start-drop");
+    expect(getState().threads[pending?.tempId ?? ""]).toBeDefined();
+    expect(resent).toBe(false);
+
+    setConnection("online");
+    expect(await started).toEqual({ ok: true });
+    expect(resent).toBe(true);
+    const sent = fake.request.mock.calls.map(([body]) => body as Record<string, unknown>);
+    expect(sent.map((body) => body.start_id)).toEqual(["start-drop", "start-drop"]);
+    expect(Object.keys(getState().threads)).toEqual(["th_after_drop"]);
+    expect(getState().pendingCreates).toEqual([]);
+  });
+
+  it("ends the start with the daemon's real refusal when it is asked again", async () => {
+    fake.request.mockRejectedValueOnce(
+      new H4rnRequestError(
+        clientProto("internal", "requestTimeout", {
+          params: { request: "create_thread", seconds: 900 },
+        }),
+      ),
+    );
+    fake.request.mockRejectedValueOnce(
+      new H4rnRequestError(protoError("invalid_request", "the branch is checked out elsewhere")),
+    );
+
+    const result = await startThread({ ...input, startId: "start-refused" });
+
+    expect(result).toMatchObject({ ok: false, error: { code: "invalid_request" } });
+    expect(getState().pendingCreates).toEqual([]);
+    expect(Object.keys(getState().threads)).toEqual([]);
+    expect(lastToast()?.variant).toBe("error");
+  });
+
+  it("keeps the history of a thread already in the list when a resend answers with it", async () => {
+    // A reload or reconnect listed the thread, and its transcript is loaded.
+    const history = { ...createThreadLog(), loaded: true, nextSeq: 42 };
+    const state = getState();
+    store.setState({
+      ...state,
+      threads: {
+        ...state.threads,
+        th_listed: threadSummary({ threadId: "th_listed", host: "start_host" }),
+      },
+      logs: { ...state.logs, th_listed: history },
+    });
+    fake.request.mockImplementationOnce(async () => created("th_listed", "start-listed"));
+
+    expect(await startThread({ ...input, startId: "start-listed" })).toEqual({ ok: true });
+
+    expect(getState().logs.th_listed).toEqual(history);
+    expect(getState().pendingCreates).toEqual([]);
+    expect(getState().ui.route).toEqual({ kind: "thread", threadId: "th_listed" });
+  });
+
+  it("loads the history of a listed thread a resend answers with, when it has none yet", async () => {
+    const state = getState();
+    store.setState({
+      ...state,
+      threads: {
+        ...state.threads,
+        th_unread: threadSummary({ threadId: "th_unread", host: "start_host" }),
+      },
+    });
+    fake.request.mockImplementationOnce(async () => created("th_unread", "start-unread"));
+    fake.request.mockImplementationOnce(async () => ({
+      type: "thread",
+      events: [],
+      next_seq: 9,
+      more: false,
+    }));
+
+    expect(await startThread({ ...input, startId: "start-unread" })).toEqual({ ok: true });
+
+    expect(fake.request.mock.calls[1]?.[0]).toEqual({
+      type: "get_thread",
+      thread_id: "th_unread",
+      since_seq: 0,
+    });
+    await vi.waitFor(() => expect(getState().logs.th_unread?.loaded).toBe(true));
+    expect(getState().logs.th_unread?.nextSeq).toBe(9);
+  });
+
+  it("joins a start that is already running instead of sending it twice", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    fake.request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const first = startThread({ ...input, startId: "start-join" });
+    const second = startThread({ ...input, startId: "start-join" });
+    expect(second).toBe(first);
+    expect(getState().pendingCreates).toHaveLength(1);
+    answer(created("th_join", "start-join"));
+    expect(await first).toEqual({ ok: true });
+    expect(fake.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("never lets another device's new thread take this client's pending start", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    fake.request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const started = startThread({ ...input, startId: "start-mine" });
+    const [pending] = getState().pendingCreates;
+
+    // Same words, another start id: someone else's thread.
+    store.setState(
+      applyEvent(getState(), {
+        seq: 70,
+        event: {
+          type: "thread_upserted",
+          ...threadSummary({ threadId: "th_theirs", host: "start_host" }),
+          title: "one draft",
+          start_id: "start-theirs",
+        },
+      }),
+    );
+    // No start id at all (an older client), and nothing in common.
+    store.setState(
+      applyEvent(getState(), {
+        seq: 71,
+        event: {
+          type: "thread_upserted",
+          ...threadSummary({ threadId: "th_old_client", host: "start_host" }),
+          title: "unrelated",
+        },
+      }),
+    );
+    expect(getState().pendingCreates).toEqual([pending]);
+    expect(getState().threads[pending?.tempId ?? ""]).toBeDefined();
+
+    // Ours, matched by its id.
+    store.setState(
+      applyEvent(getState(), {
+        seq: 72,
+        event: {
+          type: "thread_upserted",
+          ...threadSummary({ threadId: "th_mine", host: "start_host" }),
+          title: "a generated title",
+          start_id: "start-mine",
+        },
+      }),
+    );
+    expect(getState().pendingCreates).toEqual([]);
+    expect(getState().threads[pending?.tempId ?? ""]).toBeUndefined();
+    answer(created("th_mine", "start-mine"));
+    expect(await started).toEqual({ ok: true });
   });
 });
 

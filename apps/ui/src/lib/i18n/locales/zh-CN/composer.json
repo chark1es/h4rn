@@ -74,21 +74,23 @@
     }
   },
   "controls": {
-    "label": "对话设置",
-    "thread": "对话",
-    "nextTurn": "{{harness}} · 这些设置从下一回合起生效。",
     "model": "模型",
-    "use": "使用",
     "permissions": "权限",
     "permissionMode": "权限模式",
     "agentManagesMode": "{{mode}} · 由智能体自行管理模式。",
     "effort": "推理强度",
-    "harnessDefault": "harness 默认",
     "harnessDefaultHint": "使用 harness 自己的设置",
     "speed": "速度",
     "fastHint": "优先服务层级，用量更高",
     "noFastTier": "此模型没有快速层级",
-    "unknownFastTier": "尚不清楚此模型是否有快速层级"
+    "unknownFastTier": "尚不清楚此模型是否有快速层级",
+    "viaProxy": "通过 CLIProxyAPI",
+    "modeHints": {
+      "approval_required": "编辑文件或运行命令前先询问。",
+      "auto_accept_edits": "自行编辑文件；运行命令前询问。",
+      "plan": "只阅读和规划，不做任何更改。",
+      "full_access": "编辑文件和运行命令都不再询问。"
+    }
   },
   "attachments": {
     "label": "附件",

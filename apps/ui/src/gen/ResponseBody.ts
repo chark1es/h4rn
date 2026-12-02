@@ -71,6 +71,8 @@ import type { PairScope } from "./PairScope";
 import type { PairingConfirmation } from "./PairingConfirmation";
 import type { PrLinkedThread } from "./PrLinkedThread";
 import type { Project } from "./Project";
+import type { ProjectClone } from "./ProjectClone";
+import type { ProjectSettings } from "./ProjectSettings";
 import type { ProxyFailoverChoice } from "./ProxyFailoverChoice";
 import type { ProxyLimits } from "./ProxyLimits";
 import type { ProxyModelCatalog } from "./ProxyModelCatalog";
@@ -170,6 +172,8 @@ daemon_timezone: string,
  * `section_keys`) and the shared snooze options in
  * `ThreadLifecycleSettings`. `4` settles threads from their linked
  * pull requests' merges and closes, honouring `settle_on_merge`.
+ * `5` makes `CreateThread` idempotent by its `start_id` and echoes
+ * the id on the new thread's summary (ADR-062).
  */
 thread_lifecycle?: number, } | { "type": "hosts", 
 /**
@@ -850,7 +854,19 @@ projects: Array<Project>, } | { "type": "project",
 /**
  * The project.
  */
-project: Project, } | { "type": "directories", 
+project: Project, } | { "type": "project_clone", 
+/**
+ * The clone's current state.
+ */
+clone: ProjectClone, } | { "type": "project_clones", 
+/**
+ * Running clones and recently ended ones, oldest first.
+ */
+clones: Array<ProjectClone>, } | { "type": "project_settings", 
+/**
+ * The settings.
+ */
+settings: ProjectSettings, } | { "type": "directories", 
 /**
  * The listing.
  */

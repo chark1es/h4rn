@@ -844,6 +844,9 @@ impl OutsideAgents {
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false),
                             worktree: None,
+                            start_from_origin: false,
+                            chat: false,
+                            start_id: None,
                         },
                         ceiling,
                         Some(work_grant),

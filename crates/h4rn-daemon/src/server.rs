@@ -68,6 +68,10 @@ pub struct AppState {
     pub subagents: Arc<crate::subagents::SubagentManager>,
     /// Tracked git worktrees: subagent, thread and harness-made.
     pub worktrees: Arc<crate::worktrees::WorktreeTracker>,
+    /// Thread starts by client start id, so a resent start never makes a
+    /// second thread (ADR-062).
+    pub thread_starts:
+        Arc<crate::thread_starts::StartRegistry<crate::thread_starts::ThreadStartOutcome>>,
     /// This machine's defaults for new thread worktrees.
     pub worktree_settings: Arc<crate::worktrees::settings::WorktreeSettingsStore>,
     /// This machine's Labs switches for rewinding a thread.
@@ -1177,6 +1181,188 @@ impl Connection {
     }
 }
 
+/// Creates a thread for a client's `create_thread`.
+///
+/// With a start id the create is idempotent (ADR-062): it runs once, in its
+/// own task, and every request with that id gets its outcome. Without one it
+/// runs here, as it always did.
+async fn create_thread_for_client(
+    state: &AppState,
+    origin: &SessionOrigin,
+    request: ClientRequest,
+) -> Result<ResponseBody, ProtoError> {
+    let ClientRequest::CreateThread {
+        host,
+        harness,
+        agent_id,
+        workspace_path,
+        model,
+        prompt,
+        attachments,
+        runtime_mode,
+        reasoning_effort,
+        fast,
+        worktree,
+        start_from_origin,
+        chat,
+        start_id,
+    } = request
+    else {
+        return Err(ProtoError::plain(
+            ProtoErrorCode::Internal,
+            "not a create_thread request",
+        ));
+    };
+    let request = crate::threads::NewThread {
+        thread_id: None,
+        parent_thread_id: None,
+        subagent_id: None,
+        host,
+        harness,
+        agent_id,
+        workspace_path,
+        model,
+        prompt,
+        attachments,
+        runtime_mode,
+        reasoning_effort,
+        fast,
+        worktree,
+        start_from_origin,
+        chat,
+        start_id: start_id.clone(),
+    };
+    let Some(start_id) = start_id else {
+        return create_thread_recorded(state, origin, request)
+            .await
+            .map(|created| ResponseBody::ThreadCreated {
+                thread_id: created.thread_id,
+                turn_id: created.turn_id,
+                summary: created.summary,
+            });
+    };
+    if !crate::thread_starts::valid_start_id(&start_id) {
+        return Err(ProtoError::new(
+            ProtoErrorCode::InvalidRequest,
+            format!(
+                "start_id must be 1 to {} printable characters with no spaces",
+                crate::thread_starts::START_ID_MAX_LEN
+            ),
+            "Send a UUID as the start id",
+        ));
+    }
+    let manager = Arc::clone(&state.manager);
+    let task_state = state.clone();
+    let task_origin = origin.clone();
+    let outcome = state
+        .thread_starts
+        .run(
+            &start_id,
+            || {
+                manager.thread_for_start(&start_id).map(|thread_id| {
+                    Ok(crate::thread_starts::StartedThread {
+                        thread_id,
+                        turn_id: None,
+                        summary: None,
+                    })
+                })
+            },
+            move || async move {
+                create_thread_recorded(&task_state, &task_origin, request)
+                    .await
+                    .map(|created| crate::thread_starts::StartedThread {
+                        thread_id: created.thread_id,
+                        turn_id: Some(created.turn_id),
+                        summary: Some(created.summary),
+                    })
+            },
+        )
+        .await
+        .ok_or_else(|| {
+            ProtoError::new(
+                ProtoErrorCode::Internal,
+                "the thread start stopped before it finished",
+                "Start the thread again",
+            )
+        })?;
+    let started = outcome?;
+    let thread_id = started.thread_id;
+    // A start this daemon ran answers with what its create returned; a client
+    // keeps any newer summary it already has. Only a start found through the
+    // journal (after a restart or once its outcome was dropped) is read again.
+    let (turn_id, summary) = match (started.turn_id, started.summary) {
+        (Some(turn_id), Some(summary)) => (turn_id, summary),
+        _ => {
+            let gone = || {
+                ProtoError::new(
+                    ProtoErrorCode::NotFound,
+                    format!("the thread this start created ({thread_id}) has since been deleted"),
+                    "Start a new thread",
+                )
+            };
+            let summary = state
+                .manager
+                .thread_summary(&thread_id)
+                .await
+                .ok_or_else(gone)?;
+            let turn_id = state
+                .manager
+                .first_turn_id(&thread_id)
+                .await
+                .ok_or_else(gone)?;
+            (turn_id, summary)
+        }
+    };
+    Ok(ResponseBody::ThreadCreated {
+        thread_id,
+        turn_id,
+        summary,
+    })
+}
+
+/// Creates the thread and does what a new thread needs on this daemon: its
+/// folder becomes an IDE root, a new worktree is tracked, and it is audited.
+async fn create_thread_recorded(
+    state: &AppState,
+    origin: &SessionOrigin,
+    request: crate::threads::NewThread,
+) -> Result<crate::threads::CreatedThread, ProtoError> {
+    let requested_worktree = request
+        .worktree
+        .as_ref()
+        .is_some_and(h4rn_protocol::WorktreeRequest::is_requested);
+    let created = state
+        .manager
+        .create_thread(request)
+        .await
+        .map_err(crate::threads::ManagerError::into_proto)?;
+    // A thread's workspace becomes an authorised IDE root. This is the only
+    // way a workspace is added at runtime, so IDE mode cannot reach a path the
+    // user never opened. Authorise the folder the thread actually uses: an ACP
+    // agent with a fixed directory replaces the one sent.
+    let workspace_path = created.summary.workspace_path.clone();
+    if let Err(error) = state.fs.allow_root(&workspace_path) {
+        tracing::warn!(%workspace_path, %error, "IDE root not authorised");
+    }
+    // A thread worktree outlives its thread, so it is also persisted: deleting
+    // the thread must leave a row Settings can still clear.
+    if requested_worktree {
+        state
+            .worktrees
+            .register_thread_worktree(&created.thread_id, &created.summary.workspace_path)
+            .await;
+    }
+    record_audit(
+        state,
+        origin,
+        "thread.created",
+        Some("thread"),
+        Some(created.thread_id.as_ref()),
+        json!({"workspace": workspace_path}),
+    );
+    Ok(created)
+}
+
 /// Records one remote action, when this daemon keeps an audit trail.
 pub(crate) fn record_audit(
     state: &AppState,
@@ -1445,6 +1631,30 @@ impl Connection {
             return None;
         }
 
+        // A start with a client start id answers from its own task: it may wait
+        // minutes for a fetch, or join a start that is already running, and
+        // the connection keeps serving frames meanwhile.
+        if matches!(
+            &body,
+            ClientRequest::CreateThread {
+                start_id: Some(_),
+                ..
+            }
+        ) {
+            let state = self.state.clone();
+            let origin = self.origin.clone();
+            let tx = self.tx.clone();
+            let frame_limit = self.frame_limit();
+            tokio::spawn(async move {
+                let frame = match create_thread_for_client(&state, &origin, body).await {
+                    Ok(body) => response_frame(id, body, frame_limit),
+                    Err(error) => error_frame(id, error),
+                };
+                let _ = tx.send(Outbound::Text(frame)).await;
+            });
+            return None;
+        }
+
         let result: Result<ResponseBody, ProtoError> = match handlers::Service::of(&body) {
             // A probe starts a process and can take seconds. It answers from its
             // own task, so this socket keeps serving frames meanwhile.
@@ -1591,75 +1801,8 @@ impl Connection {
                     })
                     .map_err(crate::threads::ManagerError::into_proto)
                 }
-                ClientRequest::CreateThread {
-                    host,
-                    harness,
-                    agent_id,
-                    workspace_path,
-                    model,
-                    prompt,
-                    attachments,
-                    runtime_mode,
-                    reasoning_effort,
-                    fast,
-                    worktree,
-                } => {
-                    let requested_worktree = worktree
-                        .as_ref()
-                        .is_some_and(h4rn_protocol::WorktreeRequest::is_requested);
-                    let request = crate::threads::NewThread {
-                        thread_id: None,
-                        parent_thread_id: None,
-                        subagent_id: None,
-                        host,
-                        harness,
-                        agent_id,
-                        workspace_path: workspace_path.clone(),
-                        model,
-                        prompt,
-                        attachments,
-                        runtime_mode,
-                        reasoning_effort,
-                        fast,
-                        worktree,
-                    };
-                    match self.state.manager.create_thread(request).await {
-                        Ok(created) => {
-                            // A thread's workspace becomes an authorised IDE root.
-                            // This is the only way a workspace is added at runtime,
-                            // so IDE mode cannot reach a path the user never opened.
-                            // Authorise the folder the thread actually uses: an ACP
-                            // agent with a fixed directory replaces the one sent.
-                            let workspace_path = created.summary.workspace_path.clone();
-                            if let Err(error) = self.state.fs.allow_root(&workspace_path) {
-                                tracing::warn!(%workspace_path, %error, "IDE root not authorised");
-                            }
-                            // A thread worktree outlives its thread, so it is
-                            // also persisted: deleting the thread must leave a
-                            // row Settings can still clear.
-                            if requested_worktree {
-                                self.state
-                                    .worktrees
-                                    .register_thread_worktree(
-                                        &created.thread_id,
-                                        &created.summary.workspace_path,
-                                    )
-                                    .await;
-                            }
-                            self.audit(
-                                "thread.created",
-                                Some("thread"),
-                                Some(created.thread_id.as_ref()),
-                                json!({"workspace": workspace_path}),
-                            );
-                            Ok(ResponseBody::ThreadCreated {
-                                thread_id: created.thread_id,
-                                turn_id: created.turn_id,
-                                summary: created.summary,
-                            })
-                        }
-                        Err(error) => Err(error.into_proto()),
-                    }
+                request @ ClientRequest::CreateThread { .. } => {
+                    create_thread_for_client(&self.state, &self.origin, request).await
                 }
                 ClientRequest::ForkThread { thread_id, turn_id } => {
                     match self.state.manager.fork_thread(&thread_id, &turn_id).await {
@@ -3196,6 +3339,8 @@ mod tests {
             queue_revision: 0,
             active_turn_id: None,
             steer: true,
+            chat: false,
+            start_id: None,
         }
     }
 

@@ -1,10 +1,20 @@
-import { ChevronDownIcon, FolderPlusIcon, SquarePenIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  FolderPlusIcon,
+  MessageSquareDashedIcon,
+  SquarePenIcon,
+} from "lucide-react";
 import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ThreadRows, ThreadSections } from "@/components/inbox/ThreadSections";
 import { PhoneLargeTitle } from "@/components/shell/PhoneNav";
-import { folderOf, loadProjects, sidebarProjects, useProjects } from "@/features/projects/store";
+import {
+  loadProjects,
+  newThreadTargetOf,
+  sidebarProjects,
+  useProjects,
+} from "@/features/projects/store";
 import { useThreadSettings } from "@/features/threads/settings";
 import { useInboxNow } from "@/hooks/use-now";
 import { monogram } from "@/lib/grouping";
@@ -22,7 +32,7 @@ import { cn } from "@/lib/utils";
  * thread. The desktop footer destinations live in the tab bar.
  */
 export function PhoneInbox() {
-  const { t } = useTranslation(["sidebar", "common"]);
+  const { t, i18n } = useTranslation(["sidebar", "common"]);
   const state = useApp((s) => s);
   const settings = useThreadSettings();
   // Advances the moment a snooze wakes, so the thread leaves Snoozed on time.
@@ -43,9 +53,12 @@ export function PhoneInbox() {
   useEffect(() => {
     if (localHostId) void loadProjects();
   }, [localHostId]);
+  // The Chats group's name is translated when the groups are built, so a
+  // language switch builds them again.
+  const language = i18n.language;
   const groups = useMemo(
     () =>
-      grouped
+      grouped && language
         ? sidebarProjects({
             visible: parts.active,
             all: Object.values(state.threads),
@@ -53,7 +66,7 @@ export function PhoneInbox() {
             prefs,
           })
         : [],
-    [grouped, parts.active, state.threads, projects, prefs],
+    [grouped, parts.active, state.threads, projects, prefs, language],
   );
   const showHost = useMemo(
     () => new Set(Object.values(state.threads).map((thread) => thread.host)).size > 1,
@@ -120,8 +133,7 @@ export function PhoneInbox() {
                     // A closed folder still shows the open thread, as T3 keeps it.
                     const shown = shelfRows(group.threads, !closed, revealId);
                     const you = group.threads.some((thread) => needsAttention(thread, now));
-                    const newThreadHere = () =>
-                      openNewThread({ host: group.host, workspace: folderOf(group) });
+                    const newThreadHere = () => openNewThread(newThreadTargetOf(group));
                     return (
                       <section
                         key={group.key}
@@ -137,7 +149,11 @@ export function PhoneInbox() {
                           onClick={() => toggleProject(group.key)}
                         >
                           <span className="q-pmono" aria-hidden="true">
-                            {monogram(group.name)}
+                            {group.chat ? (
+                              <MessageSquareDashedIcon className="q-icon s12" strokeWidth={1.5} />
+                            ) : (
+                              monogram(group.name)
+                            )}
                           </span>
                           <span className="nm">{group.name}</span>
                           <span className="hn">{state.hosts[group.host]?.name ?? group.host}</span>

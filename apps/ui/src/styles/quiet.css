@@ -2397,8 +2397,26 @@
   font-size: 12px;
   font-weight: 500;
 }
-.q-model:hover {
+.q-model:hover,
+.q-model[data-open] {
   background: var(--hover);
+  color: var(--fg-1);
+}
+.q-model:disabled {
+  opacity: 0.45;
+}
+/* The composer's thread controls: one small trigger each, toolbar-tight. */
+.q-tctrls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.q-tctrls > .q-model:first-child {
+  min-width: 0;
+}
+.q-tctrls .q-model .truncate {
+  max-width: 200px;
 }
 /* The header's harness name is a quiet control that opens the switch panel. */
 .q-harness-switch {
@@ -2450,12 +2468,6 @@
 .q-turn-divider {
   margin: 0;
 }
-/* Thread controls: a quiet panel of one-choice rows. */
-.q-tctrl {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
 .q-tctrl-head {
   font-size: 12px;
   font-weight: 500;
@@ -2464,9 +2476,6 @@
   color: var(--fg-2);
   margin-top: 10px;
   margin-bottom: 4px;
-}
-.q-tctrl-head:first-child {
-  margin-top: 0;
 }
 .q-tctrl-note {
   font-size: 12px;
@@ -2478,10 +2487,6 @@
   max-width: 150px;
   color: var(--fg-3);
   font-weight: 400;
-}
-.q-tctrl-model {
-  display: flex;
-  gap: 6px;
 }
 .q-send {
   width: 28px;
@@ -3212,6 +3217,99 @@
 }
 .q-center-empty .q-box p {
   max-width: none;
+}
+
+/* The inbox start screen: a short list into the new-thread flow. */
+.q-start {
+  width: min(520px, 100%);
+  min-width: 0;
+  padding: 24px 0;
+}
+.q-start-title {
+  margin: 0 0 6px;
+  color: var(--fg);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+.q-start-lead {
+  margin: 0 0 16px;
+  color: var(--fg-2);
+  line-height: 19px;
+}
+.q-start-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-radius: 10px;
+  background: var(--bg-raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+.q-start-item + .q-start-item {
+  border-top: 1px solid var(--line);
+}
+.q-start-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  color: var(--fg);
+  text-align: start;
+}
+.q-start-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+.q-start-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.q-start-row:disabled {
+  opacity: 0.45;
+}
+.q-start-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--fg-3);
+}
+.q-start-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.q-start-label {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.q-start-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: end;
+  color: var(--fg-3);
+  font-size: 12px;
+}
+.q-start-foot {
+  display: flex;
+  margin-top: 12px;
+}
+.q-start-hint {
+  margin: 12px 0 0;
+  color: var(--fg-3);
+  font-size: 12px;
+}
+@media (max-width: 639px) {
+  .q-start-row {
+    height: 44px;
+  }
 }
 
 .q-chips {
@@ -5063,6 +5161,18 @@
 .q-hd-l .q-vsep {
   margin: 0 4px 0 6px;
 }
+/* A collapsed sidebar leaves this rail on pages whose header has no Show
+   sidebar button; its first button sits on the header row's centre line. */
+.q-side-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  width: 48px;
+  padding-top: calc((var(--header-height) - 28px) / 2);
+  border-right: 1px solid var(--line);
+}
 .q-ibtn {
   position: relative;
 }
@@ -6257,6 +6367,95 @@ button.q-upd-notes:hover {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* Add project: the clone's Advanced options, and its progress. */
+.q-addp-adv {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+}
+.q-clone {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.q-clone-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--fg-2);
+}
+.q-clone-nm {
+  flex: none;
+  font-weight: 600;
+  color: var(--fg);
+}
+.q-clone-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.q-clone-bar {
+  position: relative;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+.q-clone-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--fg-2);
+  transform-origin: left;
+  transform: scaleX(0);
+  transition: transform var(--duration-popup) var(--ease-enter);
+}
+.q-clone-fill.failed {
+  background: var(--danger);
+}
+.q-clone-bar.indeterminate .q-clone-fill {
+  width: 30%;
+  transform: none;
+  animation: q-clone-slide 1.4s var(--ease-enter) infinite;
+}
+@keyframes q-clone-slide {
+  from {
+    left: -30%;
+  }
+  to {
+    left: 100%;
+  }
+}
+.q-clone-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+}
+.q-clone-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .q-clone-fill {
+    transition: none;
+  }
+  .q-clone-bar.indeterminate .q-clone-fill {
+    left: 0;
+    width: 100%;
+    opacity: 0.35;
+    animation: none;
+  }
+}
 
 /* Import: discovered projects, selection and run progress. */
 .q-imp {
@@ -6821,46 +7020,40 @@ button.q-upd-notes:hover {
   transform: translateX(-50%);
   width: min(420px, calc(100vw - 32px));
   max-height: min(72dvh, calc(100dvh - 120px));
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--bg-raised);
   border-radius: 12px;
   box-shadow:
     var(--shadow-modal),
     inset 0 0 0 1px var(--line);
-  padding: 14px;
 }
 .q-switch-dialog:focus {
   outline: none;
 }
 .q-switch-sheet {
   max-height: min(72dvh, calc(100dvh - 64px));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
 }
+/* The title row over the grouped model list, lined up with its group labels. */
 .q-switch-head {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  padding: 4px 6px 4px 12px;
+  border-bottom: 1px solid var(--line);
 }
-.q-switch-sheet .q-switch-head,
-.q-switch-sheet .q-tctrl {
-  padding: 0 20px;
+.q-switch-sheet .q-switch-head {
+  padding-top: 0;
 }
 .q-switch-head .q-tctrl-head {
   margin: 0;
-}
-/* Full-size touch targets in the phone sheet: 44 px rows and fields. */
-.q-switch-sheet .q-tctrl-actions .q-btn {
-  min-height: 44px;
-}
-.q-tctrl-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-  margin-top: 12px;
 }
 .q-rot180 {
   transform: rotate(180deg);

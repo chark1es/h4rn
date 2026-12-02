@@ -13,6 +13,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogBody,
@@ -23,12 +24,24 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tip } from "@/components/ui/tooltip";
+import { clearPendingAdd, markAdded } from "@/features/newThread/continueAfterAdd";
 import type { DirectoryListing, ProjectSource } from "@/gen";
 import { closeAddProject, pushToast, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
+import { CloneProgress } from "./CloneProgress";
+import {
+  cancelClone,
+  cloneDialogShown,
+  forgetClone,
+  getCloneState,
+  loadClones,
+  loadProjectSettings,
+  startClone,
+  useClones,
+} from "./cloneStore";
 import { ImportPanel, submitImport } from "./ImportPanel";
 import { useImportState } from "./importStore";
-import { addProject, browseDirectories, shortPath } from "./store";
+import { addProject, browseDirectories, shortPath, useProjects } from "./store";
 
 type Mode = "open" | "new" | "clone" | "import";
 
@@ -199,23 +212,59 @@ export function AddProjectDialog() {
   const importSelected = useImportState((state) => state.selected.length);
   const importStarting = useImportState((state) => state.starting);
   const importRunning = useImportState((state) => state.progress?.running ?? false);
+  const [advanced, setAdvanced] = useState(false);
   const browser = useFolderBrowser(open);
+  const managedRoot = useClones((state) => state.settings?.managed_root ?? null);
+  const watched = useClones((state) =>
+    state.watching ? (state.clones[state.watching] ?? null) : null,
+  );
+  const knownHome = useProjects((state) => state.home);
 
   useEffect(() => {
     if (!open) return;
-    setMode("open");
+    // A clone started here keeps running when the dialog closes; reopening
+    // shows its progress again instead of an empty form.
+    const clones = getCloneState();
+    const shown = clones.watching ? clones.clones[clones.watching] : undefined;
+    const cloning = shown?.state === "running" || shown?.state === "failed";
+    setMode(cloning ? "clone" : "open");
     setName("");
     setGitInit(true);
-    setUrl("");
+    setUrl(cloning && shown ? shown.url : "");
     setFolderName("");
+    setAdvanced(false);
     setBusy(false);
     setProblem(null);
+    void loadProjectSettings();
   }, [open]);
 
+  useEffect(() => {
+    cloneDialogShown(open);
+  }, [open]);
+
+  // Clones keep going across reconnects; pick up where they are.
+  useEffect(() => {
+    if (connection === "online" && localHostId) void loadClones();
+  }, [connection, localHostId]);
+
+  // A finished clone closes the dialog (a toast says where it went); a
+  // cancelled one goes back to the form with the URL still in it.
+  useEffect(() => {
+    if (!watched) return;
+    if (watched.state === "done") {
+      forgetClone(watched.clone_id);
+      if (open) closeAddProject();
+    } else if (watched.state === "cancelled") {
+      forgetClone(watched.clone_id);
+    }
+  }, [watched, open]);
+
   const listing = browser.listing;
-  const home = listing?.home ?? null;
+  const home = listing?.home ?? knownHome;
   const current = listing ? shortPath(listing.path, home) : "";
   const cloneName = folderName.trim() || cloneFolderName(url);
+  const managed = managedRoot ? shortPath(managedRoot, home) : null;
+  const showingClone = mode === "clone" && watched !== null && watched.state !== "done";
 
   const summary = useMemo(() => {
     if (!listing) return null;
@@ -235,22 +284,45 @@ export function AddProjectDialog() {
       ? t("addProject.summary.clone", { path: joinPath(current, cloneName) })
       : t("addProject.summary.cloneIn", { path: current });
   }, [listing, mode, current, name, gitInit, cloneName, t]);
+  const cloneSummary = advanced
+    ? summary
+    : managed
+      ? cloneFolderName(url)
+        ? t("addProject.summary.clone", { path: joinPath(managed, cloneFolderName(url)) })
+        : t("addProject.summary.cloneIn", { path: managed })
+      : null;
 
   const offline = connection !== "online" || !localHostId;
   const ready =
     !offline &&
     (mode === "import"
       ? importSelected > 0 && !importStarting && !importRunning
-      : !busy &&
-        Boolean(listing) &&
-        (mode === "open" ||
-          (mode === "new" && name.trim().length > 0) ||
-          (mode === "clone" && url.trim().length > 0 && cloneName.length > 0)));
+      : mode === "clone"
+        ? !busy &&
+          !showingClone &&
+          url.trim().length > 0 &&
+          (advanced ? Boolean(listing) && cloneName.length > 0 : true)
+        : !busy &&
+          Boolean(listing) &&
+          (mode === "open" || (mode === "new" && name.trim().length > 0)));
 
   const submit = async () => {
     if (mode === "import") {
       if (!ready) return;
       await submitImport();
+      return;
+    }
+    if (mode === "clone") {
+      if (!ready) return;
+      setBusy(true);
+      setProblem(null);
+      const started = await startClone({
+        url,
+        parent: advanced && listing ? listing.path : null,
+        folder: advanced ? folderName : null,
+      });
+      setBusy(false);
+      if ("error" in started) setProblem(started.error);
       return;
     }
     if (!ready || !listing) return;
@@ -274,6 +346,9 @@ export function AddProjectDialog() {
       return;
     }
     const project = result.project;
+    // A new thread waiting on this add continues in the project the daemon
+    // returned, never in whatever the list shows last.
+    markAdded(project);
     closeAddProject();
     pushToast({
       title: t("addProject.added", { name: project.name }),
@@ -304,6 +379,11 @@ export function AddProjectDialog() {
             ? t("addProject.submit.create")
             : t("addProject.submit.clone");
 
+  const retry = () => {
+    if (watched) forgetClone(watched.clone_id);
+    setProblem(null);
+  };
+
   return (
     <Dialog open={open} onOpenChange={(value) => (value ? undefined : closeAddProject())}>
       <DialogContent>
@@ -316,51 +396,98 @@ export function AddProjectDialog() {
           </DialogDescription>
         </DialogHeader>
         <DialogBody>
-          <RadioGroup
-            className="q-addp-modes"
-            aria-label={t("addProject.howTo")}
-            value={mode}
-            onValueChange={(value) => {
-              const next = MODES.find((option) => option.value === value);
-              if (!next) return;
-              setMode(next.value);
-              setProblem(null);
-            }}
-          >
-            {MODES.map((option) => (
-              <Radio
-                key={option.value}
-                value={option.value}
-                className="q-addp-mode outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
-              >
-                <option.icon className="q-icon" strokeWidth={1.5} aria-hidden />
-                <span className="q-addp-mode-t">{t(`addProject.modes.${option.value}.label`)}</span>
-                <span className="q-addp-mode-s">{t(`addProject.modes.${option.value}.hint`)}</span>
-                {mode === option.value ? (
-                  <CheckIcon className="q-icon s14 tick" strokeWidth={2} aria-hidden />
-                ) : null}
-              </Radio>
-            ))}
-          </RadioGroup>
+          {showingClone ? null : (
+            <RadioGroup
+              className="q-addp-modes"
+              aria-label={t("addProject.howTo")}
+              value={mode}
+              onValueChange={(value) => {
+                const next = MODES.find((option) => option.value === value);
+                if (!next) return;
+                setMode(next.value);
+                setProblem(null);
+              }}
+            >
+              {MODES.map((option) => (
+                <Radio
+                  key={option.value}
+                  value={option.value}
+                  className="q-addp-mode outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <option.icon className="q-icon" strokeWidth={1.5} aria-hidden />
+                  <span className="q-addp-mode-t">
+                    {t(`addProject.modes.${option.value}.label`)}
+                  </span>
+                  <span className="q-addp-mode-s">
+                    {t(`addProject.modes.${option.value}.hint`)}
+                  </span>
+                  {mode === option.value ? (
+                    <CheckIcon className="q-icon s14 tick" strokeWidth={2} aria-hidden />
+                  ) : null}
+                </Radio>
+              ))}
+            </RadioGroup>
+          )}
 
           {mode === "import" ? (
             <ImportPanel />
+          ) : showingClone && watched ? (
+            <CloneProgress clone={watched} home={home} />
+          ) : mode === "clone" ? (
+            <>
+              <label className="q-addp-field">
+                <span className="lab">{t("fields.repository")}</span>
+                <input
+                  className="q-input q-mono"
+                  value={url}
+                  placeholder={t("addProject.repoPlaceholder")}
+                  spellCheck={false}
+                  autoComplete="off"
+                  onChange={(event) => setUrl(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void submit();
+                    }
+                  }}
+                />
+              </label>
+              {cloneSummary ? <p className="q-addp-sum q-mono">{cloneSummary}</p> : null}
+              <Collapsible open={advanced} onOpenChange={setAdvanced}>
+                <CollapsibleTrigger className="text-xs">
+                  {t("addProject.clone.advanced")}
+                </CollapsibleTrigger>
+                <CollapsiblePanel className="q-addp-adv">
+                  <div className="q-addp-field">
+                    <span className="lab">{t("addProject.folderLabel.clone")}</span>
+                    <FolderBrowser
+                      listing={listing}
+                      loading={browser.loading}
+                      error={browser.error}
+                      onOpen={(path) => void browser.go(path)}
+                    />
+                  </div>
+                  <label className="q-addp-field">
+                    <span className="lab">{t("addProject.folderName")}</span>
+                    <input
+                      className="q-input q-mono"
+                      value={folderName}
+                      placeholder={cloneFolderName(url) || "repo"}
+                      spellCheck={false}
+                      autoComplete="off"
+                      onChange={(event) => setFolderName(event.target.value)}
+                    />
+                  </label>
+                </CollapsiblePanel>
+              </Collapsible>
+              {problem ? (
+                <div className="q-banner err" role="alert">
+                  {problem}
+                </div>
+              ) : null}
+            </>
           ) : (
             <>
-              {mode === "clone" ? (
-                <label className="q-addp-field">
-                  <span className="lab">{t("fields.repository")}</span>
-                  <input
-                    className="q-input q-mono"
-                    value={url}
-                    placeholder={t("addProject.repoPlaceholder")}
-                    spellCheck={false}
-                    autoComplete="off"
-                    onChange={(event) => setUrl(event.target.value)}
-                  />
-                </label>
-              ) : null}
-
               {mode === "new" ? (
                 <label className="q-addp-field">
                   <span className="lab">{t("fields.name")}</span>
@@ -391,20 +518,6 @@ export function AddProjectDialog() {
                 />
               </div>
 
-              {mode === "clone" ? (
-                <label className="q-addp-field">
-                  <span className="lab">{t("addProject.folderName")}</span>
-                  <input
-                    className="q-input q-mono"
-                    value={folderName}
-                    placeholder={cloneFolderName(url) || "repo"}
-                    spellCheck={false}
-                    autoComplete="off"
-                    onChange={(event) => setFolderName(event.target.value)}
-                  />
-                </label>
-              ) : null}
-
               {mode === "new" ? (
                 <label className="q-addp-check">
                   <input
@@ -426,23 +539,50 @@ export function AddProjectDialog() {
                   {problem}
                 </div>
               ) : null}
-              {busy && mode === "clone" ? (
-                <p className="q-faint" style={{ margin: 0, fontSize: 12 }}>
-                  {hostName
-                    ? t("addProject.cloning", { host: hostName })
-                    : t("addProject.cloningNoHost")}
-                </p>
-              ) : null}
             </>
           )}
         </DialogBody>
         <DialogFooter>
-          <Button variant="ghost" onClick={closeAddProject}>
-            {t("common:cancel")}
-          </Button>
-          <Button onClick={() => void submit()} disabled={!ready}>
-            {submitLabel}
-          </Button>
+          {showingClone && watched?.state === "running" ? (
+            <>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  // The clone's toast offers "Start a thread" when it ends;
+                  // no draft opens by itself minutes later.
+                  clearPendingAdd();
+                  closeAddProject();
+                }}
+              >
+                {t("addProject.clone.background")}
+              </Button>
+              <Button variant="destructive" onClick={() => void cancelClone(watched.clone_id)}>
+                {t("addProject.clone.cancel")}
+              </Button>
+            </>
+          ) : showingClone ? (
+            <>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  retry();
+                  closeAddProject();
+                }}
+              >
+                {t("common:close")}
+              </Button>
+              <Button onClick={retry}>{t("addProject.clone.retry")}</Button>
+            </>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={closeAddProject}>
+                {t("common:cancel")}
+              </Button>
+              <Button onClick={() => void submit()} disabled={!ready}>
+                {submitLabel}
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

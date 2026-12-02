@@ -208,15 +208,12 @@
     "close": "Cerrar el cambio de harness",
     "noOther": "No hay otro harness instalado en este host. Instala uno en Ajustes → Harnesses y vuelve.",
     "note": "El hilo conserva su historial, su espacio de trabajo y cada ajuste que ofrezca el nuevo harness. Continúa a partir de un traspaso de la conversación.",
-    "harness": "Harness",
-    "model": "Modelo",
     "modelLabel": "Modelo para el nuevo harness",
-    "switch": "Cambiar",
-    "switching": "Cambiando…",
     "switched": "Cambiado a {{harness}}.",
     "dropped": "Se descartó {{settings}}; el nuevo harness no tiene ese ajuste.",
     "droppedEffort": "esfuerzo de razonamiento {{value}}",
-    "droppedFast": "modo rápido"
+    "droppedFast": "modo rápido",
+    "unlisted": "{{harnesses}} aún no ha listado modelos. Escribe un id de modelo para usar uno."
   },
   "panel": {
     "label": "Panel del hilo",

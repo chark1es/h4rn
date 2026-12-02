@@ -401,6 +401,9 @@ async fn create_thread(client: &mut Client, dir: &std::path::Path, prompt: &str)
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
+            start_id: None,
         })
         .await;
     match response {

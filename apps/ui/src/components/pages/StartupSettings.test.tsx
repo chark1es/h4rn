@@ -7,7 +7,8 @@ import type { DesktopShellBridge } from "@/lib/platform/desktopShell";
 
 const bridge = vi.hoisted(() => ({ current: null as DesktopShellBridge | null }));
 
-vi.mock("@/lib/platform/desktopShell", () => ({
+vi.mock("@/lib/platform/desktopShell", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform/desktopShell")>()),
   desktopShellBridge: () => bridge.current,
 }));
 
@@ -22,8 +23,17 @@ function shell(patch: Partial<DesktopShellBridge> = {}): DesktopShellBridge {
   return {
     autostartEnabled: async () => true,
     setAutostart: async () => undefined,
-    shellSettings: async () => ({ keep_in_tray: false, tray_available: true }),
-    setKeepInTray: async () => ({ keep_in_tray: false, tray_available: true }),
+    shellSettings: async () => ({
+      keep_in_tray: false,
+      tray_available: true,
+      close_target: "taskbar",
+    }),
+    setKeepInTray: async () => ({
+      keep_in_tray: false,
+      tray_available: true,
+      close_target: "taskbar",
+    }),
+    quit: async () => undefined,
     ...patch,
   };
 }
@@ -95,7 +105,11 @@ describe("Startup settings", () => {
       autostartEnabled: async () => {
         throw new Error("permission denied by the login item service");
       },
-      setKeepInTray: async () => ({ keep_in_tray: true, tray_available: true }),
+      setKeepInTray: async () => ({
+        keep_in_tray: true,
+        tray_available: true,
+        close_target: "tray",
+      }),
     });
     render(<StartupSettings />);
 
@@ -117,5 +131,75 @@ describe("Startup settings", () => {
     expect(screen.getByRole("alert").textContent).toContain(
       "permission denied by the login item service",
     );
+  });
+
+  it("says closing the window keeps h4rn running, wherever the window goes", async () => {
+    bridge.current = shell();
+    render(<StartupSettings />);
+    expect(
+      await screen.findByText("Closing the window minimizes h4rn and threads keep running"),
+    ).toBeTruthy();
+    cleanup();
+
+    bridge.current = shell({
+      shellSettings: async () => ({
+        keep_in_tray: true,
+        tray_available: true,
+        close_target: "tray",
+      }),
+    });
+    render(<StartupSettings />);
+    expect(await screen.findByText(/hides h4rn in the tray and threads keep running/)).toBeTruthy();
+    cleanup();
+
+    bridge.current = shell({
+      shellSettings: async () => ({
+        keep_in_tray: false,
+        tray_available: true,
+        close_target: "dock",
+      }),
+    });
+    render(<StartupSettings />);
+    expect(
+      await screen.findByText("Closing the window keeps h4rn in the Dock and threads keep running"),
+    ).toBeTruthy();
+  });
+
+  it("says a missing tray means the window is minimized, not that h4rn quits", async () => {
+    bridge.current = shell({
+      shellSettings: async () => ({
+        keep_in_tray: false,
+        tray_available: false,
+        close_target: "taskbar",
+      }),
+    });
+    render(<StartupSettings />);
+    expect(
+      await screen.findByText(/No tray icon is available, so closing the window minimizes/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/quits h4rn/)).toBeNull();
+    // A desktop that cannot minimize keeps the window open; say what closes it.
+    expect(
+      screen.getByText(/can’t minimize windows, the window stays open; Quit h4rn \(/),
+    ).toBeTruthy();
+  });
+
+  it("quits from the Quit button", async () => {
+    const quit = vi.fn(async () => undefined);
+    bridge.current = shell({ quit });
+    render(<StartupSettings />);
+    fireEvent.click(await screen.findByRole("button", { name: "Quit h4rn" }));
+    await waitFor(() => expect(quit).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows why a quit failed", async () => {
+    bridge.current = shell({
+      quit: async () => {
+        throw new Error("the shell refused to quit");
+      },
+    });
+    render(<StartupSettings />);
+    fireEvent.click(await screen.findByRole("button", { name: "Quit h4rn" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("the shell refused to quit");
   });
 });

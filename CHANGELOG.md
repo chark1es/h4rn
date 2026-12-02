@@ -7,6 +7,43 @@ All notable changes to h4rn are recorded here. The format follows
 
 ### Added
 
+- **New thread works like T3 Code's: choose a project, then type.** New thread (`⌘⇧N`, the
+  sidebar, the palette) opens a searchable "New thread in…" list of your projects, most recently
+  used first with the current thread's project leading, so `⌘⇧N`, `Enter` and typing is all it
+  takes. A project's own New thread skips the list. The draft opens in the main view like T3's
+  draft chat: the composer with the same compact harness, model, thinking and permission controls
+  as a thread's, and under it a branch toolbar to run in the project's checkout (**Local**) or a
+  **New worktree**. **Add project…** in the list opens Add project and carries on into the new
+  thread in the project that add made (never one another device added meanwhile); a clone you send
+  to the background offers **Start a thread** in its notification when it finishes instead of
+  opening a draft unasked. The empty inbox lists
+  your four most recent projects, No project and Add project as one-click ways into the same draft,
+  replacing its separate Start a thread box.
+- **Chats: threads without a project.** "No project" in the list starts a chat. The daemon gives
+  each chat its own new, empty folder in the `chats` folder of the h4rn folder
+  (`~/h4rn/chats/<name from your first message>` by default; it moves with **Cloned repositories**;
+  a name Windows reserves, such as `con`, gets `-chat` added), chats sit together in a **Chats**
+  group in the sidebar and the phone inbox (named in your language), and a chat has no worktree,
+  branch or Git actions. A fork of a chat is a chat too. An agent set up to always run in its own
+  folder can't start a chat; the chat draft shows it as unavailable and says why.
+- **New worktrees can start from the remote's default branch.** **From origin** in the branch
+  toolbar (on by default, remembered per device) fetches the remote's default branch (`origin/main`
+  or whatever it is) and starts the new worktree's branch from the fresh commit, without tracking
+  it, like T3 Code's `startFromOrigin`. It works with any git remote. When the repository has no
+  remote or the remote cannot be reached, nothing is created and the draft offers to start from the
+  local branch instead. A local thread never fetches, as in T3. A slow fetch is waited for
+  rather than reported as a failure.
+- **Repositories clone into one h4rn folder, `~/h4rn`, without asking where.** **Add project →
+  Clone repository** takes a URL or `owner/repo` and clones it into `~/h4rn/<repository>`.
+  **Advanced** picks another folder for one clone, and **Settings → Worktrees → Cloned
+  repositories** moves the folder for good (projects already cloned stay where they are). When the
+  folder already holds the same repository, h4rn adds it as a project instead of failing; when it
+  holds something else, the clone goes into `<repository>-<owner>`. A folder a clone left
+  half-done (h4rn quit or crashed) never counts as the repository, and quitting h4rn stops running
+  clones and removes their partial folders without slowing the quit; a half-done folder h4rn left
+  is cloned into again next time instead of moving aside. A repository name no platform can use as a folder
+  (such as `CON`, or one ending in a dot) asks you to type a folder name, clone errors never show
+  credentials from the URL, and Cancel answers at once.
 - **Several CLIProxyAPI access keys per profile, chosen per harness.** A profile now keeps a list
   of labelled access keys instead of one, and each harness picks the key it sends, so Claude Code
   can use a key the proxy limits to Claude models while OpenCode uses a cheaper one. Settings →
@@ -16,6 +53,53 @@ All notable changes to h4rn are recorded here. The format follows
   choices and context window come from its key's catalogue, and Test probes every key and names a
   rejected one by its label. An existing profile's key becomes one key labelled "Default" with
   the same stored secret, and older clients keep working: they see and change the first key.
+
+### Changed
+
+- **The composer's model and thinking controls are compact, like T3 Code's.** The one tall
+  thread-settings panel is now three small controls in the composer's footer: the model, a gauge
+  for the thinking level and Fast, and the permission mode. The model list is grouped by where the
+  models come from, searchable by name or id, and takes a typed model id directly; the thinking
+  menu lists Default and the model's levels (with only Fast to offer, the gauge stays visible and is
+  named "Fast: Off" or "Fast"); the permission mode is one segmented row that names each mode and
+  what it allows. `⌘⇧A` still opens the permission control.
+- **Switching a thread's harness is one pick.** The header's harness control opens the same
+  compact list, grouped by every other installed harness and configured agent; picking a model
+  switches to it. The phone and the command palette show the same list in a sheet.
+- **Closing the h4rn window keeps h4rn and your threads running.** Closing the window used to quit
+  h4rn (unless Keep running in tray was on) and stop every running thread with it. Now the window
+  hides to the tray when Keep running in tray is on, hides to the Dock on macOS, and is minimized on
+  Windows and Linux; open h4rn again to bring it back. Quit from the tray menu, the macOS app menu
+  (⌘Q), Ctrl+Q on Windows and Linux, or **Settings → General → Quit h4rn**. The settings row now
+  says where the window goes.
+
+### Fixed
+
+- **One draft makes one thread, whatever happens while it starts.** A slow start (a worktree that
+  fetches first) could become two threads and two worktrees when the app stopped waiting for the
+  answer, the connection dropped, or the draft was closed and opened again before the thread
+  appeared. Each Start now carries its own start id, saved with the draft, and the server runs a
+  start id once: asking again joins the start still running or returns the thread it already
+  made, even after a server restart. Until it answers the draft says **Starting…**, and h4rn asks
+  again on its own after a timeout or a reconnect. A start left over from before a reload is shown
+  on the draft with its prompt, and Start checks on it before anything new is sent. A start that
+  turns out to be a thread already in your list opens it with its history, and a slow start that
+  finishes after you opened another project's draft leaves that draft and its attachments alone. A thread started on another device
+  never takes the place of yours in the list.
+- **A collapsed sidebar can always be brought back.** On the inbox, pull requests, issues, usage
+  and settings, hiding the sidebar left no button to show it again, and ⌘B/Ctrl+B did nothing while
+  a text field had focus. Those pages now keep Show sidebar and New thread in a slim rail on the
+  left, like T3 Code's top-bar toggle, and the shortcut works while typing (the terminal keeps
+  Ctrl+B).
+- **Big clones work and show real progress, with Cancel.** A clone used to fail after 10 seconds in
+  the app (the request timed out while git kept going on the host) and showed only a spinner. Clones
+  now run in the background on the host: a progress bar shows git's stage, how much has arrived
+  and how fast, and **Cancel clone** stops git and removes the half-cloned folder. Closing the
+  dialog keeps the clone going in a notification with its own Cancel, and a dropped connection
+  picks the clone up again. The fixed 15-minute limit is gone: a clone stops only when git makes
+  no progress for 5 minutes. A half-finished clone h4rn left behind (it was quit mid-clone) is
+  cleared by the next clone into that folder only while nothing but git's own files are in it and
+  no clone is running there, so your files are never removed.
 
 ## 1.3.0 — 2026-12-01
 

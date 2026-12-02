@@ -76,21 +76,23 @@
     }
   },
   "controls": {
-    "label": "Thread settings",
-    "thread": "Thread",
-    "nextTurn": "{{harness}} · these apply to the next turn.",
     "model": "Model",
-    "use": "Use",
     "permissions": "Permissions",
     "permissionMode": "Permission mode",
     "agentManagesMode": "{{mode}} · the agent manages its own mode.",
     "effort": "Reasoning effort",
-    "harnessDefault": "Harness default",
     "harnessDefaultHint": "Use the harness’s own setting",
     "speed": "Speed",
     "fastHint": "Priority service tier, higher usage",
     "noFastTier": "This model has no fast tier",
-    "unknownFastTier": "No fast tier is known for this model"
+    "unknownFastTier": "No fast tier is known for this model",
+    "viaProxy": "Through CLIProxyAPI",
+    "modeHints": {
+      "approval_required": "Asks before it edits files or runs commands.",
+      "auto_accept_edits": "Edits files on its own; asks before commands.",
+      "plan": "Reads and plans; changes nothing.",
+      "full_access": "Edits and runs commands without asking."
+    }
   },
   "attachments": {
     "label": "Attachments",

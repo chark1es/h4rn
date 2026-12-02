@@ -716,6 +716,8 @@ mod tests {
             forked_from: None,
             rewind: h4rn_protocol::RewindMethod::Unsupported,
             file_rewind: false,
+            chat: false,
+            start_id: None,
         }
     }
 

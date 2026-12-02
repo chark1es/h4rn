@@ -27,8 +27,9 @@ import type {
 } from "@/gen";
 import { isTurnRunning } from "@/lib/agent";
 import type { H4rnClient } from "@/lib/client/client";
+import { outcomeUnknown } from "@/lib/client/client";
 import { createClientFromEnv, readBootConfig } from "@/lib/client/config";
-import { toProtoError } from "@/lib/client/errors";
+import { clientSource, toProtoError } from "@/lib/client/errors";
 import type { ConnectionSnapshot, EventEnvelope } from "@/lib/client/types";
 import { drafts, moveLocalThreadDraft } from "@/lib/drafts";
 import { type HostSwitches, onHostSwitchNews, withConnectSwitches } from "@/lib/host-switch";
@@ -96,7 +97,10 @@ export type UiState = {
   selectedThreadId: ThreadId | null;
   paletteOpen: boolean;
   shortcutsOpen: boolean;
+  /** The new-thread draft is on screen in place of the main view. */
   newThreadOpen: boolean;
+  /** The "New thread in…" project chooser is open. */
+  newThreadChooserOpen: boolean;
   /** The Link pull request dialog is open for the focused thread. */
   linkPrOpen: boolean;
   theme: Theme;
@@ -108,8 +112,8 @@ export type UiState = {
   limitsOpen: boolean;
   /** Settings → Shortcuts is capturing a chord; global shortcuts stand down. */
   recordingShortcut: boolean;
-  /** Host and folder the next New thread dialog starts with. */
-  newThreadPreset: { host: string; workspace: string } | null;
+  /** Where the new-thread draft starts: a project folder, or a chat. */
+  newThreadPreset: NewThreadTarget | null;
   /** The Add project dialog is open. */
   addProjectOpen: boolean;
   /** The queued message currently open in the composer for editing. */
@@ -200,6 +204,11 @@ export type PendingCreate = {
   tempId: ThreadId;
   prompt: string;
   at: number;
+  /**
+   * The client start id sent with `create_thread` (ADR-062). The daemon's
+   * summary carries it back, so the row is matched by id, never guessed.
+   */
+  startId?: string;
 };
 
 /**
@@ -336,6 +345,7 @@ function createInitialState(): AppState {
       paletteOpen: false,
       shortcutsOpen: false,
       newThreadOpen: false,
+      newThreadChooserOpen: false,
       linkPrOpen: false,
       theme: initialTheme(),
       unpinConfirm: null,
@@ -448,7 +458,7 @@ export { dismissToast, promiseToast, pushToast, type ToastVariant } from "@/lib/
 // UI actions
 // ---------------------------------------------------------------------------
 
-export function navigate(route: Route): void {
+export function navigate(route: Route, options: { keepNewThread?: boolean } = {}): void {
   pushRoute(route);
   const state = getState();
   // Thread links keep whichever view is open; every other destination is a
@@ -472,6 +482,9 @@ export function navigate(route: Route): void {
       previewExpanded: keepPreview ? state.ui.previewExpanded : false,
       pendingRouteFocus: true,
       paletteOpen: false,
+      // Going anywhere else leaves the new-thread draft (its text stays saved);
+      // only the start itself moves the route underneath it.
+      newThreadOpen: options.keepNewThread ? state.ui.newThreadOpen : false,
       layout,
     },
   });
@@ -536,9 +549,43 @@ export function closeShortcuts(): void {
   setUi({ shortcutsOpen: false });
 }
 
-/** Opens New thread, optionally starting in one project's folder. */
-export function openNewThread(preset?: { host: string; workspace: string }): void {
-  setUi({ newThreadOpen: true, paletteOpen: false, newThreadPreset: preset ?? null });
+/**
+ * Where a new thread starts: a folder on a host (a project, or any folder a
+ * thread already ran in), or a chat, which has no project and gets its own
+ * new folder on the host.
+ */
+export type NewThreadTarget =
+  | { host: string; workspace: string; chat?: false }
+  | { host: string; workspace?: undefined; chat: true };
+
+/** Whether two new-thread drafts are for the same host and project (or both chats). */
+function sameNewThreadTarget(a: NewThreadTarget | null, b: NewThreadTarget | null): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.host === b.host && (a.chat === true) === (b.chat === true) && a.workspace === b.workspace
+  );
+}
+
+/**
+ * Starts a new thread, like T3 Code's "New thread". With a target (a
+ * project's own "New thread" action) the draft opens straight away; without
+ * one the project chooser asks where first.
+ */
+export function openNewThread(preset?: NewThreadTarget): void {
+  if (!preset) {
+    setUi({ newThreadChooserOpen: true, paletteOpen: false });
+    return;
+  }
+  setUi({
+    newThreadOpen: true,
+    newThreadChooserOpen: false,
+    paletteOpen: false,
+    newThreadPreset: preset,
+  });
+}
+
+export function closeNewThreadChooser(): void {
+  setUi({ newThreadChooserOpen: false });
 }
 
 /** Opens the "Link pull request" dialog for the focused thread. */
@@ -1188,6 +1235,29 @@ function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
+/**
+ * The optimistic row a new thread replaces, if it is one this client started.
+ *
+ * A thread that carries a start id belongs only to the start that sent that
+ * id; another device's thread never consumes a row of ours. A thread without
+ * one (an older daemon or client) can only take a row that has no id either,
+ * matched by its title, else the oldest.
+ */
+function pendingCreateFor(
+  summary: ThreadSummary,
+  pendingCreates: PendingCreate[],
+): PendingCreate | undefined {
+  if (summary.start_id) {
+    return pendingCreates.find((pending) => pending.startId === summary.start_id);
+  }
+  const unkeyed = pendingCreates.filter((pending) => pending.startId === undefined);
+  return (
+    unkeyed.find((pending) =>
+      summary.title.toLowerCase().startsWith(pending.prompt.slice(0, 24).toLowerCase()),
+    ) ?? unkeyed[0]
+  );
+}
+
 /** Folds one server event into a state; exposed for tests. */
 export function applyEvent(state: AppState, envelope: EventEnvelope): AppState {
   const { event } = envelope;
@@ -1206,10 +1276,7 @@ export function applyEvent(state: AppState, envelope: EventEnvelope): AppState {
     let ui = state.ui;
 
     if (!state.threads[summary.thread_id]) {
-      const match = pendingCreates.find((pending) =>
-        summary.title.toLowerCase().startsWith(pending.prompt.slice(0, 24).toLowerCase()),
-      );
-      const consumed = match ?? pendingCreates[0];
+      const consumed = pendingCreateFor(summary, pendingCreates);
       if (consumed) {
         threads = { ...threads };
         logs = { ...logs };
@@ -1447,6 +1514,16 @@ export function threadArrangeSupported(state: AppState = getState()): boolean {
  */
 export function threadPullRequestSettleSupported(state: AppState = getState()): boolean {
   return state.threadLifecycle >= 4;
+}
+
+/**
+ * Whether the daemon makes a start idempotent by its client start id and
+ * echoes the id on the new thread (`thread_lifecycle` 5, ADR-062). Only then
+ * is a start whose answer was lost sent again: an older daemon would make a
+ * second thread.
+ */
+export function startIdsSupported(state: AppState = getState()): boolean {
+  return state.threadLifecycle >= 5;
 }
 
 /** The thread as an Undo plan reads it, from its summary before the action. */
@@ -2704,7 +2781,25 @@ export type CreateThreadInput = {
   /** Ask for a harness's fast tier (Codex). */
   fast?: boolean;
   worktree?: WorktreeRequest | null;
+  /** Base a new worktree's branch on the remote's fetched default branch. */
+  startFromOrigin?: boolean;
+  /** A chat: no project; the daemon makes its folder and ignores `workspacePath`. */
+  chat?: boolean;
+  /**
+   * Leave the new-thread draft on screen until the start succeeds, and let
+   * the caller handle a refusal it can recover from in place.
+   */
+  fromDraft?: boolean;
+  /**
+   * Client start id (ADR-062). A draft passes the one it saved, so a start
+   * sent again after a reload or a reopen is the same start. Generated here
+   * when absent and the daemon supports it.
+   */
+  startId?: string;
 };
+
+/** What a start did: ok, or the daemon's refusal. */
+export type StartThreadResult = { ok: true } | { ok: false; error: ProtoError };
 
 /**
  * Replaces the optimistic row with the ids the daemon returned.
@@ -2719,17 +2814,23 @@ function reconcileCreatedThread(
 ): void {
   const state = getState();
   const tempLog = state.logs[tempId];
-  const existingLog = state.logs[threadId];
+  // A start sent again (after a reload, a reopen or a reconnect) can name a
+  // thread this client already lists, with a history the empty optimistic
+  // log knows nothing of.
+  const known = state.threads[threadId] !== undefined;
   const threads = omitKey(state.threads, tempId);
   // The create reply carries no sequence, and it was written before the first
-  // event. If an upsert for this thread is already projected — a generated
-  // title can land this fast — that summary is the newer one and stays.
-  threads[threadId] =
-    state.threadSeqs[threadId] !== undefined ? (state.threads[threadId] ?? created) : created;
+  // event. A summary already here — an upsert (a generated title can land
+  // this fast) or the thread list — is the newer one and stays.
+  threads[threadId] = state.threads[threadId] ?? created;
   const logs = omitKey(state.logs, tempId);
-  logs[threadId] = tempLog
-    ? { ...tempLog, loaded: true, loading: false }
-    : (existingLog ?? { ...createThreadLog(), loaded: true });
+  // A thread already known keeps its log, or has none and loads its history
+  // when shown; only a thread new to this client takes the optimistic one.
+  if (!known) {
+    logs[threadId] = tempLog
+      ? { ...tempLog, loaded: true, loading: false }
+      : { ...createThreadLog(), loaded: true };
+  }
   const pendingCreates = state.pendingCreates.filter((pending) => pending.tempId !== tempId);
 
   moveLocalThreadDraft(created.host, tempId, threadId);
@@ -2745,10 +2846,138 @@ function reconcileCreatedThread(
   }
 
   setState({ ...state, threads, logs, pendingCreates, ui });
+  if (ui.route.kind === "thread" && ui.route.threadId === threadId) ensureThread(threadId);
 }
 
 export async function createThread(input: CreateThreadInput): Promise<boolean> {
+  return (await startThread(input)).ok;
+}
+
+/**
+ * How long one wait for a worktree start's reply lasts: a generous wait, sized
+ * well above the git steps a typical start runs (`worktrees/create.rs` gives
+ * each step two minutes), not a bound on the whole start, which also waits on
+ * the harness and on anything else the daemon is doing. Correctness comes from
+ * the start id: a start that outlives this wait is asked again with the same
+ * id, and the daemon answers with the one start it ran, so the resend is safe.
+ */
+export const WORKTREE_START_TIMEOUT_MS = 900_000;
+
+/**
+ * Pause before a start whose answer was lost is sent again on a connection
+ * that is already back, so a socket that keeps failing is not hammered.
+ */
+export const START_RESEND_PAUSE_MS = 500;
+
+/** Starts this client is running, by start id; a second caller joins. */
+const activeStarts = new Map<string, Promise<StartThreadResult>>();
+
+/** A new client start id. */
+export function newStartId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const hex = (count: number) =>
+    Array.from({ length: count }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+  return `${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`;
+}
+
+/** Whether this client is still running the start with this id. */
+export function startRunning(startId: string): boolean {
+  return activeStarts.has(startId);
+}
+
+/**
+ * Waits after a start lost its answer: resolves `true` once the daemon's
+ * `thread_upserted` has replaced the row, or `false` when the start can be
+ * asked again (the connection is up; after a disconnect, after a short pause).
+ */
+function untilStartCanResend(tempId: ThreadId, immediate: boolean): Promise<boolean> {
+  const settled = () => !getState().pendingCreates.some((pending) => pending.tempId === tempId);
+  const online = () => getState().connection.status === "online";
+  if (settled()) return Promise.resolve(true);
+  if (immediate && online()) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: () => void = () => undefined;
+    const finish = (reconciled: boolean) => {
+      unsubscribe();
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(reconciled);
+    };
+    const check = () => {
+      if (settled()) {
+        finish(true);
+        return;
+      }
+      if (online() && timer === undefined) {
+        timer = setTimeout(() => finish(settled()), START_RESEND_PAUSE_MS);
+      } else if (!online() && timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    unsubscribe = store.subscribe(check);
+    check();
+  });
+}
+
+/**
+ * Resolves once the daemon's `thread_upserted` has replaced the optimistic
+ * row `tempId` (see [`applyEvent`]), which is how a start whose reply never
+ * reached this client still ends on a daemon without start ids.
+ */
+function untilCreateReconciled(tempId: ThreadId): Promise<void> {
+  const settled = () => !getState().pendingCreates.some((pending) => pending.tempId === tempId);
+  if (settled()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = store.subscribe(() => {
+      if (!settled()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+/**
+ * Starts a thread and opens it, like [`createThread`], returning the daemon's
+ * refusal when there is one.
+ *
+ * From the new-thread draft (`fromDraft`), the draft stays on screen while
+ * the start runs (a worktree that fetches its remote first can take a few
+ * seconds) and closes only once the thread exists. A start-from-origin that
+ * cannot reach its remote is left to the draft, which offers to start from
+ * the local branch instead; every other refusal is a toast.
+ *
+ * A reply that does not come in time, or a connection that drops while the
+ * start runs, is not a failure: the daemon may still be fetching, and
+ * dropping the row would invite a second start (and a second worktree). The
+ * optimistic row stays and a toast says the start is still running. With a
+ * start id (ADR-062) the same `create_thread` is then sent again, on this
+ * connection or the next one, and the daemon answers with the one start it
+ * ran: the thread, or the real refusal. A daemon without start ids is left to
+ * announce the thread instead.
+ *
+ * A second call with a start id that is already running joins it.
+ */
+export function startThread(input: CreateThreadInput): Promise<StartThreadResult> {
+  const startId = input.startId ?? (startIdsSupported() ? newStartId() : undefined);
+  if (startId === undefined) return runStart(input, undefined);
+  const running = activeStarts.get(startId);
+  if (running) return running;
+  const run = runStart(input, startId).finally(() => activeStarts.delete(startId));
+  activeStarts.set(startId, run);
+  return run;
+}
+
+async function runStart(
+  input: CreateThreadInput,
+  startId: string | undefined,
+): Promise<StartThreadResult> {
   const state = getState();
+  const keep = { keepNewThread: input.fromDraft === true };
+  // The draft this start came from; another one opened meanwhile stays open.
+  const draftTarget = input.fromDraft ? state.ui.newThreadPreset : null;
   const tempId = `local-thread-${++localCounter}`;
   // Shown until the daemon names the thread; the prompt's own words win.
   const title = input.prompt.split("\n")[0]?.slice(0, 56) || i18n.t("sidebar:untitledThread");
@@ -2760,6 +2989,7 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
     harness: input.harness,
     ...(input.agentId ? { agent_id: input.agentId } : {}),
     title,
+    ...(input.chat ? { chat: true } : {}),
     workspace_path: input.workspacePath,
     model: input.model,
     runtime_mode: input.runtimeMode ?? "approval_required",
@@ -2805,43 +3035,99 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
     ...state,
     threads: { ...state.threads, [tempId]: optimistic },
     logs: { ...state.logs, [tempId]: { ...createThreadLog(), loaded: true } },
-    pendingCreates: [...state.pendingCreates, { tempId, prompt: input.prompt, at: Date.now() }],
+    pendingCreates: [
+      ...state.pendingCreates,
+      { tempId, prompt: input.prompt, at: Date.now(), ...(startId ? { startId } : {}) },
+    ],
   });
-  navigate({ kind: "thread", threadId: tempId });
+  navigate({ kind: "thread", threadId: tempId }, keep);
 
-  try {
-    const response = await getClient().request({
-      type: "create_thread",
-      host: input.host,
-      harness: input.harness,
-      agent_id: input.agentId ?? null,
-      workspace_path: input.workspacePath,
-      model: input.model,
-      prompt: input.prompt,
-      attachments: (input.attachments ?? []).map((attachment) => attachment.id),
-      runtime_mode: input.runtimeMode ?? "approval_required",
-      reasoning_effort: input.reasoningEffort ?? null,
-      fast: input.fast ?? false,
-      worktree: input.worktree ?? null,
+  const hostName = () => getState().hosts[input.host]?.name ?? input.host;
+  let warned = false;
+  const stillStarting = (timedOut: boolean) => {
+    if (warned) return;
+    warned = true;
+    pushToast({
+      variant: "info",
+      title: i18n.t("shell:start.stillStarting", { host: hostName() }),
+      description: i18n.t(
+        timedOut ? "shell:start.stillStartingHint" : "shell:start.stillStartingOfflineHint",
+      ),
     });
-    if (response.type === "thread_created") {
-      reconcileCreatedThread(tempId, response.thread_id, response.summary);
+  };
+  const done = (): StartThreadResult => {
+    if (input.fromDraft && sameNewThreadTarget(getState().ui.newThreadPreset, draftTarget)) {
+      setUi({ newThreadOpen: false });
     }
-    return true;
-  } catch (error) {
-    const proto = toProtoError(error);
-    const current = getState();
-    setState({
-      ...current,
-      threads: omitKey(current.threads, tempId),
-      logs: omitKey(current.logs, tempId),
-      pendingCreates: current.pendingCreates.filter((pending) => pending.tempId !== tempId),
-    });
-    // The optimistic thread never existed, so nothing will ever ask for its
-    // draft again. Drop the memory-only text typed into it rather than leaving
-    // it under a temporary id that another session could reuse.
-    drafts.clearThreadDraft(input.host, tempId);
-    navigate({ kind: "inbox" });
+    return { ok: true };
+  };
+
+  for (;;) {
+    try {
+      const response = await getClient().request(
+        {
+          type: "create_thread",
+          host: input.host,
+          harness: input.harness,
+          agent_id: input.agentId ?? null,
+          workspace_path: input.workspacePath,
+          model: input.model,
+          prompt: input.prompt,
+          attachments: (input.attachments ?? []).map((attachment) => attachment.id),
+          runtime_mode: input.runtimeMode ?? "approval_required",
+          reasoning_effort: input.reasoningEffort ?? null,
+          fast: input.fast ?? false,
+          worktree: input.worktree ?? null,
+          ...(input.startFromOrigin ? { start_from_origin: true } : {}),
+          ...(input.chat ? { chat: true } : {}),
+          ...(startId ? { start_id: startId } : {}),
+        },
+        input.worktree ? { timeoutMs: WORKTREE_START_TIMEOUT_MS } : {},
+      );
+      if (response.type === "thread_created") {
+        reconcileCreatedThread(tempId, response.thread_id, response.summary);
+      }
+      return done();
+    } catch (error) {
+      const proto = toProtoError(error);
+      const timedOut = clientSource(proto)?.kind === "requestTimeout";
+      if (startId !== undefined && startIdsSupported() && outcomeUnknown(error)) {
+        // The daemon may have the start, or may finish it later: ask again
+        // with the same id rather than guess. It joins or answers it.
+        stillStarting(timedOut);
+        if (await untilStartCanResend(tempId, timedOut)) return done();
+        continue;
+      }
+      if (timedOut) {
+        stillStarting(true);
+        await untilCreateReconciled(tempId);
+        return done();
+      }
+      return failStart(input, tempId, proto, keep);
+    }
+  }
+}
+
+/** Removes a start that failed and says so, keeping the draft's text. */
+function failStart(
+  input: CreateThreadInput,
+  tempId: ThreadId,
+  proto: ProtoError,
+  keep: { keepNewThread: boolean },
+): StartThreadResult {
+  const current = getState();
+  setState({
+    ...current,
+    threads: omitKey(current.threads, tempId),
+    logs: omitKey(current.logs, tempId),
+    pendingCreates: current.pendingCreates.filter((pending) => pending.tempId !== tempId),
+  });
+  // The optimistic thread never existed, so nothing will ever ask for its
+  // draft again. Drop the memory-only text typed into it rather than leaving
+  // it under a temporary id that another session could reuse.
+  drafts.clearThreadDraft(input.host, tempId);
+  navigate({ kind: "inbox" }, keep);
+  if (!(input.fromDraft && proto.code === "origin_unavailable")) {
     pushToast({
       variant: "error",
       title: i18n.t("shell:start.failed", {
@@ -2849,8 +3135,8 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
       }),
       description: joinSentences([proto.message, i18n.t("shell:start.nothingRunning")]),
     });
-    return false;
   }
+  return { ok: false, error: proto };
 }
 
 /**

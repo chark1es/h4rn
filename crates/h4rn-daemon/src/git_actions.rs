@@ -898,7 +898,7 @@ fn classify_push_error(error: &str) -> GitActionError {
 /// field whole, and a field with raw whitespace in it is not a URL, so the
 /// whole field becomes a marker instead of being split at the whitespace and
 /// leaving what follows it (often the rest of a token) in the message.
-fn redact_url_credentials(text: &str) -> String {
+pub(crate) fn redact_url_credentials(text: &str) -> String {
     text.split_inclusive('\n').map(redact_line).collect()
 }
 

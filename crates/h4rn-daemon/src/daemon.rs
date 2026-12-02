@@ -519,6 +519,12 @@ impl DaemonBuilder {
                 .map_err(|error| anyhow::anyhow!("open the project list: {error}"))?
                 .with_fs(Arc::clone(&fs)),
         );
+        // New chats go in `<managed root>/chats`, so they follow the "Cloned
+        // repositories" setting; the root is read at each chat's start.
+        manager.set_managed_root({
+            let projects = Arc::clone(&projects);
+            Arc::new(move || projects.managed_root())
+        });
 
         let forge = ForgeService::open(&self.config.data_dir)
             .map_err(|error| anyhow::anyhow!("open the forge service: {error}"))?;
@@ -1162,6 +1168,7 @@ impl Daemon {
             manager: Arc::clone(&self.manager),
             subagents: Arc::clone(&self.subagents),
             worktrees: Arc::clone(&self.worktrees),
+            thread_starts: Arc::default(),
             worktree_settings: Arc::clone(&self.worktree_settings),
             rewind_settings: Arc::clone(&self.rewind_settings),
             hosts,
@@ -1444,6 +1451,14 @@ impl BoundDaemon {
             routes
         };
         server::serve_all(routes, shutdown).await?;
+        // Clones are stopped first and in the background: their wait is
+        // bounded (`SHUTDOWN_CLONE_WAIT`) and runs alongside the rest, so the
+        // whole stop still fits the desktop shell's quit budget. A clone killed
+        // with the process would leave a half-cloned folder behind.
+        let clones_stopped = {
+            let projects = Arc::clone(&state.projects);
+            tokio::spawn(async move { projects.shutdown().await })
+        };
         // An upgraded WebSocket task can outlive the listener. Close create
         // admission now, before anything is torn down, and drain the creates
         // already admitted before the thread manager stops.
@@ -1473,6 +1488,7 @@ impl BoundDaemon {
         worktree_creator.shutdown(&in_use).await;
         terminals.shutdown().await;
         supervisor.shutdown().await;
+        let _ = clones_stopped.await;
         // Release the data folder only after every service has stopped.
         drop(_data_lock);
         tracing::info!("h4rn daemon stopped");

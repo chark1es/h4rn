@@ -56,9 +56,12 @@
     "openAtLogin": "Abrir al iniciar sesión",
     "openAtLoginHint": "h4rn se abre al iniciar sesión en este equipo",
     "keepInTray": "Seguir en la bandeja",
-    "trayMissing": "No se creó ningún icono en la bandeja, así que cerrar la ventana cierra h4rn",
-    "trayKeeps": "Cerrar la ventana deja h4rn en la bandeja; abre h4rn de nuevo para mostrarlo",
-    "trayQuits": "Cerrar la ventana cierra h4rn"
+    "closeTray": "Cerrar la ventana oculta h4rn en la bandeja y los hilos siguen en marcha; haz clic en el icono de la bandeja para mostrarlo",
+    "closeDock": "Cerrar la ventana deja h4rn en el Dock y los hilos siguen en marcha",
+    "closeTaskbar": "Cerrar la ventana minimiza h4rn y los hilos siguen en marcha",
+    "trayMissing": "No hay ningún icono en la bandeja, así que cerrar la ventana minimiza h4rn y los hilos siguen en marcha. Si tu escritorio no puede minimizar ventanas, la ventana sigue abierta; Salir de h4rn ({{shortcut}}) la cierra",
+    "quit": "Salir de h4rn",
+    "quitHint": "Detiene h4rn y los hilos que ejecuta en este equipo ({{shortcut}})"
   },
   "about": {
     "title": "Acerca de",
@@ -813,6 +816,14 @@
       "pathRequired": "Introduce el directorio de trabajo fijo.",
       "pathAbsolute": "El directorio de trabajo debe ser una ruta absoluta."
     }
+  },
+  "clonedRepos": {
+    "heading": "Repositorios clonados",
+    "hint": "Los repositorios que clonas por URL van a una sola carpeta en esta máquina, cada uno en una carpeta con el nombre del repositorio. Los chats nuevos tienen su propia carpeta dentro de su carpeta chats. Los proyectos y chats que ya existen se quedan donde están.",
+    "location": "Carpeta",
+    "locationHint": "Una ruta absoluta o que empiece por <code>~/</code>. Si se deja vacía se usa <code>{{path}}</code>.",
+    "saved": "Guardado en esta máquina.",
+    "reset": "Usar predeterminada"
   },
   "worktrees": {
     "title": "Worktrees",

@@ -2,18 +2,22 @@
 //! share that.
 //!
 //! An update install stops the daemon, hands the bundle to the installer and
-//! relaunches. While that runs nothing may undo it: the close button must not
-//! hide the window to the tray, background update checks must not start, a
-//! second install must not begin, and a page asking for daemon endpoints must
-//! not start the sidecar again. Every one of those reads this state.
+//! relaunches. While that runs nothing may undo it: background update checks
+//! must not start, a second install must not begin, and a page asking for
+//! daemon endpoints must not start the sidecar again. Every one of those
+//! reads this state.
 //!
-//! A quit the person asks for during that handoff (closing the window, tray
-//! Quit, Cmd-Q) is deferred rather than allowed: the shell would otherwise
+//! A quit the person asks for during that handoff (tray Quit, Cmd/Ctrl-Q,
+//! Settings' Quit) is deferred rather than allowed: the shell would otherwise
 //! exit between the daemon stop and the installer, and the update would never
 //! start. The updater's own relaunch goes ahead; if the install fails, the
-//! deferred quit is carried out instead of bringing the app back.
+//! deferred quit is carried out instead of bringing the app back. Closing the
+//! window then only hides it, as closing never quits; a failed install
+//! brings it back to report the failure.
 //!
-//! A quit the shell asks for itself (tray Quit, Cmd-Q, closing the last window)
+//! Closing the window is not a quit: it hides or minimizes the window
+//! ([`close_target`]) and the daemon keeps running. A quit the shell asks for
+//! itself (tray Quit, Cmd/Ctrl-Q, Settings' Quit)
 //! stops the daemon before the app exits, not after: [`Quitting::on_exit_requested`].
 //! Tauri hands `RunEvent::Exit` to the single-instance plugin first, which
 //! lets go of its lock, so a stop that ran only then let a quick reopen
@@ -77,12 +81,53 @@ pub enum ExitRequest {
 /// What the window's close button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseAction {
-    /// Close it for real.
+    /// Close it for real: only while a quit is under way.
     Close,
-    /// Hide it to the tray and keep running.
-    HideToTray,
-    /// An install is handing off: hide it and quit once the handoff ends.
-    HideUntilHandoffEnds,
+    /// Hide it and keep running; the tray icon or the Dock brings it back.
+    Hide,
+    /// Minimize it and keep running; the taskbar brings it back.
+    Minimize,
+}
+
+/// Where the close button puts the window while the app keeps running.
+///
+/// Closing the window never stops h4rn: the daemon and every running turn
+/// stay alive, and quitting is its own action (tray Quit, the app menu,
+/// Cmd/Ctrl+Q, Settings). The window goes where the person can find it
+/// again on this platform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseTarget {
+    /// "Keep running in tray" is on and the tray icon exists: hidden, and
+    /// the tray icon brings it back.
+    Tray,
+    /// macOS without the tray choice: hidden like any Mac app's closed
+    /// window; a Dock click brings it back.
+    Dock,
+    /// Windows and Linux without a tray: minimized to the taskbar or window
+    /// list. Hiding would leave no way back there.
+    Taskbar,
+}
+
+/// Where closing the window sends it, from the tray choice, whether this run
+/// created a tray icon, and whether this is macOS.
+pub fn close_target(keep_in_tray: bool, tray_available: bool, macos: bool) -> CloseTarget {
+    if keep_in_tray && tray_available {
+        CloseTarget::Tray
+    } else if macos {
+        CloseTarget::Dock
+    } else {
+        CloseTarget::Taskbar
+    }
+}
+
+/// What the close button does when the window manager refuses to minimize
+/// (some Linux window managers cannot): with a tray icon, hide the window to
+/// it, since the tray brings it back; without one, keep the window where it
+/// is (Quit or Ctrl+Q closes h4rn there), because hiding would leave no way
+/// back.
+pub fn after_failed_minimize(tray_available: bool) -> Option<CloseAction> {
+    tray_available.then_some(CloseAction::Hide)
 }
 
 impl Quitting {
@@ -214,21 +259,19 @@ impl Quitting {
         !self.is_set()
     }
 
-    /// What the close button does, given the tray setting. While quitting it
-    /// always closes (hiding would keep the process alive); during a handoff
-    /// it hides the window and defers the quit.
-    pub fn on_close_requested(&self, keep_in_tray: bool) -> CloseAction {
+    /// What the close button does. It never asks to quit: while the app
+    /// runs the window goes to `target`, and during an install's handoff it
+    /// is hidden (the install relaunches the app or, failing, shows it again).
+    /// Only once a quit is under way does it close for real, since keeping
+    /// the window would keep the process alive.
+    pub fn on_close_requested(&self, target: CloseTarget) -> CloseAction {
         match self.state.load(Ordering::SeqCst) {
-            HANDOFF | HANDOFF_EXIT => {
-                if self.request_exit() == ExitRequest::Defer {
-                    CloseAction::HideUntilHandoffEnds
-                } else {
-                    CloseAction::Close
-                }
-            }
+            HANDOFF | HANDOFF_EXIT => CloseAction::Hide,
             QUITTING => CloseAction::Close,
-            _ if keep_in_tray => CloseAction::HideToTray,
-            _ => CloseAction::Close,
+            _ => match target {
+                CloseTarget::Tray | CloseTarget::Dock => CloseAction::Hide,
+                CloseTarget::Taskbar => CloseAction::Minimize,
+            },
         }
     }
 }
@@ -550,23 +593,85 @@ mod tests {
     }
 
     #[test]
-    fn close_to_tray_is_bypassed_while_quitting() {
+    fn closing_the_window_never_quits_a_running_app() {
         let state = Quitting::default();
-        assert_eq!(state.on_close_requested(true), CloseAction::HideToTray);
-        assert_eq!(state.on_close_requested(false), CloseAction::Close);
-        state.request_exit();
-        assert_eq!(state.on_close_requested(true), CloseAction::Close);
+        assert_eq!(
+            state.on_close_requested(CloseTarget::Tray),
+            CloseAction::Hide
+        );
+        assert_eq!(
+            state.on_close_requested(CloseTarget::Dock),
+            CloseAction::Hide
+        );
+        assert_eq!(
+            state.on_close_requested(CloseTarget::Taskbar),
+            CloseAction::Minimize
+        );
+        assert!(!state.is_set(), "a close is not a quit");
+        assert!(state.may_spawn_sidecar(), "the daemon stays wanted");
     }
 
     #[test]
-    fn closing_during_the_handoff_hides_and_defers_the_quit() {
+    fn the_window_closes_for_real_once_a_quit_is_under_way() {
+        // Tray Quit, Cmd/Ctrl+Q and Settings' Quit all mark the shell as
+        // quitting first; the window must then go, whatever the tray choice.
+        let state = Quitting::default();
+        state.request_exit();
+        for target in [CloseTarget::Tray, CloseTarget::Dock, CloseTarget::Taskbar] {
+            assert_eq!(state.on_close_requested(target), CloseAction::Close);
+        }
+    }
+
+    #[test]
+    fn closing_during_the_handoff_hides_without_asking_to_quit() {
         let state = Quitting::default();
         assert!(state.begin_handoff());
         assert_eq!(
-            state.on_close_requested(false),
-            CloseAction::HideUntilHandoffEnds
+            state.on_close_requested(CloseTarget::Taskbar),
+            CloseAction::Hide
         );
-        assert!(state.handoff_failed(), "the close is honoured afterwards");
+        assert!(
+            !state.handoff_failed(),
+            "a failed install brings the app back rather than quitting"
+        );
+    }
+
+    #[test]
+    fn a_quit_during_the_handoff_is_still_carried_out_after_it() {
+        let state = Quitting::default();
+        assert!(state.begin_handoff());
+        assert_eq!(state.request_exit(), ExitRequest::Defer);
+        // Closing the window meanwhile neither cancels nor repeats the quit.
+        assert_eq!(
+            state.on_close_requested(CloseTarget::Tray),
+            CloseAction::Hide
+        );
+        assert!(state.handoff_failed(), "the deferred quit is honoured");
+        assert_eq!(
+            state.on_close_requested(CloseTarget::Tray),
+            CloseAction::Close
+        );
+    }
+
+    #[test]
+    fn the_window_goes_where_this_platform_can_bring_it_back() {
+        // The tray needs both the choice and a created icon.
+        assert_eq!(close_target(true, true, false), CloseTarget::Tray);
+        assert_eq!(close_target(true, true, true), CloseTarget::Tray);
+        // A Mac always has the Dock.
+        assert_eq!(close_target(false, true, true), CloseTarget::Dock);
+        assert_eq!(close_target(true, false, true), CloseTarget::Dock);
+        // Windows and Linux without a usable tray minimize: hiding there
+        // would leave no way back.
+        assert_eq!(close_target(false, true, false), CloseTarget::Taskbar);
+        assert_eq!(close_target(true, false, false), CloseTarget::Taskbar);
+        assert_eq!(close_target(false, false, false), CloseTarget::Taskbar);
+    }
+
+    #[test]
+    fn a_window_that_cannot_minimize_hides_to_the_tray_when_there_is_one() {
+        assert_eq!(after_failed_minimize(true), Some(CloseAction::Hide));
+        assert_eq!(after_failed_minimize(false), None);
     }
 
     /// A fake spawner admitted by `gate` that pauses between creating its

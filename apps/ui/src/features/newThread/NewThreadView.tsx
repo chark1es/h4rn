@@ -1,0 +1,1095 @@
+import {
+  ArrowUpIcon,
+  ChevronDownIcon,
+  FolderGit2Icon,
+  FolderIcon,
+  GitBranchIcon,
+  MessageSquareDashedIcon,
+  PaperclipIcon,
+  RefreshCwIcon,
+  XIcon,
+} from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { CompactPicker } from "@/components/thread/CompactPicker";
+import { PermissionPicker } from "@/components/thread/PermissionPicker";
+import { Button } from "@/components/ui/button";
+import { ENTER, Kbd, MOD } from "@/components/ui/kbd";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
+import { Switch } from "@/components/ui/switch";
+import { Tip } from "@/components/ui/tooltip";
+import { AttachmentTray } from "@/features/attachments/AttachmentTray";
+import { FILE_ACCEPT } from "@/features/attachments/picker";
+import { useAttachmentDrafts, useAttachShortcut } from "@/features/attachments/use-attachments";
+import {
+  acpEffortChoices,
+  acpModeChoices,
+  acpModelChoices,
+  acpPickerOptions,
+} from "@/features/harnesses/acpForm";
+import {
+  probeAcpAgent,
+  useAcpAgents,
+  useHarnesses,
+  useHarnessVersions,
+} from "@/features/harnesses/harnessStore";
+import { EffortPicker } from "@/features/models/EffortPicker";
+import { useEffortChoice } from "@/features/models/effortChoice";
+import { ModelStatus, useModelStatus } from "@/features/models/ModelField";
+import { ModelPicker, modelOptions } from "@/features/models/ModelPicker";
+import { useModelChoice } from "@/features/models/modelChoice";
+import { detectedModel, useHarnessModels } from "@/features/models/modelStore";
+import { shortPath, useProjects } from "@/features/projects/store";
+import { useProxy, useProxyCatalog } from "@/features/proxy/proxyStore";
+import { useThreadSettings } from "@/features/threads/settings";
+import type { HarnessKind, HostId, ProtoError, RuntimeMode } from "@/gen";
+import { useIsPhone } from "@/hooks/use-media-query";
+import { DEFAULT_NEW_THREAD_WORKSPACE, drafts } from "@/lib/drafts";
+import { HARNESS_LABELS } from "@/lib/entities";
+import { projectName } from "@/lib/grouping";
+import { hostEnabled } from "@/lib/host-switch";
+import { detectedHarnesses, HARNESS_THINKING } from "@/lib/models";
+import { NewThreadDraftSession, type NewThreadDraftSnapshot } from "@/lib/newThreadDraft";
+import {
+  clearPendingDraftStart,
+  type PendingDraftStart,
+  readPendingDraftStart,
+  writePendingDraftStart,
+} from "@/lib/pendingStarts";
+import {
+  closeNewThread,
+  newStartId,
+  openNewThread,
+  startIdsSupported,
+  startRunning,
+  startThread,
+  useApp,
+} from "@/lib/store/appStore";
+import { defaultThreadHostId, localOnlyHostOptions } from "@/lib/thread-hosts";
+import {
+  isDefaultModelChoice,
+  modelEffortsOf,
+  newThreadFastSupported,
+  threadEffortChoices,
+  threadModeChoices,
+} from "@/lib/threadControls";
+import { cn } from "@/lib/utils";
+import { CHAT_DRAFT_SLOT, readStartFromOrigin, writeStartFromOrigin } from "./prefs";
+
+const HARNESSES: HarnessKind[] = ["claude_code", "codex", "opencode", "antigravity"];
+
+/** How each harness names its thinking control, under the model field. */
+const THINKING_KEYS = {
+  claude_code: "newThread.thinking.effort",
+  codex: "newThread.thinking.reasoningEffort",
+  antigravity: "newThread.thinking.modelLevel",
+} as const;
+
+/** A saved start's first line, short enough for one note. */
+function savedStartPrompt(start: PendingDraftStart): string {
+  const line = start.input.prompt.split("\n")[0]?.trim() ?? "";
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
+
+/** A path with one separator style and no trailing separators, for comparison. */
+function folderKey(path: string): string {
+  return path.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+/**
+ * A path with a leading `~` expanded against the host's home folder, the way
+ * the daemon expands it. An unknown home leaves the path alone: guessing
+ * could offer a worktree for a folder that is not the project.
+ */
+function expandHome(path: string, home: string | null): string {
+  const trimmed = path.trim();
+  if (!home) return trimmed;
+  if (trimmed === "~") return folderKey(home);
+  if (trimmed.startsWith("~/")) return folderKey(`${home}/${trimmed.slice(2)}`);
+  return trimmed;
+}
+
+/** Where the thread runs: the project's own checkout, or a new worktree. */
+type EnvMode = "local" | "worktree";
+
+/**
+ * The new-thread draft, in the main view like T3 Code's draft chat: the
+ * project it starts in at the top, an empty conversation, and the composer
+ * with its controls, followed by the branch toolbar (Local or New worktree,
+ * the branch, and whether a new worktree starts from the remote's default
+ * branch). A chat has no project: it runs in its own new folder and has no
+ * branch toolbar.
+ *
+ * The text is saved per host and folder as it is typed (see
+ * `NewThreadDraftSession`), so leaving the draft and coming back keeps it.
+ * The draft stays on screen while the start runs and closes once the thread
+ * exists; a start-from-origin that cannot reach its remote stays here and
+ * offers to start from the local branch instead.
+ */
+export function NewThreadView() {
+  const { t } = useTranslation(["dialogs", "common", "composer"]);
+  const open = useApp((state) => state.ui.newThreadOpen);
+  const hosts = useApp((state) => state.hosts);
+  const localHostId = useApp((state) => state.localHostId);
+  const connection = useApp((state) => state.connection.status);
+  const isPhone = useIsPhone();
+  useProxyCatalog();
+  useHarnessVersions();
+  useAcpAgents();
+  const agents = useHarnesses((value) => value.agents);
+  const probes = useHarnesses((value) => value.probes);
+  const probeErrors = useHarnesses((value) => value.probeErrors);
+  const probingAgents = useHarnesses((value) => value.probing);
+  const harnessRows = useHarnesses((value) => (value.loaded ? value.rows : null));
+  const threadList = useApp((state) => state.threads);
+  const threadValues = useMemo(() => Object.values(threadList), [threadList]);
+  const installed = useMemo(
+    () => harnessRows?.filter((row) => row.installed !== null).map((row) => row.harness) ?? null,
+    [harnessRows],
+  );
+  useProxy((state) => state.profiles);
+  useProxy((state) => state.catalogs);
+
+  const onlineHosts = useMemo(
+    () =>
+      Object.values(hosts)
+        .filter((host) => host.online && hostEnabled(host))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [hosts],
+  );
+
+  const preset = useApp((state) => state.ui.newThreadPreset);
+  const chooserOpen = useApp((state) => state.ui.newThreadChooserOpen);
+  const chat = preset?.chat === true;
+  const [host, setHost] = useState<HostId | "">("");
+  /** The host the draft session is bound to; empty until one resolves. */
+  const [boundHost, setBoundHost] = useState<HostId | "">("");
+  const [harness, setHarness] = useState<HarnessKind>("claude_code");
+  const [agentId, setAgentId] = useState<string | null>(null);
+  // The model starts on the harness's own default (its `default` alias: no
+  // model is passed) and follows the detected list until the person picks
+  // one. A new open, host, harness or agent starts over; h4rn never names a
+  // model itself.
+  const { model, pick: setModel } = useModelChoice(
+    harness,
+    harness === "acp" ? agentId : null,
+    `${open ? "open" : "closed"}|${boundHost}|${harness}|${agentId ?? ""}`,
+  );
+  const detected = useHarnessModels(harness, harness === "acp" ? agentId : null);
+  const [workspace, setWorkspace] = useState(DEFAULT_NEW_THREAD_WORKSPACE);
+  const threadSettings = useThreadSettings();
+  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>(threadSettings.defaultPermissionMode);
+  const [fast, setFast] = useState(false);
+  /** Run in a new checkout instead of the project's main folder. */
+  const [envMode, setEnvMode] = useState<EnvMode>("local");
+  /** Optional branch name; empty lets the daemon generate one. */
+  const [worktreeBranch, setWorktreeBranch] = useState("");
+  /** Base a new worktree on the remote's fetched default branch. */
+  const [fromOrigin, setFromOrigin] = useState(readStartFromOrigin);
+  /** A start-from-origin the daemon could not do, offered again from local. */
+  const [originError, setOriginError] = useState<ProtoError | null>(null);
+  const [prompt, setPrompt] = useState("");
+  /**
+   * The start this draft is waiting on, by start id; `null` when Start is
+   * free. It is restored from the slot's saved start on every open, so a
+   * close and reopen never re-enables Start while that start runs.
+   */
+  const [startingId, setStartingId] = useState<string | null>(null);
+  const starting = startingId !== null;
+  /**
+   * A start saved for this slot that this window is not running (it was
+   * sent before a reload, or from another tab). It is shown, and sent again
+   * only when the person presses Start: opening the draft never jumps away.
+   */
+  const [savedStart, setSavedStart] = useState<PendingDraftStart | null>(null);
+  /** Host + folder slot the prompt box is showing; one per open. */
+  const sessionRef = useRef<NewThreadDraftSession | null>(null);
+  /** The preset is applied once per target; later host-list refreshes must not reset the form. */
+  const appliedPreset = useRef<typeof preset>(null);
+  /** The first host and its draft are adopted once per open. */
+  const hostResolved = useRef(false);
+  /** The user picked the host; the view must not rebind it underneath them. */
+  const hostChosen = useRef(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const originSwitchId = useId();
+
+  const presetWorkspace = chat ? CHAT_DRAFT_SLOT : (preset?.workspace ?? undefined);
+
+  const draftSession = useCallback((): NewThreadDraftSession => {
+    sessionRef.current ??= new NewThreadDraftSession(drafts, { workspace: presetWorkspace });
+    return sessionRef.current;
+  }, [presetWorkspace]);
+
+  const showDraft = useCallback((draft: NewThreadDraftSnapshot) => {
+    setHost(draft.host);
+    setBoundHost(draft.host);
+    setWorkspace(draft.workspace);
+    setPrompt(draft.text);
+  }, []);
+
+  /** A host is usable only while it is online and this daemon allows it. */
+  const hostEligible = useCallback(
+    (hostId: HostId | "") =>
+      hostId !== "" &&
+      onlineHosts.some((candidate) => candidate.host_id === hostId) &&
+      (localHostId === null || hostId === localHostId),
+    [onlineHosts, localHostId],
+  );
+
+  useEffect(() => {
+    if (!open) {
+      sessionRef.current = null;
+      appliedPreset.current = null;
+      hostResolved.current = false;
+      hostChosen.current = false;
+      // Nothing is bound until a host resolves again, so the box and Start
+      // must not stay enabled from the previous open.
+      setHost("");
+      setBoundHost("");
+      setWorkspace(DEFAULT_NEW_THREAD_WORKSPACE);
+      setPrompt("");
+      setEnvMode("local");
+      setWorktreeBranch("");
+      setOriginError(null);
+      // The slot's saved start (if any) keeps running; the next open shows it.
+      setStartingId(null);
+      setSavedStart(null);
+      return;
+    }
+    if (sessionRef.current === null) {
+      sessionRef.current = new NewThreadDraftSession(drafts, { workspace: presetWorkspace });
+    }
+    // A new thread can only run on this daemon's host for now; prefer it even
+    // when another online host sorts first. Recompute it whenever the host
+    // list or the daemon's own host changes, so Start never points at a host
+    // this daemon would reject.
+    const defaultId = defaultThreadHostId(onlineHosts, localHostId);
+    const first = defaultId
+      ? onlineHosts.find((candidate) => candidate.host_id === defaultId)
+      : undefined;
+    if (first) {
+      const session = draftSession();
+      if (!hostResolved.current) {
+        hostResolved.current = true;
+        showDraft(session.adoptHost(first.host_id));
+        const nextHarness =
+          detectedHarnesses(HARNESSES, installed, first.harnesses)[0] ?? "claude_code";
+        setHarness(nextHarness);
+        setAgentId(null);
+      } else if (
+        // A host the user picked stays only while it is still a valid choice;
+        // when it is gone (another daemon, or the host went offline) fall back
+        // to the default host and show that slot's draft.
+        !hostEligible(session.snapshot().host) ||
+        (!hostChosen.current && session.snapshot().host !== first.host_id)
+      ) {
+        hostChosen.current = false;
+        showDraft(session.rebindHost(first.host_id));
+      }
+    }
+    // `starting` is never reset here: a host list or harness refresh during a
+    // slow start must not re-enable Start (a second click would start twice).
+  }, [
+    open,
+    onlineHosts,
+    localHostId,
+    installed,
+    presetWorkspace,
+    draftSession,
+    showDraft,
+    hostEligible,
+  ]);
+
+  // A project's own "New thread" (or the chooser) names the host and folder.
+  // Choosing another project while the draft is open moves the box to that
+  // project's own saved text.
+  useEffect(() => {
+    if (!open || !preset || appliedPreset.current === preset) return;
+    appliedPreset.current = preset;
+    const session = draftSession();
+    if (hosts[preset.host]?.online && preset.host !== session.snapshot().host) {
+      hostChosen.current = true;
+      showDraft(session.selectHost(preset.host));
+    }
+    // A chat's slot is shown, never remembered as the last folder used.
+    showDraft(
+      chat
+        ? session.showWorkspace(CHAT_DRAFT_SLOT)
+        : session.commitWorkspace(preset.workspace ?? ""),
+    );
+    setEnvMode("local");
+    setWorktreeBranch("");
+    setOriginError(null);
+    textareaRef.current?.focus();
+  }, [open, preset, chat, hosts, draftSession, showDraft]);
+
+  const selectedHost = boundHost ? hosts[boundHost] : undefined;
+  const harnessChoices = detectedHarnesses(HARNESSES, installed, selectedHost?.harnesses);
+  const selectedAgent = agentId ? agents.find((agent) => agent.id === agentId) : undefined;
+  const probe = agentId ? probes[agentId] : undefined;
+  const probeError = agentId ? probeErrors[agentId] : undefined;
+  const probing = agentId ? probingAgents[agentId] === true : false;
+  // Built-in harnesses and configured agents share one picker. A value is a
+  // harness kind, or `acp:<instance>` for a local command.
+  const harnessValue = harness === "acp" && agentId ? `acp:${agentId}` : harness;
+
+  // If detection settles and the chosen harness is not among those found,
+  // move to one that is rather than leave an undetected harness selected.
+  const firstChoice = harnessChoices[0];
+  const agentGone = harness === "acp" && !selectedAgent;
+  // An agent with a fixed folder always runs there, so the daemon refuses it
+  // for a chat (which gets a new folder of its own).
+  const agentCannotChat = (agent: { working_dir: { kind: string } }) =>
+    chat && agent.working_dir.kind === "fixed_path";
+  const agentRefused =
+    harness === "acp" && selectedAgent !== undefined && agentCannotChat(selectedAgent);
+  // Until a host is bound the view has not chosen a harness yet, so the
+  // first host's harness (picked above) is not "missing".
+  const harnessMissing =
+    boundHost !== "" &&
+    harness !== "acp" &&
+    harnessChoices.length > 0 &&
+    !harnessChoices.includes(harness);
+  useEffect(() => {
+    if (!open) return;
+    if (!harnessMissing && !agentGone && !agentRefused) return;
+    if (!firstChoice) return;
+    setHarness(firstChoice);
+    setAgentId(null);
+  }, [open, harnessMissing, agentGone, agentRefused, firstChoice]);
+
+  // The model list comes from the agent's own handshake. Probe once when the
+  // picker selects it; the daemon starts the command once and stops it. A
+  // device without admin cannot probe, and the failure is remembered so the
+  // picker does not retry on every render or selection. One probe at a time.
+  useEffect(() => {
+    if (!open || !agentId || probes[agentId] || probeErrors[agentId]) return;
+    if (probingAgents[agentId] === true) return;
+    void probeAcpAgent(agentId);
+  }, [open, agentId, probes, probeErrors, probingAgents]);
+
+  // A failed probe falls back to the result the daemon stored in the list.
+  const probeFailed = Boolean(probeError) || Boolean(probe?.error);
+  const agentModels = acpModelChoices(probe, probeFailed, selectedAgent?.models);
+  const modelIds = [
+    ...new Set([...detected.map((entry) => entry.id), ...(harness === "acp" ? agentModels : [])]),
+  ];
+  const modelStatus = useModelStatus(
+    harness,
+    harness === "acp" ? agentId : null,
+    harness === "acp"
+      ? (selectedAgent?.name ?? t("newThread.agent.theAgent"))
+      : HARNESS_LABELS[harness],
+    model,
+  );
+  // Only a mode h4rn can actually select is offered; an agent that names its
+  // own modes is left alone.
+  const agentModes = acpModeChoices(probe, probeFailed, selectedAgent?.modes);
+  const runtimeModeChoices =
+    harness === "acp" ? threadModeChoices("acp", agentModes) : threadModeChoices(harness);
+  const modeManagedByAgent = harness === "acp" && runtimeModeChoices.length === 0;
+  // Open on this device's default for new threads; a harness that cannot honour
+  // it falls back to the first mode it offers below.
+  useEffect(() => {
+    if (!open) return;
+    setRuntimeMode(threadSettings.defaultPermissionMode);
+  }, [open, threadSettings.defaultPermissionMode]);
+  // The levels come from the chosen model as the harness listed it. A
+  // configured agent's probe names the levels of its session's default model
+  // only.
+  const modelEfforts = modelEffortsOf(detectedModel(detected, model.trim()));
+  const agentEfforts =
+    harness === "acp" && isDefaultModelChoice(model, detected)
+      ? acpEffortChoices(probe, probeFailed, selectedAgent?.efforts)
+      : undefined;
+  const efforts = threadEffortChoices(harness, undefined, modelEfforts, agentEfforts);
+  const [reasoningEffort, setReasoningEffort] = useEffortChoice(efforts);
+  const effortKey = efforts.join(",");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new set of levels is a new model or harness, whose fast tier is its own.
+  useEffect(() => {
+    setFast(false);
+  }, [effortKey]);
+  // Fast belongs to the chosen model: the threads on this host are the only
+  // per-model answers this device has, so an unknown model shows no switch.
+  const fastAvailable = newThreadFastSupported(harness, boundHost, model, threadValues);
+  useEffect(() => {
+    if (!fastAvailable) setFast(false);
+  }, [fastAvailable]);
+  useEffect(() => {
+    if (!open) return;
+    if (modeManagedByAgent) {
+      if (runtimeMode !== "approval_required") setRuntimeMode("approval_required");
+      return;
+    }
+    if (runtimeModeChoices.length === 0) return;
+    if (runtimeModeChoices.some((choice) => choice.value === runtimeMode)) return;
+    const first = runtimeModeChoices[0];
+    if (first) setRuntimeMode(first.value);
+  }, [open, modeManagedByAgent, runtimeMode, runtimeModeChoices]);
+  // A fixed working directory is where the agent runs, whatever the project:
+  // show it and use it.
+  const fixedWorkspace =
+    harness === "acp" && selectedAgent?.working_dir.kind === "fixed_path"
+      ? selectedAgent.working_dir.path
+      : null;
+  const effectiveWorkspace = fixedWorkspace ?? workspace;
+  // A worktree needs a repository, so it is offered only for a registered git
+  // project on this host. The daemon still checks again.
+  const projects = useProjects((value) => value.projects);
+  const hostHome = useProjects((value) => value.home);
+  const workspacePath = expandHome(effectiveWorkspace, hostHome);
+  const project = chat
+    ? undefined
+    : projects.find(
+        (candidate) =>
+          candidate.host === boundHost && folderKey(candidate.path) === folderKey(workspacePath),
+      );
+  const gitProject =
+    !chat &&
+    fixedWorkspace === null &&
+    projects.some((candidate) => {
+      if (!candidate.git || candidate.host !== boundHost) return false;
+      // The daemon resolves the folder to its repository's top level, so a
+      // subfolder of a registered project is a valid place to start one too.
+      const projectPath = folderKey(candidate.path);
+      const folder = folderKey(workspacePath);
+      return folder === projectPath || folder.startsWith(`${projectPath}/`);
+    });
+  useEffect(() => {
+    if (!gitProject) {
+      setEnvMode("local");
+      setWorktreeBranch("");
+    }
+  }, [gitProject]);
+  const worktree = gitProject && envMode === "worktree";
+  const offline = connection !== "online";
+  const attachments = useAttachmentDrafts("new-thread", {
+    enabled: !offline && Boolean(boundHost),
+    disabledReason: offline ? t("newThread.reconnectToAttach") : t("newThread.pickHostFirst"),
+  });
+
+  useAttachShortcut(attachments.openPicker, open && !offline && Boolean(boundHost));
+
+  useEffect(() => {
+    if (!open) attachments.clear();
+    // Clearing on close drops stale drafts between sessions.
+  }, [open, attachments.clear]);
+
+  // Straight into typing, like T3: once the chooser has closed (its modal
+  // keeps the page inert while it animates out, and then returns focus to
+  // where it was opened), the task box takes focus. A few tries cover the
+  // exit animation; nothing is taken from a field the person moved to.
+  useEffect(() => {
+    if (!open || chooserOpen || !preset) return;
+    const box = textareaRef.current;
+    if (!box) return;
+    const timers = [0, 60, 180, 360].map((delay) =>
+      window.setTimeout(() => {
+        const active = document.activeElement;
+        if (active === box) return;
+        if (active && active !== document.body && active.closest("[data-testid=new-thread-view]"))
+          return;
+        box.focus();
+      }, delay),
+    );
+    return () => {
+      for (const timer of timers) window.clearTimeout(timer);
+    };
+  }, [open, chooserOpen, preset]);
+
+  // Escape leaves the draft (its text stays saved), unless a popup or the
+  // chooser is on top: those handle Escape themselves first.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector("[role=dialog], [role=listbox], [role=menu]")) return;
+      closeNewThread();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  const target = (): string => (chat ? "" : (fixedWorkspace ?? workspace));
+  const disabledReason =
+    attachments.blockedReason ??
+    (offline
+      ? t("newThread.reconnectToStart")
+      : !boundHost || !hostEligible(boundHost)
+        ? t("newThread.noHostAvailable")
+        : savedStart
+          ? null
+          : !preset
+            ? t("newThread.chooseFirst")
+            : !model.trim()
+              ? t("common:models.chooseFirst")
+              : !prompt.trim() && attachments.attachments.length === 0
+                ? t("newThread.describeFirst")
+                : null);
+  const canStart = !starting && disabledReason === null;
+
+  /**
+   * Sends one start and settles the draft when the daemon answers. A start
+   * that is already running in this window is joined, not sent twice.
+   */
+  const runStart = useCallback(
+    async (pending: PendingDraftStart | null, input: PendingDraftStart["input"], key: string) => {
+      setStartingId(key);
+      setOriginError(null);
+      const result = await startThread({
+        ...input,
+        ...(pending ? { startId: pending.startId } : {}),
+        fromDraft: true,
+      });
+      if (pending) clearPendingDraftStart(pending);
+      setStartingId((current) => (current === key ? null : current));
+      return result;
+    },
+    [],
+  );
+
+  /** Clears what a successful start sent, unless newer text replaced it. */
+  const settleStarted = useCallback(
+    (submission: PendingDraftStart["submission"], isChat: boolean) => {
+      const session = sessionRef.current;
+      if (session) {
+        // Only the text's own slot, and only while it still holds the
+        // revision that was sent: newer text from another tab survives.
+        session.clearSubmitted(submission);
+        setPrompt(session.snapshot().text);
+      } else {
+        drafts.clearNewThreadDraftIfRevision(
+          submission.host,
+          submission.slotWorkspace,
+          submission.revision,
+        );
+      }
+      if (!isChat) drafts.writeLastWorkspace(submission.host, submission.workspace);
+      // The tray is shared by every draft: a draft opened for another project
+      // while this start ran keeps what was added to it.
+      const shown = session?.snapshot();
+      if (
+        !shown ||
+        (shown.host === submission.host && shown.workspace === submission.slotWorkspace)
+      ) {
+        attachments.clear();
+      }
+    },
+    [attachments.clear],
+  );
+
+  /**
+   * Sends a saved start again under its own start id, which the daemon runs
+   * at most once: it answers with the thread that start made, or its refusal.
+   */
+  const resendSaved = useCallback(
+    async (pending: PendingDraftStart) => {
+      setSavedStart(null);
+      const result = await runStart(pending, pending.input, pending.startId);
+      if (result.ok) settleStarted(pending.submission, pending.input.chat === true);
+      else if (result.error.code === "origin_unavailable") setOriginError(result.error);
+    },
+    [runStart, settleStarted],
+  );
+
+  // A start saved for the slot on screen has not answered yet. One this
+  // window is still running is joined, so Start stays busy. Any other (sent
+  // before a reload, or from another tab) is only shown: Start sends it
+  // again, never the open itself.
+  useEffect(() => {
+    if (!open || !boundHost) return;
+    const pending = readPendingDraftStart(boundHost, workspace);
+    if (pending && startRunning(pending.startId)) {
+      setSavedStart(null);
+      void resendSaved(pending);
+      return;
+    }
+    setSavedStart(pending);
+  }, [open, boundHost, workspace, resendSaved]);
+
+  const submit = async (options: { fromOrigin?: boolean } = {}) => {
+    if (starting || attachments.blockedReason) return;
+    if (savedStart) {
+      await resendSaved(savedStart);
+      return;
+    }
+    if (!preset) return;
+    // Cmd+Enter with no host yet: nothing has been committed or saved.
+    const session = draftSession();
+    const draft = session.submission(target() || CHAT_DRAFT_SLOT);
+    if (!draft || !hostEligible(draft.host)) return;
+    if (!model.trim()) return;
+    if (!draft.text.trim() && attachments.attachments.length === 0) return;
+    const origin = options.fromOrigin ?? fromOrigin;
+    const input: PendingDraftStart["input"] = {
+      host: draft.host,
+      harness,
+      agentId: harness === "acp" ? agentId : null,
+      // A fixed directory replaces the thread workspace: the thread row and
+      // Files/Changes must name where the agent really runs. A chat's folder
+      // is made by the daemon.
+      workspacePath: chat ? "" : (fixedWorkspace ?? draft.workspace),
+      model: model.trim(),
+      prompt: draft.text.trim(),
+      attachments: attachments.attachments,
+      runtimeMode,
+      reasoningEffort,
+      fast,
+      worktree: worktree ? (worktreeBranch.trim() === "" ? true : worktreeBranch.trim()) : null,
+      startFromOrigin: worktree && origin,
+      chat,
+    };
+    // Saved with the draft's slot before it is sent, so a lost answer is
+    // asked for again under the same id instead of starting twice.
+    const pending: PendingDraftStart | null = startIdsSupported()
+      ? { startId: newStartId(), input, submission: draft, at: Date.now() }
+      : null;
+    if (pending) writePendingDraftStart(pending);
+    const result = await runStart(pending, input, pending?.startId ?? "local");
+    if (result.ok) {
+      settleStarted(draft, chat);
+      return;
+    }
+    if (result.error.code === "origin_unavailable") setOriginError(result.error);
+  };
+
+  if (!open) return null;
+
+  const title = chat ? t("newThread.chatTitle") : t("newThread.title");
+  const targetName = chat
+    ? t("newThread.chooser.noProject")
+    : preset
+      ? (project?.name ?? projectName(effectiveWorkspace))
+      : t("newThread.chooseProject");
+  const shownPath = shortPath(effectiveWorkspace, hostHome);
+  const hostOptions = localOnlyHostOptions(onlineHosts, localHostId, t("newThread.hostLocalOnly"));
+
+  const targetButton = (
+    <Tip label={t("newThread.changeProject")}>
+      <button
+        type="button"
+        className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-fg hover:bg-hover focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-ring"
+        aria-label={t("newThread.changeProjectNamed", { name: targetName })}
+        onClick={() => openNewThread()}
+      >
+        {chat ? (
+          <MessageSquareDashedIcon className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+        ) : gitProject ? (
+          <FolderGit2Icon className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+        ) : (
+          <FolderIcon className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+        )}
+        <span className="truncate">{targetName}</span>
+        <ChevronDownIcon className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+      </button>
+    </Tip>
+  );
+
+  // The host sits with the branch toolbar, in the composer controls' style.
+  const hostChip =
+    onlineHosts.length > 0 ? (
+      <CompactPicker
+        kind="host"
+        label={t("fields.host")}
+        placeholder={t("fields.noOnlineHosts")}
+        value={host}
+        groups={[{ key: "hosts", label: t("fields.host"), options: hostOptions }]}
+        side="top"
+        align="start"
+        triggerClassName="q-model -ms-1.5"
+        onChange={(value) => {
+          if (value === "") return;
+          const nextHost = hosts[value];
+          const nextHarness = detectedHarnesses(HARNESSES, installed, nextHost?.harnesses)[0];
+          // Reselecting the bound host changes nothing: the harness and
+          // model chosen there must survive it.
+          const hostChanged = value !== boundHost;
+          hostChosen.current = true;
+          showDraft(draftSession().selectHost(value));
+          if (nextHarness && harness !== "acp" && hostChanged) {
+            setHarness(nextHarness);
+            setAgentId(null);
+          }
+        }}
+      />
+    ) : null;
+
+  const harnessName =
+    harness === "acp"
+      ? (selectedAgent?.name ?? t("newThread.agent.theAgent"))
+      : HARNESS_LABELS[harness];
+  // The same compact triggers as a thread's composer: the harness (or
+  // configured agent), the model grouped under it, the thinking level with
+  // the speed tier, and the permission mode.
+  const controls = (
+    <div
+      className={cn(
+        "q-tctrls",
+        // One row on a phone that scrolls sideways, so the box keeps its height
+        // and Start stays in thumb reach.
+        isPhone && "flex-1 overflow-x-auto [scrollbar-width:none] [&>*]:shrink-0",
+      )}
+    >
+      <CompactPicker
+        kind="harness"
+        label={t("fields.harness")}
+        placeholder={t("newThread.noHarness")}
+        value={harnessValue === harness && !harnessChoices.includes(harness) ? "" : harnessValue}
+        groups={[
+          {
+            key: "harnesses",
+            label: t("newThread.harnesses"),
+            options: harnessChoices.map((option) => ({
+              value: option as string,
+              label: HARNESS_LABELS[option],
+            })),
+          },
+          {
+            key: "agents",
+            label: t("newThread.acpAgents"),
+            options: acpPickerOptions([], agents).map((option, index) => {
+              const agent = agents[index];
+              return agent && agentCannotChat(agent)
+                ? { ...option, disabled: true, hint: t("newThread.agentFixedNoChat") }
+                : option;
+            }),
+          },
+        ]}
+        onChange={(next) => {
+          if (next.startsWith("acp:")) {
+            setHarness("acp");
+            setAgentId(next.slice(4));
+            return;
+          }
+          setHarness(next as HarnessKind);
+          setAgentId(null);
+        }}
+      />
+      <ModelPicker
+        label={t("fields.model")}
+        placeholder={t("common:models.choose")}
+        // A probe from this device can name models the stored list does not
+        // have yet.
+        groups={[{ key: "harness", label: harnessName, options: modelOptions(modelIds, detected) }]}
+        value={model}
+        onPick={(next) => setModel(next.trim())}
+        footer={
+          <ModelStatus
+            harness={harness}
+            agentId={harness === "acp" ? agentId : null}
+            name={harnessName}
+            value={model}
+          />
+        }
+      />
+      <EffortPicker
+        efforts={efforts}
+        value={reasoningEffort}
+        onChange={setReasoningEffort}
+        defaultHint={t("composer:controls.harnessDefaultHint")}
+        fast={{
+          offered: fastAvailable,
+          value: fast,
+          onChange: setFast,
+          note: t("newThread.fastHint"),
+        }}
+      />
+      <PermissionPicker
+        modes={runtimeModeChoices}
+        value={runtimeMode}
+        onChange={setRuntimeMode}
+        // Quiet unless it differs from the mode new threads start in, as in
+        // a thread's composer.
+        showLabel={runtimeMode !== threadSettings.defaultPermissionMode}
+      />
+    </div>
+  );
+
+  // Only a problem with the model list needs words here; the count and what
+  // `default` means are in the suggestions themselves.
+  const modelProblem = modelStatus.line?.tone === "error" ? modelStatus.line.text : null;
+  const note = modelProblem
+    ? modelProblem
+    : harness === "acp" && (probing || probe?.error || probeError)
+      ? probing
+        ? t("newThread.agent.readingModels")
+        : (probe?.error ?? t("newThread.agent.probeFailed", { error: probeError }))
+      : harness !== "acp" &&
+          HARNESS_THINKING[harness] &&
+          efforts.length === 0 &&
+          // A model whose CLI says it has no effort control gets no note.
+          modelEfforts !== null &&
+          harness in THINKING_KEYS
+        ? t(THINKING_KEYS[harness as keyof typeof THINKING_KEYS])
+        : null;
+
+  const branchToolbar = chat ? (
+    <p className="m-0 flex min-w-0 items-center gap-1.5 text-xs text-fg-3">
+      <MessageSquareDashedIcon className="size-3.5 shrink-0" aria-hidden />
+      {t("newThread.branch.chatFolder")}
+    </p>
+  ) : fixedWorkspace ? (
+    <p className="m-0 flex min-w-0 items-center gap-1.5 text-xs text-fg-3">
+      <FolderIcon className="size-3.5 shrink-0" aria-hidden />
+      <span className="truncate">{t("newThread.branch.fixed", { path: shownPath })}</span>
+    </p>
+  ) : gitProject ? (
+    // Its parts join the row under the composer, so on a narrow screen they
+    // wrap after the host as one flow instead of stacking beside it.
+    <div className="contents">
+      <SegmentedControl
+        aria-label={t("newThread.branch.where")}
+        value={envMode}
+        onValueChange={(value) => {
+          setEnvMode(value as EnvMode);
+          setOriginError(null);
+        }}
+        size="sm"
+      >
+        <SegmentedControlItem value="local">{t("newThread.branch.local")}</SegmentedControlItem>
+        <SegmentedControlItem value="worktree">
+          {t("newThread.branch.worktree")}
+        </SegmentedControlItem>
+      </SegmentedControl>
+      {worktree ? (
+        <>
+          <label className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md bg-fill px-2 text-xs text-fg-2 focus-within:outline-2 focus-within:outline-solid focus-within:outline-ring">
+            <GitBranchIcon className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+            <input
+              id="new-thread-worktree-branch"
+              value={worktreeBranch}
+              onChange={(event) => setWorktreeBranch(event.target.value)}
+              placeholder={t("newThread.worktree.branchPlaceholder")}
+              aria-label={t("newThread.worktree.branchLabel")}
+              spellCheck={false}
+              className="w-36 min-w-0 bg-transparent font-mono text-xs text-fg outline-none placeholder:font-sans placeholder:text-fg-3"
+            />
+          </label>
+          <label
+            htmlFor={originSwitchId}
+            className="inline-flex h-7 cursor-pointer items-center gap-1.5 text-xs text-fg-2"
+          >
+            <RefreshCwIcon className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+            {t("newThread.branch.fromOrigin")}
+            {/* On the switch itself: it takes focus, so the hint is read
+                with its name and shows from the keyboard too. */}
+            <Tip label={t("newThread.branch.fromOriginHint")} type="description">
+              <Switch
+                id={originSwitchId}
+                checked={fromOrigin}
+                aria-label={t("newThread.branch.fromOriginLabel")}
+                onCheckedChange={(checked) => {
+                  setFromOrigin(checked);
+                  writeStartFromOrigin(checked);
+                  setOriginError(null);
+                }}
+              />
+            </Tip>
+          </label>
+        </>
+      ) : (
+        <span className="min-w-0 truncate text-xs text-fg-3">
+          {t("newThread.branch.localHint", { path: shownPath })}
+        </span>
+      )}
+    </div>
+  ) : preset ? (
+    <p className="m-0 flex min-w-0 items-center gap-1.5 text-xs text-fg-3">
+      <FolderIcon className="size-3.5 shrink-0" aria-hidden />
+      <span className="truncate">{t("newThread.branch.plain", { path: shownPath })}</span>
+    </p>
+  ) : null;
+
+  return (
+    <section
+      aria-label={title}
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+      data-testid="new-thread-view"
+    >
+      <header className="q-th-head" style={{ gap: 8 }}>
+        <h1 className="m-0 shrink-0 text-base font-semibold tracking-[-0.01em]">{title}</h1>
+        <span className="text-fg-3" aria-hidden>
+          /
+        </span>
+        <div className="flex min-w-0 flex-1 items-center">{targetButton}</div>
+        <Tip label={t("newThread.close")}>
+          <button
+            type="button"
+            className="q-ibtn"
+            aria-label={t("newThread.close")}
+            onClick={closeNewThread}
+          >
+            <XIcon className="q-icon" strokeWidth={1.5} aria-hidden />
+          </button>
+        </Tip>
+      </header>
+
+      <div className="flex min-h-0 flex-1 flex-col justify-end overflow-y-auto">
+        <div className="q-col w-full pb-6">
+          <p className="m-0 text-xl font-semibold tracking-[-0.02em] text-fg">
+            {chat ? t("newThread.chatHeading") : targetName}
+          </p>
+          <p className="mt-1 mb-0 text-sm text-fg-2">
+            {chat
+              ? t("newThread.chatLede")
+              : selectedHost && preset
+                ? t("newThread.lede", { path: shownPath, host: selectedHost.name })
+                : !selectedHost
+                  ? t("newThread.pairHost")
+                  : t("newThread.chooseLede")}
+          </p>
+        </div>
+      </div>
+
+      <div className="q-dock">
+        <div className="q-col w-full" style={{ gap: 8 }}>
+          {originError ? (
+            <div
+              role="alert"
+              className="flex flex-col gap-2 rounded-lg bg-warn-soft px-3 py-2.5 text-sm text-fg sm:flex-row sm:items-center"
+            >
+              <p className="m-0 min-w-0 flex-1">
+                <span className="font-medium">{t("newThread.origin.title")}</span>{" "}
+                <span className="text-fg-2">{originError.message}</span>
+              </p>
+              <div className="flex shrink-0 gap-1.5">
+                <Button size="sm" variant="ghost" onClick={() => void submit()}>
+                  {t("newThread.origin.retry")}
+                </Button>
+                <Button size="sm" onClick={() => void submit({ fromOrigin: false })}>
+                  {t("newThread.origin.local")}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          {savedStart && !starting ? (
+            <p role="status" className="m-0 px-1 text-xs text-fg-2">
+              {t("newThread.savedStart", { prompt: savedStartPrompt(savedStart) })}
+            </p>
+          ) : null}
+
+          <fieldset
+            aria-label={t("newThread.composer")}
+            className="q-composer"
+            style={{ margin: 0, minWidth: 0 }}
+          >
+            <AttachmentTray
+              tasks={attachments.tasks}
+              onRemove={attachments.remove}
+              onRetry={attachments.retry}
+            />
+            <input
+              ref={attachments.inputRef}
+              type="file"
+              multiple
+              accept={FILE_ACCEPT}
+              aria-label={t("newThread.attachFiles")}
+              className="sr-only"
+              tabIndex={-1}
+              onChange={(event) => attachments.onInputChange(event.target.files)}
+            />
+            <div className="q-comp-in">
+              <textarea
+                ref={textareaRef}
+                id="new-thread-task"
+                // biome-ignore lint/a11y/noAutofocus: the draft exists to be typed in; T3 focuses it too.
+                autoFocus
+                data-autofocus
+                aria-label={t("fields.task")}
+                disabled={!boundHost}
+                value={prompt}
+                rows={isPhone ? 3 : 4}
+                style={{ height: "auto", minHeight: isPhone ? 63 : 84 }}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setPrompt(value);
+                  draftSession().setText(value);
+                }}
+                onPaste={(event) => {
+                  const files = Array.from(event.clipboardData.files);
+                  if (files.length > 0) {
+                    event.preventDefault();
+                    attachments.addFiles(files);
+                    return;
+                  }
+                  const pasted = event.clipboardData.getData("text/plain");
+                  if (attachments.addPastedText(pasted)) event.preventDefault();
+                }}
+                onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                    event.preventDefault();
+                    void submit();
+                  }
+                }}
+                placeholder={
+                  !boundHost
+                    ? t("newThread.connecting")
+                    : chat
+                      ? t("newThread.chatPlaceholder")
+                      : t("newThread.placeholder")
+                }
+              />
+            </div>
+            <div
+              className={cn("q-comp-f", isPhone ? "flex-nowrap gap-1.5" : "flex-wrap")}
+              style={{ rowGap: 6 }}
+            >
+              <Tip label={offline ? t("newThread.reconnectToAttach") : t("newThread.attachTitle")}>
+                <button
+                  type="button"
+                  className="q-ibtn"
+                  disabled={offline || !boundHost}
+                  onClick={attachments.openPicker}
+                  aria-label={t("newThread.attachFiles")}
+                >
+                  <PaperclipIcon className="q-icon" strokeWidth={1.5} aria-hidden />
+                </button>
+              </Tip>
+              {isPhone ? null : <span className="grow" />}
+              {controls}
+              <button
+                type="button"
+                className={cn("q-send", canStart && "ready")}
+                disabled={!canStart}
+                onClick={() => void submit()}
+                title={disabledReason ?? undefined}
+                aria-label={
+                  starting
+                    ? t("newThread.starting")
+                    : savedStart
+                      ? t("newThread.checkStart")
+                      : t("newThread.start")
+                }
+              >
+                <ArrowUpIcon className="q-icon" strokeWidth={2} aria-hidden />
+              </button>
+            </div>
+          </fieldset>
+
+          <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-1">
+            {hostChip}
+            {branchToolbar}
+            {note ? (
+              <span
+                role={modelProblem ? "alert" : undefined}
+                className={cn("text-xs", modelProblem ? "text-destructive" : "text-fg-3")}
+              >
+                {note}
+              </span>
+            ) : null}
+            <span className="ms-auto hidden shrink-0 items-center gap-1.5 text-xs text-fg-3 sm:inline-flex">
+              <Kbd>
+                {MOD} {ENTER}
+              </Kbd>
+              {starting
+                ? worktree && fromOrigin
+                  ? t("newThread.fetching")
+                  : t("newThread.starting")
+                : t("newThread.startShortcut")}
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

@@ -239,6 +239,9 @@ async fn create_parent_with(
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
+            start_id: None,
         })
         .await
         .expect("create parent")

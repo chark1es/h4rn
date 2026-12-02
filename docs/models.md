@@ -46,8 +46,9 @@ turned on would reach the proxy with no model, so its next session refuses to st
 harness now routes through <profile>; choose one of its models" (shown translated in the thread)
 until a model from the profile is picked.
 
-The New thread dialog, the inbox composer, a harness switch and a delegated subagent on another
-harness start on that entry and follow the list until the person picks or types a model. With
+The new-thread draft (opened from the project chooser, a project's own New thread, or the inbox's
+start screen, `InboxStart`), a harness switch and a delegated subagent on another harness start on
+that entry and follow the list until the person picks or types a model. With
 nothing detected the field stays empty and Start is disabled. The daemon refuses a blank model;
 `default` is accepted.
 

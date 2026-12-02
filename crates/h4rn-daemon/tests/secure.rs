@@ -528,6 +528,9 @@ async fn create_thread_over_secure() -> ThreadSummary {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
+            start_id: None,
         })
         .await
         .expect("create thread over secure transport");
@@ -724,6 +727,9 @@ async fn a_large_prompt_fits_the_paired_frames_and_is_replayed_whole() {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
+            start_id: None,
         })
         .await
         .expect("create thread")
@@ -902,6 +908,9 @@ async fn legacy_rows_replay_whole_and_in_order_over_the_paired_transport() {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
+            start_id: None,
         })
         .await
         .expect("create thread")
@@ -1421,6 +1430,9 @@ fn create_thread_in(host: h4rn_protocol::HostId, workspace: &str) -> ClientReque
         reasoning_effort: None,
         fast: false,
         worktree: None,
+        start_from_origin: false,
+        chat: false,
+        start_id: None,
     }
 }
 

@@ -66,6 +66,11 @@
     "count_other": "{{harness}} のモデル {{count, number}} 件。",
     "defaultFollows": "デフォルトは {{harness}} の設定に従います。",
     "typeId": "モデル ID を入力…",
-    "typeIdLabel": "モデル ID"
+    "typeIdLabel": "モデル ID",
+    "search": "モデルを検索",
+    "searchOrType": "検索、またはモデル ID を入力",
+    "useTyped": "「{{model}}」を使う",
+    "noMatch": "一致するモデルはありません。",
+    "current": "（現在）"
   }
 }

@@ -174,6 +174,9 @@ async fn real_claude_daemon_round_trip_and_resume() {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
+            start_id: None,
         })
         .await
         .expect("create thread");

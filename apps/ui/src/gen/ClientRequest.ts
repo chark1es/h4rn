@@ -128,7 +128,41 @@ fast: boolean,
 /**
  * Run in an isolated git worktree, optionally naming the branch.
  */
-worktree: WorktreeRequest | null, } | { "type": "fork_thread", 
+worktree: WorktreeRequest | null, 
+/**
+ * Start the new worktree's branch from the remote's default branch.
+ *
+ * The daemon fetches the remote first (the current branch's remote,
+ * else `origin`, else the only remote) and branches from the fresh
+ * remote-tracking commit, so the thread starts on what is published
+ * now rather than on whatever the local checkout last pulled. Only a
+ * worktree on a new branch uses it: a local thread runs in the
+ * project's own checkout, and an existing branch keeps its history.
+ * A remote that is missing or cannot be reached is refused with
+ * [`crate::ProtoErrorCode::OriginUnavailable`]; nothing is created.
+ */
+start_from_origin?: boolean, 
+/**
+ * Start a chat: a thread with no project.
+ *
+ * The daemon gives the chat its own new, empty folder under its
+ * managed chats folder and ignores `workspace_path`. A chat cannot
+ * use a worktree.
+ */
+chat?: boolean, 
+/**
+ * Client-generated id for this start, normally a UUID.
+ *
+ * Makes the start idempotent: a second `create_thread` with the same
+ * id never makes a second thread. While the first is still running
+ * it waits for that outcome; once it has finished it gets the same
+ * answer (`thread_created` for the thread it made, or the same
+ * error). A client resends with the same id after a timeout, a
+ * dropped connection or a reopened draft to learn what happened.
+ * The created thread's summary carries it back as
+ * [`crate::ThreadSummary::start_id`].
+ */
+start_id?: string, } | { "type": "fork_thread", 
 /**
  * Thread to copy.
  */
@@ -1742,7 +1776,52 @@ host: HostId,
 /**
  * Directory to list; `None` or `~` lists the home directory.
  */
-path: string | null, } | { "type": "get_guest_sharing", 
+path: string | null, } | { "type": "start_project_clone", 
+/**
+ * Host that clones.
+ */
+host: HostId, 
+/**
+ * Clone URL, or `owner/repo` for GitHub.
+ */
+url: string, 
+/**
+ * Existing folder to clone into; `None` uses the h4rn-managed root
+ * (see [`Self::GetProjectSettings`]), created when missing.
+ */
+parent: string | null, 
+/**
+ * Folder name; defaults to the repository name.
+ */
+folder: string | null, 
+/**
+ * Display name; defaults to the folder name.
+ */
+name: string | null, } | { "type": "cancel_project_clone", 
+/**
+ * Host that runs the clone.
+ */
+host: HostId, 
+/**
+ * Clone to stop.
+ */
+clone_id: string, } | { "type": "list_project_clones", 
+/**
+ * Host to ask.
+ */
+host: HostId, } | { "type": "get_project_settings", 
+/**
+ * Host to ask.
+ */
+host: HostId, } | { "type": "set_project_settings", 
+/**
+ * Host to change.
+ */
+host: HostId, 
+/**
+ * New root folder (`~` expands); `None` goes back to `~/h4rn`.
+ */
+managed_root: string | null, } | { "type": "get_guest_sharing", 
 /**
  * Thread to report.
  */

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ProjectClone } from "@/gen";
 // Starts i18n with the English catalogue, as main.tsx does in the app.
 import "@/lib/i18n";
 
@@ -31,15 +32,78 @@ const importState = {
   },
 };
 
+const cloneState: {
+  clones: Record<string, ProjectClone>;
+  watching: string | null;
+  settings: { managed_root: string; default_managed_root: string } | null;
+} = {
+  clones: {},
+  watching: null,
+  settings: { managed_root: "/home/me/h4rn", default_managed_root: "/home/me/h4rn" },
+};
+
+const clones = vi.hoisted(() => ({
+  startClone: vi.fn(async () => ({ error: "nope" })),
+  cancelClone: vi.fn(async () => undefined),
+  forgetClone: vi.fn(),
+}));
+
+function running(patch: Partial<ProjectClone> = {}): ProjectClone {
+  return {
+    clone_id: "cln_1",
+    host: "host_box",
+    url: "https://github.com/torvalds/linux.git",
+    path: "/home/me/h4rn/linux",
+    state: "running",
+    stage: "receiving",
+    stage_percent: 45,
+    percent: 36,
+    received_bytes: 1_288_490_189,
+    bytes_per_second: 26_214_400,
+    stalled: false,
+    error: null,
+    project: null,
+    reused: false,
+    started_at: "2026-12-01T00:00:00Z",
+    finished_at: null,
+    ...patch,
+  };
+}
+
+vi.mock("./cloneStore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./cloneStore")>();
+  return {
+    ...actual,
+    useClones: (selector: (state: typeof cloneState) => unknown) => selector(cloneState),
+    getCloneState: () => cloneState,
+    startClone: clones.startClone,
+    cancelClone: clones.cancelClone,
+    forgetClone: clones.forgetClone,
+    cloneDialogShown: vi.fn(),
+    loadClones: vi.fn(async () => undefined),
+    loadProjectSettings: vi.fn(async () => undefined),
+  };
+});
+
 vi.mock("@/lib/store/appStore", () => ({
   useApp: (selector: (state: typeof appState) => unknown) => selector(appState),
   closeAddProject: vi.fn(),
   pushToast: vi.fn(),
+  getState: () => appState,
+  getClient: vi.fn(),
+}));
+
+const projectsStore = vi.hoisted(() => ({
+  addProject: vi.fn(async (_source: unknown) => ({ error: "nope" }) as unknown),
 }));
 
 vi.mock("./store", () => ({
   shortPath: (path: string) => path,
-  addProject: vi.fn(),
+  useProjects: (selector: (state: { home: string | null }) => unknown) =>
+    selector({ home: "/home/me" }),
+  getProjectsState: () => ({ home: "/home/me" }),
+  rememberProject: vi.fn(),
+  addProject: projectsStore.addProject,
   browseDirectories: vi.fn(async () => ({
     listing: {
       path: "/code",
@@ -60,9 +124,23 @@ vi.mock("./ImportPanel", () => ({
   submitImport: vi.fn(),
 }));
 
+import {
+  beginAddThenThread,
+  clearPendingAdd,
+  pendingAdd,
+} from "@/features/newThread/continueAfterAdd";
 import { AddProjectDialog, joinPath } from "./AddProjectDialog";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearPendingAdd();
+});
+
+beforeEach(() => {
+  cloneState.clones = {};
+  cloneState.watching = null;
+  vi.clearAllMocks();
+});
 
 describe("AddProjectDialog", () => {
   it("shows the import status instead of a spinner while a run is going", () => {
@@ -73,6 +151,113 @@ describe("AddProjectDialog", () => {
     expect(screen.getByTestId("import-panel")).toBeDefined();
     expect(screen.getByRole("button", { name: "Importing…" })).toBeDefined();
     expect(document.querySelector(".animate-spin")).toBeNull();
+  });
+});
+
+describe("AddProjectDialog clone", () => {
+  it("clones into the managed folder without asking where", async () => {
+    render(<AddProjectDialog />);
+    fireEvent.click(screen.getByRole("radio", { name: /Clone repository/ }));
+
+    expect(screen.queryByRole("list", { name: "Folders" })).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "Repository" }), {
+      target: { value: "torvalds/linux" },
+    });
+    expect(screen.getByText("Clones into /home/me/h4rn/linux.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
+
+    await waitFor(() =>
+      expect(clones.startClone).toHaveBeenCalledWith({
+        url: "torvalds/linux",
+        parent: null,
+        folder: null,
+      }),
+    );
+    expect(await screen.findByRole("alert")).toBeDefined();
+  });
+
+  it("picks another folder for one clone under Advanced", async () => {
+    render(<AddProjectDialog />);
+    fireEvent.click(screen.getByRole("radio", { name: /Clone repository/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Repository" }), {
+      target: { value: "acme/api" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await screen.findByRole("list", { name: "Folders" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Folder name" }), {
+      target: { value: "api-copy" },
+    });
+    await waitFor(() => expect(screen.getByText("Clones into /code/api-copy.")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
+
+    await waitFor(() =>
+      expect(clones.startClone).toHaveBeenCalledWith({
+        url: "acme/api",
+        parent: "/code",
+        folder: "api-copy",
+      }),
+    );
+  });
+
+  it("shows a running clone's progress with Cancel", () => {
+    cloneState.clones = { cln_1: running() };
+    cloneState.watching = "cln_1";
+    render(<AddProjectDialog />);
+
+    const bar = screen.getByRole("progressbar", { name: "Cloning linux" });
+    expect(bar.getAttribute("aria-valuenow")).toBe("36");
+    expect(screen.getByText("Receiving objects · 1.2 GB received · 25 MB/s")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel clone" }));
+    expect(clones.cancelClone).toHaveBeenCalledWith("cln_1");
+    expect(screen.getByRole("button", { name: "Continue in background" })).toBeDefined();
+  });
+
+  it("says why a clone failed and offers to try again", () => {
+    cloneState.clones = {
+      cln_1: running({
+        state: "failed",
+        error: {
+          code: "invalid_request",
+          message: "repository not found",
+          hint: "Check the URL.",
+        },
+      }),
+    };
+    cloneState.watching = "cln_1";
+    render(<AddProjectDialog />);
+
+    expect(screen.getByRole("alert").textContent).toContain("repository not found");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(clones.forgetClone).toHaveBeenCalledWith("cln_1");
+  });
+});
+
+describe("AddProjectDialog for a new thread", () => {
+  it("names the folder the daemon returned as the project to continue in", async () => {
+    const project = {
+      id: "prj_api",
+      host: "host_box",
+      path: "/code",
+      name: "code",
+      created_at: "2026-12-01T00:00:00Z",
+      git: false,
+    };
+    projectsStore.addProject.mockResolvedValueOnce({ project });
+    beginAddThenThread();
+    render(<AddProjectDialog />);
+    const add = await screen.findByRole("button", { name: /^Add/ });
+    await waitFor(() => expect((add as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(add);
+    await waitFor(() => expect(pendingAdd()?.added).toEqual(project));
+  });
+
+  it("gives up the new thread when a clone goes to the background", () => {
+    cloneState.clones = { cln_1: running() };
+    cloneState.watching = "cln_1";
+    beginAddThenThread();
+    render(<AddProjectDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Continue in background" }));
+    expect(pendingAdd()).toBeNull();
   });
 });
 

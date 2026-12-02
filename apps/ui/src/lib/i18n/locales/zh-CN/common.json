@@ -66,6 +66,11 @@
     "count_other": "来自 {{harness}} 的 {{count, number}} 个模型。",
     "defaultFollows": "默认遵循你的 {{harness}} 配置。",
     "typeId": "输入模型 ID…",
-    "typeIdLabel": "模型 ID"
+    "typeIdLabel": "模型 ID",
+    "search": "搜索模型",
+    "searchOrType": "搜索或输入模型 ID",
+    "useTyped": "使用“{{model}}”",
+    "noMatch": "没有匹配的模型。",
+    "current": "（当前）"
   }
 }

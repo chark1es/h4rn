@@ -78,21 +78,23 @@
     }
   },
   "controls": {
-    "label": "Ajustes del hilo",
-    "thread": "Hilo",
-    "nextTurn": "{{harness}} · se aplican en el siguiente turno.",
     "model": "Modelo",
-    "use": "Usar",
     "permissions": "Permisos",
     "permissionMode": "Modo de permisos",
     "agentManagesMode": "{{mode}} · el agente gestiona su propio modo.",
     "effort": "Esfuerzo de razonamiento",
-    "harnessDefault": "Predeterminado del harness",
     "harnessDefaultHint": "Usa el ajuste propio del harness",
     "speed": "Velocidad",
     "fastHint": "Nivel de servicio prioritario, más uso",
     "noFastTier": "Este modelo no tiene nivel rápido",
-    "unknownFastTier": "No se conoce un nivel rápido para este modelo"
+    "unknownFastTier": "No se conoce un nivel rápido para este modelo",
+    "viaProxy": "A través de CLIProxyAPI",
+    "modeHints": {
+      "approval_required": "Pregunta antes de editar archivos o ejecutar comandos.",
+      "auto_accept_edits": "Edita archivos por su cuenta; pregunta antes de ejecutar comandos.",
+      "plan": "Lee y planifica; no cambia nada.",
+      "full_access": "Edita y ejecuta comandos sin preguntar."
+    }
   },
   "attachments": {
     "label": "Adjuntos",

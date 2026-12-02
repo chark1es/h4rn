@@ -68,6 +68,11 @@
     "count_other": "{{count, number}} modelos de {{harness}}.",
     "defaultFollows": "Predeterminado sigue la configuración de {{harness}}.",
     "typeId": "Escribir el id de un modelo…",
-    "typeIdLabel": "Id del modelo"
+    "typeIdLabel": "Id del modelo",
+    "search": "Buscar modelos",
+    "searchOrType": "Busca o escribe un id de modelo",
+    "useTyped": "Usar «{{model}}»",
+    "noMatch": "Ningún modelo coincide.",
+    "current": "(actual)"
   }
 }

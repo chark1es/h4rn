@@ -261,7 +261,8 @@ impl Client {
                 | ServerFrame::HarnessEvent { .. }
                 | ServerFrame::HarnessModelsEvent { .. }
                 | ServerFrame::ScheduleEvent { .. }
-                | ServerFrame::ImportEvent { .. } => {}
+                | ServerFrame::ImportEvent { .. }
+                | ServerFrame::ProjectCloneEvent { .. } => {}
             }
         }
     }
@@ -463,6 +464,9 @@ async fn thread_messages_carry_attachment_metadata_and_materialise_a_path() {
             reasoning_effort: None,
             fast: false,
             worktree: None,
+            start_from_origin: false,
+            chat: false,
+            start_id: None,
         })
         .await
         .expect("create thread");

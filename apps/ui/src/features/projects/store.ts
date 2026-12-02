@@ -21,7 +21,7 @@ import { toProtoError } from "@/lib/client/errors";
 import { type ProjectGroup, projectKey, projectName } from "@/lib/grouping";
 import { i18n } from "@/lib/i18n";
 import { shelfRows } from "@/lib/inbox";
-import { getClient, getState, pushToast } from "@/lib/store/appStore";
+import { getClient, getState, type NewThreadTarget, pushToast } from "@/lib/store/appStore";
 
 export type ProjectSort = "activity" | "added" | "name" | "manual";
 export type ThreadSort = "activity" | "name";
@@ -162,6 +162,13 @@ export async function loadProjects(): Promise<void> {
   }
 }
 
+/** Puts a project the daemon just registered (a finished clone) in the list. */
+export function rememberProject(project: Project): void {
+  set({
+    projects: [...state.projects.filter((entry) => entry.id !== project.id), project],
+  });
+}
+
 /** Adds a project; returns it, or null after showing why it failed. */
 export async function addProject(
   source: ProjectSource,
@@ -278,6 +285,8 @@ export function folderRows(
 export type SidebarProject = ProjectGroup & {
   /** The registered project, when the daemon has one for this folder. */
   project: Project | null;
+  /** The host's chats: threads with no project, each in its own folder. */
+  chat?: boolean;
   /** The folder's latest activity across all its threads, for activity sorting. */
   lastActivity: number;
   /**
@@ -291,6 +300,13 @@ export type SidebarProject = ProjectGroup & {
 /** The folder a project group's "New thread here" starts in. */
 export function folderOf(group: SidebarProject): string {
   return group.project?.path ?? group.threads[0]?.workspace_path ?? "";
+}
+
+/** Where a group's own "New thread" starts: its folder, or a new chat. */
+export function newThreadTargetOf(group: SidebarProject): NewThreadTarget {
+  return group.chat
+    ? { host: group.host, chat: true }
+    : { host: group.host, workspace: folderOf(group) };
 }
 
 /** `~/code/api` for display when the path is under the host user's home. */
@@ -342,7 +358,10 @@ export function sidebarProjects(input: {
       const project = registered.get(key) ?? null;
       group = {
         key,
-        name: project?.name ?? projectName(thread.project_path ?? thread.workspace_path),
+        name: thread.chat
+          ? i18n.t("sidebar:chats.title")
+          : (project?.name ?? projectName(thread.project_path ?? thread.workspace_path)),
+        ...(thread.chat ? { chat: true } : {}),
         host: thread.host,
         threads: [],
         project,

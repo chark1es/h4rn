@@ -20,6 +20,202 @@ use super::settings::{
 /// How long `git worktree add` and submodule initialisation may take.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long asking the remote for its default branch, or fetching it, may
+/// take. A remote that cannot be reached usually fails much sooner.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Why a thread worktree was not created.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CreateError {
+    /// Starting from the remote's default branch failed: the repository has
+    /// no usable remote, it could not be reached, or it names no default
+    /// branch. Nothing was created; the person can start from the local
+    /// branch instead.
+    OriginUnavailable(String),
+    /// Any other failure.
+    Failed(String),
+}
+
+impl std::fmt::Display for CreateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OriginUnavailable(message) | Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for CreateError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<CreateError> for String {
+    fn from(error: CreateError) -> Self {
+        error.to_string()
+    }
+}
+
+/// Where a new thread branch starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorktreeBase {
+    /// The project's current `HEAD`, as it is on disk.
+    #[default]
+    Head,
+    /// The remote's default branch, fetched first (T3 Code's
+    /// `startFromOrigin`). Only a new branch uses it; an existing branch is
+    /// attached with its own history.
+    Origin,
+}
+
+/// The fresh remote commit a branch starts from when it starts from origin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OriginBase {
+    /// The remote that was fetched.
+    pub remote: String,
+    /// Its default branch.
+    pub branch: String,
+    /// The commit `refs/remotes/<remote>/<branch>` names after the fetch.
+    pub commit: String,
+}
+
+/// The remote a start-from-origin fetches: the one the current branch
+/// tracks, else `origin`, else the only remote there is.
+fn origin_remote(repo: &Path) -> Result<String, String> {
+    let remotes = git::run_with_timeout(repo, ["remote"], CREATE_TIMEOUT)
+        .map_err(|error| format!("could not list the repository's remotes: {error}"))?;
+    let remotes: Vec<&str> = remotes
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .collect();
+    if remotes.is_empty() {
+        return Err("this repository has no remote to start from".to_owned());
+    }
+    let tracked = git::run_with_timeout(
+        repo,
+        ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        CREATE_TIMEOUT,
+    )
+    .ok()
+    .and_then(|branch| {
+        git::run_with_timeout(
+            repo,
+            ["config", "--get", &format!("branch.{branch}.remote")],
+            CREATE_TIMEOUT,
+        )
+        .ok()
+    })
+    // A remote of "." tracks another local branch; it is not a remote.
+    .filter(|remote| remotes.contains(&remote.as_str()));
+    if let Some(remote) = tracked {
+        return Ok(remote);
+    }
+    if remotes.contains(&"origin") {
+        return Ok("origin".to_owned());
+    }
+    match remotes.as_slice() {
+        [only] => Ok((*only).to_owned()),
+        _ => Err(format!(
+            "this repository has several remotes ({}) and none is named origin",
+            remotes.join(", ")
+        )),
+    }
+}
+
+/// The remote's default branch, asked of the remote itself; when it does not
+/// say (some servers do not), the `refs/remotes/<remote>/HEAD` a clone left.
+fn origin_default_branch(repo: &Path, remote: &str) -> Result<String, String> {
+    let listed = git::run_with_timeout(
+        repo,
+        ["ls-remote", "--symref", "--", remote, "HEAD"],
+        FETCH_TIMEOUT,
+    )
+    .map_err(|error| {
+        format!(
+            "could not reach the remote `{remote}`: {}",
+            crate::git_actions::redact_url_credentials(&error)
+        )
+    })?;
+    let advertised = listed.lines().find_map(|line| {
+        let target = line.strip_prefix("ref:")?.trim();
+        let (target, name) = target.split_once(char::is_whitespace)?;
+        (name.trim() == "HEAD")
+            .then(|| target.strip_prefix("refs/heads/"))
+            .flatten()
+            .map(str::to_owned)
+    });
+    if let Some(branch) = advertised {
+        return Ok(branch);
+    }
+    let local = git::run_with_timeout(
+        repo,
+        [
+            "symbolic-ref",
+            "--quiet",
+            &format!("refs/remotes/{remote}/HEAD"),
+        ],
+        CREATE_TIMEOUT,
+    )
+    .ok()
+    .and_then(|target| {
+        target
+            .strip_prefix(&format!("refs/remotes/{remote}/"))
+            .map(str::to_owned)
+    });
+    local.ok_or_else(|| format!("the remote `{remote}` does not name a default branch"))
+}
+
+/// Fetches the remote's default branch and returns the commit it names now.
+///
+/// Only that one branch is fetched, into its own remote-tracking ref, so a
+/// big repository with many branches stays quick. The main checkout's
+/// working tree and index are never touched.
+pub fn resolve_origin_base(repo: &Path) -> Result<OriginBase, String> {
+    let remote = origin_remote(repo)?;
+    let branch = origin_default_branch(repo, &remote)?;
+    if !is_valid_branch_name(&branch) {
+        return Err(format!(
+            "the remote `{remote}` names `{branch}` as its default branch, which is not a branch name h4rn can use"
+        ));
+    }
+    let tracking = format!("refs/remotes/{remote}/{branch}");
+    git::run_with_timeout(
+        repo,
+        [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--",
+            &remote,
+            &format!("+refs/heads/{branch}:{tracking}"),
+        ],
+        FETCH_TIMEOUT,
+    )
+    .map_err(|error| {
+        format!(
+            "could not fetch `{branch}` from the remote `{remote}`: {}",
+            crate::git_actions::redact_url_credentials(&error)
+        )
+    })?;
+    let commit = git::run_with_timeout(
+        repo,
+        [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{tracking}^{{commit}}"),
+        ],
+        CREATE_TIMEOUT,
+    )
+    .map_err(|_| format!("the remote `{remote}` has no commit on `{branch}` yet"))?;
+    Ok(OriginBase {
+        remote,
+        branch,
+        commit,
+    })
+}
+
 /// A worktree created for a thread.
 #[derive(Clone, Debug)]
 pub struct CreatedWorktree {
@@ -994,15 +1190,32 @@ impl WorktreeCreator {
         }
     }
 
-    /// Creates the requested worktree, off the async runtime.
+    /// Creates the requested worktree from the project's `HEAD`, off the
+    /// async runtime.
     pub async fn create_for_thread(
         &self,
         workspace: &str,
         request: &WorktreeRequest,
         prompt: &str,
     ) -> Result<CreatedWorktree, String> {
+        self.create_for_thread_from(workspace, request, prompt, WorktreeBase::Head)
+            .await
+            .map_err(String::from)
+    }
+
+    /// Creates the requested worktree with its branch starting at `base`, off
+    /// the async runtime.
+    pub async fn create_for_thread_from(
+        &self,
+        workspace: &str,
+        request: &WorktreeRequest,
+        prompt: &str,
+        base: WorktreeBase,
+    ) -> Result<CreatedWorktree, CreateError> {
         if lock(&self.pending.admission).closed {
-            return Err("the daemon is shutting down; no worktree was created".to_owned());
+            return Err(CreateError::Failed(
+                "the daemon is shutting down; no worktree was created".to_owned(),
+            ));
         }
         let workspace = PathBuf::from(workspace);
         let settings = self.settings.get();
@@ -1011,17 +1224,20 @@ impl WorktreeCreator {
         let request = request.clone();
         // Every probe and `git worktree add` shells out and blocks.
         let mut created = tokio::task::spawn_blocking(move || {
-            create_blocking(
+            create_blocking_from(
                 &workspace,
                 &request,
                 &prompt,
                 &settings,
                 &data_dir,
                 dirs::home_dir().as_deref(),
+                base,
             )
         })
         .await
-        .map_err(|error| format!("the worktree setup task failed: {error}"))??;
+        .map_err(|error| {
+            CreateError::Failed(format!("the worktree setup task failed: {error}"))
+        })??;
         created.pending = Some(Arc::clone(&self.pending));
         self.pending.add(created.clone());
         Ok(created)
@@ -1094,6 +1310,86 @@ pub fn create_blocking(
     settings: &h4rn_protocol::WorktreeSettings,
     data_dir: &Path,
     home: Option<&Path>,
+) -> Result<CreatedWorktree, String> {
+    create_blocking_from(
+        workspace,
+        request,
+        prompt,
+        settings,
+        data_dir,
+        home,
+        WorktreeBase::Head,
+    )
+    .map_err(String::from)
+}
+
+/// [`WorktreeCreator::create_for_thread_from`] as a blocking call.
+///
+/// With [`WorktreeBase::Origin`] and a branch h4rn makes, the remote is
+/// fetched before anything is claimed, so a remote that cannot be reached
+/// leaves nothing behind and is reported as
+/// [`CreateError::OriginUnavailable`]. The new branch starts at the fetched
+/// commit itself, not the remote-tracking ref, so it does not track the
+/// remote's default branch: a later push goes to the thread's own branch.
+pub fn create_blocking_from(
+    workspace: &Path,
+    request: &WorktreeRequest,
+    prompt: &str,
+    settings: &h4rn_protocol::WorktreeSettings,
+    data_dir: &Path,
+    home: Option<&Path>,
+    base: WorktreeBase,
+) -> Result<CreatedWorktree, CreateError> {
+    let origin = match base {
+        WorktreeBase::Head => None,
+        // Anything that is not a repository is reported by the create below,
+        // with the same message a local start gives.
+        WorktreeBase::Origin if workspace.is_dir() && git::is_git_repo(workspace) => {
+            match git::toplevel(workspace) {
+                Some(repo) => {
+                    let named = request
+                        .branch()
+                        .map(str::trim)
+                        .filter(|named| !named.is_empty());
+                    // An existing branch is attached with its own history and
+                    // an invalid name is refused below; neither needs a fetch.
+                    let fetch = match named {
+                        Some(named) => is_valid_branch_name(named) && !branch_exists(&repo, named),
+                        None => true,
+                    };
+                    if fetch {
+                        Some(resolve_origin_base(&repo).map_err(CreateError::OriginUnavailable)?)
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            }
+        }
+        WorktreeBase::Origin => None,
+    };
+    create_at(
+        workspace,
+        request,
+        prompt,
+        settings,
+        data_dir,
+        home,
+        origin.as_ref(),
+    )
+    .map_err(CreateError::Failed)
+}
+
+/// The create itself. `origin` is the fetched commit a new branch starts
+/// from; `None` starts it from the main checkout's `HEAD`.
+fn create_at(
+    workspace: &Path,
+    request: &WorktreeRequest,
+    prompt: &str,
+    settings: &h4rn_protocol::WorktreeSettings,
+    data_dir: &Path,
+    home: Option<&Path>,
+    origin: Option<&OriginBase>,
 ) -> Result<CreatedWorktree, String> {
     if !workspace.is_dir() {
         return Err(format!(
@@ -1225,7 +1521,13 @@ pub fn create_blocking(
     // What a failed add leaves behind is judged against the state before it:
     // this attempt owns only a registration and ref that were not there then.
     let before = git::registrations(&repo).ok();
-    let head = git::run_with_timeout(&repo, ["rev-parse", "HEAD"], CREATE_TIMEOUT).ok();
+    // A new branch starts at the fetched remote commit when the thread starts
+    // from origin; an existing branch is attached as it is.
+    let start = origin.filter(|_| created_branch);
+    let head = match start {
+        Some(origin) => Some(origin.commit.clone()),
+        None => git::run_with_timeout(&repo, ["rev-parse", "HEAD"], CREATE_TIMEOUT).ok(),
+    };
     let owner = uuid::Uuid::now_v7().simple().to_string();
     // The intent is durable before git changes anything. A kill during the
     // registration, the checkout hook or the submodule update therefore leaves
@@ -1258,7 +1560,24 @@ pub fn create_blocking(
     // written while the registration exists, and only then does the checkout
     // (and its post-checkout hook) run. A kill in that hook leaves both the
     // marker and the record.
-    let add = if created_branch {
+    let add = if let Some(origin) = start {
+        // `--no-track`: the branch is the thread's own, so it must not
+        // inherit the remote default branch as its upstream.
+        git::run_with_timeout(
+            &repo,
+            [
+                "worktree",
+                "add",
+                "--no-checkout",
+                "--no-track",
+                "-b",
+                &branch,
+                &dest_text,
+                &origin.commit,
+            ],
+            CREATE_TIMEOUT,
+        )
+    } else if created_branch {
         git::run_with_timeout(
             &repo,
             [
@@ -5583,5 +5902,246 @@ mod tests {
             .is_err(),
             "no branch was made"
         );
+    }
+
+    /// A project cloned from an upstream whose default branch is `trunk`,
+    /// with one more commit upstream than the clone has seen.
+    struct Upstream {
+        _root: tempfile::TempDir,
+        upstream: PathBuf,
+        project: PathBuf,
+    }
+
+    impl Upstream {
+        fn new() -> Self {
+            let root = tempfile::tempdir().expect("root");
+            let upstream = root.path().join("upstream");
+            std::fs::create_dir_all(&upstream).expect("upstream dir");
+            run(&upstream, &["init", "-q", "-b", "trunk"]);
+            run(&upstream, &["config", "user.email", "wt@example.invalid"]);
+            run(&upstream, &["config", "user.name", "worktree test"]);
+            std::fs::write(upstream.join("README.md"), "one\n").expect("readme");
+            run(&upstream, &["add", "README.md"]);
+            run(&upstream, &["commit", "-q", "-m", "one"]);
+            let project = root.path().join("project");
+            run(
+                root.path(),
+                &["clone", "-q", &upstream.to_string_lossy(), "project"],
+            );
+            std::fs::write(upstream.join("README.md"), "two\n").expect("readme");
+            run(&upstream, &["commit", "-q", "-am", "two"]);
+            Self {
+                _root: root,
+                upstream,
+                project,
+            }
+        }
+
+        fn rev(dir: &Path, rev: &str) -> String {
+            git::run_with_timeout(dir, ["rev-parse", rev], CREATE_TIMEOUT).expect("rev-parse")
+        }
+    }
+
+    #[test]
+    fn starting_from_origin_branches_from_the_fetched_default_branch() {
+        let fixture = Upstream::new();
+        let data = tempfile::tempdir().expect("data");
+        let local_before = Upstream::rev(&fixture.project, "trunk");
+        let fresh = Upstream::rev(&fixture.upstream, "trunk");
+        assert_ne!(local_before, fresh, "the clone is one commit behind");
+
+        let created = create_blocking_from(
+            &fixture.project,
+            &WorktreeRequest::Generated(true),
+            "Ship it",
+            &settings(None),
+            data.path(),
+            None,
+            WorktreeBase::Origin,
+        )
+        .expect("create");
+        assert!(created.created_branch);
+        assert_eq!(
+            Upstream::rev(&created.path, "HEAD"),
+            fresh,
+            "the branch starts at what the remote has now"
+        );
+        assert_eq!(
+            std::fs::read_to_string(created.path.join("README.md")).expect("readme"),
+            "two\n"
+        );
+        assert_eq!(
+            Upstream::rev(&fixture.project, "trunk"),
+            local_before,
+            "the project's own branch is left alone"
+        );
+        assert!(
+            git::run_with_timeout(
+                &fixture.project,
+                [
+                    "config",
+                    "--get",
+                    &format!("branch.{}.remote", created.branch)
+                ],
+                CREATE_TIMEOUT,
+            )
+            .is_err(),
+            "the thread's branch does not track the remote default branch"
+        );
+    }
+
+    #[test]
+    fn starting_from_head_keeps_the_local_commit() {
+        let fixture = Upstream::new();
+        let data = tempfile::tempdir().expect("data");
+        let created = create_blocking_from(
+            &fixture.project,
+            &WorktreeRequest::Generated(true),
+            "Local start",
+            &settings(None),
+            data.path(),
+            None,
+            WorktreeBase::Head,
+        )
+        .expect("create");
+        assert_eq!(
+            Upstream::rev(&created.path, "HEAD"),
+            Upstream::rev(&fixture.project, "HEAD")
+        );
+    }
+
+    #[test]
+    fn a_repository_without_a_remote_cannot_start_from_origin() {
+        let repo = repo();
+        let data = tempfile::tempdir().expect("data");
+        let error = create_blocking_from(
+            repo.path(),
+            &WorktreeRequest::Generated(true),
+            "No remote",
+            &settings(None),
+            data.path(),
+            None,
+            WorktreeBase::Origin,
+        )
+        .expect_err("no remote");
+        let CreateError::OriginUnavailable(message) = error else {
+            panic!("expected OriginUnavailable, got {error:?}");
+        };
+        assert!(message.contains("no remote"), "{message}");
+        assert!(
+            !data.path().join("worktrees").exists(),
+            "nothing was claimed"
+        );
+    }
+
+    #[test]
+    fn an_unreachable_remote_is_reported_and_nothing_is_created() {
+        let fixture = Upstream::new();
+        let data = tempfile::tempdir().expect("data");
+        let gone = fixture.project.join("..").join("missing-upstream");
+        run(
+            &fixture.project,
+            &["remote", "set-url", "origin", &gone.to_string_lossy()],
+        );
+        let branches_before = git::run_with_timeout(
+            &fixture.project,
+            ["for-each-ref", "--format=%(refname)", "refs/heads"],
+            CREATE_TIMEOUT,
+        )
+        .expect("branches");
+        let error = create_blocking_from(
+            &fixture.project,
+            &WorktreeRequest::Named("feature/offline".into()),
+            "Offline",
+            &settings(None),
+            data.path(),
+            None,
+            WorktreeBase::Origin,
+        )
+        .expect_err("unreachable");
+        let CreateError::OriginUnavailable(message) = error else {
+            panic!("expected OriginUnavailable, got {error:?}");
+        };
+        assert!(
+            message.contains("could not reach the remote `origin`"),
+            "{message}"
+        );
+        assert!(
+            !data.path().join("worktrees").exists(),
+            "nothing was claimed"
+        );
+        assert_eq!(
+            git::run_with_timeout(
+                &fixture.project,
+                ["for-each-ref", "--format=%(refname)", "refs/heads"],
+                CREATE_TIMEOUT,
+            )
+            .expect("branches"),
+            branches_before,
+            "no branch was made"
+        );
+
+        // The person can continue from the local branch instead.
+        let created = create_blocking_from(
+            &fixture.project,
+            &WorktreeRequest::Named("feature/offline".into()),
+            "Offline",
+            &settings(None),
+            data.path(),
+            None,
+            WorktreeBase::Head,
+        )
+        .expect("local start");
+        assert_eq!(
+            Upstream::rev(&created.path, "HEAD"),
+            Upstream::rev(&fixture.project, "HEAD")
+        );
+    }
+
+    #[test]
+    fn an_existing_branch_is_attached_without_a_fetch() {
+        let fixture = Upstream::new();
+        let data = tempfile::tempdir().expect("data");
+        run(&fixture.project, &["branch", "feature/kept"]);
+        let kept = Upstream::rev(&fixture.project, "feature/kept");
+        // No fetch can succeed, so success proves none was attempted.
+        run(
+            &fixture.project,
+            &["remote", "set-url", "origin", "/nonexistent/h4rn-upstream"],
+        );
+        let created = create_blocking_from(
+            &fixture.project,
+            &WorktreeRequest::Named("feature/kept".into()),
+            "Keep",
+            &settings(None),
+            data.path(),
+            None,
+            WorktreeBase::Origin,
+        )
+        .expect("attach");
+        assert!(!created.created_branch);
+        assert_eq!(Upstream::rev(&created.path, "HEAD"), kept);
+    }
+
+    #[test]
+    fn the_remote_the_branch_tracks_wins_over_origin() {
+        let fixture = Upstream::new();
+        run(
+            &fixture.project,
+            &["remote", "rename", "origin", "upstream"],
+        );
+        run(
+            &fixture.project,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "/nonexistent/h4rn-not-the-tracked-remote",
+            ],
+        );
+        let base = resolve_origin_base(&fixture.project).expect("resolve");
+        assert_eq!(base.remote, "upstream");
+        assert_eq!(base.branch, "trunk");
+        assert_eq!(base.commit, Upstream::rev(&fixture.upstream, "trunk"));
     }
 }

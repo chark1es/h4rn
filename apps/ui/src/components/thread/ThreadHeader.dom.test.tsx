@@ -79,10 +79,10 @@ function turn(overrides: Partial<StreamTurn> = {}): StreamTurn {
   };
 }
 
-function renderHeader(turns: StreamTurn[]) {
+function renderHeader(turns: StreamTurn[], thread: ThreadSummary = summary) {
   store.setState({
     ...getState(),
-    threads: { thread_1: summary },
+    threads: { thread_1: thread },
     logs: { thread_1: { ...createThreadLog(), loaded: true, turns } },
     ui: {
       ...getState().ui,
@@ -90,7 +90,7 @@ function renderHeader(turns: StreamTurn[]) {
       paletteOpen: false,
     },
   });
-  render(<ThreadHeader summary={summary} host={undefined} onBack={() => {}} />);
+  render(<ThreadHeader summary={thread} host={undefined} onBack={() => {}} />);
 }
 
 async function openMenu() {
@@ -138,6 +138,22 @@ describe("ThreadHeader menu on phone", () => {
     await openMenu();
     expect(await screen.findByRole("menuitem", { name: /Toggle theme/ })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: /Open in IDE/ })).toBeNull();
+  });
+});
+
+describe("ThreadHeader menu for a chat", () => {
+  afterEach(cleanup);
+
+  it("offers Git only for a thread in a project", async () => {
+    renderHeader([turn()]);
+    await openMenu();
+    expect(await screen.findByRole("menuitem", { name: /Commit, push and PR/ })).toBeTruthy();
+    cleanup();
+
+    renderHeader([turn()], { ...summary, chat: true });
+    await openMenu();
+    expect(await screen.findByRole("menuitem", { name: /Toggle theme/ })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /Commit, push and PR/ })).toBeNull();
   });
 });
 

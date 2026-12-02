@@ -93,7 +93,7 @@ import {
   shortcutText,
   useKeybindingsVersion,
 } from "@/lib/keybindings";
-import { desktopShellBridge, type ShellSettings } from "@/lib/platform/desktopShell";
+import { desktopShellBridge, QUIT_BINDING, type ShellSettings } from "@/lib/platform/desktopShell";
 import { deviceAlertsShell } from "@/lib/platform/push";
 import { secretShell } from "@/lib/platform/secrets";
 import { setTheme, setUi, type Theme, useApp } from "@/lib/store/appStore";
@@ -261,10 +261,31 @@ export function StartupSettings() {
     }
   };
 
+  const quit = async () => {
+    if (!shell) return;
+    setError(null);
+    try {
+      await shell.quit();
+    } catch (cause) {
+      setError(describeError(cause));
+    }
+  };
+
   if (!shell) return null;
 
   const trayAvailable = shellSettings?.tray_available === true;
   const keepInTray = trayAvailable && shellSettings?.keep_in_tray === true;
+  // Closing never quits; say where the window goes, as the shell decided it.
+  const closeHint =
+    shellSettings === null
+      ? null
+      : shellSettings.close_target === "tray"
+        ? t("startup.closeTray")
+        : shellSettings.close_target === "dock"
+          ? t("startup.closeDock")
+          : trayAvailable
+            ? t("startup.closeTaskbar")
+            : t("startup.trayMissing", { shortcut: chordText(QUIT_BINDING) });
 
   return (
     <div className="q-group">
@@ -297,13 +318,7 @@ export function StartupSettings() {
       <div className="q-field">
         <div className="lab">
           <div className="t">{t("startup.keepInTray")}</div>
-          <div className="s">
-            {shellSettings !== null && !trayAvailable
-              ? t("startup.trayMissing")
-              : keepInTray
-                ? t("startup.trayKeeps")
-                : t("startup.trayQuits")}
-          </div>
+          {closeHint ? <div className="s">{closeHint}</div> : null}
         </div>
         <div className="ctl">
           <Toggle
@@ -312,6 +327,17 @@ export function StartupSettings() {
             label={t("startup.keepInTray")}
             onChange={(next) => void changeTray(next)}
           />
+        </div>
+      </div>
+      <div className="q-field">
+        <div className="lab">
+          <div className="t">{t("startup.quit")}</div>
+          <div className="s">{t("startup.quitHint", { shortcut: chordText(QUIT_BINDING) })}</div>
+        </div>
+        <div className="ctl">
+          <button type="button" className="q-btn secondary" onClick={() => void quit()}>
+            {t("startup.quit")}
+          </button>
         </div>
       </div>
       {error ? (

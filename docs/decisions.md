@@ -3110,3 +3110,165 @@ a removed profile's keys cannot attach to a new one. Every new protocol field ha
 and its catalogue reads get the first key's. The tradeoff is that a profile's keys and the
 harnesses that use them are now two lists to keep straight; removing a key quietly moves its
 harnesses to the first key rather than turning them off, which Settings shows on each row.
+
+## ADR-059: Clones run in the background, into an h4rn-managed folder
+
+**Status:** Accepted
+
+Adding a project by cloning used to be one `add_project` request that
+answered when `git clone --quiet` finished. The app gives every request 10
+seconds, so any clone longer than that showed an error while git kept going
+on the host, and the daemon itself stopped git after 15 minutes however fast
+it was still downloading. The person saw a spinner, then a false failure.
+
+**Background jobs.** `start_project_clone` answers at once with the clone's
+first snapshot (`ProjectClone`) and the daemon runs `git clone --progress` as
+a background job, as T3 Code's clone tracker does. git's stderr redraws its
+progress with bare carriage returns; every `\r` or `\n` ends a line, and the
+stage lines (remote counting and compressing, receiving with bytes and speed,
+resolving deltas, updating files) are parsed into a stage, a stage percent,
+bytes received and bytes per second (`GIT_PROGRESS_DELAY=0` and `LANGUAGE=C`
+keep that output immediate and in English). The whole clone's percent weights
+receiving as 80%, resolving 12% and checkout 8%; the remote's own counting
+has no share. Snapshots go out as transient `project_clone_event` frames, at
+most one every 250 ms per clone plus every stage change, and their forwarder
+skips rather than disconnects a client that falls behind, since each frame
+replaces the last. A client that reconnects reads `list_project_clones`;
+ended clones stay listed for ten minutes. The old `add_project` clone source
+still works and uses the same runner.
+
+**Stalls, not deadlines.** There is no total time limit. git printing nothing
+for 20 seconds marks the clone stalled (the app says "Waiting for the server"
+before the download starts, as a big repository can take that long to pack,
+and drops the last speed during it); nothing for 5 minutes stops it.
+
+**Cancel.** git runs in its own process group (on Windows, `taskkill /T`), so
+`cancel_project_clone` also stops the transport helper and index-pack. The
+daemon then removes the folder the clone wrote into; a folder that was there
+before (empty) is left empty. The request answers within about 3 seconds, well
+inside a client's 10-second request timeout, with the snapshot as it is then:
+the final one when the folder is already gone, otherwise one still running,
+and the `Cancelled` frame follows once the folder is removed. A failed or
+stalled clone is cleaned up the same way.
+
+**Shutdown.** A daemon that stops cancels every running clone first and waits
+for their folders to go in the background, alongside the rest of the
+shutdown, for at most 2 seconds for all clones together, so the whole stop
+fits the desktop shell's 3.5-second quit budget. Each clone is recorded in
+`unfinished-clones.json` in the data folder from its start until its folder is
+a repository or gone again. A half-clone (this repository's `origin`, no
+commit) is never registered as the repository; when the record names it as
+h4rn's own leftover (the wait ran out, or the daemon was killed), the next
+clone into that folder removes it and clones there instead of moving to
+`<repository>-<owner>`. It is removed only while it holds nothing but
+`.git` (what git leaves when stopped before checking anything out) and no
+running clone owns it, checked under the lock a new clone registers under; a
+folder with any other file in it may be the person's and is left alone. A
+record whose folder no longer exists is dropped when the daemon starts, so a
+folder made there later is never taken for h4rn's. A half-clone h4rn did not
+record is left alone.
+
+**The managed folder.** Clones without an explicit parent go into one folder,
+`~/h4rn` unless the person sets another (`get_project_settings`,
+`set_project_settings`; stored in `projects.json`). `ProjectService::
+managed_root` is the one place that answers it, so other h4rn-owned folders
+(such as a chat's working folder) can live under it. The destination is
+`<root>/<repository>`. A folder that already holds the same repository (its
+`origin` compares equal after reducing HTTPS, SSH and scp-style URLs to
+`host/owner/repo`) is registered as a project instead of failing; a folder
+holding anything else falls back to `<repository>-<owner>` unless the person
+typed the folder name, which is never changed behind their back. Two clones
+into one folder are refused while the first runs. The URL a snapshot carries
+has any credentials removed.
+
+
+## ADR-060: Chats have no project; a new worktree can start from origin
+
+**Status:** Accepted
+
+New thread now works like T3 Code's: choose a project (or none), then type
+in a draft. Two things in it needed the protocol.
+
+**Chats.** `CreateThread.chat` starts a thread with no project. The daemon
+ignores `workspace_path` and makes the chat a new, empty folder of its own,
+`<managed root>/chats/<slug from the first prompt>` (`fix-login`, then
+`fix-login-2`; the folder is removed again if the thread never starts). The
+managed root is the one from ADR-059, read when each chat starts, so moving
+it in Settings moves where new chats go. The journal stores the `chat` flag
+and `ThreadSummary.chat` reports it, so a chat stays a chat after a restart
+and after the managed root moves; nothing infers it from the path. A chat
+cannot use a worktree, an ACP agent with a fixed folder cannot start one, and
+a fork of a chat is a chat. The `chats` folder is reserved: a repository
+named `chats` clones to `chats-<owner>`, and it is never registered as a
+project. Clients group chats in their own Chats group.
+
+**Start from origin.** `CreateThread.start_from_origin` asks for a new
+worktree's branch to start from the remote's default branch, as T3 Code's
+`startFromOrigin` does: the daemon fetches the remote (the current branch's
+remote, else `origin`, else the only one), asks it for its default branch,
+and creates the branch from the fresh remote-tracking commit without
+tracking it. It applies only to a worktree on a new branch: a local thread
+runs in the project's own checkout and never fetches, as in T3, and an
+existing branch keeps its history. A repository with no usable remote, or a
+remote that cannot be reached within two minutes, is refused with the new
+`OriginUnavailable` error and nothing is created; the client offers to start
+from the local branch instead. Both fields default to false, so older
+clients and daemons keep their behaviour.
+
+## ADR-061: Closing the window keeps h4rn running
+
+**Status:** Accepted
+
+Closing the desktop window used to quit h4rn unless "Keep running in tray"
+was on, and quitting stops the daemon and every running turn with it. People
+close windows without meaning to quit, and a habit from other apps
+should not cost them a running thread.
+
+Closing the window is now never a quit. Where it goes depends on what can
+bring it back (`close_target`): hidden to the tray when "Keep running in
+tray" is on and this run has a tray icon; hidden on macOS otherwise, like any
+Mac app's closed window, since the Dock brings it back; minimized on Windows
+and Linux otherwise, because a hidden window with no tray icon would have no
+way back. Quitting is its own action: the tray menu, the macOS app menu
+(⌘Q), Ctrl+Q on Windows and Linux, and Settings → General → Quit h4rn. Each
+marks the shell as quitting first, and only then does a close really close
+the window. During an update's handoff a close hides the window, and a quit
+asked for then is carried out after it, as before.
+
+## ADR-062: A thread start is idempotent by a client start id
+
+**Status:** Accepted
+
+A start that makes a worktree can run for minutes (listing remotes, finding
+and fetching the default branch, adding the checkout), and a client can lose
+track of it: its request times out, the connection drops, or the person closes
+and reopens the draft. Each of those used to let the same draft start again,
+and every path patched on its own produced a new way to make two threads and
+two worktrees. Guessing which new thread was ours (by title, else the oldest
+pending row) also let another device's thread take the place of this client's
+start.
+
+`CreateThread.start_id` is an optional, client-generated id (a UUID) that
+makes a start idempotent. The daemon runs one start id once: a second request
+while it runs waits for the first one's outcome, and one after it finished gets
+that outcome again (`thread_created` for the same thread, or the same error),
+for an hour in memory. A start that made a thread is also found after that, and
+after a daemon restart, because the journal keeps the id on the thread row. The
+create runs in its own task, so a request whose connection drops never cancels
+the start a later request joins, and the reply comes from that task so the
+connection keeps serving other frames. `ThreadSummary.start_id` echoes the id,
+and a client matches its optimistic row by it alone; a thread without an id (an
+older client or daemon) can only take a row that has none. `hello`'s
+`thread_lifecycle` 5 says a daemon does all this.
+
+The new-thread draft makes the id when Start is pressed and saves it with the
+draft's slot (host and folder), with what it sent. While it runs, Start says
+Starting…, and a timeout or a reconnect sends the same request with the same id
+until the daemon answers; a reopen in the same window joins it. A saved start
+this window is not running (sent before a reload, or from another tab) is only
+shown on the draft with its prompt: Start sends it again, never the open
+itself, so opening New thread does not jump to an older thread. A refusal
+clears it and keeps the text. The client waits 15 minutes for a worktree start's reply: a
+generous wait, not a bound on how long a start can take. Correctness comes
+from the start id, so a start that outlives the wait is asked again safely. Against a
+daemon below `thread_lifecycle` 5 the client sends no id and never resends.

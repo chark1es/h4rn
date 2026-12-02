@@ -1,10 +1,11 @@
 //! The tray icon and the window's close behaviour.
 //!
-//! With "Keep running in tray" on, the close button hides the window and the
-//! daemon (and every running turn) stays alive. With it off, closing the window
-//! quits the app as before. The tray menu always offers Open h4rn and Quit.
-//! If this icon could not be created, closing always quits: hiding the only
-//! window would leave no way back.
+//! Closing the window never quits h4rn: the daemon and every running turn
+//! stay alive. With "Keep running in tray" on (and a tray icon created), the
+//! close button hides the window to the tray. Otherwise it minimizes the
+//! window on Windows and Linux, and hides it to the Dock on macOS
+//! (`lifecycle::close_target`). Quitting is its own action: the tray menu's
+//! Quit, the macOS app menu, Cmd/Ctrl+Q and Settings' Quit button.
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -96,7 +97,17 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Makes the close button respect the persisted tray choice.
+/// Quits h4rn at the view's request: Settings' Quit button, and Ctrl+Q on
+/// Windows and Linux, which have no app menu to carry it. The same path as
+/// tray Quit: the exit request stops the daemon first, and an update
+/// handoff defers it.
+#[tauri::command]
+pub fn shell_quit(app: AppHandle) {
+    crate::diagnostics::info("quit requested from the window");
+    app.exit(0);
+}
+
+/// Makes the close button hide or minimize the window instead of quitting.
 pub fn watch_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
@@ -105,19 +116,34 @@ pub fn watch_window(app: &AppHandle) {
     let target = window.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
-            let keep_in_tray = settings::keep_in_tray(
+            let close_target = settings::close_target(
                 &handle.state::<ShellSettingsState>(),
                 &handle.state::<TrayAvailability>(),
             );
-            // A quit closes the window for real: hiding it to the tray would
-            // keep this process alive. During an update handoff the window
-            // is hidden instead and the quit waits for the installer, so the
-            // app cannot exit between stopping the daemon and installing.
-            match handle.state::<Quitting>().on_close_requested(keep_in_tray) {
+            // A quit closes the window for real: keeping it would keep this
+            // process alive. Otherwise, update handoff included, the window
+            // is only put away and nothing stops.
+            match handle.state::<Quitting>().on_close_requested(close_target) {
                 CloseAction::Close => {}
-                CloseAction::HideToTray | CloseAction::HideUntilHandoffEnds => {
+                CloseAction::Hide => {
                     api.prevent_close();
                     let _ = target.hide();
+                }
+                CloseAction::Minimize => {
+                    api.prevent_close();
+                    if let Err(error) = target.minimize() {
+                        crate::diagnostics::warn(&format!(
+                            "could not minimize the window on close: {error}"
+                        ));
+                        // Some window managers cannot minimize. With a tray
+                        // icon the window hides to it; without one it stays
+                        // open (Settings says Quit closes h4rn there).
+                        let tray = handle.tray_by_id(TRAY_ID).is_some();
+                        if crate::lifecycle::after_failed_minimize(tray) == Some(CloseAction::Hide)
+                        {
+                            let _ = target.hide();
+                        }
+                    }
                 }
             }
         }

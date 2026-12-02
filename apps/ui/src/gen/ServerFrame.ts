@@ -3,6 +3,7 @@ import type { Event } from "./Event";
 import type { HarnessModelCatalog } from "./HarnessModelCatalog";
 import type { HarnessUpdateEvent } from "./HarnessUpdateEvent";
 import type { ImportEvent } from "./ImportEvent";
+import type { ProjectCloneEvent } from "./ProjectCloneEvent";
 import type { ProtoError } from "./ProtoError";
 import type { ProxyEvent } from "./ProxyEvent";
 import type { ResponseBody } from "./ResponseBody";
@@ -60,4 +61,8 @@ event: ScheduleEvent, } | { "kind": "import_event",
 /**
  * The latest state of the run.
  */
-event: ImportEvent, };
+event: ImportEvent, } | { "kind": "project_clone_event", 
+/**
+ * The clone's latest state.
+ */
+event: ProjectCloneEvent, };

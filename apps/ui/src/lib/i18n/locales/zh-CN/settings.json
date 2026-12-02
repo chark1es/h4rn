@@ -52,9 +52,12 @@
     "openAtLogin": "登录时打开",
     "openAtLoginHint": "登录这台电脑时启动 h4rn",
     "keepInTray": "在托盘中保持运行",
-    "trayMissing": "未创建托盘图标，因此关闭窗口会退出 h4rn",
-    "trayKeeps": "关闭窗口后 h4rn 留在托盘中——再次打开 h4rn 即可显示",
-    "trayQuits": "关闭窗口会退出 h4rn"
+    "closeTray": "关闭窗口后 h4rn 隐藏到托盘，对话继续运行——点击托盘图标即可显示",
+    "closeDock": "关闭窗口后 h4rn 留在程序坞中，对话继续运行",
+    "closeTaskbar": "关闭窗口会最小化 h4rn，对话继续运行",
+    "trayMissing": "没有可用的托盘图标，因此关闭窗口会最小化 h4rn，对话继续运行。如果你的桌面无法最小化窗口，窗口会保持打开；用“退出 h4rn”（{{shortcut}}）关闭它",
+    "quit": "退出 h4rn",
+    "quitHint": "停止 h4rn 及其在这台电脑上运行的对话（{{shortcut}}）"
   },
   "about": {
     "title": "关于",
@@ -791,6 +794,14 @@
       "pathRequired": "请输入固定工作目录。",
       "pathAbsolute": "工作目录必须是绝对路径。"
     }
+  },
+  "clonedRepos": {
+    "heading": "克隆的仓库",
+    "hint": "通过 URL 克隆的仓库都放在这台机器上的同一个文件夹中，每个仓库一个以仓库名命名的文件夹。新的聊天在其中的 chats 文件夹里各有自己的文件夹。已有的项目和聊天保持原位。",
+    "location": "文件夹",
+    "locationHint": "绝对路径，或以 <code>~/</code> 开头的路径。留空则使用 <code>{{path}}</code>。",
+    "saved": "已保存在这台机器上。",
+    "reset": "使用默认值"
   },
   "worktrees": {
     "title": "Worktree",

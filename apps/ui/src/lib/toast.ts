@@ -38,6 +38,23 @@ export function pushToast(input: ToastInput): ToastId {
   });
 }
 
+/**
+ * A long-running operation's toast, updated in place under one `id` until it
+ * is dismissed: it stays up with a spinner and an optional action like Cancel.
+ */
+export function progressToast(
+  id: ToastId,
+  input: { title: string; description?: string; action?: ToastAction },
+): ToastId {
+  const { action } = input;
+  return toast.loading(input.title, {
+    id,
+    duration: Number.POSITIVE_INFINITY,
+    ...(input.description ? { description: input.description } : {}),
+    ...(action ? { action: { label: action.label, onClick: () => action.onClick() } } : {}),
+  });
+}
+
 export function dismissToast(id: ToastId): void {
   toast.dismiss(id);
 }

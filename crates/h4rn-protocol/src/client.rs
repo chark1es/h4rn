@@ -138,6 +138,40 @@ pub enum ClientRequest {
         /// Run in an isolated git worktree, optionally naming the branch.
         #[serde(default)]
         worktree: Option<WorktreeRequest>,
+        /// Start the new worktree's branch from the remote's default branch.
+        ///
+        /// The daemon fetches the remote first (the current branch's remote,
+        /// else `origin`, else the only remote) and branches from the fresh
+        /// remote-tracking commit, so the thread starts on what is published
+        /// now rather than on whatever the local checkout last pulled. Only a
+        /// worktree on a new branch uses it: a local thread runs in the
+        /// project's own checkout, and an existing branch keeps its history.
+        /// A remote that is missing or cannot be reached is refused with
+        /// [`crate::ProtoErrorCode::OriginUnavailable`]; nothing is created.
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        start_from_origin: bool,
+        /// Start a chat: a thread with no project.
+        ///
+        /// The daemon gives the chat its own new, empty folder under its
+        /// managed chats folder and ignores `workspace_path`. A chat cannot
+        /// use a worktree.
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        chat: bool,
+        /// Client-generated id for this start, normally a UUID.
+        ///
+        /// Makes the start idempotent: a second `create_thread` with the same
+        /// id never makes a second thread. While the first is still running
+        /// it waits for that outcome; once it has finished it gets the same
+        /// answer (`thread_created` for the thread it made, or the same
+        /// error). A client resends with the same id after a timeout, a
+        /// dropped connection or a reopened draft to learn what happened.
+        /// The created thread's summary carries it back as
+        /// [`crate::ThreadSummary::start_id`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        start_id: Option<String>,
     },
     /// Fork a thread at a settled turn.
     ///
@@ -1837,6 +1871,53 @@ pub enum ClientRequest {
         #[serde(default)]
         path: Option<String>,
     },
+    /// Clone a repository in the background and register it as a project.
+    ///
+    /// Answers at once with the clone's starting state; progress arrives as
+    /// [`crate::ServerFrame::ProjectCloneEvent`] frames and the last frame
+    /// carries the project or the error. A folder that already holds the same
+    /// repository is opened instead of cloned.
+    StartProjectClone {
+        /// Host that clones.
+        host: HostId,
+        /// Clone URL, or `owner/repo` for GitHub.
+        url: String,
+        /// Existing folder to clone into; `None` uses the h4rn-managed root
+        /// (see [`Self::GetProjectSettings`]), created when missing.
+        #[serde(default)]
+        parent: Option<String>,
+        /// Folder name; defaults to the repository name.
+        #[serde(default)]
+        folder: Option<String>,
+        /// Display name; defaults to the folder name.
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Stop a running clone and remove its partial folder.
+    CancelProjectClone {
+        /// Host that runs the clone.
+        host: HostId,
+        /// Clone to stop.
+        clone_id: String,
+    },
+    /// The clones running now, plus ones that ended in the last minutes.
+    ListProjectClones {
+        /// Host to ask.
+        host: HostId,
+    },
+    /// Read where cloned repositories go on a host.
+    GetProjectSettings {
+        /// Host to ask.
+        host: HostId,
+    },
+    /// Change where cloned repositories go on a host.
+    SetProjectSettings {
+        /// Host to change.
+        host: HostId,
+        /// New root folder (`~` expands); `None` goes back to `~/h4rn`.
+        #[serde(default)]
+        managed_root: Option<String>,
+    },
     // ------------------------------------------------------------------
     // Guest links: one thread, one browser, no account (ADR-044).
     // ------------------------------------------------------------------
@@ -1966,6 +2047,8 @@ impl ClientRequest {
             | Self::LinearGetIssue { .. }
             | Self::ListThreadIssues { .. }
             | Self::ListProjects { .. }
+            | Self::ListProjectClones { .. }
+            | Self::GetProjectSettings { .. }
             | Self::ScanSessionImports { .. }
             | Self::SessionImportStatus { .. }
             | Self::GetNetworkAccess
@@ -2055,6 +2138,8 @@ impl ClientRequest {
             | Self::FsDiffCommits { .. }
             | Self::FsBranches { .. }
             | Self::AddProject { .. }
+            | Self::StartProjectClone { .. }
+            | Self::CancelProjectClone { .. }
             | Self::BrowseDirectories { .. } => Files,
             Self::McpUpsert { .. }
             | Self::McpRemove { .. }
@@ -2106,6 +2191,7 @@ impl ClientRequest {
             | Self::SetGuestSettings { .. }
             | Self::SetAgentAlertSettings { .. }
             | Self::SetThreadLifecycleSettings { .. }
+            | Self::SetProjectSettings { .. }
             | Self::CreateSchedule { .. }
             | Self::UpdateSchedule { .. }
             | Self::DeleteSchedule { .. }
@@ -3022,6 +3108,48 @@ mod tests {
         assert_eq!(runtime_mode, RuntimeMode::ApprovalRequired);
         assert_eq!(reasoning_effort, None);
         assert!(!fast);
+    }
+
+    #[test]
+    fn a_create_thread_start_id_is_optional_and_round_trips() {
+        let json = serde_json::json!({
+            "type": "create_thread",
+            "host": "host_1",
+            "harness": "claude_code",
+            "workspace_path": "/tmp/work",
+            "model": "m",
+            "prompt": "hello",
+            "attachments": [],
+            "start_id": "0193b2c4-7d1e-7a00-8000-000000000000",
+        });
+        let request: ClientRequest = serde_json::from_value(json).expect("JSON with a start id");
+        let ClientRequest::CreateThread { start_id, .. } = &request else {
+            panic!("expected create_thread");
+        };
+        assert_eq!(
+            start_id.as_deref(),
+            Some("0193b2c4-7d1e-7a00-8000-000000000000")
+        );
+        let back: ClientRequest =
+            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+        assert_eq!(back, request);
+
+        // An old client sends none, and none is written back.
+        let old = serde_json::json!({
+            "type": "create_thread",
+            "host": "host_1",
+            "harness": "claude_code",
+            "workspace_path": "/tmp/work",
+            "model": "m",
+            "prompt": "hello",
+            "attachments": [],
+        });
+        let request: ClientRequest = serde_json::from_value(old).expect("old JSON");
+        assert!(
+            !serde_json::to_string(&request)
+                .unwrap()
+                .contains("start_id")
+        );
     }
 
     #[test]

@@ -56,6 +56,21 @@ agent_id?: string,
  */
 title: string, 
 /**
+ * Whether this thread is a chat: it has no project and runs in its own
+ * folder under the daemon's chats folder.
+ *
+ * Optional in TypeScript: an older daemon does not send it.
+ */
+chat?: boolean, 
+/**
+ * The client start id the thread was created with
+ * (`create_thread.start_id`), when it had one.
+ *
+ * Lets the client that started the thread match its optimistic row to
+ * this one exactly, rather than guessing from the title or the order.
+ */
+start_id?: string, 
+/**
  * Workspace path on the host.
  */
 workspace_path: string, 

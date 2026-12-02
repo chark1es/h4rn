@@ -135,8 +135,11 @@ The command palette (`⌘K`) is an overlay, not a route. Every route above is de
   is Active, for example when its only thread is pinned; it sorts by its threads' latest
   activity. A project is a folder on a host, so the same repo on atlas and orion is two folders; a folder header
   shows the name and a small grey host, collapses, and keeps a blue dot when one of its threads
-  needs you. The sidebar is resizable and ⌘B hides it; the show-sidebar button in the thread
-  header keeps the blue dot.
+  needs you. The sidebar is resizable and ⌘B hides and shows it, even while typing (the terminal
+  keeps Ctrl+B); the choice survives a reload. When it is hidden, the thread and IDE headers start
+  with Show sidebar and New thread, and every other page (inbox, pull requests, issues, usage,
+  settings) shows the same two buttons in a 48 px rail on the left, as T3 Code keeps its toggle in
+  the top bar. Show sidebar keeps the blue dot.
 - **Main area** shows one thing: the selected thread, the selected thread's project in the IDE,
   or a page. The `Thread | IDE` toggle (⌘E) sits in the same place in both views, next to the
   terminal and right-panel buttons.
@@ -275,7 +278,7 @@ without leaving h4rn.
 |---|---|---|---|
 | Open thread | Main area replaces; sidebar selection persists | Main area replaces | Full-screen push |
 | Back | Browser/app back returns to previous detail | Back returns to list | Back returns to list |
-| New thread | 640 px dialog | 480 px sheet | Full-screen sheet |
+| New thread | Project chooser (centred, like the palette), then the draft in the main area | Same | Full-screen chooser, then the draft full-screen |
 | Delete/revoke | Alert dialog | Alert dialog | Confirmation sheet |
 | Command palette | Centered 560 px | Centered 560 px | Full-height search sheet |
 | Right panel | Third column or hidden | Overlay | `Changes \| Subagents \| Preview` sheet |
@@ -513,6 +516,8 @@ message per thread. The mobile build does not send notifications yet and says so
 | Show subagents | `⌘J` | `Ctrl+J` | Panels |
 | Find a file | `⌘P` | `Ctrl+P` | Panels |
 
+The desktop app quits with `⌘Q` (the macOS app menu) or `Ctrl+Q` (Windows and Linux, which have no app menu). Quit is not a rebindable command: it belongs to the app, not the view, and a command someone binds to `Ctrl+Q` wins over it. Closing the window never quits.
+
 Keys that edit text rather than run commands: `↵` sends, `⇧↵` adds a line, `↑` on the first line recalls an earlier prompt (`↓` walks forward and restores what you were typing), `@` opens the file picker, `/` at the start of the box opens the command menu, `↑`/`↓` move inside either menu, `↵` or `Tab` inserts the highlighted file or runs the highlighted command, and `Esc` closes a menu or overlay (or leaves Settings). In the IDE, `⌘S` saves and `⌘⇧F` searches files.
 
 ### Command palette
@@ -521,7 +526,7 @@ The palette is grouped, fuzzy, and context-aware: commands that apply to the foc
 
 | Group | Command | Shortcut | Notes |
 |---|---|---|---|
-| Threads | New thread… | `⌘⇧N` | Opens host/harness picker |
+| Threads | New thread… | `⌘⇧N` | Opens the "New thread in…" project chooser |
 | Threads | Search threads… | `/` | Searches title, host, harness, branch, latest message |
 | Threads | Open thread: “Fix flaky auth” | — | Dynamic, recent threads |
 | Threads | Snooze (the soonest option) / Wake thread | `⌘⌥S` | Wake while snoozed; Custom… when no options are set |
@@ -666,54 +671,64 @@ sequenceDiagram
 
 **Preconditions:** at least one paired host with at least one installed harness.
 
+New thread works like T3 Code's: choose where, then type. Three keys from
+anywhere to typing the first message: `⌘⇧N`, `Enter` (the most recent project
+is highlighted, the current thread's project first), then the task.
+
 ```mermaid
 flowchart TD
-    A["New thread (⌘⇧N)"] --> B{"Any paired host?"}
-    B -- no --> P["Pair a host"] --> B
-    B -- yes --> C["Pick host"]
-    C --> D["Pick harness instance"]
-    D --> E{"Harness installed and healthy?"}
-    E -- no --> F["Install / start harness on host"] --> D
-    E -- yes --> G["Pick model, runtime mode, worktree"]
-    G --> H["Write task, attach files"]
-    H --> I["Start"]
-    I --> J["Run queued → Working"]
-    J --> K["Stream tokens + tool calls"]
-    K --> L{"Approval or question?"}
-    L -- yes --> M["Standby bar: Go / Hold"]
-    M --> K
-    L -- no --> N{"Turn finished?"}
-    N -- yes --> O["Active (unread)"]
-    N -- no --> K
+    A["New thread (⌘⇧N, sidebar, palette)"] --> C["New thread in…: projects, recent first"]
+    P["A project's own New thread"] --> D
+    C -- "a project" --> D["Draft in the main view"]
+    C -- "No project" --> E["Chat draft: its own new folder"]
+    C -- "Add project…" --> F["Add project dialog"] -- "project added" --> D
+    D --> G["Composer: task, harness, model, effort, mode"]
+    E --> G
+    G --> H["Branch toolbar: Local or New worktree (git projects), From origin"]
+    H --> I["Start ⌘⏎"]
+    I -- "remote unreachable" --> J["Stays in the draft: Try again / Start from local branch"]
+    I --> K["Thread opens; draft closes"]
 ```
 
-**Desktop wireframe** — New thread dialog. It is a form, not a chat hero:
+**Chooser** — a palette-style list (search, ↑↓, ↵, Esc). Rows show the project
+name and its path; with projects on more than one host, the host too:
 
 ```
-+-- New thread ---------------------------------------------------+
-|                                                                |
-|  Host            Harness                  Model                |
-|  [ (o) atlas  v] [ (o) Claude Code  v]    [ sonnet-5.5     v]  |
-|    ( ) orion       ( ) Codex                                   |
-|    ( ) atlas/WSL   ( ) OpenCode                                |
-|                                                                |
-|  Mode                         Where                            |
-|  [ Approval required      v]  [ ~/code/api             v]      |
-|                               [ main → new worktree   v]       |
-|                                                                |
-|  +----------------------------------------------------------+  |
-|  | Describe the task. Use @ for files and hosts, / for       |  |
-|  | commands.                                                 |  |
-|  |                                                           |  |
-|  +----------------------------------------------------------+  |
-|  @ file or host    / command    [!] 2 attachments   ~0 tokens  |
-|                                                                |
-|  This will run Claude Code on atlas. Nothing runs until Start. |
-|                                        [ Cancel ] [ Start ⌘⏎ ] |
-+----------------------------------------------------------------+
++---------------------------------------------------------------+
+| Search projects…                                              |
++---------------------------------------------------------------+
+| [folder-git] api            Current   ~/code/api              |
+| [chat]       No project               A chat in its own folder|
+| [folder-git] web                      ~/code/web              |
+| [folder]     scratch                  ~/code/scratch          |
+| [folder+]    Add project…  Open a folder or clone a repository|
++---------------------------------------------------------------+
+| ↑↓ Move   ↵ Choose   Esc Close                                |
++---------------------------------------------------------------+
 ```
 
-**After Start** — the dialog closes, the thread is created and selected, and the list switches to Working. The first turn shows cue `01` and the orb before the first token arrives (a skeleton, not a spinner):
+**Draft** — the main view, like T3 Code's draft chat. The header names the
+project (a button back to the chooser); the composer carries the controls;
+the branch toolbar sits under it:
+
+```
++-- New thread / [api v] -------------------------------- [x] --+
+|                                                               |
+|  api                                                          |
+|  Works in ~/code/api on atlas.                                |
+|  +---------------------------------------------------------+  |
+|  | Describe the task. Use @ for files and hosts, …          |  |
+|  |                                                         |  |
+|  | [clip] [Claude Code v] [default v] [Default v] [Mode v] (^)| |
+|  +---------------------------------------------------------+  |
+|  [atlas v] [Local|New worktree] [branch (optional)] From origin [on]   ⌘⏎ start |
++---------------------------------------------------------------+
+```
+
+On a phone the chooser and the draft are full screen, and the composer's
+controls are one row that scrolls sideways so Start stays in reach.
+
+**After Start** — the draft closes once the thread exists, the thread is selected, and the list switches to Working. The first turn shows cue `01` and the orb before the first token arrives (a skeleton, not a spinner):
 
 ```
 +------+----------------------------+-------------------------------------+
@@ -738,47 +753,19 @@ flowchart TD
 +------+----------------------------+-------------------------------------+
 ```
 
-**Phone wireframe** — New thread is a full-screen sheet with the same fields stacked; the host and harness rows show blobatars and capability hints:
-
-```
-+-- New thread ----------------+
-| Cancel            Start      |
-|                              |
-| HOST                         |
-| (o) [blob] atlas      online |
-| ( ) [blob] orion      idle   |
-| ( ) [blob] atlas/WSL  online |
-|                              |
-| HARNESS · atlas              |
-| (o) [blob] Claude Code       |
-| ( ) [blob] Codex             |
-| ( ) [blob] OpenCode          |
-|                              |
-| MODEL    sonnet-5.5       >  |
-| MODE     Approval required>  |
-| WHERE    ~/code/api       >  |
-|          main → worktree     |
-|                              |
-| +--------------------------+ |
-| | Describe the task…       | |
-| +--------------------------+ |
-|                              |
-| [@ file]  [/ command]  [+]   |
-|                              |
-| [        Start           ]   |
-+------------------------------+
-```
-
 **Rules**
 
+- New thread asks where first. A project's own New thread action (its sidebar row, or the composer's New thread command inside a thread) skips the chooser. "No project" starts a chat: the daemon gives it its own new, empty folder in the `chats` folder of the h4rn-managed folder (`~/h4rn/chats/<slug>` by default; it follows Settings → Cloned repositories, and chats already started keep their folders). Chats have no worktree or branch and sit together in the sidebar's and the phone inbox's **Chats** group. "Add project…" opens Add project and continues into the new thread in the project that add made, once Add project closes: the folder it opened or created, or the clone that finished while Add project still showed it. A project another device adds meanwhile is never opened. A clone sent to the background ends the wait: it does not open a draft when it finishes later, and its completion notification offers **Start a thread** instead. A worktree start waits for the host's fetch (up to five minutes); if even that runs out, the start is not reported as failed: the draft stays busy, a notification says it is still starting, and the thread opens when the host announces it, so starting again never makes a second worktree.
+- The empty inbox is a way into this flow, not a second composer: its four most recent projects open the draft there in one click, then **No project**, **Add project…**, and **New thread…** (`⌘⇧N`, the full chooser).
+- The draft's composer footer has the same compact controls as a thread's composer: harness (detected harnesses, then configured ACP agents), model (grouped under the harness, with search and "Use “…”" for an id the list lacks), thinking level with the fast tier, and permission mode.
 - Host and harness are separate choices, always visible together. The harness list contains **instances** (a machine can run two Claude accounts); each row shows a blobatar, health and the model count.
 - Only installed/healthy harnesses are selectable. A missing harness is an inline row with `Install on atlas` and a one-line reason; it never silently disappears.
 - Runtime mode defaults to **Approval required**. `Auto` and `Full access` require an explicit selection and carry a one-line consequence under the field (“Runs tools without asking; still interruptible”).
-- Worktree default: on for a git repo, named `h4rn/<slug>`; the branch line previews exactly where edits will land. “Run in current checkout” is available but labeled.
+- Worktree: **Local** (the project's own checkout) by default; **New worktree** is offered for a registered git project and names its branch `h4rn/<slug>` unless one is typed. **From origin** (on by default, remembered per device) fetches the remote's default branch first and starts the new branch there, as T3 Code's `startFromOrigin`; a local thread never fetches, as in T3. When the remote is missing or unreachable, nothing is created and the draft offers **Start from local branch**.
 - Attachments: paste, drop, or `⌘U`; images get thumbnails, text over 32 KiB becomes a text-file attachment, and every attachment shows a size. A failed upload keeps the draft and shows a retry per file.
 - The Start button states the consequence: “Runs Claude Code on atlas”. If the host is offline, Start is disabled with “atlas is offline — [Reconnect]”, not a generic error.
 - Starting is idempotent per draft: double-Enter does not create two threads.
-- The Task box keeps an unsent draft per host and folder on this device, so cancelling and reopening the dialog does not lose what you typed; the draft switches when you commit the folder (leave the field or press Enter), switching folders leaves the old folder's text saved there, and the last folder used on a host is remembered. Attachments are not persisted. The box stays disabled with a quiet “Connecting…” until a host is known, so text is never typed into a slot that does not exist yet. Start sends exactly what is on screen to the folder on screen, and clears only the draft the text came from. The empty inbox's Start a thread box is the same slot always on screen, so its text also survives a reload, a folder change and the dialog opening on top of it. It opens on the folder and draft last used on the host; the automatic first-project choice is never remembered as the last folder, but it shows that folder's draft and text typed while it is on screen is saved with that folder, so a reload shows the same folder and text. It waits while the box has unsent text. Pressing Start there blurs the folder field, and that blur does not swap the task box before the send, whether Start was clicked or reached with Tab, so the visible task goes to the folder as typed. A typed folder that already holds a saved draft keeps it: text typed while another folder's chip is shown stays in the slot it was typed in instead of replacing that draft, which is only possible because the box never moves into a non-empty slot on a keystroke. If Start loses focus without being pressed and focus leaves the composer, the folder field's skipped commit runs then, so the box shows that folder's own draft before the next keystroke can land anywhere. The box blanks only when the draft it sent was really cleared and it is still showing the slot it sent, so a Start that finishes after the person switched folders leaves the folder now on screen with its draft in the box and in storage. It picks up the dialog's text when the dialog closes, as well as another tab's text for the same slot.
+- The Task box keeps an unsent draft per host and folder on this device (a chat has one slot per host), so leaving the draft and coming back does not lose what you typed; choosing another project shows that project's own text, and the old project's text stays saved there. Attachments are not persisted. The box stays disabled with a quiet “Connecting…” until a host is known, so text is never typed into a slot that does not exist yet. Start sends exactly what is on screen to the folder on screen, and clears only the draft the text came from.
 
 **Failure paths**
 
@@ -1368,7 +1355,7 @@ Wireframes are structural. Every screen uses the same pane grammar, the same row
 - **Turns**: user turns are compact (no avatar, right-aligned label “You”, timestamp). Assistant turns start with orb + harness + host + time; the state line is one line (`thinking · reading file`, `running · 61 TPS`, `waiting for approval`). Tool calls collapse to one line (icon, name, target, duration, status); expanding shows args and a bounded result. Diffs inline show file + hunk + `Open in IDE`; full diff lives in the context panel.
 - **Approvals** render as a standby bar and an inline card at the cue that raised them. Go/Hold are the only primary actions; “Always allow this command” is an overflow choice with a scope (“for this thread” / “for this harness on atlas”).
 - **Composer** auto-grows 1–6 lines, keeps drafts per thread on this device (they survive a reload, an app restart or Android killing the webview; each draft is its own key, so one tab never erases another thread's draft, and for the same thread the most recent edit wins, including when two tabs type within one debounce window: the tab whose queued edit lost shows the winning text instead of a stale box; drafts untouched for 30 days are dropped, a write that failed on a full quota does not count against the 200-draft cap, and attachments are not persisted), shows attachments as removable chips, and states the target (“Reply to Claude Code on atlas”). With the caret on the first line, `↑` recalls an earlier prompt sent in this thread and `↓` walks forward to the text you were typing; recalling never replaces the stored draft, so a reload keeps what you were writing, and sending a recalled prompt unedited puts that preserved draft back when the send finishes unless you recalled again while the send waited, in which case the newer recall stays on screen. A draft for a thread the daemon is still creating stays in memory under its temporary id and moves to the real id when the daemon returns it. Send is disabled only with a reason (“atlas is offline”).
-  - **Thread controls.** The model chip at the composer's right edge names the thread's model, then quietly the settings that differ from this device's defaults (for example `sonnet-5.5 · Full access · Extra high`). Opening it shows the model, the permission picker, reasoning effort and fast mode, but only rows the harness really offers: plan appears for Claude Code and for an ACP agent that advertised it, effort appears for Claude Code and Codex and for an ACP agent whose live session advertised an effort option, fast appears for a Codex model a session has described as having a service tier, since the tier belongs to the model: every model a catalogue names keeps its own answer across the session ending and a daemon restart, so a switch made while nothing is live still knows whether that model has Fast (a model nothing has described shows no row, and the New thread dialog offers Fast only for a model a thread on that host already reported as having one; a checked Fast row stays visible when that model has none, so it can be turned off), and an agent that manages its own mode — or has not named a mode catalogue — shows no permission rows at all. The model list comes from the agent itself once a session has run: Codex's own `model/list` and a configured agent's advertised models; before that, the list the daemon detected for the harness stands in (see [models.md](models.md)), and h4rn adds no model of its own. That last list survives the session ending and a daemon restart, so an idle or restarted thread still offers what its CLI has, and a thread created on a model the CLI no longer lists keeps the list and still checks a switch against it. A new thread starts on the harness's own `default` alias, which passes no model, so it never asks for a model the installed CLI dropped. A resumed ACP agent keeps the model its conversation was using, and the summary shows that model rather than `default`; typing `default` afterwards returns the thread to the agent's own choice. `⌘⇧A` opens the picker with the permission rows in view. A change applies to the next turn: the live session takes it where the harness can switch in place (Claude Code's `set_model` and `set_permission_mode` controls, Codex's per-turn model, effort and sandbox, ACP `session/set_model` and `set_mode`, OpenCode's session model and permissions), and otherwise the session is replaced when the next turn starts, so that turn runs on the new settings with the conversation resumed. A turn that is already running finishes on its current session; the change is never dropped and never reported as applied to that turn, even when it lands while the session is still starting, and a prompt claimed just as its session died is delivered on the fresh one instead of into the dead one. Changes to the same setting are handled one at a time, so the summary, the journal and the session always name the value the session ended on. Two changes made at the same time each keep their own field. A value the harness cannot honour is refused with its reason and nothing changes; the one exception is an ACP agent's `default` model, which a live session cannot select but the next session can, so it is deferred rather than refused. Settings → Threads → New threads sets the default permission mode for threads started on this device; a thread keeps its own settings once it exists.
+  - **Thread controls.** The composer's footer holds one small control per setting, as in T3 Code: the **model** (its name and a chevron), the **thinking level** (a gauge, with the level's name once one is chosen, and a bolt while Fast is on) and the **permission mode** (the mode's glyph, with its name when it differs from this device's default for new threads). The model control opens a dense list grouped by where the models come from (the harness's own list, then models routed through CLIProxyAPI) with a search field that matches names and ids; typing an id the list does not have offers **Use "…"**, so a custom alias needs no separate field, and the foot of the list says what detection found, with **Refresh**. The thinking control opens a short menu: **Default** and each level the model offers, then **Fast** with what it costs. The permission control opens one segmented row of the modes the harness offers, naming the mode under the pointer or focus with what it lets the agent do; Left and Right move along the row. On a phone each menu opens as a bottom sheet with full-size rows. The controls only offer what the harness really offers: plan appears for Claude Code and for an ACP agent that advertised it, effort appears for Claude Code and Codex and for an ACP agent whose live session advertised an effort option, fast appears for a Codex model a session has described as having a service tier, since the tier belongs to the model: every model a catalogue names keeps its own answer across the session ending and a daemon restart, so a switch made while nothing is live still knows whether that model has Fast (a model nothing has described shows no row, and the New thread dialog offers Fast only for a model a thread on that host already reported as having one; a checked Fast row stays visible when that model has none, so it can be turned off), and an agent that manages its own mode — or has not named a mode catalogue — shows no permission rows at all. The model list comes from the agent itself once a session has run: Codex's own `model/list` and a configured agent's advertised models; before that, the list the daemon detected for the harness stands in (see [models.md](models.md)), and h4rn adds no model of its own. That last list survives the session ending and a daemon restart, so an idle or restarted thread still offers what its CLI has, and a thread created on a model the CLI no longer lists keeps the list and still checks a switch against it. A new thread starts on the harness's own `default` alias, which passes no model, so it never asks for a model the installed CLI dropped. A resumed ACP agent keeps the model its conversation was using, and the summary shows that model rather than `default`; typing `default` afterwards returns the thread to the agent's own choice. `⌘⇧A` opens the permission control. A change applies to the next turn: the live session takes it where the harness can switch in place (Claude Code's `set_model` and `set_permission_mode` controls, Codex's per-turn model, effort and sandbox, ACP `session/set_model` and `set_mode`, OpenCode's session model and permissions), and otherwise the session is replaced when the next turn starts, so that turn runs on the new settings with the conversation resumed. A turn that is already running finishes on its current session; the change is never dropped and never reported as applied to that turn, even when it lands while the session is still starting, and a prompt claimed just as its session died is delivered on the fresh one instead of into the dead one. Changes to the same setting are handled one at a time, so the summary, the journal and the session always name the value the session ended on. Two changes made at the same time each keep their own field. A value the harness cannot honour is refused with its reason and nothing changes; the one exception is an ACP agent's `default` model, which a live session cannot select but the next session can, so it is deferred rather than refused. Settings → Threads → New threads sets the default permission mode for threads started on this device; a thread keeps its own settings once it exists.
   - **`@` files.** Typing `@` after any non-identifier character — a space, `(`, `[`, `{`, a quote, a comma — or pressing the `@` button opens a list of files in the thread's workspace, anchored at the caret. Inside a word (`me@example.com`, `café@src`, or an `e` followed by a combining acute) it stays plain text. The button separates itself with a space from the text on either side of the caret, so a mention never glues to the word before it or swallows the word after it. Typing filters the list by a path-aware fuzzy match, so `src/comp` finds `apps/ui/src/components/…`; dependency, build and metadata folders are skipped and the daemon already applies the repository's ignore rules. The list always ranks the query on screen, so `↵` or `Tab` during a fast edit accepts the row for what was typed, never a row left over from the previous keystroke. A quoted mention is one token: while `@"src/with space…` is still open the picker keeps filtering on the text inside the quotes, and once the closing quote is typed the mention is finished and no picker opens anywhere inside it. Quotes never pair across a newline, so an unfinished `@"` on one line does not hide a finished mention on the next. The popover measures itself before placing: it stays inside the viewport, moving left and, when there is no room above the caret, opening below it with the caret line's measured height; it follows the caret's actual line, including when the textarea is wrapped and scrolled. Switching to another thread or workspace clears the list before the new index lands — it reads as loading, not as an empty workspace, until then — so the previous workspace's files never flash in the picker. `↑`/`↓` move and scroll the highlighted row into view, `↵` or `Tab` inserts, `⇧↵` inserts a newline even with the list open, `Esc` closes and leaves the typed text, and a click inserts. The token becomes the workspace-relative path followed by a space; paths with spaces are quoted (`@"src/with space.ts"`). The prompt is sent as typed: the harness reads the path as a mention. The index is capped at 3,000 files, 250 folder listings and 8 levels deep; failed listings spend the same folder budget, ignored folders are checked before the depth cap (a deep `node_modules` is not an omitted part of the index), and a batch stops adding files the moment the file cap is reached, so the index never grows past it. A workspace with exactly 3,000 files is a complete index: the quiet note beside the footer (“Showing the first 3,000 files.”) appears only when an entry or folder was actually skipped, or a folder could not be listed, instead of claiming no file matches. If the workspace root itself cannot be read, the list shows that error instead of “No files in …”.
   - **`/` commands.** Typing `/` as the first character opens the commands h4rn itself has for this thread: stop the turn (while it is working), open changes or subagents, show or hide the terminal, switch between the thread and the IDE, and start a new thread in the same workspace. Choosing one runs it and removes the `/…` text; the command that runs is always the one ranked for the query on screen, so pressing `↵` mid-edit cannot run the row the previous keystroke highlighted, and a query that matches nothing leaves the typed text alone. On a phone, Changes and Subagents open the phone panel sheet on their segment, as the header button does, and the IDE command is not offered because the phone shell never shows the IDE. A command that opens a dialog or sheet keeps focus there instead of pulling the caret back into the composer; the panel sheet focuses its own container when it opens, so typing no longer edits the draft behind it. There is no invented command list: harness-native slash commands and skills appear only when the harness publishes them through h4rn, which it does not today.
   - While either menu is open its arrows and accept keys belong to it; prompt history and send wait until it closes, and the textarea names the highlighted row (`aria-activedescendant`). An accept key accepts only a row that matches the trigger in the box at that moment: if one batch of input replaced the token (`/` becoming `@`, say), the rows for the new trigger have not rendered yet, so nothing is accepted instead of running an action from the old menu. IME composition never opens or drives a menu and never triggers prompt history. On a phone the same list is a sheet above the composer, not a bottom sheet over it, sized to the visible viewport (keyboard included) so its header and Done stay on screen even with an expanded composer. Its bottom edge stops at the composer, or at the visible viewport's bottom when the keyboard covers the composer, and when the header plus one row cannot fit above it covers the composer inside the visible viewport instead of collapsing. Its Done button dismisses it like `Esc` (the same `@…` token does not reopen it on the next keystroke).
@@ -1535,7 +1522,7 @@ Covered structurally in flow (d). Additional rules:
 - **Account & relay:** OrbitID issuer, signed-in identity, relay status, sign out (hosts stay paired), connection diagnostics. The issuer is configuration, never hardcoded; show it verbatim so self-hosters can verify.
 - **Appearance:** theme (System / Light / Dark), density (Comfortable / Compact desktop only), reduced motion (follow OS / force on), terminal theme (dark / light).
 - **Notifications:** approvals and questions, finished and failed turns, and host offline, each with a per-device switch (approvals and finished turns on, host offline off). Notifications stay quiet for the thread that is open in a focused window, coalesce per thread after a 1 s quiet period (at most 3 s), and open the thread when clicked. A first connect starts at the live edge, so every frame held during its handshake notifies and replayed history never does; after a reconnect the journal-head boundary in the subscribe answer decides. Finished and failed turns need a live completion for the current turn, not just a summary change, and a manual settle or un-settle spends that completion once the daemon accepts it. A pin is not a placement, so it never silences a failure; a turn counts as finished when the thread stops working with no turn left running; a routine list refresh only adds threads the stream has not named, never replacing the streamed baseline, so a list that answers "stopped working" before the completion cannot swallow the finish, while a reconnect re-seeds both. A failed turn alerts from its own outcome even after a manual settle, and a failure whose thread is not yet named waits for its summary, cancelled if that summary names a subagent child. Turning a switch on is the only permission prompt; while the browser permission is still `default` the switches read off without losing the stored choice. In the browser a denied OS permission is shown as “Blocked in system settings”; on the desktop the permission is not detectable and no state is claimed. A browser notification constructor that throws is logged once and then left alone; Settings shows that notifications stopped working on this page as its own sentence, separate from the OS permission. Host offline covers the machines this device is linked to through the relay and re-fetches their presence once before delivering an alert; the connected machine is named by the peer the transport reached (the relay link's machine, or the connect machine the daemon reports in `hello` from its own signed-in session on a direct connection), and every host of that machine stays online, including WSL siblings; the local host name is only a fallback when there is no id, matched to one host, and a shared name matches neither so adding a same-named machine does not announce the first offline. A failed linked fetch stays unknown rather than reading as an old relay; a relay that answers successfully without the filter marker is detected as ignoring `?linked=true` and gets no presence rows; the Settings row waits for the first account answer. A direct-only session hides the row rather than offering a switch that cannot fire. The mobile build does not send notifications yet and says so.
-- **General:** Open at login reads the OS login item back, so the switch shows the real state; while that read is in flight no switch is drawn, and a desktop build that answers with a missing autostart plugin or command hides the row rather than offering a switch that cannot work. A capability denial from an installed plugin keeps the row and shows the error, because the setting exists and failed. Keep running in tray adds an Open h4rn / Quit tray icon and makes the close button hide the window. Launching h4rn again shows and focuses the hidden window (and a macOS dock click does the same), because a Linux AppIndicator can exist without a tray host ever showing it. Keep running in tray is disabled with an explanation when the tray icon could not be created, because hiding the only window would leave no way back. Both rows are desktop-only; the browser and phone hide them.
+- **General:** Open at login reads the OS login item back, so the switch shows the real state; while that read is in flight no switch is drawn, and a desktop build that answers with a missing autostart plugin or command hides the row rather than offering a switch that cannot work. A capability denial from an installed plugin keeps the row and shows the error, because the setting exists and failed. Closing the window never quits h4rn: the daemon and running threads keep going. With Keep running in tray on, the close button hides the window to the tray (the Open h4rn / Quit tray icon); otherwise it hides the window to the Dock on macOS and minimizes it on Windows and Linux, and the row says which. A Linux window manager that cannot minimize gets the window hidden to the tray when a tray icon exists; without one the window stays open, and the row says Quit h4rn closes it. Launching h4rn again shows and focuses the window (and a macOS dock click does the same), because a Linux AppIndicator can exist without a tray host ever showing it. Keep running in tray is disabled with an explanation when the tray icon could not be created, because hiding the only window would leave no way back; the window is minimized instead. Quit h4rn (a button, the tray menu, the macOS app menu's ⌘Q, Ctrl+Q on Windows and Linux) is the one way to stop h4rn. These rows are desktop-only; the browser and phone hide them.
 - **Shortcuts:** the full map, searchable, with reset-to-default and conflict warnings on rebind.
 - **Phone:** Hosts is a bottom-nav destination with a list; host detail is a pushed screen with collapsible sections. Devices live under More → Settings → Devices. Pairing is a prominent row at the top of Hosts.
 

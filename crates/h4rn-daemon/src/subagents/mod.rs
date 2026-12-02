@@ -142,6 +142,7 @@ impl From<ManagerError> for SubagentError {
             ManagerError::Conflict(message) => Self::Conflict(message),
             ManagerError::Refused { message, .. } => Self::Conflict(message),
             ManagerError::InvalidRequest(message) => Self::Invalid(message),
+            ManagerError::OriginUnavailable(message) => Self::Invalid(message),
             ManagerError::ModelRequired => Self::Invalid("Choose a model".into()),
             ManagerError::Unsupported(message) => Self::Unsupported(message),
             ManagerError::NotImplemented(message) => Self::Unsupported(message),
@@ -821,6 +822,9 @@ impl Inner {
                     reasoning_effort: parent.reasoning_effort,
                     fast: parent.fast,
                     worktree: None,
+                    start_from_origin: false,
+                    chat: false,
+                    start_id: None,
                 },
                 ceiling,
                 grant,
@@ -1616,6 +1620,9 @@ mod tests {
                 reasoning_effort: None,
                 fast: false,
                 worktree: None,
+                start_from_origin: false,
+                chat: false,
+                start_id: None,
             })
             .await
             .expect("parent")

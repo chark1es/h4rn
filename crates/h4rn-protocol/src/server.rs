@@ -14,7 +14,7 @@ use crate::subagents::SubagentView;
 use crate::terminal::{TerminalExitNotice, TerminalInfo};
 
 /// The thread-lifecycle model this protocol speaks (ADR-056).
-pub const THREAD_LIFECYCLE: u32 = 4;
+pub const THREAD_LIFECYCLE: u32 = 5;
 
 fn legacy_thread_lifecycle() -> u32 {
     1
@@ -102,6 +102,14 @@ pub enum ServerFrame {
         /// The latest state of the run.
         event: crate::import::ImportEvent,
     },
+    /// An ephemeral clone progress frame, outside the durable log.
+    ///
+    /// A reconnecting client asks again with
+    /// [`crate::ClientRequest::ListProjectClones`]; progress is not replayed.
+    ProjectCloneEvent {
+        /// The clone's latest state.
+        event: crate::projects::ProjectCloneEvent,
+    },
 }
 
 /// A device paired directly (LAN/tailnet) with this computer.
@@ -174,6 +182,8 @@ pub enum ResponseBody {
         /// `section_keys`) and the shared snooze options in
         /// `ThreadLifecycleSettings`. `4` settles threads from their linked
         /// pull requests' merges and closes, honouring `settle_on_merge`.
+        /// `5` makes `CreateThread` idempotent by its `start_id` and echoes
+        /// the id on the new thread's summary (ADR-062).
         #[serde(default = "legacy_thread_lifecycle")]
         #[ts(as = "Option<u32>", optional)]
         thread_lifecycle: u32,
@@ -899,6 +909,21 @@ pub enum ResponseBody {
         /// The project.
         project: crate::projects::Project,
     },
+    /// One background clone.
+    ProjectClone {
+        /// The clone's current state.
+        clone: crate::projects::ProjectClone,
+    },
+    /// The background clones a host knows about.
+    ProjectClones {
+        /// Running clones and recently ended ones, oldest first.
+        clones: Vec<crate::projects::ProjectClone>,
+    },
+    /// Where cloned repositories go on a host.
+    ProjectSettings {
+        /// The settings.
+        settings: crate::projects::ProjectSettings,
+    },
     /// Folders inside one directory.
     Directories {
         /// The listing.
@@ -1078,6 +1103,12 @@ pub enum ProtoErrorCode {
     /// The daemon cannot tell whether a prompt or steer landed, so the client
     /// must not resend it: the text may already be in the turn.
     DeliveryUnclear,
+    /// A new thread asked to start from the remote's default branch, but the
+    /// repository has no usable remote or it could not be reached.
+    ///
+    /// Nothing was created. The client can retry, or start from the local
+    /// branch instead.
+    OriginUnavailable,
     /// An internal failure; retryable at the client's discretion.
     Internal,
 }

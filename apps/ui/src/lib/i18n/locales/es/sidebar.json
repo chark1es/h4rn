@@ -268,5 +268,10 @@
     "settledDrop": "Suelta aquí para resolver",
     "timeOrdered": "Con la sección En curso activada, Activos se ordena por cuándo volvieron los hilos, así que solo cuentan los cambios entre secciones.",
     "done": "Listo"
+  },
+  "chats": {
+    "title": "Chats",
+    "new": "Nuevo chat",
+    "newLabel": "Empezar un chat nuevo"
   }
 }
