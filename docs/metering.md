@@ -140,6 +140,25 @@ several reports describe one death, the exit/status report wins
 over the generic stdout-close notice even when its text is shorter; only
 reports of the same kind are compared by detail.
 
+### Limits left vs. limits hit
+
+Two different things share the word "limit":
+
+- **Limit hits** (`LimitStatus`, `GetLimits`, `ListResets`): what a turn ran
+  into, recorded when it happened, and what auto-resume schedules from.
+- **Account limits** (`GetAccountLimits`, ADR-063): a live read of how much is
+  left on each account right now — the allowance windows (five-hour, weekly,
+  model-scoped, monthly spend, plugin credits), their reset times, a proxy
+  credential's cooldown and Codex reset credits. Sources are the local CLIs for
+  harnesses that run on their own account (Codex `account/rateLimits/read`,
+  Claude Code `get_usage`) and each CLIProxyAPI profile for harnesses routed
+  through it (see [cliproxyapi.md](cliproxyapi.md#account-limits)). Nothing is
+  stored in the ledger; the daemon caches each source for 60 s, and a `refresh`
+  reads again at most every 10 s.
+
+OpenCode and Antigravity have no local account read yet, so a local OpenCode or
+Antigravity harness does not appear; reading their accounts is a follow-up.
+
 ### Scheduling
 
 - **Known reset inside `max_wait`**: resume exactly at the reset plus
@@ -240,8 +259,9 @@ the reason; the card's "Fail over…" button is then disabled with it as a toolt
 
 ## Requests and events
 
-Client requests: `GetUsage`, `GetLimits`, `ListResets`, `CancelResume`,
-`ResumeNow`, `ListFailoverOptions`, `FailOver`, `SetAutoResumePolicy`.
+Client requests: `GetUsage`, `GetLimits`, `GetAccountLimits`, `ListResets`,
+`CancelResume`, `ResumeNow`, `ListFailoverOptions`, `FailOver`,
+`SetAutoResumePolicy`.
 
 Tool rows carry `ToolCall.stats`: `diff {added, removed}` for edits and
 `matches {count, unit}` for searches, derived in `h4rn_harness::stats` from each

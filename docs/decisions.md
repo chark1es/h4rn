@@ -3272,3 +3272,52 @@ clears it and keeps the text. The client waits 15 minutes for a worktree start's
 generous wait, not a bound on how long a start can take. Correctness comes
 from the start id, so a start that outlives the wait is asked again safely. Against a
 daemon below `thread_lifecycle` 5 the client sends no id and never resends.
+
+## ADR-063: The Usage page reads how much is left on each account
+
+**Status:** Accepted
+
+The Usage page only showed limits a turn had already hit (`GetLimits`, ADR-024).
+People also want to know how much is left before they start: on the account a
+local CLI is signed in to, and on each credential a CLIProxyAPI profile holds,
+because a routed harness spends the proxy's accounts, not its own.
+
+`GetAccountLimits { refresh }` answers `AccountLimits { report }`, a list of
+sources. The names avoid `LimitStatus`/`LimitsReport`, which stay the observed
+hits.
+
+- **Local source** (`id: "local"`): the installed harnesses no proxy toggle
+  routes, read through `Harness::read_account_limits`. Codex runs `app-server`
+  with `account/read` (no account is signed out; an API-key account has no plan
+  limits) and `account/rateLimits/read` (the `codex` limit, extra per-model
+  limits labelled by `limitName`, reset credits). Claude Code runs `claude -p`
+  in stream-json with `--safe-mode`, sends the `initialize` and `get_usage`
+  control requests and nothing else; `rate_limits_available: false` is "no plan
+  limits" (API key, Bedrock/Vertex, a gateway token), not an error. Both reuse
+  the model probes' children: own process group, a hard deadline, killed when
+  done, never given a session's proxy environment. OpenCode and Antigravity have
+  no local read yet and are left out; the source is omitted when no harness can
+  report.
+- **Proxy sources**: one per profile, listing the installed harnesses it routes;
+  a profile nothing routes is still listed, last. The reader lists credentials
+  from `auth-files`, asks the provider's own usage endpoint through `api-call`
+  (Codex `wham/usage` plus reset credits, Claude `oauth/usage`, Antigravity's
+  quota summary), runs `quota/fetch` for a credential with `supports_quota`, and
+  otherwise shows the passive `quota.signals` header snapshot marked `observed`
+  with its time. Cooldowns become `cooling_until`; a disabled credential is
+  listed, never probed.
+
+Upstream and the fork are told apart by what answers, never by a version: a
+404 on a v0 route retries its v8 name once (`/v8/management/credentials`,
+`/v8/management/requests/api-call`, `/v8/management/plugins/{quota_plugin_id}/quota`),
+and the api-call route that answered is kept for the rest of the read. No
+`api-call` at all (an older upstream) falls back to the signals.
+
+Each source is cached for 60 s and read on its own task, so concurrent requests
+share one read and a disconnecting client cancels nothing. `refresh` reads again
+at most once per 10 s per source, which keeps a view-scope device from spawning
+CLIs or calling providers in a loop. A profile edit drops its cached read. A
+proxy read uses at most four accounts at once, 15 s per call and 25 s in all.
+
+Provider replies may hold tokens: only the needed fields are parsed, nothing is
+logged, and a failure is named by its HTTP status alone.
