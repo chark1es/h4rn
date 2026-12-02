@@ -859,6 +859,29 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
     }
 }
 
+/// What looking for a harness's CLI found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Detection {
+    /// Installed; it reported its version.
+    Installed(HarnessInstall),
+    /// Not on this host, or no copy of it could report a version.
+    Missing,
+    /// A copy is on disk but did not answer `--version` in time
+    /// ([`versions::VERSION_TIMEOUT`]): it may only be slow, so this is not
+    /// "not installed".
+    TimedOut,
+}
+
+impl Detection {
+    /// The install, when one answered.
+    pub fn install(self) -> Option<HarnessInstall> {
+        match self {
+            Self::Installed(install) => Some(install),
+            Self::Missing | Self::TimedOut => None,
+        }
+    }
+}
+
 /// A harness adapter.
 #[async_trait]
 pub trait Harness: Send + Sync {
@@ -867,6 +890,14 @@ pub trait Harness: Send + Sync {
 
     /// Detects an installation on this host.
     fn detect(&self) -> Option<HarnessInstall>;
+
+    /// Like [`Self::detect`], telling a CLI that did not answer
+    /// `--version` in time from one that is not there. Adapters whose
+    /// detection cannot time out keep this default.
+    fn detect_install(&self) -> Detection {
+        self.detect()
+            .map_or(Detection::Missing, Detection::Installed)
+    }
 
     /// Lists the models this harness can run on this host, asking the CLI.
     ///

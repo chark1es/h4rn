@@ -182,13 +182,18 @@ struct Inflight {
     generation: u64,
 }
 
+/// What one detection settled on: the install (`None` when not installed),
+/// or `Err` when `--version` did not answer in time and no earlier
+/// detection found the CLI.
+type Detected = Result<Option<h4rn_harness::HarnessInstall>, ()>;
+
 /// One harness's detection: the last answer, and the one running.
 #[derive(Default)]
 struct Detection {
     /// The last finished detection and when it finished.
     done: Option<(Instant, Option<h4rn_harness::HarnessInstall>)>,
-    /// The detection running now, if any; it settles with `Some(install)`.
-    running: Option<watch::Receiver<Option<Option<h4rn_harness::HarnessInstall>>>>,
+    /// The detection running now, if any; it settles with `Some(answer)`.
+    running: Option<watch::Receiver<Option<Detected>>>,
 }
 
 #[derive(Default)]
@@ -987,10 +992,7 @@ impl AccountLimitService {
             Ok(None) => return None,
             Err(()) => Err(HarnessError::Spawn {
                 harness: kind,
-                message: format!(
-                    "the CLI did not answer --version within {}s",
-                    DETECT_BUDGET.as_secs()
-                ),
+                message: "the CLI did not answer --version in time".into(),
             }),
         };
         match result {
@@ -1021,6 +1023,11 @@ impl AccountLimitService {
     /// old, else the one running, else a new one. `Err` when no answer came
     /// within [`DETECT_BUDGET`].
     ///
+    /// A CLI whose `--version` timed out is slow, not uninstalled: the last
+    /// install found is kept (and reused for [`DETECT_TTL`]); with none
+    /// known, the answer is `Err` (an error row, not a missing one) and
+    /// nothing is cached, so the next read asks again.
+    ///
     /// At most one detection runs per harness, so a CLI that hangs on
     /// `--version` costs one blocking thread however many reads ask; the
     /// adapters' `--version` is itself killed (with its process group) and
@@ -1046,23 +1053,37 @@ impl AccountLimitService {
                     let detector = Arc::clone(adapter);
                     let state = Arc::downgrade(self);
                     tokio::spawn(async move {
-                        let install = tokio::task::spawn_blocking(move || detector.detect())
+                        let found = tokio::task::spawn_blocking(move || detector.detect_install())
                             .await
-                            .unwrap_or_default();
+                            .unwrap_or(h4rn_harness::Detection::Missing);
+                        let mut answer: Detected = Err(());
                         if let Some(service) = state.upgrade() {
                             let mut state = service.lock();
                             let detection = state.detections.entry(kind).or_default();
-                            detection.done = Some((Instant::now(), install.clone()));
+                            let install = match found {
+                                h4rn_harness::Detection::Installed(install) => Some(Some(install)),
+                                h4rn_harness::Detection::Missing => Some(None),
+                                // Slow, not gone: the last install found stands.
+                                h4rn_harness::Detection::TimedOut => detection
+                                    .done
+                                    .as_ref()
+                                    .and_then(|(_, install)| install.clone())
+                                    .map(Some),
+                            };
+                            if let Some(install) = install {
+                                detection.done = Some((Instant::now(), install.clone()));
+                                answer = Ok(install);
+                            }
                             detection.running = None;
                         }
-                        let _ = sender.send(Some(install));
+                        let _ = sender.send(Some(answer));
                     });
                     receiver
                 }
             }
         };
         match tokio::time::timeout(DETECT_BUDGET, done.wait_for(Option::is_some)).await {
-            Ok(Ok(install)) => Ok(install.clone().flatten()),
+            Ok(Ok(answer)) => answer.clone().unwrap_or(Ok(None)),
             // The detection's task ended without an answer.
             Ok(Err(_)) => Ok(None),
             Err(_) => Err(()),
@@ -2008,6 +2029,55 @@ mod tests {
         assert_eq!(report.sources[0].accounts[0].state, AccountLimitState::Ok);
         assert_eq!(limits.detects(), 1);
         assert_eq!(limits.reads(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_cli_too_slow_to_report_its_version_keeps_its_row() {
+        let harness = codex_cli();
+        let limits = harness.account_limits();
+        let (service, _dir) = service_with(harness, None);
+        let expire = |service: &AccountLimitService| {
+            let mut state = service.lock();
+            state.cache.clear();
+            let old = Instant::now().checked_sub(DETECT_TTL * 2).expect("uptime");
+            for detection in state.detections.values_mut() {
+                if let Some((at, _)) = detection.done.as_mut() {
+                    *at = old;
+                }
+            }
+        };
+        // Never detected, and too slow: an error row, and nothing cached.
+        limits.time_out_detect(true);
+        let report = service.report(false).await;
+        let account = &report.sources[0].accounts[0];
+        assert_eq!(account.state, AccountLimitState::Error);
+        assert_eq!(
+            account.detail.as_deref(),
+            Some("the CLI could not be started")
+        );
+        assert!(
+            service.lock().detections[&HarnessKind::Codex]
+                .done
+                .is_none(),
+            "the miss is not cached"
+        );
+        // Answers once: read as usual.
+        limits.time_out_detect(false);
+        service.lock().cache.clear();
+        let report = service.report(false).await;
+        assert_eq!(report.sources[0].accounts[0].state, AccountLimitState::Ok);
+        assert_eq!(limits.reads(), 1);
+        // Slow again after its detection expired: the install found stands.
+        limits.time_out_detect(true);
+        expire(&service);
+        let report = service.report(false).await;
+        assert_eq!(report.sources[0].accounts[0].state, AccountLimitState::Ok);
+        assert_eq!(limits.reads(), 2);
+        let detects = limits.detects();
+        // And is reused like any detection.
+        service.lock().cache.clear();
+        service.report(false).await;
+        assert_eq!(limits.detects(), detects);
     }
 
     #[tokio::test]

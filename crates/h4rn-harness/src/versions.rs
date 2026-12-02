@@ -53,9 +53,47 @@ pub const REGISTRY_TIMEOUT: Duration = Duration::from_secs(4);
 /// reaped when this runs out.
 pub const VERSION_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// Why a CLI's `--version` gave no output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionError {
+    /// The CLI could not be started.
+    NotStarted,
+    /// It did not exit in time; it was killed. A slow CLI (a wrapper on a
+    /// first run, a home folder on a slow share) is still installed.
+    TimedOut,
+}
+
+/// The first of `candidates` on disk that reports a version through
+/// `probe` (which answers `Ok(None)` for a CLI that ran but reported none).
+/// When none does and one of them timed out, the answer is
+/// [`crate::Detection::TimedOut`], not [`crate::Detection::Missing`].
+pub fn detect_first(
+    candidates: impl IntoIterator<Item = PathBuf>,
+    probe: impl Fn(&Path) -> Result<Option<String>, VersionError>,
+) -> crate::Detection {
+    let mut timed_out = false;
+    for path in candidates {
+        if !path.is_file() {
+            continue;
+        }
+        match probe(&path) {
+            Ok(Some(version)) => {
+                return crate::Detection::Installed(crate::HarnessInstall { path, version });
+            }
+            Err(VersionError::TimedOut) => timed_out = true,
+            Ok(None) | Err(VersionError::NotStarted) => {}
+        }
+    }
+    if timed_out {
+        crate::Detection::TimedOut
+    } else {
+        crate::Detection::Missing
+    }
+}
+
 /// Runs `command` (already carrying its `--version` argument) and answers
-/// its output, or `None` when it could not be started or did not exit
-/// within `timeout`.
+/// its output, or why there is none: it could not be started, or did not
+/// exit within `timeout`.
 ///
 /// The child runs in its own process group with its output going to
 /// anonymous files, so nothing is left reading a pipe: on timeout the whole
@@ -64,14 +102,15 @@ pub const VERSION_TIMEOUT: Duration = Duration::from_secs(8);
 pub fn run_version(
     mut command: std::process::Command,
     timeout: Duration,
-) -> Option<std::process::Output> {
+) -> Result<std::process::Output, VersionError> {
     use std::io::{Read, Seek};
-    let mut stdout = tempfile::tempfile().ok()?;
-    let mut stderr = tempfile::tempfile().ok()?;
+    let not_started = |_| VersionError::NotStarted;
+    let mut stdout = tempfile::tempfile().map_err(not_started)?;
+    let mut stderr = tempfile::tempfile().map_err(not_started)?;
     command
         .stdin(Stdio::null())
-        .stdout(stdout.try_clone().ok()?)
-        .stderr(stderr.try_clone().ok()?);
+        .stdout(stdout.try_clone().map_err(not_started)?)
+        .stderr(stderr.try_clone().map_err(not_started)?);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -84,7 +123,7 @@ pub fn run_version(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
-    let mut child = command.spawn().ok()?;
+    let mut child = command.spawn().map_err(not_started)?;
     let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -100,7 +139,7 @@ pub fn run_version(
         let _ = child.kill();
         // Reaped here, so no zombie outlives the detection.
         let _ = child.wait();
-        return None;
+        return Err(VersionError::TimedOut);
     };
     let read = |file: &mut std::fs::File| {
         let mut bytes = Vec::new();
@@ -108,7 +147,7 @@ pub fn run_version(
         let _ = file.read_to_end(&mut bytes);
         bytes
     };
-    Some(std::process::Output {
+    Ok(std::process::Output {
         status,
         stdout: read(&mut stdout),
         stderr: read(&mut stderr),
@@ -759,7 +798,10 @@ mod tests {
         let mut command = std::process::Command::new("sh");
         command.args(["-c", &script]);
         let started = std::time::Instant::now();
-        assert!(run_version(command, Duration::from_millis(300)).is_none());
+        assert_eq!(
+            run_version(command, Duration::from_millis(300)).err(),
+            Some(VersionError::TimedOut)
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
         let text = std::fs::read_to_string(&pids).expect("pids");
         let ids: Vec<i32> = text
@@ -775,6 +817,48 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!alive(ids[1]), "the wrapper's child outlived the probe");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_too_slow_to_answer_is_not_reported_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            path
+        };
+        let slow = script("slow", "sleep 5; echo 'codex-cli 1.0.0'");
+        let good = script("good", "echo 'codex-cli 1.2.3'");
+        let broken = script("broken", "exit 1");
+        let absent = dir.path().join("absent");
+        let probe = |path: &Path| {
+            let output = run_version(std::process::Command::new(path), Duration::from_millis(300))?;
+            Ok(output
+                .status
+                .success()
+                .then(|| parse_version(&String::from_utf8_lossy(&output.stdout)))
+                .flatten())
+        };
+        assert_eq!(
+            detect_first([absent.clone(), slow.clone()], probe),
+            crate::Detection::TimedOut
+        );
+        // Another copy that answers wins over the slow one.
+        assert_eq!(
+            detect_first([slow, good.clone()], probe),
+            crate::Detection::Installed(crate::HarnessInstall {
+                path: good,
+                version: "1.2.3".into(),
+            })
+        );
+        // Not there, or there and broken: missing.
+        assert_eq!(
+            detect_first([absent, broken], probe),
+            crate::Detection::Missing
+        );
     }
 
     /// The real `--version` output of each CLI on a development machine.

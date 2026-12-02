@@ -10,6 +10,7 @@ use std::process::Command;
 use std::sync::{Arc, RwLock};
 
 use chrono::Utc;
+use h4rn_harness::Detection;
 use h4rn_protocol::{HarnessKind, HostId, HostSummary, MachineHost, MachineHostKind};
 use tokio::sync::broadcast;
 
@@ -296,17 +297,33 @@ impl HostInventory {
     /// Each detection runs the CLI's `--version`, so this blocks; call it off
     /// the async runtime (`spawn_blocking`). The harnesses are probed side by
     /// side, so it takes as long as the slowest CLI rather than their sum.
+    ///
+    /// A CLI that is on disk but did not answer `--version` in time may only
+    /// be slow (a wrapper's first run): it keeps its place when it was listed
+    /// before, or when nothing is known yet (the first detection), and is
+    /// left out only when an earlier detection found it missing.
     pub fn detect_installed(&self) -> bool {
         let catalog = &self.catalog;
+        let known: Option<Vec<HarnessKind>> = self
+            .installed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         let installed: Vec<HarnessKind> = std::thread::scope(|scope| {
             let probes: Vec<_> = catalog
                 .available()
                 .into_iter()
-                .map(|kind| scope.spawn(move || catalog.detect(kind).map(|_| kind)))
+                .map(|kind| scope.spawn(move || (kind, catalog.detect_install(kind))))
                 .collect();
             probes
                 .into_iter()
-                .filter_map(|probe| probe.join().ok().flatten())
+                .filter_map(|probe| probe.join().ok())
+                .filter(|(kind, detection)| match detection {
+                    Detection::Installed(_) => true,
+                    Detection::Missing => false,
+                    Detection::TimedOut => known.as_ref().is_none_or(|known| known.contains(kind)),
+                })
+                .map(|(kind, _)| kind)
                 .collect()
         });
         self.set_installed(installed)
@@ -550,6 +567,29 @@ mod tests {
             HarnessKind::Opencode,
         ]));
         assert_eq!(local(&inventory).len(), 2);
+    }
+
+    #[test]
+    fn a_cli_too_slow_to_report_its_version_is_not_uninstalled() {
+        use h4rn_harness::FakeHarness;
+        let codex = FakeHarness::new().with_kind(HarnessKind::Codex);
+        let limits = codex.account_limits();
+        let catalog = std::sync::Arc::new(StaticHarnessCatalog::with(std::sync::Arc::new(codex)));
+        let inventory = HostInventory::detect(catalog);
+        // At the first detection a slow CLI on disk counts as installed.
+        limits.time_out_detect(true);
+        inventory.detect_installed();
+        assert_eq!(inventory.installed_harnesses(), vec![HarnessKind::Codex]);
+        // Detected again, still slow: it stays.
+        assert!(!inventory.detect_installed());
+        assert_eq!(inventory.installed_harnesses(), vec![HarnessKind::Codex]);
+        // Found missing, a later timeout does not bring it back.
+        inventory.set_installed([]);
+        inventory.detect_installed();
+        assert!(inventory.installed_harnesses().is_empty());
+        limits.time_out_detect(false);
+        inventory.detect_installed();
+        assert_eq!(inventory.installed_harnesses(), vec![HarnessKind::Codex]);
     }
 
     #[test]

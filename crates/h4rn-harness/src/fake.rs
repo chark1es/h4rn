@@ -1037,6 +1037,9 @@ pub struct FakeAccountLimits {
     detect_held: Arc<(Mutex<bool>, std::sync::Condvar)>,
     /// How many detections started.
     detects: Arc<AtomicUsize>,
+    /// While `true`, [`Harness::detect_install`] answers that `--version`
+    /// did not finish in time.
+    detect_times_out: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FakeAccountLimits {
@@ -1079,6 +1082,13 @@ impl FakeAccountLimits {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+    }
+
+    /// Makes later detections answer that `--version` did not finish in
+    /// time (`true`), or answer normally again (`false`).
+    pub fn time_out_detect(&self, timed_out: bool) {
+        self.detect_times_out
+            .store(timed_out, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// How many detections have started.
@@ -1847,6 +1857,18 @@ impl Harness for FakeHarness {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.account_limits.wait_for_detect();
         self.install.clone()
+    }
+
+    fn detect_install(&self) -> crate::Detection {
+        let timed_out = self
+            .account_limits
+            .detect_times_out
+            .load(std::sync::atomic::Ordering::SeqCst);
+        match self.detect() {
+            _ if timed_out => crate::Detection::TimedOut,
+            Some(install) => crate::Detection::Installed(install),
+            None => crate::Detection::Missing,
+        }
     }
 
     async fn read_account_limits(

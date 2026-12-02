@@ -175,6 +175,13 @@ impl Harness for OpenCodeHarness {
         self.install.clone().or_else(detect_opencode)
     }
 
+    fn detect_install(&self) -> crate::Detection {
+        match &self.install {
+            Some(install) => crate::Detection::Installed(install.clone()),
+            None => detect_opencode_install(),
+        }
+    }
+
     async fn list_models(
         &self,
         install: &HarnessInstall,
@@ -824,18 +831,18 @@ pub fn mcp_payload(spec: &SessionSpec) -> Option<Value> {
 
 /// Detects an `opencode` installation on this host.
 pub fn detect_opencode() -> Option<HarnessInstall> {
-    for directory in candidate_dirs() {
-        for name in candidate_names() {
-            let path = directory.join(name);
-            if !path.is_file() {
-                continue;
-            }
-            if let Some(version) = probe_version(&path) {
-                return Some(HarnessInstall { path, version });
-            }
-        }
-    }
-    None
+    detect_opencode_install().install()
+}
+
+/// Like [`detect_opencode`], telling a CLI that did not answer `--version` in time
+/// from one that is not there.
+pub fn detect_opencode_install() -> crate::Detection {
+    let candidates = candidate_dirs().into_iter().flat_map(|directory| {
+        candidate_names()
+            .into_iter()
+            .map(move |name| directory.join(name))
+    });
+    crate::versions::detect_first(candidates, probe_version)
 }
 
 async fn handshake(
@@ -1347,20 +1354,17 @@ fn candidate_names() -> Vec<&'static str> {
     }
 }
 
-fn probe_version(path: &Path) -> Option<String> {
+fn probe_version(path: &Path) -> Result<Option<String>, crate::versions::VersionError> {
     let output = {
         let mut command = cli_command(path);
         command.arg("--version");
         crate::versions::run_version(command, crate::versions::VERSION_TIMEOUT)?
     };
     if !output.status.success() {
-        return None;
+        return Ok(None);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    if let Some(version) = parse_version(&stdout) {
-        return Some(version);
-    }
-    parse_version(&String::from_utf8_lossy(&output.stderr))
+    Ok(parse_version(&stdout).or_else(|| parse_version(&String::from_utf8_lossy(&output.stderr))))
 }
 
 fn cli_command(path: &Path) -> std::process::Command {

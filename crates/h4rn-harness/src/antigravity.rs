@@ -333,7 +333,7 @@ fn version_of(path: &Path) -> Option<String> {
     let output = {
         let mut command = Command::new(path);
         command.arg("--version");
-        crate::versions::run_version(command, crate::versions::VERSION_TIMEOUT)?
+        crate::versions::run_version(command, crate::versions::VERSION_TIMEOUT).ok()?
     };
     let bytes = if output.stdout.is_empty() {
         output.stderr
