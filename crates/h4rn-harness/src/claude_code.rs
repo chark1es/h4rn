@@ -1213,7 +1213,11 @@ fn candidate_names() -> Vec<&'static str> {
 }
 
 fn probe_version(path: &Path) -> Option<String> {
-    let output = cli_command(path).arg("--version").output().ok()?;
+    let output = {
+        let mut command = cli_command(path);
+        command.arg("--version");
+        crate::versions::run_version(command, crate::versions::VERSION_TIMEOUT)?
+    };
     if !output.status.success() {
         return None;
     }

@@ -297,7 +297,7 @@ fn redact(line: &str) -> String {
 
 /// Kills the probe's whole process group.
 #[cfg(unix)]
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     signal_group(pid, GroupSignal::Kill);
 }
 
@@ -307,7 +307,7 @@ fn kill_tree(pid: u32) {
 /// for (dropping a `std::process::Child` neither kills nor blocks on it), and
 /// with `CREATE_NO_WINDOW` so no console flashes up on every model refresh.
 #[cfg(windows)]
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = std::process::Command::new("taskkill")
@@ -320,7 +320,7 @@ fn kill_tree(pid: u32) {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn kill_tree(_pid: u32) {}
+pub(crate) fn kill_tree(_pid: u32) {}
 
 /// The command that runs `program`, going through `cmd /C` for a Windows
 /// `.cmd`/`.bat` shim (npm installs CLIs that way).

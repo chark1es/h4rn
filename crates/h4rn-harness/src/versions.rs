@@ -45,6 +45,76 @@ pub const REGISTRY_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// the listing reports "unknown" rather than holding the daemon's request loop.
 pub const REGISTRY_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// How long a CLI's `--version` may take before it is killed.
+///
+/// Detection runs on a blocking thread; a CLI that hangs (a wrapper waiting
+/// on a network home, a binary mid-update) must not keep that thread or its
+/// own process alive, so the child is killed with its process group and
+/// reaped when this runs out.
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Runs `command` (already carrying its `--version` argument) and answers
+/// its output, or `None` when it could not be started or did not exit
+/// within `timeout`.
+///
+/// The child runs in its own process group with its output going to
+/// anonymous files, so nothing is left reading a pipe: on timeout the whole
+/// group is killed and the child reaped before this returns. Blocking; call
+/// it off the async runtime.
+pub fn run_version(
+    mut command: std::process::Command,
+    timeout: Duration,
+) -> Option<std::process::Output> {
+    use std::io::{Read, Seek};
+    let mut stdout = tempfile::tempfile().ok()?;
+    let mut stderr = tempfile::tempfile().ok()?;
+    command
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone().ok()?)
+        .stderr(stderr.try_clone().ok()?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => break None,
+        }
+    };
+    let Some(status) = status else {
+        crate::models::kill_tree(child.id());
+        let _ = child.kill();
+        // Reaped here, so no zombie outlives the detection.
+        let _ = child.wait();
+        return None;
+    };
+    let read = |file: &mut std::fs::File| {
+        let mut bytes = Vec::new();
+        let _ = file.rewind();
+        let _ = file.read_to_end(&mut bytes);
+        bytes
+    };
+    Some(std::process::Output {
+        status,
+        stdout: read(&mut stdout),
+        stderr: read(&mut stderr),
+    })
+}
+
 /// The npm package that ships one harness CLI, when one exists.
 ///
 /// Antigravity has no registry source; callers report its latest version as
@@ -658,6 +728,54 @@ impl UpdateRunner for ProcessUpdateRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_probe_answers_its_output() {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "echo 'codex-cli 1.2.3'"]);
+        let output = run_version(command, Duration::from_secs(5)).expect("output");
+        assert!(output.status.success());
+        assert_eq!(
+            parse_version(&String::from_utf8_lossy(&output.stdout)),
+            Some("1.2.3".into())
+        );
+    }
+
+    /// Whether process `pid` still exists (a zombie counts).
+    #[cfg(unix)]
+    fn alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_version_probe_is_killed_and_reaped_with_its_children() {
+        let dir = tempfile::tempdir().expect("dir");
+        let pids = dir.path().join("pids");
+        // A wrapper that starts a child of its own and waits on it: both
+        // must be gone once the probe gives up.
+        let script = format!("sleep 30 & echo $$ $! > '{}'; wait", pids.display());
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", &script]);
+        let started = std::time::Instant::now();
+        assert!(run_version(command, Duration::from_millis(300)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let text = std::fs::read_to_string(&pids).expect("pids");
+        let ids: Vec<i32> = text
+            .split_whitespace()
+            .map(|pid| pid.parse().expect("pid"))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        // The wrapper was reaped by the probe; its child, killed with the
+        // group, is reaped by init shortly after.
+        assert!(!alive(ids[0]), "the wrapper was not reaped");
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while alive(ids[1]) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(ids[1]), "the wrapper's child outlived the probe");
+    }
 
     /// The real `--version` output of each CLI on a development machine.
     #[test]

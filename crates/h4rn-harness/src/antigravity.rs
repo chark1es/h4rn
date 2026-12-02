@@ -330,7 +330,11 @@ fn find_executable(name: &str) -> Option<PathBuf> {
 }
 
 fn version_of(path: &Path) -> Option<String> {
-    let output = Command::new(path).arg("--version").output().ok()?;
+    let output = {
+        let mut command = Command::new(path);
+        command.arg("--version");
+        crate::versions::run_version(command, crate::versions::VERSION_TIMEOUT)?
+    };
     let bytes = if output.stdout.is_empty() {
         output.stderr
     } else {

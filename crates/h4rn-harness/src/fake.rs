@@ -1035,6 +1035,8 @@ pub struct FakeAccountLimits {
     /// While `true`, [`Harness::detect`] blocks, like a CLI that hangs on
     /// `--version`.
     detect_held: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    /// How many detections started.
+    detects: Arc<AtomicUsize>,
 }
 
 impl FakeAccountLimits {
@@ -1077,6 +1079,11 @@ impl FakeAccountLimits {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+    }
+
+    /// How many detections have started.
+    pub fn detects(&self) -> usize {
+        self.detects.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Lets every blocked detection finish.
@@ -1835,6 +1842,9 @@ impl Harness for FakeHarness {
     }
 
     fn detect(&self) -> Option<HarnessInstall> {
+        self.account_limits
+            .detects
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.account_limits.wait_for_detect();
         self.install.clone()
     }
