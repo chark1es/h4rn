@@ -83,7 +83,7 @@ describe("Settings → Threads → Snooze options", () => {
     render(<SnoozeOptionsSettings />);
     const rows = await screen.findAllByRole("group", { name: /^Snooze option \d$/ });
     expect(rows).toHaveLength(5);
-    expect(screen.getByText(/^Menu now: /)).toBeTruthy();
+    expect(screen.queryByText(/^Menu now: /)).toBeNull();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Remove snooze option 1" }));
     });
@@ -127,6 +127,55 @@ describe("Settings → Threads → Snooze options", () => {
       ((await screen.findByRole("button", { name: "Add option" })) as HTMLButtonElement).disabled,
     ).toBe(true);
     expect(screen.getByText("Up to 8 options")).toBeTruthy();
+  });
+
+  it("adds an option straight into its place, and leaving the list moves nothing", async () => {
+    stored = {
+      ...base,
+      snooze_presets: [
+        { kind: "after", minutes: 60 },
+        { kind: "at", day: "tomorrow", time: "09:00" },
+      ],
+    };
+    render(<SnoozeOptionsSettings />);
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Add option" }));
+    });
+    const placed = [
+      { kind: "after", minutes: 60 },
+      { kind: "after", minutes: 180 },
+      { kind: "at", day: "tomorrow", time: "09:00" },
+    ];
+    await waitFor(() => expect(saved().at(-1)).toEqual(placed));
+    const amount = within(screen.getByRole("group", { name: "Snooze option 2" })).getByRole(
+      "spinbutton",
+      { name: "Amount" },
+    ) as HTMLInputElement;
+    expect(amount.value).toBe("3");
+    amount.focus();
+    await act(async () => {
+      amount.blur();
+    });
+    expect(saved()).toHaveLength(1);
+  });
+
+  it("keeps rows still whatever the time: a long duration stays above tomorrow", async () => {
+    // In 20 hours often wakes after tomorrow 09:00; the list order ignores that.
+    stored = {
+      ...base,
+      snooze_presets: [
+        { kind: "after", minutes: 20 * 60 },
+        { kind: "at", day: "tomorrow", time: "09:00" },
+      ],
+    };
+    render(<SnoozeOptionsSettings />);
+    const row = await screen.findByRole("group", { name: "Snooze option 1" });
+    const amount = within(row).getByRole("spinbutton", { name: "Amount" }) as HTMLInputElement;
+    amount.focus();
+    await act(async () => {
+      amount.blur();
+    });
+    expect(saved()).toEqual([]);
   });
 
   it("saves a typed duration on Enter, in the row's unit", async () => {
@@ -173,7 +222,7 @@ describe("Settings → Threads → Snooze options", () => {
     ]);
   });
 
-  it("sorts the list by wake time once focus leaves it", async () => {
+  it("sorts an out-of-order list once focus leaves it", async () => {
     stored = {
       ...base,
       snooze_presets: [

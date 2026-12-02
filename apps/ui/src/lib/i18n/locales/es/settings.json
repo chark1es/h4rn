@@ -252,7 +252,6 @@
       "passed": "Ya pasó por hoy",
       "duplicate": "Igual que una opción de arriba",
       "sameTime": "A la misma hora que una opción de arriba",
-      "menuNow": "Menú ahora: {{options}}",
       "menuEmpty": "Los menús solo ofrecen Personalizado…",
       "add": "Añadir opción",
       "max_one": "Hasta {{count, number}} opción",
@@ -1040,7 +1039,9 @@
       "never": "aún sin sondear",
       "probing": "Sondeando…",
       "roundTrip": "{{latency}} de ida y vuelta",
-      "details": "Detalles"
+      "details": "Detalles",
+      "hide": "Ocultar resultados",
+      "show": "Mostrar resultados"
     },
     "health": {
       "title": "Estado de las credenciales",

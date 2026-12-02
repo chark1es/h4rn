@@ -1,9 +1,8 @@
 import { PlusIcon, XIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ChipSelect } from "@/components/common/ChipSelect";
-import { snoozeWhen, useSnoozeLabel } from "@/components/inbox/snoozeText";
 import { Button } from "@/components/ui/button";
 import {
   currentSnoozePresets,
@@ -17,15 +16,16 @@ import { useNow } from "@/hooks/use-now";
 import { formatDateTime } from "@/lib/i18n";
 import {
   DEFAULT_SNOOZE_PRESETS,
+  insertSnoozeOption,
   MAX_SNOOZE_PRESET_MINUTES,
   MAX_SNOOZE_PRESETS,
+  orderSnoozeOptions,
   previewSnoozeOptions,
-  resolveSnoozePresets,
   type SnoozePresetSetting,
   sameSnoozeOptions,
-  sortSnoozeOptions,
 } from "@/lib/snooze";
 import { threadLifecycleSupported, useApp } from "@/lib/store/appStore";
+import { cn } from "@/lib/utils";
 
 const UNIT_MINUTES = { minutes: 1, hours: 60, days: 24 * 60 } as const;
 type Unit = keyof typeof UNIT_MINUTES;
@@ -72,6 +72,58 @@ function key(preset: SnoozePresetSetting): string {
   return preset.kind === "after" ? `after:${preset.minutes}` : `at:${preset.day}:${preset.time}`;
 }
 
+/**
+ * One id per row that follows the option through a re-sort, a removal or an
+ * edit, so a row's own state (the unit it shows) stays with it. An option
+ * keeps its id when it is still at its place or has moved; a changed option
+ * keeps the id of the row it replaced.
+ */
+function matchRowIds(
+  before: readonly SnoozePresetSetting[],
+  beforeIds: readonly string[],
+  after: readonly SnoozePresetSetting[],
+  fresh: () => string,
+): string[] {
+  const ids = after.map((preset, index) => {
+    const old = before[index];
+    return old && key(old) === key(preset) ? beforeIds[index] : undefined;
+  });
+  const used = new Set(ids);
+  after.forEach((preset, index) => {
+    if (ids[index]) return;
+    const moved = before.findIndex(
+      (old, at) => !used.has(beforeIds[at]) && key(old) === key(preset),
+    );
+    if (moved >= 0) {
+      ids[index] = beforeIds[moved];
+      used.add(beforeIds[moved]);
+    }
+  });
+  after.forEach((_, index) => {
+    const replaced = beforeIds[index];
+    if (ids[index] || !replaced || used.has(replaced)) return;
+    ids[index] = replaced;
+    used.add(replaced);
+  });
+  return ids.map((id) => id ?? fresh());
+}
+
+function useRowIds(presets: readonly SnoozePresetSetting[]): string[] {
+  const rows = useRef<{ presets: readonly SnoozePresetSetting[]; ids: string[] }>({
+    presets: [],
+    ids: [],
+  });
+  const counter = useRef(0);
+  if (rows.current.presets !== presets) {
+    const ids = matchRowIds(rows.current.presets, rows.current.ids, presets, () => {
+      counter.current += 1;
+      return `row-${counter.current}`;
+    });
+    rows.current = { presets, ids };
+  }
+  return rows.current.ids;
+}
+
 function nextCandidate(presets: readonly SnoozePresetSetting[]): SnoozePresetSetting {
   const used = new Set(presets.map(key));
   return (
@@ -82,8 +134,10 @@ function nextCandidate(presets: readonly SnoozePresetSetting[]): SnoozePresetSet
 /**
  * Settings → Threads → Snooze options (T3's `SnoozePresetsRow`): the choices
  * every snooze menu lists, stored by the daemon so every device shares them.
- * Each change saves at once; rows sort by wake time, like the menu, only once
- * focus leaves the list, so a row never moves under the pointer.
+ * Each change saves at once. Rows keep a fixed order (durations, then set
+ * times by day) that ignores the clock: an added row goes straight to its
+ * place, and an edited one moves only once focus leaves the list, so a row
+ * never moves under the pointer or on its own.
  */
 export function SnoozeOptionsSettings() {
   const { t } = useTranslation(["settings", "common"]);
@@ -125,7 +179,7 @@ export function SnoozeOptionsSettings() {
               variant="ghost"
               size="sm"
               disabled={saving}
-              onClick={() => save(sortSnoozeOptions(DEFAULT_SNOOZE_PRESETS, new Date()))}
+              onClick={() => save(orderSnoozeOptions(DEFAULT_SNOOZE_PRESETS))}
             >
               {t("threads.snooze.reset")}
             </Button>
@@ -148,9 +202,8 @@ function SnoozeOptionList({
 }) {
   const { t } = useTranslation("settings");
   const now = new Date(useNow(60_000));
-  const label = useSnoozeLabel();
   const previews = previewSnoozeOptions(presets, now);
-  const menu = resolveSnoozePresets(now, presets);
+  const ids = useRowIds(presets);
   const replaceAt = (index: number, next: SnoozePresetSetting) =>
     onSave(presets.map((preset, at) => (at === index ? next : preset)));
   const full = presets.length >= MAX_SNOOZE_PRESETS;
@@ -171,7 +224,7 @@ function SnoozeOptionList({
           // commits on blur), so sort the list as it is now, not as this
           // render saw it (T3 sorts its current rows).
           const current = currentSnoozePresets();
-          const sorted = sortSnoozeOptions(current, new Date());
+          const sorted = orderSnoozeOptions(current);
           if (sorted.some((preset, index) => preset !== current[index])) onSave(sorted);
         });
       }}
@@ -180,9 +233,7 @@ function SnoozeOptionList({
         const preview = previews[index];
         return (
           <fieldset
-            // Position is the row's identity: saving re-sorts only when focus leaves the list.
-            // biome-ignore lint/suspicious/noArrayIndexKey: rows have no id of their own
-            key={index}
+            key={ids[index]}
             aria-label={t("threads.snooze.option", { number: index + 1 })}
             className="q-snooze-opt"
           >
@@ -191,15 +242,15 @@ function SnoozeOptionList({
               disabled={disabled}
               onChange={(next) => replaceAt(index, next)}
             />
-            <span className="q-snooze-opt-preview">
-              {preview?.kind === "menu" ? (
-                <>
-                  <span className="q-snooze-opt-label">{label(preview.preset)}</span>
-                  <span className="q-num">{snoozeWhen(preview.preset)}</span>
-                </>
-              ) : (
-                t(`threads.snooze.${preview?.kind ?? "passed"}`)
-              )}
+            <span className={cn("q-snooze-opt-preview", preview?.kind === "menu" && "q-num")}>
+              {preview?.kind === "menu"
+                ? // The fields already say "in 1 hour" or "tomorrow"; this names the day it lands on.
+                  formatDateTime(preview.preset.wake, {
+                    weekday: "short",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })
+                : t(`threads.snooze.${preview?.kind ?? "passed"}`)}
             </span>
             <button
               type="button"
@@ -213,19 +264,17 @@ function SnoozeOptionList({
           </fieldset>
         );
       })}
-      <p className="q-field-note">
-        {menu.length === 0
-          ? t("threads.snooze.menuEmpty")
-          : t("threads.snooze.menuNow", {
-              options: menu.map((preset) => label(preset)).join(" · "),
-            })}
-      </p>
+      {previews.every((preview) => preview.kind !== "menu") ? (
+        <p className="q-field-note">{t("threads.snooze.menuEmpty")}</p>
+      ) : null}
       <div className="q-snooze-opts-add">
         <Button
           variant="ghost"
           size="sm"
+          className="q-inline-start"
           disabled={disabled || full}
-          onClick={() => onSave([...presets, nextCandidate(presets)])}
+          // Straight to its place: the list never re-sorts a row nobody changed.
+          onClick={() => onSave(insertSnoozeOption(presets, nextCandidate(presets)))}
         >
           <PlusIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
           {t("threads.snooze.add")}
@@ -256,12 +305,12 @@ function SnoozeOptionFields({
       ? t(`threads.snooze.when.${value}`)
       : formatDateTime(WEEKDAY_DATES[value], { weekday: "long" });
   return (
-    <span className="q-snooze-opt-fields">
+    <>
       <ChipSelect<When>
         label={t("threads.snooze.whenLabel")}
         value={when}
         disabled={disabled}
-        className="w-32"
+        block
         options={WHEN_VALUES.map((value) => ({ value, label: whenLabel(value) }))}
         onChange={(value) => {
           if (value === when) return;
@@ -278,31 +327,32 @@ function SnoozeOptionFields({
           });
         }}
       />
-      {preset.kind === "after" ? (
-        <DurationFields
-          minutes={preset.minutes}
-          disabled={disabled}
-          onChange={(minutes) => onChange({ kind: "after", minutes })}
-        />
-      ) : (
-        <>
-          <span className="q-faint">{t("threads.snooze.at")}</span>
-          <input
-            className="q-input q-num"
-            type="time"
-            aria-label={t("threads.snooze.time")}
-            value={preset.time}
+      <span className="q-snooze-opt-detail">
+        {preset.kind === "after" ? (
+          <DurationFields
+            minutes={preset.minutes}
             disabled={disabled}
-            style={{ width: 112 }}
-            onChange={(event) => {
-              if (/^\d{2}:\d{2}$/.test(event.target.value)) {
-                onChange({ ...preset, time: event.target.value });
-              }
-            }}
+            onChange={(minutes) => onChange({ kind: "after", minutes })}
           />
-        </>
-      )}
-    </span>
+        ) : (
+          <>
+            <span className="q-faint">{t("threads.snooze.at")}</span>
+            <input
+              className="q-input q-num"
+              type="time"
+              aria-label={t("threads.snooze.time")}
+              value={preset.time}
+              disabled={disabled}
+              onChange={(event) => {
+                if (/^\d{2}:\d{2}$/.test(event.target.value)) {
+                  onChange({ ...preset, time: event.target.value });
+                }
+              }}
+            />
+          </>
+        )}
+      </span>
+    </>
   );
 }
 
@@ -346,7 +396,6 @@ function DurationFields({
         aria-label={t("threads.snooze.amount")}
         value={text}
         disabled={disabled}
-        style={{ width: 72 }}
         onChange={(event) => setText(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {
@@ -360,7 +409,7 @@ function DurationFields({
         label={t("threads.snooze.unit")}
         value={unit}
         disabled={disabled}
-        className="w-28"
+        block
         options={(["minutes", "hours", "days"] as const).map((value) => ({
           value,
           label: t(`threads.snooze.units.${value}`, { count: amount }),

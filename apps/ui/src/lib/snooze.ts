@@ -179,23 +179,49 @@ export function previewSnoozeOptions(
   });
 }
 
+// Today, tomorrow, then the week from Monday: a fixed order, not the coming days.
+const DAY_RANK: Record<Extract<SnoozePresetSetting, { kind: "at" }>["day"], number> = {
+  today: 0,
+  tomorrow: 1,
+  monday: 2,
+  tuesday: 3,
+  wednesday: 4,
+  thursday: 5,
+  friday: 6,
+  saturday: 7,
+  sunday: 8,
+};
+
 /**
- * The options in wake order, as the menu lists them; one whose today time
- * has passed sorts as tomorrow's. The order is only for display.
+ * Where an option sits in the settings list: durations shortest first, then
+ * set times by day and time. The menu sorts by wake time itself; this order
+ * ignores the clock, so a row only moves when it is edited.
  */
-export function sortSnoozeOptions(
-  presets: readonly SnoozePresetSetting[],
-  now: Date,
-): SnoozePresetSetting[] {
-  const tomorrow = addDays(now, 1);
-  tomorrow.setHours(0, 0, 0, 0);
-  const wake = (setting: SnoozePresetSetting) =>
-    (resolveSnoozePreset(setting, now) ?? resolveSnoozePreset(setting, tomorrow))?.wake.getTime() ??
-    Number.POSITIVE_INFINITY;
+export function compareSnoozeOptions(a: SnoozePresetSetting, b: SnoozePresetSetting): number {
+  const rank = (setting: SnoozePresetSetting): [number, number] =>
+    setting.kind === "after"
+      ? [0, setting.minutes]
+      : [1 + DAY_RANK[setting.day], Number(setting.time.replace(":", ""))];
+  const [dayA, minuteA] = rank(a);
+  const [dayB, minuteB] = rank(b);
+  return dayA - dayB || minuteA - minuteB;
+}
+
+/** The options in the settings list's order (stable for equal options). */
+export function orderSnoozeOptions(presets: readonly SnoozePresetSetting[]): SnoozePresetSetting[] {
   return presets
-    .map((setting, index) => ({ setting, index, at: wake(setting) }))
-    .sort((a, b) => a.at - b.at || a.index - b.index)
+    .map((setting, index) => ({ setting, index }))
+    .sort((a, b) => compareSnoozeOptions(a.setting, b.setting) || a.index - b.index)
     .map(({ setting }) => setting);
+}
+
+/** The list with one more option, placed where it sorts without moving the others. */
+export function insertSnoozeOption(
+  presets: readonly SnoozePresetSetting[],
+  option: SnoozePresetSetting,
+): SnoozePresetSetting[] {
+  const at = presets.findIndex((preset) => compareSnoozeOptions(option, preset) < 0);
+  return at < 0 ? [...presets, option] : [...presets.slice(0, at), option, ...presets.slice(at)];
 }
 
 /** Whether two lists hold the same options, in any order. */
