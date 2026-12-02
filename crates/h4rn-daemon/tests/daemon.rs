@@ -360,6 +360,25 @@ impl Client {
         }
     }
 
+    /// The answers to several requests in flight at once, in `ids` order,
+    /// whichever order the daemon sends them in.
+    async fn responses(&mut self, ids: &[u64]) -> Vec<Result<ResponseBody, ProtoError>> {
+        let mut answers: std::collections::HashMap<u64, Result<ResponseBody, ProtoError>> =
+            std::collections::HashMap::new();
+        while answers.len() < ids.len() {
+            match self.read_frame().await {
+                ServerFrame::Response { id, result } if ids.contains(&id) => {
+                    answers.insert(id, result);
+                }
+                ServerFrame::Event { seq, event } => self.pending.push_back((seq, event)),
+                _ => {}
+            }
+        }
+        ids.iter()
+            .map(|id| answers.remove(id).expect("every id answered"))
+            .collect()
+    }
+
     async fn response(&mut self, id: u64) -> Result<ResponseBody, ProtoError> {
         loop {
             match self.read_frame().await {
@@ -1641,8 +1660,10 @@ async fn a_resent_start_id_never_makes_a_second_thread() {
     let second = client
         .send(start_request(host.clone(), "one draft", "start-a"))
         .await;
-    let (thread_a, turn_a, summary_a) = created(client.response(first).await);
-    let (thread_b, turn_b, _) = created(client.response(second).await);
+    // Both answer from their own tasks, in either order.
+    let mut answers = client.responses(&[first, second]).await.into_iter();
+    let (thread_a, turn_a, summary_a) = created(answers.next().expect("first answer"));
+    let (thread_b, turn_b, _) = created(answers.next().expect("second answer"));
     assert_eq!(
         thread_a, thread_b,
         "a concurrent resend joins the running start"

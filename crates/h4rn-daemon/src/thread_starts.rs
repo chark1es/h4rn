@@ -48,11 +48,20 @@ enum Entry<T> {
     Finished { outcome: T, at: Instant },
 }
 
-/// What a start produced: the thread and the turn its first prompt started
-/// (unknown when the thread was found through the journal instead), or the
-/// refusal the person saw.
-pub type ThreadStartOutcome =
-    Result<(h4rn_protocol::ThreadId, Option<h4rn_protocol::TurnId>), h4rn_protocol::ProtoError>;
+/// What a start produced, or the refusal the person saw.
+pub type ThreadStartOutcome = Result<StartedThread, h4rn_protocol::ProtoError>;
+
+/// A thread a start made, as the create returned it; `None` parts when the
+/// thread was found through the journal instead and must be read again.
+#[derive(Clone, Debug)]
+pub struct StartedThread {
+    /// The thread.
+    pub thread_id: h4rn_protocol::ThreadId,
+    /// The turn its first prompt started.
+    pub turn_id: Option<h4rn_protocol::TurnId>,
+    /// Its summary when the create returned.
+    pub summary: Option<h4rn_protocol::ThreadSummary>,
+}
 
 /// Creates in flight and recently finished, by start id.
 pub struct StartRegistry<T> {

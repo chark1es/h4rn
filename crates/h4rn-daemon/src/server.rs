@@ -1260,14 +1260,22 @@ async fn create_thread_for_client(
         .run(
             &start_id,
             || {
-                manager
-                    .thread_for_start(&start_id)
-                    .map(|thread| Ok((thread, None)))
+                manager.thread_for_start(&start_id).map(|thread_id| {
+                    Ok(crate::thread_starts::StartedThread {
+                        thread_id,
+                        turn_id: None,
+                        summary: None,
+                    })
+                })
             },
             move || async move {
                 create_thread_recorded(&task_state, &task_origin, request)
                     .await
-                    .map(|created| (created.thread_id, Some(created.turn_id)))
+                    .map(|created| crate::thread_starts::StartedThread {
+                        thread_id: created.thread_id,
+                        turn_id: Some(created.turn_id),
+                        summary: Some(created.summary),
+                    })
             },
         )
         .await
@@ -1278,28 +1286,33 @@ async fn create_thread_for_client(
                 "Start the thread again",
             )
         })?;
-    let (thread_id, turn_id) = outcome?;
-    // The summary is read now, not kept from the create, so a resend never
-    // rolls the client back to the thread as it was when it was made.
-    let gone = || {
-        ProtoError::new(
-            ProtoErrorCode::NotFound,
-            format!("the thread this start created ({thread_id}) has since been deleted"),
-            "Start a new thread",
-        )
-    };
-    let summary = state
-        .manager
-        .thread_summary(&thread_id)
-        .await
-        .ok_or_else(gone)?;
-    let turn_id = match turn_id {
-        Some(turn_id) => turn_id,
-        None => state
-            .manager
-            .first_turn_id(&thread_id)
-            .await
-            .ok_or_else(gone)?,
+    let started = outcome?;
+    let thread_id = started.thread_id;
+    // A start this daemon ran answers with what its create returned; a client
+    // keeps any newer summary it already has. Only a start found through the
+    // journal (after a restart or once its outcome was dropped) is read again.
+    let (turn_id, summary) = match (started.turn_id, started.summary) {
+        (Some(turn_id), Some(summary)) => (turn_id, summary),
+        _ => {
+            let gone = || {
+                ProtoError::new(
+                    ProtoErrorCode::NotFound,
+                    format!("the thread this start created ({thread_id}) has since been deleted"),
+                    "Start a new thread",
+                )
+            };
+            let summary = state
+                .manager
+                .thread_summary(&thread_id)
+                .await
+                .ok_or_else(gone)?;
+            let turn_id = state
+                .manager
+                .first_turn_id(&thread_id)
+                .await
+                .ok_or_else(gone)?;
+            (turn_id, summary)
+        }
     };
     Ok(ResponseBody::ThreadCreated {
         thread_id,
