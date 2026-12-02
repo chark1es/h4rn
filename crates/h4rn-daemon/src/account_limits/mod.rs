@@ -72,8 +72,16 @@ pub const CACHE_TTL: Duration = Duration::from_secs(60);
 /// The shortest gap between two reads of one source a `refresh` may cause.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
-/// Backstop over each harness probe's own deadline.
+/// Backstop over each harness probe's own deadline, its detection included.
 const LOCAL_BACKSTOP: Duration = Duration::from_secs(30);
+
+/// How long a CLI's detection (`--version`) may take during a read; the
+/// startup detection has the same kind of limit. (Unit tests use a short
+/// one: a held detection keeps a paused clock from advancing.)
+#[cfg(not(test))]
+const DETECT_BUDGET: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const DETECT_BUDGET: Duration = Duration::from_millis(300);
 
 /// Backstop over the proxy reader's own budget.
 const PROXY_BACKSTOP: Duration = Duration::from_secs(30);
@@ -780,24 +788,41 @@ impl AccountLimitService {
 
     /// One harness's account, or `None` when its adapter has no limit read
     /// (or it is no longer installed).
+    ///
+    /// Detection and the read together answer within [`LOCAL_BACKSTOP`], so
+    /// a CLI that hangs, even on `--version`, never holds up the report or
+    /// the background reads.
     async fn read_harness(&self, kind: HarnessKind) -> Option<AccountLimit> {
         let adapter = self.catalog.get(kind)?;
-        let detector = Arc::clone(&adapter);
-        let install = tokio::task::spawn_blocking(move || detector.detect())
-            .await
-            .ok()
-            .flatten()?;
-        let result = tokio::time::timeout(LOCAL_BACKSTOP, adapter.read_account_limits(&install))
-            .await
-            .unwrap_or_else(|_| {
-                Err(HarnessError::Transport {
+        let late = || HarnessError::Transport {
+            harness: kind,
+            message: format!(
+                "the CLI did not report its limits within {}s",
+                LOCAL_BACKSTOP.as_secs()
+            ),
+        };
+        let read = async {
+            let detector = Arc::clone(&adapter);
+            let detection = tokio::task::spawn_blocking(move || detector.detect());
+            let install = match tokio::time::timeout(DETECT_BUDGET, detection).await {
+                Ok(Ok(Some(install))) => install,
+                // Not installed (any more), or its detection panicked.
+                Ok(_) => return None,
+                Err(_) => return Some(Err(HarnessError::Spawn {
                     harness: kind,
                     message: format!(
-                        "the CLI did not report its limits within {}s",
-                        LOCAL_BACKSTOP.as_secs()
+                        "the CLI did not answer --version within {}s",
+                        DETECT_BUDGET.as_secs()
                     ),
-                })
-            });
+                })),
+            };
+            Some(adapter.read_account_limits(&install).await)
+        };
+        let result = match tokio::time::timeout(LOCAL_BACKSTOP, read).await {
+            Ok(None) => return None,
+            Ok(Some(result)) => result,
+            Err(_) => Err(late()),
+        };
         match result {
             Ok(mut account) => {
                 account.harness = Some(kind);
@@ -1510,6 +1535,46 @@ mod tests {
             assert_eq!(service.settings(), on_disk);
             assert_eq!(*service.interval.borrow(), on_disk.refresh_interval);
         }
+    }
+
+    #[tokio::test]
+    async fn a_cli_that_hangs_on_version_does_not_hold_up_the_report() {
+        let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+        let limits = harness.account_limits();
+        limits.set(AccountLimit {
+            id: "codex".into(),
+            provider: "codex".into(),
+            ..AccountLimit::default()
+        });
+        let catalog: Arc<dyn HarnessCatalog> =
+            Arc::new(StaticHarnessCatalog::with(Arc::new(harness)));
+        let hosts = Arc::new(HostInventory::detect(Arc::clone(&catalog)));
+        hosts.set_installed(vec![HarnessKind::Codex]);
+        let dir = tempfile::tempdir().expect("dir");
+        let proxy = Arc::new(
+            ProxyService::open(
+                dir.path(),
+                Arc::new(h4rn_proxy::MemorySecretStore::new()),
+                h4rn_proxy::DEFAULT_CAPABILITY_TTL,
+            )
+            .expect("proxy"),
+        );
+        let service = AccountLimitService::new(
+            catalog,
+            hosts,
+            proxy,
+            AccountLimitsSettingsStore::in_memory(),
+            None,
+        );
+        limits.hold_detect();
+        let started = Instant::now();
+        let report = service.report(false).await;
+        limits.release_detect();
+        assert!(started.elapsed() <= DETECT_BUDGET + Duration::from_secs(1));
+        let account = &report.sources[0].accounts[0];
+        assert_eq!(account.state, AccountLimitState::Error);
+        assert_eq!(account.detail.as_deref(), Some("the CLI could not be started"));
+        assert_eq!(limits.reads(), 0, "the read never started");
     }
 
     #[test]

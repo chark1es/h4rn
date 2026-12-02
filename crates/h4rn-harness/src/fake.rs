@@ -1032,6 +1032,9 @@ pub struct FakeAccountLimits {
     answer: Arc<Mutex<Option<Result<h4rn_protocol::AccountLimit, String>>>>,
     reads: Arc<AtomicUsize>,
     gate: Arc<Mutex<Option<Gate>>>,
+    /// While `true`, [`Harness::detect`] blocks, like a CLI that hangs on
+    /// `--version`.
+    detect_held: Arc<(Mutex<bool>, std::sync::Condvar)>,
 }
 
 impl FakeAccountLimits {
@@ -1064,6 +1067,33 @@ impl FakeAccountLimits {
     /// How many reads have started.
     pub fn reads(&self) -> usize {
         self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Makes detection block until [`Self::release_detect`], like a CLI
+    /// that hangs on `--version`.
+    pub fn hold_detect(&self) {
+        *self
+            .detect_held
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+    }
+
+    /// Lets every blocked detection finish.
+    pub fn release_detect(&self) {
+        let (held, released) = &*self.detect_held;
+        *held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        released.notify_all();
+    }
+
+    fn wait_for_detect(&self) {
+        let (held, released) = &*self.detect_held;
+        let mut held = held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *held {
+            held = released
+                .wait(held)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
     }
 }
 
@@ -1805,6 +1835,7 @@ impl Harness for FakeHarness {
     }
 
     fn detect(&self) -> Option<HarnessInstall> {
+        self.account_limits.wait_for_detect();
         self.install.clone()
     }
 
