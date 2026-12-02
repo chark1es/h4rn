@@ -44,8 +44,10 @@ impl Candidate {
 /// Shells offered when they are on `PATH` but missing from `/etc/shells`.
 const UNIX_PATH_SHELLS: [&str; 4] = ["fish", "nu", "pwsh", "xonsh"];
 
-/// `/etc/shells` entries that refuse logins rather than run a shell.
-const NOT_SHELLS: [&str; 2] = ["nologin", "false"];
+/// `/etc/shells` entries that are not a plain interactive shell: login
+/// refusers, the restricted bash, git's command-only shell, and terminal
+/// multiplexers that Debian registers there.
+const NOT_SHELLS: [&str; 6] = ["nologin", "false", "rbash", "git-shell", "tmux", "screen"];
 
 /// The short name of a shell executable: its file name without a trailing
 /// `.exe`, for both `/` and `\` separated paths.
@@ -86,7 +88,7 @@ pub fn slug(name: &str) -> String {
 }
 
 /// Paths listed in an `/etc/shells` file, in order, without comments, blank
-/// lines, relative entries or the `nologin`/`false` placeholders.
+/// lines, relative entries or the [`NOT_SHELLS`] entries.
 pub fn parse_etc_shells(contents: &str) -> Vec<String> {
     contents
         .lines()
@@ -440,7 +442,8 @@ mod tests {
     #[test]
     fn etc_shells_skips_comments_blanks_and_placeholders() {
         let contents = "# /etc/shells: valid login shells\n\n/bin/sh\n/bin/bash  # trailing\n\
-                        /usr/bin/bash\n/usr/sbin/nologin\n/bin/false\nrelative/zsh\n  /bin/zsh\n";
+                        /usr/bin/bash\n/usr/sbin/nologin\n/bin/false\nrelative/zsh\n  /bin/zsh\n\
+                        /bin/rbash\n/usr/bin/tmux\n/usr/bin/screen\n/usr/bin/git-shell\n";
         assert_eq!(
             parse_etc_shells(contents),
             vec!["/bin/sh", "/bin/bash", "/usr/bin/bash", "/bin/zsh"]
