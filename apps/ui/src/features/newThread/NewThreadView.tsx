@@ -565,7 +565,15 @@ export function NewThreadView() {
         );
       }
       if (!isChat) drafts.writeLastWorkspace(submission.host, submission.workspace);
-      attachments.clear();
+      // The tray is shared by every draft: a draft opened for another project
+      // while this start ran keeps what was added to it.
+      const shown = session?.snapshot();
+      if (
+        !shown ||
+        (shown.host === submission.host && shown.workspace === submission.slotWorkspace)
+      ) {
+        attachments.clear();
+      }
     },
     [attachments.clear],
   );

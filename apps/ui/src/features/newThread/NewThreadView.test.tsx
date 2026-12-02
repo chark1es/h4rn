@@ -257,6 +257,7 @@ describe("NewThreadView drafts", () => {
     mock.startIds = true;
     mock.startCounter = 0;
     mock.running.clear();
+    mock.attachments.clear = () => undefined;
     mock.startError = { code: "conflict", message: "refused", hint: null };
     mock.closeNewThread.mockReset();
     mock.openNewThread.mockReset();
@@ -1114,6 +1115,51 @@ describe("NewThreadView drafts", () => {
     await waitFor(() =>
       expect(readNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE)).toBe(""),
     );
+  });
+
+  it("leaves the attachments of a draft opened for another project while a start ran", async () => {
+    let finish: (ok: boolean) => void = () => undefined;
+    mock.createThread.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const clear = vi.fn();
+    mock.attachments.clear = clear;
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+
+    // Another project's draft opens while the slow start runs.
+    mock.state.ui.newThreadPreset = { host: "host_a", workspace: "/srv/other" };
+    view.rerender(<NewThreadView />);
+
+    await act(async () => finish(true));
+    await waitFor(() =>
+      expect(readNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE)).toBe(""),
+    );
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  it("clears the attachments of the draft that started", async () => {
+    mock.createThread.mockResolvedValue(true);
+    const clear = vi.fn();
+    mock.attachments.clear = clear;
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+
+    await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
   });
 
   it("keeps Start disabled while a start is in flight, even when hosts or harnesses refresh", async () => {

@@ -509,6 +509,31 @@ describe("new-thread draft starts", () => {
     expect(getState().ui.route).toEqual({ kind: "thread", threadId: "th_draft" });
   });
 
+  it("leaves a draft opened for another project open when a slow start lands", async () => {
+    openNewThread({ host: "draft_host", workspace: "/tmp/project" });
+    let answer: (value: unknown) => void = () => undefined;
+    fake.request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const started = startThread({ ...input, chat: false });
+    openNewThread({ host: "draft_host", workspace: "/tmp/other" });
+    answer({
+      type: "thread_created",
+      thread_id: "th_slow",
+      turn_id: "turn_slow",
+      summary: {
+        ...threadSummary({ threadId: "th_slow", host: "draft_host" }),
+        title: "start here",
+      },
+    });
+    expect(await started).toEqual({ ok: true });
+    expect(getState().ui.newThreadOpen).toBe(true);
+    expect(getState().ui.newThreadPreset).toEqual({ host: "draft_host", workspace: "/tmp/other" });
+  });
+
   it("sends a chat and start-from-origin only when asked", async () => {
     fake.request.mockRejectedValueOnce(new H4rnRequestError(protoError("internal", "no")));
     await startThread({ ...input, chat: true, workspacePath: "" });

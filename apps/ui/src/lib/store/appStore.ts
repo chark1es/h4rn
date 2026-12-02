@@ -558,6 +558,14 @@ export type NewThreadTarget =
   | { host: string; workspace: string; chat?: false }
   | { host: string; workspace?: undefined; chat: true };
 
+/** Whether two new-thread drafts are for the same host and project (or both chats). */
+function sameNewThreadTarget(a: NewThreadTarget | null, b: NewThreadTarget | null): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.host === b.host && (a.chat === true) === (b.chat === true) && a.workspace === b.workspace
+  );
+}
+
 /**
  * Starts a new thread, like T3 Code's "New thread". With a target (a
  * project's own "New thread" action) the draft opens straight away; without
@@ -2968,6 +2976,8 @@ async function runStart(
 ): Promise<StartThreadResult> {
   const state = getState();
   const keep = { keepNewThread: input.fromDraft === true };
+  // The draft this start came from; another one opened meanwhile stays open.
+  const draftTarget = input.fromDraft ? state.ui.newThreadPreset : null;
   const tempId = `local-thread-${++localCounter}`;
   // Shown until the daemon names the thread; the prompt's own words win.
   const title = input.prompt.split("\n")[0]?.slice(0, 56) || i18n.t("sidebar:untitledThread");
@@ -3046,7 +3056,9 @@ async function runStart(
     });
   };
   const done = (): StartThreadResult => {
-    if (input.fromDraft) setUi({ newThreadOpen: false });
+    if (input.fromDraft && sameNewThreadTarget(getState().ui.newThreadPreset, draftTarget)) {
+      setUi({ newThreadOpen: false });
+    }
     return { ok: true };
   };
 
