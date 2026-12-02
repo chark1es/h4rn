@@ -137,8 +137,12 @@ pub struct ResolvedKey {
     pub id: String,
     /// Label.
     pub label: String,
-    /// The secret, when the store has it.
+    /// The secret, when it was read and the store has it. Only the keys a
+    /// caller needs are read (see [`ProfileStore::get`] and
+    /// [`ProfileStore::active_for`]).
     pub secret: Option<String>,
+    /// Whether the store has a secret for this key, read or not.
+    pub has_secret: bool,
 }
 
 impl std::fmt::Debug for ResolvedKey {
@@ -146,7 +150,7 @@ impl std::fmt::Debug for ResolvedKey {
         f.debug_struct("ResolvedKey")
             .field("id", &self.id)
             .field("label", &self.label)
-            .field("has_secret", &self.secret.is_some())
+            .field("has_secret", &self.has_secret)
             .finish()
     }
 }
@@ -162,8 +166,10 @@ pub struct ResolvedProfile {
     pub base_url: String,
     /// Default flag.
     pub default: bool,
-    /// Management key, when stored.
+    /// Management key, when read and stored.
     pub management_key: Option<String>,
+    /// Whether a management key is stored, read or not.
+    pub has_management_key: bool,
     /// Client access keys, in order.
     pub access_keys: Vec<ResolvedKey>,
     /// Per-harness toggles.
@@ -177,7 +183,7 @@ impl std::fmt::Debug for ResolvedProfile {
             .field("name", &self.name)
             .field("base_url", &self.base_url)
             .field("default", &self.default)
-            .field("has_management_key", &self.management_key.is_some())
+            .field("has_management_key", &self.has_management_key)
             .field("access_keys", &self.access_keys)
             .field("harnesses", &self.harnesses)
             .finish()
@@ -213,7 +219,7 @@ impl ResolvedProfile {
     /// Whether any access key has a stored secret.
     #[must_use]
     pub fn has_api_key(&self) -> bool {
-        self.access_keys.iter().any(|key| key.secret.is_some())
+        self.access_keys.iter().any(|key| key.has_secret)
     }
 
     /// The client-facing projection, without secrets.
@@ -224,7 +230,7 @@ impl ResolvedProfile {
             name: self.name.clone(),
             base_url: self.base_url.clone(),
             default: self.default,
-            has_management_key: self.management_key.is_some(),
+            has_management_key: self.has_management_key,
             has_api_key: self.has_api_key(),
             access_keys: self
                 .access_keys
@@ -232,7 +238,7 @@ impl ResolvedProfile {
                 .map(|key| ProxyAccessKey {
                     id: key.id.clone(),
                     label: key.label.clone(),
-                    has_secret: Some(key.secret.is_some()),
+                    has_secret: Some(key.has_secret),
                 })
                 .collect(),
             harnesses: self.harnesses.clone(),
@@ -244,7 +250,10 @@ impl ResolvedProfile {
 /// The harness a session should use a proxy for.
 #[derive(Clone)]
 pub struct ActiveOverride {
-    /// Profile that owns the toggle.
+    /// Profile that owns the toggle. Only this harness's key secret is read
+    /// (a session start costs one secret read); the management key and the
+    /// other keys' secrets are left unread, and their `has_*` flags say only
+    /// what is already known.
     pub profile: ResolvedProfile,
     /// The harness toggle.
     pub harness: ProxyHarnessOverride,
@@ -273,7 +282,87 @@ pub struct ProfileStore {
     path: PathBuf,
     keys_path: PathBuf,
     state: RwLock<StoredState>,
-    secrets: Arc<dyn SecretStore>,
+    secrets: CachedSecrets,
+}
+
+/// The secret store, remembering which secrets exist.
+///
+/// Listing profiles needs only whether each key has a secret, and a session
+/// needs only its own key, so the plaintext is read on demand; presence is
+/// remembered from every read and forgotten on every write or delete made
+/// through here (the only writer while the daemon holds its data directory).
+/// A read that fails is not remembered, so a locked keychain is asked again.
+struct CachedSecrets {
+    inner: Arc<dyn SecretStore>,
+    present: std::sync::Mutex<HashMap<String, bool>>,
+}
+
+impl std::fmt::Debug for CachedSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedSecrets")
+            .field("inner", &self.inner)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CachedSecrets {
+    fn new(inner: Arc<dyn SecretStore>) -> Self {
+        Self {
+            inner,
+            present: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, bool>> {
+        self.present
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn get(&self, name: &str) -> Result<Option<String>, ProxyError> {
+        let value = self.inner.get(name)?;
+        self.cache().insert(name.to_owned(), value.is_some());
+        Ok(value)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), ProxyError> {
+        self.cache().remove(name);
+        let result = self.inner.set(name, value);
+        self.cache().remove(name);
+        result
+    }
+
+    fn delete(&self, name: &str) -> Result<(), ProxyError> {
+        self.cache().remove(name);
+        let result = self.inner.delete(name);
+        self.cache().remove(name);
+        result
+    }
+
+    /// Whether a secret is stored, without keeping its value. A store that
+    /// cannot answer reads as "not stored" and is asked again next time.
+    fn has(&self, name: &str) -> bool {
+        if let Some(present) = self.known(name) {
+            return present;
+        }
+        self.get(name).ok().flatten().is_some()
+    }
+
+    /// What is remembered about a secret, without asking the store.
+    fn known(&self, name: &str) -> Option<bool> {
+        self.cache().get(name).copied()
+    }
+}
+
+/// Which secrets a resolve reads.
+#[derive(Clone, Copy)]
+enum Load<'a> {
+    /// Every key and the management key: probes and catalogue reads.
+    Everything,
+    /// Only whether they exist: the client-facing list.
+    Presence,
+    /// One key (the first when `None` or unknown), nothing else: a session.
+    Key(Option<&'a str>),
 }
 
 /// The profile file as h4rn wrote it before access keys: an older daemon
@@ -366,7 +455,7 @@ impl ProfileStore {
             path,
             keys_path,
             state: RwLock::new(state),
-            secrets,
+            secrets: CachedSecrets::new(secrets),
         };
         store.reconcile(keys, profiles_read);
         Ok(store)
@@ -664,7 +753,7 @@ impl ProfileStore {
         self.read()
             .profiles
             .iter()
-            .map(|profile| self.resolve(profile))
+            .map(|profile| self.resolve(profile, Load::Everything))
             .collect()
     }
 
@@ -674,7 +763,21 @@ impl ProfileStore {
             .profiles
             .iter()
             .find(|profile| profile.id == id.as_str())
-            .map(|profile| self.resolve(profile))
+            .map(|profile| self.resolve(profile, Load::Everything))
+    }
+
+    /// One profile as clients see it, reading no secret it already knows
+    /// exists or not.
+    pub fn public(
+        &self,
+        id: &ProxyProfileId,
+        capabilities: Option<ProxyCapabilities>,
+    ) -> Option<ProxyProfile> {
+        self.read()
+            .profiles
+            .iter()
+            .find(|profile| profile.id == id.as_str())
+            .map(|profile| self.resolve(profile, Load::Presence).public(capabilities))
     }
 
     /// Whether the profile exists. Reads no secret.
@@ -727,7 +830,7 @@ impl ProfileStore {
             .profiles
             .iter()
             .find(|profile| profile.default)
-            .map(|profile| self.resolve(profile))
+            .map(|profile| self.resolve(profile, Load::Everything))
     }
 
     /// The profile whose toggle routes `kind`, as [`Self::active_for`] picks
@@ -750,7 +853,8 @@ impl ProfileStore {
     pub fn active_for(&self, kind: HarnessKind) -> Option<ActiveOverride> {
         let state = self.read();
         let chosen = routed(&state, kind)?;
-        let profile = self.resolve(chosen);
+        let chosen_key = harness(&chosen.harnesses, kind.slug()).access_key;
+        let profile = self.resolve(chosen, Load::Key(chosen_key.as_deref()));
         let toggle = profile
             .harnesses
             .iter()
@@ -977,9 +1081,13 @@ impl ProfileStore {
         capabilities: &HashMap<String, ProxyCapabilities>,
     ) -> Vec<ProxyProfile> {
         let mut profiles: Vec<ProxyProfile> = self
-            .all()
-            .into_iter()
-            .map(|profile| profile.public(capabilities.get(profile.id.as_str()).cloned()))
+            .read()
+            .profiles
+            .iter()
+            .map(|profile| {
+                self.resolve(profile, Load::Presence)
+                    .public(capabilities.get(profile.id.as_str()).cloned())
+            })
             .collect();
         profiles.sort_by(|left, right| {
             right
@@ -990,7 +1098,7 @@ impl ProfileStore {
         profiles
     }
 
-    fn resolve(&self, profile: &StoredProfile) -> ResolvedProfile {
+    fn resolve(&self, profile: &StoredProfile, load: Load<'_>) -> ResolvedProfile {
         let id = ProxyProfileId::new(profile.id.clone());
         let harnesses = harness_kinds()
             .into_iter()
@@ -1011,29 +1119,52 @@ impl ProfileStore {
                 }
             })
             .collect();
+        let wanted = match load {
+            Load::Key(requested) => profile.effective_key(requested),
+            _ => None,
+        };
+        let read = |name: &str| self.secrets.get(name).ok().flatten();
         let access_keys = profile
             .access_keys
             .iter()
-            .map(|key| ResolvedKey {
-                id: key.id.clone(),
-                label: key.label.clone(),
-                secret: self
-                    .secrets
-                    .get(&key_secret(id.as_str(), &key.id))
-                    .ok()
-                    .flatten(),
+            .map(|key| {
+                let name = key_secret(id.as_str(), &key.id);
+                let secret = match load {
+                    Load::Everything => read(&name),
+                    Load::Key(_) if wanted.as_deref() == Some(key.id.as_str()) => read(&name),
+                    _ => None,
+                };
+                // A session reads nothing but its own key; for the others it
+                // goes by what is already known.
+                let has_secret = secret.is_some()
+                    || match load {
+                        Load::Key(_) => self.secrets.known(&name).unwrap_or(false),
+                        _ => self.secrets.has(&name),
+                    };
+                ResolvedKey {
+                    id: key.id.clone(),
+                    label: key.label.clone(),
+                    has_secret,
+                    secret,
+                }
             })
             .collect();
+        let management_name = secret_key(id.as_str(), MANAGEMENT_SECRET);
+        let management_key = match load {
+            Load::Everything => read(&management_name),
+            _ => None,
+        };
         ResolvedProfile {
             id: id.clone(),
             name: profile.name.clone(),
             base_url: profile.base_url.clone(),
             default: profile.default,
-            management_key: self
-                .secrets
-                .get(&secret_key(id.as_str(), MANAGEMENT_SECRET))
-                .ok()
-                .flatten(),
+            has_management_key: management_key.is_some()
+                || match load {
+                    Load::Key(_) => self.secrets.known(&management_name).unwrap_or(false),
+                    _ => self.secrets.has(&management_name),
+                },
+            management_key,
             access_keys,
             harnesses,
         }
@@ -2541,5 +2672,87 @@ mod tests {
                 ("k1".into(), "cheap".into(), Some("secret-cheap".into())),
             ]
         );
+    }
+
+    /// Counts reads per secret name.
+    #[derive(Debug, Default)]
+    struct CountingStore {
+        inner: MemorySecretStore,
+        reads: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl CountingStore {
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut *self.reads.lock().expect("lock"))
+        }
+    }
+
+    impl SecretStore for CountingStore {
+        fn get(&self, key: &str) -> Result<Option<String>, ProxyError> {
+            self.reads.lock().expect("lock").push(key.to_owned());
+            self.inner.get(key)
+        }
+        fn set(&self, key: &str, value: &str) -> Result<(), ProxyError> {
+            self.inner.set(key, value)
+        }
+        fn delete(&self, key: &str) -> Result<(), ProxyError> {
+            self.inner.delete(key)
+        }
+    }
+
+    #[test]
+    fn listing_and_starting_a_session_read_only_what_they_need() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = Arc::new(CountingStore::default());
+        let id = {
+            let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+            let id = store.add(multi("home")).expect("add").id;
+            store
+                .set_harness_override(&id, HarnessKind::Codex, true, Some("k1".into()))
+                .expect("toggle");
+            id
+        };
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
+        secrets.take();
+
+        // A session reads its own key and nothing else.
+        let active = store.active_for(HarnessKind::Codex).expect("routed");
+        assert_eq!(
+            active.key().and_then(|key| key.secret.as_deref()),
+            Some("secret-cheap")
+        );
+        assert_eq!(secrets.take(), [key_secret(id.as_str(), "k1")]);
+
+        // The list reads what it does not know yet, once.
+        let listed = store.public_profiles(&HashMap::new());
+        assert!(listed[0].has_management_key);
+        assert_eq!(
+            listed[0]
+                .access_keys
+                .iter()
+                .map(|key| key.has_secret)
+                .collect::<Vec<_>>(),
+            [Some(true), Some(true)]
+        );
+        let first = secrets.take();
+        assert!(!first.is_empty() && first.len() <= 3, "{first:?}");
+        store.public_profiles(&HashMap::new());
+        store.public(&id, None).expect("profile");
+        assert!(
+            secrets.take().is_empty(),
+            "the second listing reads nothing"
+        );
+
+        // A change through the store is seen at once.
+        store
+            .update(
+                &id,
+                ProxyProfilePatch {
+                    clear_management_key: true,
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect("clear");
+        assert!(!store.public(&id, None).expect("profile").has_management_key);
     }
 }

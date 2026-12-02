@@ -258,8 +258,7 @@ impl ProxyService {
     /// One profile, without secrets.
     pub fn profile(&self, id: &ProxyProfileId) -> Result<ProxyProfile, ProxyError> {
         let caps = self.capabilities_cache().get(id.as_str()).cloned();
-        let resolved = self.store.get(id).ok_or_else(|| not_found(id))?;
-        Ok(resolved.public(caps))
+        self.store.public(id, caps).ok_or_else(|| not_found(id))
     }
 
     /// Adds a profile and announces the new list.
