@@ -381,18 +381,20 @@ async fn read_inner(
             project_id,
             business,
         } => {
-            let token = match refreshed_token(
+            let refresh = refreshed_token(
                 http,
                 endpoints,
-                deadline,
                 &client_id,
                 &client_secret,
                 &refresh_token,
                 project_id.as_deref(),
                 now,
-            )
-            .await
-            {
+            );
+            let token = match tokio::time::timeout_at(deadline, refresh)
+                .await
+                .unwrap_or_else(|_| {
+                    Err("renewing Antigravity's sign-in did not finish in time".into())
+                }) {
                 Ok(token) => token,
                 Err(detail) => {
                     account.state = AccountLimitState::Error;
@@ -505,7 +507,6 @@ async fn read_inner(
 async fn refreshed_token(
     http: &reqwest::Client,
     endpoints: &Endpoints,
-    deadline: tokio::time::Instant,
     client_id: &str,
     client_secret: &str,
     refresh_token: &str,
@@ -530,15 +531,12 @@ async fn refreshed_token(
             return Ok(cached.access_token.clone());
         }
     }
-    let reply = get_json(
-        http.post(&endpoints.token).form(&[
-            ("client_id", client_id),
-            ("client_secret", client_secret),
-            ("refresh_token", refresh_token),
-            ("grant_type", "refresh_token"),
-        ]),
-        deadline,
-    )
+    let reply = get_json_unbounded(http.post(&endpoints.token).form(&[
+        ("client_id", client_id),
+        ("client_secret", client_secret),
+        ("refresh_token", refresh_token),
+        ("grant_type", "refresh_token"),
+    ]))
     .await
     .map_err(|detail| format!("renewing Antigravity's sign-in failed: {detail}"))?;
     let access_token = reply
