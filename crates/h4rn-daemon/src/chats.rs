@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 /// How many numbered folders a slug may try before giving up.
 const MAX_SUFFIX: u32 = 1000;
 
+/// Longest chat folder name made from a prompt, before any `-2` suffix.
+const MAX_SLUG: usize = 40;
+
 /// The chats folder's name under the managed root.
 pub const CHATS_DIR: &str = "chats";
 
@@ -28,12 +31,14 @@ pub fn chats_root(managed_root: &Path) -> PathBuf {
 }
 
 /// A short, readable folder name from the first prompt: up to five words,
-/// lowercase ASCII letters and digits joined by `-`, at most 40 characters.
-/// A prompt with nothing usable is `chat`, and a name Windows reserves for a
-/// device (`con`, `nul`, `com1`, …) gets `-chat` added.
+/// lowercase ASCII letters and digits joined by `-`, at most
+/// [`MAX_SLUG`] characters. Words are added while they fit; a first word
+/// longer than that is cut to fit rather than dropped. A prompt with nothing
+/// usable is `chat`, and a name Windows reserves for a device (`con`, `nul`,
+/// `com1`, …) gets `-chat` added.
 pub fn chat_slug(prompt: &str) -> String {
     let mut slug = String::new();
-    for word in prompt.split_whitespace().take(5) {
+    'words: for word in prompt.split_whitespace().take(5) {
         let cleaned: String = word
             .chars()
             .map(|character| {
@@ -45,10 +50,17 @@ pub fn chat_slug(prompt: &str) -> String {
             })
             .collect();
         for part in cleaned.split('-').filter(|part| !part.is_empty()) {
-            if slug.len() + part.len() + 1 > 40 {
-                break;
+            // The separator counts only when something comes before it.
+            let separator = usize::from(!slug.is_empty());
+            let room = MAX_SLUG.saturating_sub(slug.len() + separator);
+            if part.len() > room {
+                if slug.is_empty() {
+                    // ASCII only, so any byte index is a character boundary.
+                    slug.push_str(&part[..MAX_SLUG]);
+                }
+                break 'words;
             }
-            if !slug.is_empty() {
+            if separator == 1 {
                 slug.push('-');
             }
             slug.push_str(part);
@@ -151,6 +163,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = create_chat_folder(root.path(), "nul").unwrap();
         assert_eq!(folder, root.path().join("nul-chat"));
+    }
+
+    #[test]
+    fn a_long_first_word_is_cut_to_fit_rather_than_dropped() {
+        let exact = "a".repeat(MAX_SLUG);
+        assert_eq!(chat_slug(&exact), exact, "a word of exactly the limit fits");
+        let long = format!("{}{}", "b".repeat(MAX_SLUG), "c".repeat(20));
+        assert_eq!(chat_slug(&long), "b".repeat(MAX_SLUG));
+        assert_eq!(chat_slug(&format!("{long} and more")), "b".repeat(MAX_SLUG));
+        // A later word that does not fit ends the name; nothing after it is
+        // picked up out of order.
+        assert_eq!(chat_slug(&format!("fix {long} now")), "fix");
     }
 
     #[test]
