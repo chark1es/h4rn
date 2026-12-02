@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use h4rn_harness::account_limits::identity;
 use h4rn_protocol::{
     AccountLimitSource, AccountLimitSourceKind, AccountLimitSourceState, AccountLimitState,
     HarnessKind, LimitWindowKind, ProxyProfileDraft,
@@ -181,6 +182,12 @@ async fn an_upstream_shaped_proxy_reads_each_account_live() {
     assert!(!codex.windows[0].observed);
     assert_eq!(codex.reset_credits, Some(1));
     assert!(codex.cooling_until.is_some(), "the cooldown is reported");
+    // The same account signed in locally in that workspace has this key.
+    assert_eq!(
+        codex.identity,
+        identity::codex_identity(&email("codex"), Some(&workspace))
+    );
+    assert_eq!(source.hub, None, "a loopback proxy is machine-local");
 
     let claude = account(&source, "2");
     assert_eq!(claude.state, AccountLimitState::Ok);
@@ -192,6 +199,10 @@ async fn an_upstream_shaped_proxy_reads_each_account_live() {
         .collect();
     assert_eq!(ids, ["five_hour", "seven_day", "seven_day:opus"]);
     assert!(claude.cooling_until.is_none());
+    assert_eq!(
+        claude.identity,
+        identity::email_identity("claude-code", &email("claude"))
+    );
 
     let disabled = account(&source, "3");
     assert_eq!(disabled.state, AccountLimitState::Disabled);
@@ -207,6 +218,7 @@ async fn an_upstream_shaped_proxy_reads_each_account_live() {
     let other = account(&source, "5");
     assert_eq!(other.state, AccountLimitState::Unsupported);
     assert_eq!(other.harness, None);
+    assert_eq!(other.identity, None, "nothing names this credential");
 
     // The disabled credential was never probed.
     let requests = server.received_requests().await.expect("requests");
@@ -455,4 +467,81 @@ async fn an_unreachable_proxy_is_reported() {
     drop(listener);
     let source = read(&format!("http://{address}"), Some(management_key())).await;
     assert_eq!(source.state, AccountLimitSourceState::Unreachable);
+}
+
+#[tokio::test]
+async fn an_antigravity_credential_is_read_like_the_local_cli_and_named_by_google() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/auth-files"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"files": [
+            {"id": "ag-a.json", "auth_index": "9", "name": "ag-a.json", "provider": "antigravity"}
+        ]})))
+        .mount(&server)
+        .await;
+    // Daily answers no summary buckets, prod fails: the per-model quotas
+    // stand in.
+    Mock::given(method("POST"))
+        .and(path("/v0/management/api-call"))
+        .and(body_partial_json(json!({
+            "url": "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+            "data": "{}",
+        })))
+        .respond_with(provider_reply(200, &json!({"groups": []})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v0/management/api-call"))
+        .and(body_partial_json(json!({
+            "url": "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+        })))
+        .respond_with(provider_reply(503, &json!({})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v0/management/api-call"))
+        .and(body_partial_json(json!({
+            "url": "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+        })))
+        .respond_with(provider_reply(
+            200,
+            &json!({"models": {"gemini-a": {"quotaInfo": {"remainingFraction": 0.25}}}}),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v0/management/api-call"))
+        .and(body_partial_json(json!({
+            "url": "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+        })))
+        .respond_with(provider_reply(403, &json!({})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v0/management/api-call"))
+        .and(body_partial_json(json!({
+            "method": "GET",
+            "url": "https://www.googleapis.com/oauth2/v2/userinfo",
+        })))
+        .respond_with(provider_reply(200, &json!({"id": "1234567890"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let source = read(&server.uri(), Some(management_key())).await;
+    let antigravity = account(&source, "9");
+    assert_eq!(
+        antigravity.state,
+        AccountLimitState::Ok,
+        "{:?}",
+        antigravity.detail
+    );
+    assert_eq!(antigravity.harness, Some(HarnessKind::Antigravity));
+    assert_eq!(antigravity.windows.len(), 1);
+    assert_eq!(antigravity.windows[0].id, "gemini-quota");
+    assert_eq!(antigravity.windows[0].used_percent, Some(75.0));
+    assert_eq!(
+        antigravity.identity,
+        Some(identity::google_account_identity("1234567890"))
+    );
 }

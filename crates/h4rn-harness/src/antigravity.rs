@@ -195,6 +195,39 @@ impl Harness for AntigravityHarness {
         .await
     }
 
+    /// The signed-in Google account's quota (ADR-064), read from Cloud Code
+    /// with the sign-in `agy` saved in the profile the adapter uses.
+    async fn read_account_limits(
+        &self,
+        _install: &HarnessInstall,
+    ) -> Result<h4rn_protocol::AccountLimit, HarnessError> {
+        use crate::account_limits::antigravity as limits;
+        let lookup = |name: &str| std::env::var(name).ok();
+        let Some(profile) = limits::profile_dir(lookup, crate::account_limits::process_home())
+        else {
+            return Err(HarnessError::Unsupported {
+                harness: self.kind(),
+                feature: "Antigravity limits without a home folder".into(),
+            });
+        };
+        let api_key = std::env::var(ENV_GEMINI_API_KEY).is_ok_and(|key| !key.trim().is_empty());
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| HarnessError::Transport {
+                harness: self.kind(),
+                message: format!("could not build an HTTP client: {error}"),
+            })?;
+        limits::read_antigravity(
+            &profile,
+            api_key,
+            &http,
+            &limits::Endpoints::default(),
+            chrono::Utc::now(),
+        )
+        .await
+    }
+
     async fn start_session(
         &self,
         spec: SessionSpec,

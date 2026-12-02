@@ -17,6 +17,13 @@
 //! 4. When no live read works, the passive header snapshot is shown, marked
 //!    `observed` with the time it was taken.
 //!
+//! Each account carries an identity (ADR-064) so the daemon can list it once
+//! when the same account is also signed in locally or read through another
+//! machine's profile: the email (plus the ChatGPT workspace for Codex) when
+//! the credential lists one, else for Antigravity the Google account id from
+//! `userinfo`, asked through `api-call`. A profile on a remote endpoint gets
+//! a `hub` key so two machines' profiles for one proxy are shown once.
+//!
 //! Provider replies can carry tokens: only the fields below are read, and a
 //! failure is described by its HTTP status alone. A disabled credential is
 //! listed without being probed. At most [`CONCURRENCY`] accounts are read at
@@ -35,6 +42,9 @@ use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Map, Value, json};
 
+use h4rn_harness::account_limits::antigravity as cloud_code;
+use h4rn_harness::account_limits::identity;
+
 use crate::profiles::ResolvedProfile;
 
 /// Timeout for one management or provider call.
@@ -52,15 +62,10 @@ const MAX_ACCOUNTS: usize = 200;
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_CREDITS_URL: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-const ANTIGRAVITY_SUMMARY_URL: &str =
-    "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
 
 /// Anthropic's OAuth usage endpoint answers 429 without a Claude Code
 /// user agent; the version only needs to look current.
 const CLAUDE_USER_AGENT: &str = "claude-code/2.1.333";
-
-/// The client Cloud Code expects; the same family the management UIs send.
-const ANTIGRAVITY_CLIENT: &str = "antigravity/hub/2.24.0";
 
 const FIVE_HOURS: u32 = 5 * 60;
 const ONE_DAY: u32 = 24 * 60;
@@ -82,6 +87,7 @@ pub async fn read_account_limits(http: &Client, profile: &ResolvedProfile) -> Ac
         detail: None,
         accounts: Vec::new(),
         checked_at,
+        hub: hub_identity(&profile.base_url),
         ..AccountLimitSource::default()
     };
     let Some(key) = profile.management_key.as_deref() else {
@@ -409,6 +415,9 @@ struct Reading {
     windows: Vec<LimitWindow>,
     plan: Option<String>,
     reset_credits: Option<u32>,
+    /// The account's identity when the read learned it (Antigravity's
+    /// Google account id).
+    identity: Option<String>,
 }
 
 /// The account as listed, before any read: identity, plan hint, cooldown.
@@ -429,6 +438,7 @@ fn account_base(file: &Value, checked_at: DateTime<Utc>) -> AccountLimit {
     let plan = file
         .get("id_token")
         .and_then(|claims| text(claims, "plan_type").or_else(|| text(claims, "chatgpt_plan_type")));
+    let identity = account_identity(&provider, file);
     AccountLimit {
         id: text(file, "auth_index")
             .or_else(|| text(file, "id"))
@@ -443,8 +453,60 @@ fn account_base(file: &Value, checked_at: DateTime<Utc>) -> AccountLimit {
         cooling_until: cooling_until(file, checked_at),
         reset_credits: None,
         checked_at,
+        identity,
         ..AccountLimit::default()
     }
+}
+
+/// The identity of a listed credential: its email, with the ChatGPT
+/// workspace for Codex. `None` without an email.
+fn account_identity(provider: &str, file: &Value) -> Option<String> {
+    let email = text(file, "email")?;
+    if provider == "codex" {
+        let workspace = file
+            .get("id_token")
+            .and_then(|claims| text(claims, "chatgpt_account_id"));
+        return identity::codex_identity(&email, workspace.as_deref());
+    }
+    identity::email_identity(provider, &email)
+}
+
+/// The hub key of a profile's endpoint: a hash of its origin and path, or
+/// `None` for a loopback or wildcard address, which names a different proxy
+/// on every machine.
+pub fn hub_identity(base_url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(crate::overrides::root_base(base_url).trim()).ok()?;
+    let host = url.host()?;
+    let local = match &host {
+        url::Host::Domain(domain) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            domain == "localhost" || domain.ends_with(".localhost")
+        }
+        url::Host::Ipv4(address) => address.is_loopback() || address.is_unspecified(),
+        url::Host::Ipv6(address) => {
+            address.is_loopback()
+                || address.is_unspecified()
+                || address
+                    .to_ipv4_mapped()
+                    .is_some_and(|mapped| mapped.is_loopback() || mapped.is_unspecified())
+        }
+    };
+    if local {
+        return None;
+    }
+    let host = host.to_string().to_ascii_lowercase();
+    let port = url
+        .port_or_known_default()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    let canonical = format!(
+        "{}://{host}{port}{}",
+        url.scheme(),
+        url.path().trim_end_matches('/')
+    );
+    Some(identity::sha256_hex(
+        format!("cliproxyapi-hub\0{canonical}").as_bytes(),
+    ))
 }
 
 async fn read_account(
@@ -486,6 +548,9 @@ async fn read_account(
         }
     }
     if let Some(reading) = reading {
+        if account.identity.is_none() {
+            account.identity = reading.identity;
+        }
         account.windows = reading.windows;
         account.plan = reading.plan.or(account.plan);
         account.reset_credits = reading.reset_credits;
@@ -588,6 +653,7 @@ fn codex_usage(usage: &Value) -> Reading {
         windows,
         plan: plan.map(|plan| plan_label(&plan)),
         reset_credits: None,
+        identity: None,
     }
 }
 
@@ -760,38 +826,79 @@ async fn read_antigravity(
     auth_index: &str,
     file: &Value,
 ) -> Result<Reading, Failure> {
-    let Some(project) = text(file, "project_id") else {
-        return Err(Failure::new(
-            "the credential reports no Antigravity project",
-        ));
-    };
     let mut header = Map::new();
     header.insert("Authorization".into(), "Bearer $TOKEN$".into());
     header.insert("Content-Type".into(), "application/json".into());
-    header.insert(
-        "User-Agent".into(),
-        format!(
-            "{ANTIGRAVITY_CLIENT} (aidev_client; os_type={}; arch={})",
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        )
-        .into(),
-    );
-    let body = management
-        .api_call(
-            auth_index,
-            "POST",
-            ANTIGRAVITY_SUMMARY_URL,
-            header,
-            Some(json!({ "project": project })),
-        )
-        .await?;
-    let windows = bucket_windows(&parse_body(&body)?);
-    if windows.is_empty() {
-        return Err(Failure::new("Antigravity reported no quota"));
+    header.insert("User-Agent".into(), cloud_code::user_agent().into());
+    let body = match text(file, "project_id") {
+        Some(project) => json!({ "project": project }),
+        None => json!({}),
+    };
+    // Both Cloud Code hosts report quota groups the other may not; the daily
+    // host (where the CLIProxyAPI credentials are metered) wins a bucket both
+    // report. Older accounts only answer per-model quotas.
+    let hosts = [cloud_code::DAILY_ENDPOINT, cloud_code::PROD_ENDPOINT];
+    let mut windows: Vec<LimitWindow> = Vec::new();
+    let mut failure = None;
+    for (operation, summary) in [
+        ("retrieveUserQuotaSummary", true),
+        ("fetchAvailableModels", false),
+    ] {
+        for host in hosts {
+            let requested_at = Utc::now();
+            let reply = management
+                .api_call(
+                    auth_index,
+                    "POST",
+                    &format!("{host}/v1internal:{operation}"),
+                    header.clone(),
+                    Some(body.clone()),
+                )
+                .await
+                .and_then(|reply| parse_body(&reply));
+            match reply {
+                Ok(reply) => {
+                    let found = if summary {
+                        cloud_code::summary_windows(&reply, requested_at)
+                    } else {
+                        cloud_code::model_windows(&reply)
+                    };
+                    for window in found {
+                        if !windows.iter().any(|seen| seen.id == window.id) {
+                            windows.push(window);
+                        }
+                    }
+                }
+                // No api-call route at all: nothing else will work either.
+                Err(error) if error.unsupported => return Err(error),
+                Err(error) => failure = failure.or(Some(error)),
+            }
+        }
+        if !windows.is_empty() {
+            break;
+        }
     }
+    if windows.is_empty() {
+        return Err(failure.unwrap_or_else(|| Failure::new("Antigravity reported no quota")));
+    }
+    // Without an email the credential is named by its Google account, the
+    // same fingerprint a local Antigravity read takes.
+    let identity = if text(file, "email").is_none() {
+        let mut header = Map::new();
+        header.insert("Authorization".into(), "Bearer $TOKEN$".into());
+        management
+            .api_call(auth_index, "GET", cloud_code::USERINFO_URL, header, None)
+            .await
+            .ok()
+            .and_then(|reply| serde_json::from_str::<Value>(&reply).ok())
+            .and_then(|info| text(&info, "id"))
+            .map(|id| identity::google_account_identity(&id))
+    } else {
+        None
+    };
     Ok(Reading {
         windows,
+        identity,
         ..Reading::default()
     })
 }
@@ -814,6 +921,7 @@ fn plugin_reading(value: &Value) -> Reading {
         windows,
         plan,
         reset_credits: None,
+        identity: None,
     }
 }
 
@@ -1345,6 +1453,35 @@ mod tests {
 
         let (windows, _) = observed_windows("xai", &claude, Utc::now());
         assert!(windows.is_empty());
+    }
+
+    #[test]
+    fn only_a_remote_endpoint_is_a_shared_hub() {
+        for local in [
+            "http://127.0.0.1:8317/v1",
+            "http://localhost:8317",
+            "http://proxy.localhost/v1",
+            "http://0.0.0.0:8317",
+            "http://[::1]:8317/v1",
+            "http://[::ffff:127.0.0.1]:8317",
+            "not a url",
+        ] {
+            assert_eq!(hub_identity(local), None, "{local}");
+        }
+        let a = hub_identity("https://Proxy.example.test/v1/").expect("hub");
+        assert_eq!(
+            hub_identity("https://proxy.example.test:443/v1"),
+            Some(a.clone())
+        );
+        assert_ne!(
+            hub_identity("https://proxy.example.test:8443/v1"),
+            Some(a.clone())
+        );
+        assert_ne!(
+            hub_identity("https://other.example.test/v1"),
+            Some(a.clone())
+        );
+        assert!(!a.contains("example"));
     }
 
     #[test]

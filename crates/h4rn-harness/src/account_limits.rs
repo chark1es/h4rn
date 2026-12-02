@@ -27,6 +27,7 @@ use crate::models::{
     drop_rejected_flag, protocol, spawn_error, transport, with_stderr,
 };
 
+pub mod antigravity;
 pub mod identity;
 pub mod opencode_go;
 
