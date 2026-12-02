@@ -1450,6 +1450,14 @@ impl BoundDaemon {
             routes
         };
         server::serve_all(routes, shutdown).await?;
+        // Clones are stopped first and in the background: their wait is
+        // bounded (`SHUTDOWN_CLONE_WAIT`) and runs alongside the rest, so the
+        // whole stop still fits the desktop shell's quit budget. A clone killed
+        // with the process would leave a half-cloned folder behind.
+        let clones_stopped = {
+            let projects = Arc::clone(&state.projects);
+            tokio::spawn(async move { projects.shutdown().await })
+        };
         // An upgraded WebSocket task can outlive the listener. Close create
         // admission now, before anything is torn down, and drain the creates
         // already admitted before the thread manager stops.
@@ -1463,9 +1471,6 @@ impl BoundDaemon {
             task.abort();
         }
         schedules.shutdown().await;
-        // A clone killed with the process would leave a half-cloned folder
-        // that a later clone of the same repository could mistake for it.
-        state.projects.shutdown().await;
         forge.shutdown();
         pr_links.shutdown();
         mcp.shutdown().await;
@@ -1482,6 +1487,7 @@ impl BoundDaemon {
         worktree_creator.shutdown(&in_use).await;
         terminals.shutdown().await;
         supervisor.shutdown().await;
+        let _ = clones_stopped.await;
         // Release the data folder only after every service has stopped.
         drop(_data_lock);
         tracing::info!("h4rn daemon stopped");

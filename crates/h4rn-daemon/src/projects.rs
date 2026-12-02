@@ -31,6 +31,9 @@ pub use clone::{STALL_TIMEOUT, parse_progress};
 pub use h4rn_protocol::Project;
 
 const FILE: &str = "projects.json";
+/// Clones h4rn started and has not finished tidying up, so a folder one
+/// leaves behind (the daemon was killed mid-clone) is known to be h4rn's own.
+const UNFINISHED_FILE: &str = "unfinished-clones.json";
 /// The managed folder's name under the home folder.
 pub const MANAGED_DIR: &str = "h4rn";
 /// Folders listed per directory; enough for any picker.
@@ -39,8 +42,11 @@ const MAX_ENTRIES: usize = 500;
 const KEEP_ENDED: Duration = Duration::from_secs(10 * 60);
 /// At most one progress frame per clone this often; stage changes go at once.
 const FRAME_INTERVAL: Duration = Duration::from_millis(250);
-/// How long a daemon shutdown waits for a cancelled clone's folder to go.
-const CANCEL_WAIT: Duration = Duration::from_secs(15);
+/// How long a daemon shutdown waits, for all clones together, for cancelled
+/// clones' folders to go. It runs alongside the rest of the shutdown and must
+/// fit inside the desktop shell's quit budget (3.5 s, `shutdown.rs`); a folder
+/// still there afterwards is reclaimed by the next clone into it.
+pub const SHUTDOWN_CLONE_WAIT: Duration = Duration::from_secs(2);
 /// How long a Cancel request waits before it answers, well inside a client's
 /// request timeout. git is signalled at once; removing a big partial folder
 /// can take longer, and the clone's `Cancelled` frame reports the end.
@@ -52,6 +58,14 @@ struct ProjectsFile {
     /// The folder clones go into; absent means `~/h4rn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     managed_root: Option<String>,
+}
+
+/// A clone recorded in [`UNFINISHED_FILE`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Unfinished {
+    path: PathBuf,
+    /// The clone made the folder (it was not there, empty, before).
+    fresh: bool,
 }
 
 /// One background clone.
@@ -75,6 +89,8 @@ pub struct ProjectService {
     /// The managed folder the person chose; `None` is `~/h4rn`.
     managed_root: std::sync::Mutex<Option<PathBuf>>,
     clones: std::sync::Mutex<BTreeMap<String, CloneJob>>,
+    /// [`UNFINISHED_FILE`], as loaded and kept up to date.
+    unfinished: std::sync::Mutex<Vec<Unfinished>>,
     clone_events: broadcast::Sender<ProjectCloneEvent>,
     stall_timeout: Duration,
     fs: Option<Arc<crate::fs::FsService>>,
@@ -112,11 +128,16 @@ impl ProjectService {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => ProjectsFile::default(),
             Err(error) => return Err(error.into()),
         };
+        let unfinished = std::fs::read(data_dir.join(UNFINISHED_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         Ok(Self {
             path,
             host,
             home,
             projects: Mutex::new(file.projects),
+            unfinished: std::sync::Mutex::new(unfinished),
             managed_root: std::sync::Mutex::new(file.managed_root.map(PathBuf::from)),
             clones: std::sync::Mutex::new(BTreeMap::new()),
             clone_events: broadcast::channel(256).0,
@@ -409,8 +430,16 @@ impl ProjectService {
             .filter(|job| job.clone.state == CloneState::Running)
             .map(|job| job.path.clone())
             .collect();
-        let destination =
-            clone_destination(&parent, &url, folder.as_deref(), &busy, &self.chats_root()).await?;
+        let leftovers = lock(&self.unfinished).clone();
+        let destination = clone_destination(
+            &parent,
+            &url,
+            folder.as_deref(),
+            &busy,
+            &leftovers,
+            &self.chats_root(),
+        )
+        .await?;
 
         let clone_id = format!("cln_{}", uuid::Uuid::now_v7().simple());
         let (path, fresh) = match destination {
@@ -498,6 +527,10 @@ impl ProjectService {
                     ended_at: None,
                 },
             );
+            self.note_unfinished(Unfinished {
+                path: path.clone(),
+                fresh,
+            });
         }
         let _ = self.clone_events.send(ProjectCloneEvent {
             clone: clone.clone(),
@@ -539,9 +572,12 @@ impl ProjectService {
             .ok_or_else(|| internal("the clone disappeared while it was being cancelled"))
     }
 
-    /// Stops every running clone and waits (bounded) for its partial folder
-    /// to go, so a daemon that quits never leaves a half-cloned repository
+    /// Stops every running clone and waits, at most
+    /// [`SHUTDOWN_CLONE_WAIT`] for all of them together, for their partial
+    /// folders to go, so a daemon that quits leaves no half-cloned repository
     /// behind. A folder that was there, empty, before the clone stays, empty.
+    /// One still there when the wait ends stays recorded as unfinished, and
+    /// the next clone into it removes it first.
     pub async fn shutdown(&self) {
         let running: Vec<watch::Receiver<bool>> = lock(&self.clones)
             .values()
@@ -551,8 +587,44 @@ impl ProjectService {
                 job.ended.clone()
             })
             .collect();
-        for mut ended in running {
-            let _ = tokio::time::timeout(CANCEL_WAIT, ended.wait_for(|ended| *ended)).await;
+        let all = async {
+            for mut ended in running {
+                let _ = ended.wait_for(|ended| *ended).await;
+            }
+        };
+        let _ = tokio::time::timeout(SHUTDOWN_CLONE_WAIT, all).await;
+    }
+
+    /// Records a clone as started; it stays recorded until its folder is a
+    /// repository or is gone again.
+    fn note_unfinished(&self, clone: Unfinished) {
+        let mut unfinished = lock(&self.unfinished);
+        unfinished.retain(|known| known.path != clone.path);
+        unfinished.push(clone);
+        self.save_unfinished(&unfinished);
+    }
+
+    fn forget_unfinished(&self, path: &Path) {
+        let mut unfinished = lock(&self.unfinished);
+        let before = unfinished.len();
+        unfinished.retain(|known| known.path != path);
+        if unfinished.len() != before {
+            self.save_unfinished(&unfinished);
+        }
+    }
+
+    fn save_unfinished(&self, unfinished: &[Unfinished]) {
+        let Some(dir) = self.path.parent() else {
+            return;
+        };
+        let file = dir.join(UNFINISHED_FILE);
+        let tmp = file.with_extension("json.tmp");
+        let written = serde_json::to_vec(unfinished)
+            .map_err(std::io::Error::other)
+            .and_then(|body| std::fs::write(&tmp, body))
+            .and_then(|()| std::fs::rename(&tmp, &file));
+        if let Err(error) = written {
+            tracing::warn!(path = %file.display(), %error, "could not record unfinished clones");
         }
     }
 
@@ -619,8 +691,10 @@ impl ProjectService {
             Err(clone::CloneFailure::Cancelled) => Err(None),
             Err(failure) => Err(Some(failure.into_error())),
         };
-        if outcome.is_err() {
-            discard_partial(&path, fresh);
+        // A folder that could not be removed stays recorded, so the next
+        // clone into it knows it is h4rn's own leftover.
+        if outcome.is_ok() || discard_partial(&path, fresh) {
+            self.forget_unfinished(&path);
         }
         let mut jobs = lock(&self.clones);
         let Some(job) = jobs.get_mut(&clone_id) else {
@@ -810,16 +884,19 @@ fn already_cloning(path: &Path) -> ProtoError {
 
 /// Removes what a failed or cancelled clone left. A folder that existed
 /// (empty) before the clone is kept, empty.
-fn discard_partial(path: &Path, fresh: bool) {
+/// Removes a partial clone (restoring the empty folder that was there when
+/// `fresh` is false); false when the partial folder could not be removed.
+fn discard_partial(path: &Path, fresh: bool) -> bool {
     if let Err(error) = std::fs::remove_dir_all(path)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!(path = %path.display(), %error, "could not remove a partial clone");
-        return;
+        return false;
     }
     if !fresh && let Err(error) = std::fs::create_dir(path) {
         tracing::warn!(path = %path.display(), %error, "could not restore an empty folder");
     }
+    true
 }
 
 /// Where a clone goes.
@@ -833,8 +910,13 @@ enum Destination {
 
 /// What a candidate folder holds.
 enum Occupant {
-    Free { existed: bool },
+    Free {
+        existed: bool,
+    },
     Same,
+    /// This repository's `.git` with no commit: what a clone killed
+    /// part-way leaves.
+    Partial,
     Other,
 }
 
@@ -878,7 +960,7 @@ async fn occupant(path: &Path, url: &str) -> Occupant {
     .await
     {
         Ok(_) => Occupant::Same,
-        Err(_) => Occupant::Other,
+        Err(_) => Occupant::Partial,
     }
 }
 
@@ -887,11 +969,16 @@ async fn occupant(path: &Path, url: &str) -> Occupant {
 /// `reserved` (the chats folder) is never a destination: a repository named
 /// like it moves on to `<repository>-<owner>`, and a typed folder name that
 /// lands on it is refused.
+///
+/// A half-cloned folder of this repository is cloned into again only when
+/// `leftovers` records it as h4rn's own unfinished clone; anything else
+/// counts as occupied.
 async fn clone_destination(
     parent: &Path,
     url: &str,
     folder: Option<&str>,
     busy: &[PathBuf],
+    leftovers: &[Unfinished],
     reserved: &Path,
 ) -> Result<Destination, ProtoError> {
     const TYPE_ONE: &str = "Open Advanced and type a folder name.";
@@ -934,6 +1021,16 @@ async fn clone_destination(
         match occupant(&path, url).await {
             Occupant::Free { existed } => return Ok(Destination::Clone { path, existed }),
             Occupant::Same => return Ok(Destination::Reuse(path)),
+            Occupant::Partial => {
+                if let Some(leftover) = leftovers.iter().find(|known| known.path == path)
+                    && discard_partial(&path, leftover.fresh)
+                {
+                    return Ok(Destination::Clone {
+                        path,
+                        existed: !leftover.fresh,
+                    });
+                }
+            }
             Occupant::Other => {}
         }
     }
@@ -1514,23 +1611,8 @@ mod tests {
             return;
         }
         let url = format!("file://{}", origin.display());
-        // What a clone killed part-way leaves: `.git` with origin set and no
-        // commit.
-        let partial = home.path().join("h4rn/api");
-        std::fs::create_dir_all(&partial).unwrap();
-        for args in [
-            &["init", "--quiet"][..],
-            &["remote", "add", "origin", url.as_str()][..],
-        ] {
-            assert!(
-                std::process::Command::new("git")
-                    .args(args)
-                    .current_dir(&partial)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        }
+        // Not recorded as h4rn's own: someone else's half clone stays.
+        half_clone(&home.path().join("h4rn/api"), &url);
         let projects = Arc::new(service(data.path(), home.path()));
         let mut events = projects.subscribe_clones();
 
@@ -1540,6 +1622,105 @@ mod tests {
         let done = until_ended(&mut events, &started.clone_id).await;
         assert_eq!(done.state, CloneState::Done, "{:?}", done.error);
         assert!(home.path().join("h4rn/api-acme/README.md").exists());
+    }
+
+    /// What a clone killed part-way leaves: `.git` with origin set and no
+    /// commit.
+    fn half_clone(path: &Path, url: &str) {
+        std::fs::create_dir_all(path).unwrap();
+        for args in [
+            &["init", "--quiet"][..],
+            &["remote", "add", "origin", url][..],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_half_clone_h4rn_left_is_cloned_into_again() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let origin = home.path().join("src/acme/api");
+        if !origin_repo(&origin) {
+            eprintln!("git is not available; skipping the clone test");
+            return;
+        }
+        let url = format!("file://{}", origin.display());
+        let partial = home.path().join("h4rn/api");
+        half_clone(&partial, &url);
+        // The daemon that started it recorded it, then was killed.
+        service(data.path(), home.path()).note_unfinished(Unfinished {
+            path: partial.clone(),
+            fresh: true,
+        });
+
+        let projects = Arc::new(service(data.path(), home.path()));
+        let mut events = projects.subscribe_clones();
+        let started = projects.start_clone(&url, None, None, None).await.unwrap();
+        assert_eq!(Path::new(&started.path), partial, "not moved to api-acme");
+        let done = until_ended(&mut events, &started.clone_id).await;
+        assert_eq!(done.state, CloneState::Done, "{:?}", done.error);
+        assert!(partial.join("README.md").exists());
+        assert!(
+            lock(&projects.unfinished).is_empty(),
+            "a finished clone is no longer recorded"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_all_clones_within_one_short_budget() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let projects = service(data.path(), home.path());
+        // Clones that never finish tidying up.
+        let mut keep = Vec::new();
+        for index in 0..3 {
+            let (cancel, _) = watch::channel(false);
+            let (ended_tx, ended) = watch::channel(false);
+            keep.push(ended_tx);
+            let clone_id = format!("cln_{index}");
+            lock(&projects.clones).insert(
+                clone_id.clone(),
+                CloneJob {
+                    clone: ProjectClone {
+                        clone_id,
+                        host: HostId::new("host_test"),
+                        url: "https://example.invalid/acme/api.git".into(),
+                        path: home.path().join("h4rn/api").display().to_string(),
+                        state: CloneState::Running,
+                        stage: CloneStage::Receiving,
+                        stage_percent: None,
+                        percent: None,
+                        received_bytes: None,
+                        bytes_per_second: None,
+                        stalled: false,
+                        error: None,
+                        project: None,
+                        reused: false,
+                        started_at: Utc::now(),
+                        finished_at: None,
+                    },
+                    cancel,
+                    ended,
+                    path: home.path().join(format!("h4rn/api-{index}")),
+                    ended_at: None,
+                },
+            );
+        }
+        let started = Instant::now();
+        projects.shutdown().await;
+        let took = started.elapsed();
+        assert!(took >= SHUTDOWN_CLONE_WAIT, "{took:?}");
+        // The shell gives the whole daemon 3.5 s to stop.
+        assert!(took < Duration::from_millis(2_500), "{took:?}");
+        drop(keep);
     }
 
     #[tokio::test]
@@ -1559,6 +1740,10 @@ mod tests {
         projects.shutdown().await;
         assert!(!target.exists(), "the partial folder is removed");
         assert_eq!(projects.clones()[0].state, CloneState::Cancelled);
+        assert!(
+            lock(&projects.unfinished).is_empty(),
+            "nothing is left over"
+        );
         server.abort();
     }
 
