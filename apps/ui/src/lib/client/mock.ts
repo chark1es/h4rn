@@ -5201,23 +5201,28 @@ class MockDaemon {
       const routed = this.proxyProfiles.find((profile) =>
         profile.harnesses.some((override) => override.harness === harness && override.enabled),
       );
+      // A routed harness lists the catalogue of the key its toggle uses, as
+      // the daemon does.
+      const chosen = routed?.harnesses.find((row) => row.harness === harness)?.access_key;
+      const accessKey = routed
+        ? ((routed.access_keys ?? []).find((key) => key.id === chosen)?.id ??
+          routed.access_keys?.[0]?.id ??
+          null)
+        : null;
+      const proxyModels = routed
+        ? (
+            this.proxyCatalogs.get(mockCatalogKey(routed.id, accessKey)) ??
+            mockProxyCatalog(routed.id, accessKey)
+          ).models
+        : [];
       catalogs.push({
         harness,
         status: "ready",
         models: routed
-          ? MOCK_PROXY_MODELS.map((model) =>
-              mockModel(model.id, model.display_name ?? null, false, []),
-            )
+          ? proxyModels.map((model) => mockModel(model.id, model.display_name ?? null, false, []))
           : MOCK_HARNESS_MODELS[harness],
         source: routed
-          ? {
-              kind: "proxy",
-              profile_id: routed.id,
-              access_key:
-                routed.harnesses.find((row) => row.harness === harness)?.access_key ??
-                routed.access_keys?.[0]?.id ??
-                null,
-            }
+          ? { kind: "proxy", profile_id: routed.id, access_key: accessKey }
           : { kind: "harness" },
         fetched_at: iso(),
         error: null,
