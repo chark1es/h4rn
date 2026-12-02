@@ -607,7 +607,7 @@ function useNeedsYouCount(): number {
 }
 
 function ThreadsSidebar() {
-  const { t } = useTranslation(["sidebar", "common"]);
+  const { t, i18n } = useTranslation(["sidebar", "common"]);
   const route = useApp((state) => state.ui.route);
   const threads = useApp((state) => state.threads);
   const hosts = useApp((state) => state.hosts);
@@ -640,12 +640,15 @@ function ThreadsSidebar() {
   useEffect(() => {
     if (localHostId) void loadProjects();
   }, [localHostId]);
+  // The Chats group's name is translated when the groups are built, so a
+  // language switch builds them again.
+  const language = i18n.language;
   const groups = useMemo(
     () =>
-      grouped
+      grouped && language
         ? sidebarProjects({ visible: parts.active, all: Object.values(threads), projects, prefs })
         : [],
-    [grouped, parts.active, threads, projects, prefs],
+    [grouped, parts.active, threads, projects, prefs, language],
   );
   const groupKeys = useMemo(() => groups.map((group) => group.key), [groups]);
   const projectNames = useMemo(
