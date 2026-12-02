@@ -53,17 +53,43 @@ pub fn npm_package(kind: HarnessKind) -> Option<&'static str> {
     match kind {
         HarnessKind::ClaudeCode => Some("@anthropic-ai/claude-code"),
         HarnessKind::Codex => Some("@openai/codex"),
-        HarnessKind::Opencode => Some("opencode-ai"),
+        HarnessKind::Opencode => Some(OPENCODE_PACKAGE),
         HarnessKind::Antigravity | HarnessKind::Acp => None,
     }
+}
+
+/// Where OpenCode 2.x and later is published.
+pub const OPENCODE_PACKAGE: &str = "@opencode/cli";
+
+/// Where OpenCode 1.x was published. The package stopped at 1.19.6 when 2.0
+/// moved to [`OPENCODE_PACKAGE`], so it never announces a 2.x release.
+pub const OPENCODE_LEGACY_PACKAGE: &str = "opencode-ai";
+
+/// The npm package whose `latest` tag answers "is there a newer version" for
+/// one installation.
+///
+/// This is [`npm_package`] except for an OpenCode 1.x install: its updater
+/// stays on the `opencode-ai` line, so the comparison does too. Everything
+/// else, including 2.x, an unknown version and no install, follows the
+/// current package.
+pub fn registry_package(kind: HarnessKind, installed: Option<&str>) -> Option<&'static str> {
+    if kind == HarnessKind::Opencode
+        && installed
+            .and_then(version_parts)
+            .is_some_and(|(major, _, _)| major < 2)
+    {
+        return Some(OPENCODE_LEGACY_PACKAGE);
+    }
+    npm_package(kind)
 }
 
 /// The CLI's own self-update subcommand, when it has one.
 pub fn self_update_args(kind: HarnessKind) -> Option<&'static [&'static str]> {
     match kind {
         HarnessKind::ClaudeCode => Some(&["update"]),
+        HarnessKind::Codex => Some(&["update"]),
         HarnessKind::Opencode => Some(&["upgrade"]),
-        HarnessKind::Codex | HarnessKind::Antigravity | HarnessKind::Acp => None,
+        HarnessKind::Antigravity | HarnessKind::Acp => None,
     }
 }
 
@@ -123,115 +149,333 @@ fn version_parts(version: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-/// The home directory used for install-location detection.
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
+/// Where to look for a harness CLI, in the order a shell would.
+///
+/// `PATH` first and in its own order, so the copy h4rn finds is the copy the
+/// person runs; then the per-user install locations under the home directory
+/// (`home_suffixes`, which name each CLI's own installer directory) for a
+/// daemon whose `PATH` is minimal; then the system and Homebrew prefixes.
+pub(crate) fn install_search_dirs(home_suffixes: &[&str]) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut push = |dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    if let Some(path) = std::env::var_os("PATH") {
+        for entry in std::env::split_paths(&path) {
+            push(entry);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
+    {
+        for suffix in home_suffixes {
+            push(home.join(suffix));
+        }
+    }
+    if cfg!(windows) {
+        for key in ["APPDATA", "LOCALAPPDATA", "USERPROFILE"] {
+            if let Some(base) = std::env::var_os(key) {
+                let base = PathBuf::from(base);
+                push(base.join("npm"));
+                push(base.join(".local").join("bin"));
+            }
+        }
+    } else {
+        for prefix in [
+            "/usr/local/bin",
+            "/opt/homebrew/bin",
+            "/home/linuxbrew/.linuxbrew/bin",
+            "/usr/bin",
+            "/snap/bin",
+        ] {
+            push(PathBuf::from(prefix));
+        }
+    }
+    dirs
 }
 
-/// Where `bun add -g` puts binaries on this host.
-fn bun_global_bin() -> Option<PathBuf> {
-    if let Some(install) = std::env::var_os("BUN_INSTALL") {
-        return Some(PathBuf::from(install).join("bin"));
+/// The per-user directories that tell one install method from another.
+///
+/// Read from the environment once per detection; tests build it by hand so
+/// they never depend on the machine running them.
+#[derive(Clone, Debug, Default)]
+struct InstallDirs {
+    home: Option<PathBuf>,
+    /// Where `bun add -g` links binaries (`$BUN_INSTALL/bin`, `~/.bun/bin`).
+    bun_bin: Option<PathBuf>,
+    /// Where `pnpm add -g` puts its shims (`$PNPM_HOME`).
+    pnpm_home: Option<PathBuf>,
+    /// `%APPDATA%`, home of npm's Windows shims.
+    appdata: Option<PathBuf>,
+}
+
+impl InstallDirs {
+    fn from_env() -> Self {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        let bun_bin = std::env::var_os("BUN_INSTALL")
+            .map(|install| PathBuf::from(install).join("bin"))
+            .or_else(|| home.as_ref().map(|home| home.join(".bun").join("bin")));
+        Self {
+            bun_bin,
+            pnpm_home: std::env::var_os("PNPM_HOME").map(PathBuf::from),
+            appdata: std::env::var_os("APPDATA").map(PathBuf::from),
+            home,
+        }
     }
-    home_dir().map(|home| home.join(".bun").join("bin"))
+}
+
+/// Who owns one installed copy of a harness CLI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InstallOwner {
+    Bun,
+    Npm,
+    Pnpm,
+    Yarn,
+    /// Homebrew, with the formula or cask name when the path names it.
+    Homebrew(Option<String>),
+    /// The CLI's own installer (`curl … | sh`, Claude's native build, Codex's
+    /// standalone installer) or a location nothing else claims.
+    SelfManaged,
+}
+
+/// The Homebrew formula or cask a harness ships as, for paths that do not
+/// name it (a `bin` link whose target could not be resolved).
+fn brew_name(kind: HarnessKind) -> &'static str {
+    match kind {
+        HarnessKind::ClaudeCode => "claude-code",
+        HarnessKind::Codex => "codex",
+        _ => "opencode",
+    }
+}
+
+/// Every npm package one harness has been published as, newest first.
+fn known_packages(kind: HarnessKind) -> &'static [&'static str] {
+    match kind {
+        HarnessKind::ClaudeCode => &["@anthropic-ai/claude-code"],
+        HarnessKind::Codex => &["@openai/codex"],
+        HarnessKind::Opencode => &[OPENCODE_PACKAGE, OPENCODE_LEGACY_PACKAGE],
+        HarnessKind::Antigravity | HarnessKind::Acp => &[],
+    }
+}
+
+fn components(path: &Path) -> Vec<String> {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn has_run(parts: &[String], run: &[&str]) -> bool {
+    parts
+        .windows(run.len())
+        .any(|window| window.iter().zip(run).all(|(part, want)| part == want))
+}
+
+fn same_dir(left: &Path, right: &Path) -> bool {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    canonical(left) == canonical(right)
+}
+
+/// The package a `node_modules` install belongs to, read from its path.
+fn package_from_path(kind: HarnessKind, parts: &[String]) -> Option<&'static str> {
+    known_packages(kind).iter().copied().find(|package| {
+        let mut run = vec!["node_modules"];
+        run.extend(package.split('/'));
+        has_run(parts, &run)
+    })
+}
+
+/// Decides who installed the copy at `path`.
+///
+/// `path` is where the CLI was found; its resolved target usually names the
+/// package manager even when the link itself sits in a shared `bin`.
+fn install_owner(path: &Path, dirs: &InstallDirs) -> InstallOwner {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let link = components(path);
+    let target = components(&resolved);
+    let parent = path.parent();
+    let in_dir = |dir: &Option<PathBuf>| {
+        dir.as_deref()
+            .zip(parent)
+            .is_some_and(|(dir, parent)| same_dir(parent, dir))
+    };
+
+    for parts in [&target, &link] {
+        if let Some(index) = parts
+            .iter()
+            .position(|part| part == "Cellar" || part == "Caskroom")
+        {
+            return InstallOwner::Homebrew(parts.get(index + 1).cloned());
+        }
+    }
+    let path_text = path.to_string_lossy();
+    if [
+        "/opt/homebrew/",
+        "/home/linuxbrew/.linuxbrew/",
+        "/usr/local/Homebrew/",
+    ]
+    .iter()
+    .any(|prefix| path_text.starts_with(prefix))
+    {
+        return InstallOwner::Homebrew(None);
+    }
+
+    if in_dir(&dirs.bun_bin) || has_run(&target, &[".bun", "install", "global"]) {
+        return InstallOwner::Bun;
+    }
+
+    // Claude's own "local" install is an npm tree it manages itself.
+    if let Some(home) = &dirs.home {
+        let local = home.join(".claude").join("local");
+        if path.starts_with(&local) || resolved.starts_with(&local) {
+            return InstallOwner::SelfManaged;
+        }
+    }
+
+    if in_dir(&dirs.pnpm_home)
+        || target.iter().any(|part| part == ".pnpm")
+        || link.iter().any(|part| part == "pnpm")
+    {
+        return InstallOwner::Pnpm;
+    }
+
+    if has_run(&target, &["yarn", "global"])
+        || in_dir(
+            &dirs
+                .home
+                .as_ref()
+                .map(|home| home.join(".yarn").join("bin")),
+        )
+    {
+        return InstallOwner::Yarn;
+    }
+
+    // npm's global tree is `<prefix>/lib/node_modules/<pkg>/...`, and every
+    // npm shim resolves into it. `~/.local/bin/claude` does not.
+    if in_dir(
+        &dirs
+            .home
+            .as_ref()
+            .map(|home| home.join(".npm-global").join("bin")),
+    ) || (cfg!(windows) && in_dir(&dirs.appdata.as_ref().map(|appdata| appdata.join("npm"))))
+        || target.iter().any(|part| part == "node_modules")
+    {
+        return InstallOwner::Npm;
+    }
+
+    InstallOwner::SelfManaged
 }
 
 /// Decide how one detected CLI would be updated.
 ///
-/// Preference order is the CLI's own updater, then the package manager whose
-/// global directory contains the binary, then a command for the person to run.
-pub fn detect_update_method(kind: HarnessKind, path: &Path) -> HarnessUpdateMethod {
-    detect_update_method_in(kind, path, bun_global_bin().as_deref())
+/// Whoever installed the copy updates it: bun and npm installs reinstall
+/// through that package manager, pnpm, yarn and Homebrew installs get the
+/// command to run by hand, and everything else (Claude's native build,
+/// OpenCode's `curl` install, Codex's standalone installer) uses the CLI's own
+/// updater. A CLI without one falls back to a command to run by hand.
+///
+/// `installed` is the version the CLI reported; it picks the npm package when
+/// the path does not name one (OpenCode 1.x and 2.x ship as different
+/// packages).
+pub fn detect_update_method(
+    kind: HarnessKind,
+    path: &Path,
+    installed: Option<&str>,
+) -> HarnessUpdateMethod {
+    detect_update_method_in(kind, path, installed, &InstallDirs::from_env())
 }
 
 fn detect_update_method_in(
     kind: HarnessKind,
     path: &Path,
-    bun_bin: Option<&Path>,
+    installed: Option<&str>,
+    dirs: &InstallDirs,
 ) -> HarnessUpdateMethod {
-    let program = path.display().to_string();
-
-    if let Some(args) = self_update_args(kind) {
-        let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-        return HarnessUpdateMethod::SelfUpdate {
-            command: format!("{program} {}", args.join(" ")),
-            program,
-            args,
-        };
-    }
-
-    let Some(package) = npm_package(kind) else {
+    let Some(fallback_package) = registry_package(kind, installed) else {
         return HarnessUpdateMethod::Unavailable;
     };
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let package = package_from_path(kind, &components(&resolved)).unwrap_or(fallback_package);
 
-    if is_bun_global(path, bun_bin) {
-        return HarnessUpdateMethod::Bun {
+    match install_owner(path, dirs) {
+        InstallOwner::Bun => HarnessUpdateMethod::Bun {
             package: package.to_string(),
             command: format!("bun add -g {package}@latest"),
-        };
-    }
-
-    let npm_command = format!("npm i -g {package}@latest");
-    if is_npm_global(path) {
-        HarnessUpdateMethod::Npm {
+        },
+        InstallOwner::Npm => HarnessUpdateMethod::Npm {
             package: package.to_string(),
-            command: npm_command,
-        }
+            command: format!("npm i -g {package}@latest"),
+        },
+        InstallOwner::Pnpm => HarnessUpdateMethod::Manual {
+            command: format!("pnpm add -g {package}@latest"),
+        },
+        InstallOwner::Yarn => HarnessUpdateMethod::Manual {
+            command: format!("yarn global add {package}@latest"),
+        },
+        InstallOwner::Homebrew(name) => HarnessUpdateMethod::Manual {
+            command: format!(
+                "brew upgrade {}",
+                name.as_deref().unwrap_or(brew_name(kind))
+            ),
+        },
+        InstallOwner::SelfManaged => match self_update_args(kind) {
+            Some(args) => {
+                let program = path.display().to_string();
+                let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+                HarnessUpdateMethod::SelfUpdate {
+                    command: format!("{program} {}", args.join(" ")),
+                    program,
+                    args,
+                }
+            }
+            // A distro package or a manual copy: name the command but never
+            // run it.
+            None => HarnessUpdateMethod::Manual {
+                command: format!("npm i -g {package}@latest"),
+            },
+        },
+    }
+}
+
+/// The package manager next to the CLI, else the one on `PATH`.
+///
+/// A global npm install under nvm, fnm or volta keeps its own `npm` beside the
+/// CLI, and a daemon started by launchd or systemd may not have that directory
+/// on its `PATH`; the sibling is the copy that owns the install.
+fn sibling_program(install: &Path, name: &str) -> String {
+    let candidates: &[String] = if cfg!(windows) {
+        &[format!("{name}.cmd"), format!("{name}.exe")]
     } else {
-        // Homebrew, a distro package, or a manual copy: name the command but
-        // never run it.
-        HarnessUpdateMethod::Manual {
-            command: npm_command,
-        }
-    }
-}
-
-fn is_bun_global(path: &Path, bun_bin: Option<&Path>) -> bool {
-    let Some(bin) = bun_bin else {
-        return false;
+        &[name.to_string()]
     };
-    let canonical_bin = bin.canonicalize().unwrap_or_else(|_| bin.to_path_buf());
-    path.starts_with(&canonical_bin)
-        || path.parent().is_some_and(|parent| {
-            parent
-                .canonicalize()
-                .unwrap_or_else(|_| parent.to_path_buf())
-                == canonical_bin
-        })
-}
-
-fn is_npm_global(path: &Path) -> bool {
-    if let Some(home) = home_dir()
-        && path.starts_with(home.join(".npm-global").join("bin"))
-    {
-        return true;
-    }
-    if cfg!(windows)
-        && let Some(appdata) = std::env::var_os("APPDATA")
-        && path.starts_with(PathBuf::from(appdata).join("npm"))
-    {
-        return true;
-    }
-
-    // npm's global tree is `<prefix>/lib/node_modules/<pkg>/...`, and every
-    // package-manager shim resolves into it. `~/.local/bin/claude` does not.
-    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    resolved
-        .components()
-        .any(|component| component.as_os_str() == "node_modules")
+    install
+        .parent()
+        .into_iter()
+        .flat_map(|dir| candidates.iter().map(move |file| dir.join(file)))
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| candidate.display().to_string())
+        .unwrap_or_else(|| name.to_string())
 }
 
 /// The exact argv h4rn would run for one method, or `None` when it must not run
 /// anything (manual and unknown methods).
-pub fn update_command(method: &HarnessUpdateMethod) -> Option<(String, Vec<String>)> {
+///
+/// `install` is the CLI's path; package managers are taken from beside it when
+/// one is there.
+pub fn update_command(
+    method: &HarnessUpdateMethod,
+    install: &Path,
+) -> Option<(String, Vec<String>)> {
     match method {
         HarnessUpdateMethod::SelfUpdate { program, args, .. } => {
             Some((program.clone(), args.clone()))
         }
         HarnessUpdateMethod::Npm { package, .. } => Some((
-            "npm".to_string(),
+            sibling_program(install, "npm"),
             vec![
                 "i".to_string(),
                 "-g".to_string(),
@@ -239,7 +483,7 @@ pub fn update_command(method: &HarnessUpdateMethod) -> Option<(String, Vec<Strin
             ],
         )),
         HarnessUpdateMethod::Bun { package, .. } => Some((
-            "bun".to_string(),
+            sibling_program(install, "bun"),
             vec![
                 "add".to_string(),
                 "-g".to_string(),
@@ -447,31 +691,124 @@ mod tests {
         assert!(!is_newer("2.2.7", "not a version"));
     }
 
-    #[test]
-    fn self_updating_clis_win_over_the_package_manager() {
-        for (kind, command) in [
-            (HarnessKind::ClaudeCode, "update"),
-            (HarnessKind::Opencode, "upgrade"),
-        ] {
-            let method = detect_update_method(kind, Path::new("/usr/local/bin/claude"));
-            match method {
-                HarnessUpdateMethod::SelfUpdate { args, .. } => {
-                    assert_eq!(args, vec![command.to_string()]);
-                }
-                other => panic!("expected a self-update, got {other:?}"),
-            }
+    /// A scratch home with the usual per-user install directories.
+    struct Host {
+        root: tempfile::TempDir,
+        dirs: InstallDirs,
+    }
+
+    impl Host {
+        fn new() -> Self {
+            let root = tempfile::tempdir().expect("tempdir");
+            let home = root.path().join("home");
+            let dirs = InstallDirs {
+                bun_bin: Some(home.join(".bun").join("bin")),
+                pnpm_home: Some(home.join(".local").join("share").join("pnpm")),
+                appdata: None,
+                home: Some(home),
+            };
+            Self { root, dirs }
+        }
+
+        fn home(&self) -> PathBuf {
+            self.dirs.home.clone().expect("home")
+        }
+
+        /// Writes an empty file at `relative` under the scratch root.
+        fn file(&self, relative: &str) -> PathBuf {
+            let path = self.root.path().join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("create tree");
+            std::fs::write(&path, b"").expect("write file");
+            path
+        }
+
+        /// Links `link` to `target`, both under the scratch root.
+        #[cfg(unix)]
+        fn link(&self, link: &str, target: &Path) -> PathBuf {
+            let path = self.root.path().join(link);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("create tree");
+            std::os::unix::fs::symlink(target, &path).expect("symlink");
+            path
+        }
+
+        fn method(&self, kind: HarnessKind, path: &Path, installed: &str) -> HarnessUpdateMethod {
+            detect_update_method_in(kind, path, Some(installed), &self.dirs)
+        }
+    }
+
+    fn self_update(path: &Path, arg: &str) -> HarnessUpdateMethod {
+        let program = path.display().to_string();
+        HarnessUpdateMethod::SelfUpdate {
+            command: format!("{program} {arg}"),
+            program,
+            args: vec![arg.to_string()],
         }
     }
 
     #[test]
-    fn bun_global_binaries_use_bun() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let bun_bin = home.path().join(".bun").join("bin");
-        std::fs::create_dir_all(&bun_bin).expect("create bun bin");
-        let binary = bun_bin.join("codex");
-        std::fs::write(&binary, b"").expect("write binary");
+    fn native_and_curl_installs_use_the_clis_own_updater() {
+        let host = Host::new();
+        // Claude's native build, OpenCode's `curl | bash` install and Codex's
+        // standalone installer all live outside any package manager.
+        let claude = host.file("home/.local/share/claude/versions/2.1.333");
+        let opencode = host.file("home/.opencode/bin/opencode");
+        let codex = host.file("home/.codex/packages/standalone/bin/codex");
+        let claude_local = host.file("home/.claude/local/node_modules/.bin/claude");
+        for (kind, path, arg) in [
+            (HarnessKind::ClaudeCode, &claude, "update"),
+            (HarnessKind::ClaudeCode, &claude_local, "update"),
+            (HarnessKind::Opencode, &opencode, "upgrade"),
+            (HarnessKind::Codex, &codex, "update"),
+        ] {
+            assert_eq!(
+                host.method(kind, path, "2.0.0"),
+                self_update(path, arg),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_native_link_in_local_bin_is_self_managed() {
+        let host = Host::new();
+        let target = host.file("home/.local/share/claude/versions/2.1.333");
+        let link = host.link("home/.local/bin/claude", &target);
         assert_eq!(
-            detect_update_method_in(HarnessKind::Codex, &binary, Some(&bun_bin)),
+            host.method(HarnessKind::ClaudeCode, &link, "2.1.333"),
+            self_update(&link, "update")
+        );
+    }
+
+    #[test]
+    fn bun_global_binaries_use_bun() {
+        let host = Host::new();
+        // OpenCode's bin can be a wrapper script rather than a link, so the
+        // package comes from the version: 2.x is `@opencode/cli`.
+        let opencode = host.file("home/.bun/bin/opencode");
+        assert_eq!(
+            host.method(HarnessKind::Opencode, &opencode, "2.4.3"),
+            HarnessUpdateMethod::Bun {
+                package: "@opencode/cli".into(),
+                command: "bun add -g @opencode/cli@latest".into(),
+            }
+        );
+        let claude = host.file("home/.bun/bin/claude");
+        assert_eq!(
+            host.method(HarnessKind::ClaudeCode, &claude, "2.1.0"),
+            HarnessUpdateMethod::Bun {
+                package: "@anthropic-ai/claude-code".into(),
+                command: "bun add -g @anthropic-ai/claude-code@latest".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_bun_tree_outside_the_bin_dir_is_still_bun() {
+        let host = Host::new();
+        let codex = host.file("home/.bun/install/global/node_modules/@openai/codex/bin/codex.js");
+        assert_eq!(
+            host.method(HarnessKind::Codex, &codex, "0.172.0"),
             HarnessUpdateMethod::Bun {
                 package: "@openai/codex".into(),
                 command: "bun add -g @openai/codex@latest".into(),
@@ -480,41 +817,171 @@ mod tests {
     }
 
     #[test]
-    fn node_modules_installs_use_npm() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let binary = dir
-            .path()
-            .join("lib")
-            .join("node_modules")
-            .join("@openai")
-            .join("codex")
-            .join("bin")
-            .join("codex");
-        std::fs::create_dir_all(binary.parent().expect("parent")).expect("create tree");
-        std::fs::write(&binary, b"").expect("write binary");
+    fn node_modules_installs_use_npm_with_the_package_they_came_from() {
+        let host = Host::new();
+        let codex = host.file("nvm/versions/node/v24/lib/node_modules/@openai/codex/bin/codex.js");
         assert_eq!(
-            detect_update_method(HarnessKind::Codex, &binary),
+            host.method(HarnessKind::Codex, &codex, "0.168.0"),
             HarnessUpdateMethod::Npm {
                 package: "@openai/codex".into(),
                 command: "npm i -g @openai/codex@latest".into(),
             }
         );
+        // An OpenCode 1.x npm install updates the package it came from.
+        let legacy = host.file("usr/lib/node_modules/opencode-ai/bin/opencode");
+        assert_eq!(
+            host.method(HarnessKind::Opencode, &legacy, "1.19.2"),
+            HarnessUpdateMethod::Npm {
+                package: "opencode-ai".into(),
+                command: "npm i -g opencode-ai@latest".into(),
+            }
+        );
+        let current = host.file("usr/lib/node_modules/@opencode/cli/bin/opencode.exe");
+        assert_eq!(
+            host.method(HarnessKind::Opencode, &current, "2.4.3"),
+            HarnessUpdateMethod::Npm {
+                package: "@opencode/cli".into(),
+                command: "npm i -g @opencode/cli@latest".into(),
+            }
+        );
+        let npm_global = host.home().join(".npm-global").join("bin").join("claude");
+        std::fs::create_dir_all(npm_global.parent().expect("parent")).expect("create");
+        std::fs::write(&npm_global, b"").expect("write");
+        assert!(matches!(
+            host.method(HarnessKind::ClaudeCode, &npm_global, "2.1.0"),
+            HarnessUpdateMethod::Npm { .. }
+        ));
     }
 
     #[test]
-    fn an_unrecognised_install_is_a_command_to_run_by_hand() {
+    fn pnpm_and_yarn_installs_name_their_own_command() {
+        let host = Host::new();
+        let pnpm = host.file("home/.local/share/pnpm/codex");
         assert_eq!(
-            detect_update_method(HarnessKind::Codex, Path::new("/opt/homebrew/bin/codex")),
+            host.method(HarnessKind::Codex, &pnpm, "0.168.0"),
             HarnessUpdateMethod::Manual {
-                command: "npm i -g @openai/codex@latest".into(),
+                command: "pnpm add -g @openai/codex@latest".into(),
             }
+        );
+        let pnpm_store = host.file(
+            "home/.local/share/pnpm/global/5/node_modules/.pnpm/x/node_modules/@opencode/cli/bin/opencode",
+        );
+        assert_eq!(
+            host.method(HarnessKind::Opencode, &pnpm_store, "2.4.3"),
+            HarnessUpdateMethod::Manual {
+                command: "pnpm add -g @opencode/cli@latest".into(),
+            }
+        );
+        let yarn =
+            host.file("home/.config/yarn/global/node_modules/@anthropic-ai/claude-code/cli.js");
+        assert_eq!(
+            host.method(HarnessKind::ClaudeCode, &yarn, "2.1.0"),
+            HarnessUpdateMethod::Manual {
+                command: "yarn global add @anthropic-ai/claude-code@latest".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn homebrew_installs_name_the_formula_or_cask() {
+        let host = Host::new();
+        let cask = host.file("opt/homebrew/Caskroom/codex/0.172.0/codex");
+        assert_eq!(
+            host.method(HarnessKind::Codex, &cask, "0.172.0"),
+            HarnessUpdateMethod::Manual {
+                command: "brew upgrade codex".into(),
+            }
+        );
+        let formula = host.file("usr/local/Cellar/opencode/2.4.3/bin/opencode");
+        assert_eq!(
+            host.method(HarnessKind::Opencode, &formula, "2.4.3"),
+            HarnessUpdateMethod::Manual {
+                command: "brew upgrade opencode".into(),
+            }
+        );
+        assert_eq!(
+            detect_update_method_in(
+                HarnessKind::ClaudeCode,
+                Path::new("/opt/homebrew/bin/claude"),
+                Some("2.1.0"),
+                &host.dirs,
+            ),
+            HarnessUpdateMethod::Manual {
+                command: "brew upgrade claude-code".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn an_unrecognised_install_uses_the_clis_own_updater() {
+        let host = Host::new();
+        let path = Path::new("/usr/local/bin/codex");
+        assert_eq!(
+            host.method(HarnessKind::Codex, path, "0.172.0"),
+            self_update(path, "update")
+        );
+    }
+
+    #[test]
+    fn package_managers_run_from_beside_the_cli() {
+        let host = Host::new();
+        let codex = host.file("nvm/versions/node/v24/bin/codex");
+        let npm = host.file("nvm/versions/node/v24/bin/npm");
+        let method = HarnessUpdateMethod::Npm {
+            package: "@openai/codex".into(),
+            command: String::new(),
+        };
+        let expected_args = vec![
+            "i".to_string(),
+            "-g".to_string(),
+            "@openai/codex@latest".to_string(),
+        ];
+        if cfg!(unix) {
+            assert_eq!(
+                update_command(&method, &codex),
+                Some((npm.display().to_string(), expected_args.clone()))
+            );
+        }
+        // Nothing beside it: the one on PATH.
+        assert_eq!(
+            update_command(&method, Path::new("/nowhere/codex")),
+            Some(("npm".to_string(), expected_args))
+        );
+    }
+
+    #[test]
+    fn opencode_2_is_checked_against_its_current_package() {
+        // `opencode-ai` froze at 1.19.6 while 2.x shipped as `@opencode/cli`:
+        // comparing a 2.x install with it reported "up to date" forever.
+        for installed in [Some("2.0.23"), Some("2.4.3"), Some("garbage"), None] {
+            assert_eq!(
+                registry_package(HarnessKind::Opencode, installed),
+                Some("@opencode/cli"),
+                "{installed:?}"
+            );
+        }
+        assert_eq!(
+            registry_package(HarnessKind::Opencode, Some("1.19.2")),
+            Some("opencode-ai")
+        );
+        assert_eq!(
+            registry_package(HarnessKind::Codex, Some("1.0.0")),
+            Some("@openai/codex")
+        );
+        assert_eq!(
+            registry_package(HarnessKind::Antigravity, Some("1.5.8")),
+            None
         );
     }
 
     #[test]
     fn antigravity_has_no_update_source() {
         assert_eq!(
-            detect_update_method(HarnessKind::Antigravity, Path::new("/usr/local/bin/agy")),
+            detect_update_method(
+                HarnessKind::Antigravity,
+                Path::new("/usr/local/bin/agy"),
+                None
+            ),
             HarnessUpdateMethod::Unavailable
         );
         assert_eq!(npm_package(HarnessKind::Antigravity), None);
@@ -523,32 +990,41 @@ mod tests {
     #[test]
     fn update_commands_pass_arguments_as_an_array() {
         assert_eq!(
-            update_command(&HarnessUpdateMethod::Npm {
-                package: "opencode-ai".into(),
-                command: String::new(),
-            }),
+            update_command(
+                &HarnessUpdateMethod::Npm {
+                    package: "@opencode/cli".into(),
+                    command: String::new(),
+                },
+                Path::new("/nowhere/opencode"),
+            ),
             Some((
                 "npm".to_string(),
                 vec![
                     "i".to_string(),
                     "-g".to_string(),
-                    "opencode-ai@latest".to_string()
+                    "@opencode/cli@latest".to_string()
                 ]
             ))
         );
         assert_eq!(
-            update_command(&HarnessUpdateMethod::Manual {
-                command: "npm i -g @openai/codex@latest".into(),
-            }),
+            update_command(
+                &HarnessUpdateMethod::Manual {
+                    command: "npm i -g @openai/codex@latest".into(),
+                },
+                Path::new("/nowhere/codex"),
+            ),
             None
         );
-        assert_eq!(update_command(&HarnessUpdateMethod::Unavailable), None);
+        assert_eq!(
+            update_command(&HarnessUpdateMethod::Unavailable, Path::new("/nowhere/agy")),
+            None
+        );
     }
 
     #[test]
     fn parses_a_registry_document() {
         assert_eq!(
-            parse_registry_latest(r#"{"name":"opencode-ai","version":"2.2.7"}"#).as_deref(),
+            parse_registry_latest(r#"{"name":"@opencode/cli","version":"2.2.7"}"#).as_deref(),
             Some("2.2.7")
         );
         assert_eq!(

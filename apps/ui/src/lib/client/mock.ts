@@ -5583,7 +5583,7 @@ function mockHarnessVersions(): HarnessVersionInfo[] {
       installed: "2.2.7",
       latest: "2.3.0",
       update_available: true,
-      method: { kind: "manual", command: "npm i -g opencode-ai@latest" },
+      method: { kind: "manual", command: "brew upgrade opencode" },
       path: "/opt/homebrew/bin/opencode",
     },
     {

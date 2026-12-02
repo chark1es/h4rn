@@ -1640,46 +1640,7 @@ pub fn detect_codex() -> Option<HarnessInstall> {
 }
 
 fn candidate_dirs() -> Vec<PathBuf> {
-    let mut dirs = std::collections::BTreeSet::new();
-    if let Some(path) = std::env::var_os("PATH") {
-        for entry in std::env::split_paths(&path) {
-            if !entry.as_os_str().is_empty() {
-                dirs.insert(entry);
-            }
-        }
-    }
-
-    if let Some(home) = home_dir() {
-        for suffix in [".local/bin", ".bun/bin", ".npm-global/bin", "bin"] {
-            dirs.insert(home.join(suffix));
-        }
-    }
-    if cfg!(windows) {
-        for key in ["APPDATA", "LOCALAPPDATA", "USERPROFILE"] {
-            if let Some(base) = std::env::var_os(key) {
-                let base = PathBuf::from(base);
-                dirs.insert(base.join("npm"));
-                dirs.insert(base.join(".local").join("bin"));
-            }
-        }
-    } else {
-        for prefix in [
-            "/usr/local/bin",
-            "/opt/homebrew/bin",
-            "/usr/bin",
-            "/snap/bin",
-        ] {
-            dirs.insert(PathBuf::from(prefix));
-        }
-    }
-
-    dirs.into_iter().collect()
-}
-
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+    crate::versions::install_search_dirs(&[".local/bin", ".bun/bin", ".npm-global/bin", "bin"])
 }
 
 fn candidate_names() -> Vec<&'static str> {
