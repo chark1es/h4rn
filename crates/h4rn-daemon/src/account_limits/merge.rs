@@ -24,8 +24,13 @@
 //! 4. A folded account keeps the best reading: an `ok` one over a failed
 //!    one, then the freshest. A reading of passive windows only is as fresh
 //!    as its observation, not as the fetch that returned it. The account
-//!    keeps the strongest identity any of its readings knew, whichever
-//!    reading wins. `read_on` names the machine and moment of the reading
+//!    keeps the most precise identity any of its readings knew, whichever
+//!    reading wins, the weaker forms (an email key beside its Google
+//!    account, a bare email beside its workspace) kept as aliases. Two
+//!    readings of one hub credential with *peer* identities (two Google
+//!    accounts, two workspaces) mean the credential was signed in to another
+//!    account: the better reading is the account now and replaces the other
+//!    whole; the other is neither shown nor aliased. `read_on` names the machine and moment of the reading
 //!    shown and `stale` whether it came from an old snapshot; `machines`
 //!    lists every machine it was seen on (this machine first) and `also_in`
 //!    every other source.
@@ -305,29 +310,60 @@ fn add_alias(account: &mut AccountLimit, alias: Option<String>) {
     }
 }
 
-/// Whether `candidate` names an account more precisely than `current` does:
-/// any identity over none, a Google account over the email it aliases, a
-/// Codex workspace over the bare email.
-fn stronger_identity(candidate: &AccountLimit, current: &AccountLimit) -> bool {
-    let Some(candidate_id) = candidate.identity.as_deref() else {
-        return false;
-    };
-    match current.identity.as_deref() {
-        None => true,
-        Some(current_id) if current_id == candidate_id => false,
-        Some(current_id) => {
-            candidate.aliases.iter().any(|alias| alias == current_id)
-                || candidate_id
-                    .strip_prefix(current_id)
-                    .is_some_and(|rest| rest.starts_with(WORKSPACE_SEPARATOR))
-        }
+/// How two readings' identities relate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kinship {
+    /// The same name, or no name on either.
+    Same,
+    /// The first names the account more precisely than the second: any
+    /// identity over none, a Google account over the email it aliases, a
+    /// Codex workspace over the bare email.
+    Stronger,
+    /// The second names it more precisely.
+    Weaker,
+    /// Two strong names for different accounts (two Google accounts, two
+    /// workspaces, two emails): on one credential, it was replaced.
+    Peers,
+}
+
+/// How `a`'s identity relates to `b`'s.
+fn kinship(a: &AccountLimit, b: &AccountLimit) -> Kinship {
+    // Whether `strong` names the account `weak` names less precisely.
+    fn refines(strong: &AccountLimit, strong_id: &str, weak_id: &str) -> bool {
+        strong.aliases.iter().any(|alias| alias == weak_id)
+            || strong_id
+                .strip_prefix(weak_id)
+                .is_some_and(|rest| rest.starts_with(WORKSPACE_SEPARATOR))
+    }
+    match (a.identity.as_deref(), b.identity.as_deref()) {
+        (None, None) => Kinship::Same,
+        (Some(_), None) => Kinship::Stronger,
+        (None, Some(_)) => Kinship::Weaker,
+        (Some(a_id), Some(b_id)) if a_id == b_id => Kinship::Same,
+        (Some(a_id), Some(b_id)) if refines(a, a_id, b_id) => Kinship::Stronger,
+        (Some(a_id), Some(b_id)) if refines(b, b_id, a_id) => Kinship::Weaker,
+        _ => Kinship::Peers,
     }
 }
 
-/// Folds `other` into `kept`: the machines join, the better reading wins,
-/// and the strongest identity either knew stays.
+/// Folds `other` into `kept`.
+///
+/// Readings of one account: the machines join, the better reading wins,
+/// and the most precise identity either knew stays, the weaker one kept as
+/// an alias. Readings of two different accounts (peer identities, as when a
+/// hub credential is signed in to another account in place): the better
+/// reading is the account now, and it replaces the other whole, identity,
+/// label, aliases and sightings included, so neither account's name or
+/// allowance is shown under the other's.
 fn absorb(kept: &mut AccountLimit, other: AccountLimit) {
-    if stronger_identity(&other, kept) {
+    let kinship = kinship(&other, kept);
+    if kinship == Kinship::Peers {
+        if better(&other, kept) {
+            *kept = other;
+        }
+        return;
+    }
+    if kinship == Kinship::Stronger {
         let weaker = kept.identity.take();
         kept.identity.clone_from(&other.identity);
         add_alias(kept, weaker);
@@ -835,6 +871,183 @@ mod tests {
         let kept = &merged.sources[0].accounts[0];
         assert_eq!(kept.identity, google);
         assert_eq!(kept.aliases, email.into_iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn identity_on_one_hub_credential_follows_the_winning_reading() {
+        use h4rn_harness::account_limits::identity::google_account_identity;
+        let g1 = Some(google_account_identity("1"));
+        let g2 = Some(google_account_identity("2"));
+        let e1 = email_identity("antigravity", &address("one"));
+        let e2 = email_identity("antigravity", &address("two"));
+        let bare = codex_identity(&address("one"), None);
+        let ws_a = codex_identity(&address("one"), Some("ws-a"));
+        let ws_b = codex_identity(&address("one"), Some("ws-b"));
+        // A reading of hub credential "9": identity, aliases, label, the
+        // used share that marks whose windows these are, and its minute.
+        let reading = |identity: &Option<String>,
+                       aliases: &Option<String>,
+                       label: &str,
+                       used: f64,
+                       minute: i64| {
+            let mut account = antigravity("9", identity.clone(), used, minute);
+            account.aliases = aliases.clone().into_iter().collect();
+            account.label = Some(address(label));
+            account
+        };
+        struct Case {
+            name: &'static str,
+            here: AccountLimit,
+            there: AccountLimit,
+            identity: Option<String>,
+            aliases: Vec<Option<String>>,
+            label: &'static str,
+            used: f64,
+        }
+        let cases = vec![
+            Case {
+                name: "two Google accounts, the other machine's newer: the credential was replaced",
+                here: reading(&g1, &e1, "one", 10.0, 0),
+                there: reading(&g2, &e2, "two", 70.0, 5),
+                identity: g2.clone(),
+                aliases: vec![e2.clone()],
+                label: "two",
+                used: 70.0,
+            },
+            Case {
+                name: "two Google accounts, this machine's newer: the other is not aliased",
+                here: reading(&g1, &e1, "one", 10.0, 5),
+                there: reading(&g2, &e2, "two", 70.0, 0),
+                identity: g1.clone(),
+                aliases: vec![e1.clone()],
+                label: "one",
+                used: 10.0,
+            },
+            Case {
+                name: "two workspaces of one email are two accounts",
+                here: reading(&ws_a, &None, "one", 10.0, 0),
+                there: reading(&ws_b, &None, "one", 70.0, 5),
+                identity: ws_b.clone(),
+                aliases: vec![],
+                label: "one",
+                used: 70.0,
+            },
+            Case {
+                name: "an email key and its Google account are one account",
+                here: reading(&e1, &None, "one", 10.0, 5),
+                there: reading(&g1, &e1, "one", 70.0, 0),
+                identity: g1.clone(),
+                aliases: vec![e1.clone()],
+                label: "one",
+                used: 10.0,
+            },
+            Case {
+                name: "a bare email and its workspace are one account",
+                here: reading(&bare, &None, "one", 10.0, 0),
+                there: reading(&ws_a, &None, "one", 70.0, 5),
+                identity: ws_a.clone(),
+                aliases: vec![bare.clone()],
+                label: "one",
+                used: 70.0,
+            },
+            Case {
+                name: "a reading without identity takes the other's",
+                here: reading(&None, &None, "one", 10.0, 5),
+                there: reading(&g1, &e1, "one", 70.0, 0),
+                identity: g1.clone(),
+                aliases: vec![e1.clone()],
+                label: "one",
+                used: 10.0,
+            },
+        ];
+        for case in cases {
+            let merged = merge(
+                &report(vec![proxy("home", Some("hub-1"), vec![case.here])]),
+                &this(),
+                &[snapshot(
+                    "orion",
+                    vec![proxy("office", Some("hub-1"), vec![case.there])],
+                )],
+                None,
+            );
+            assert_eq!(merged.sources.len(), 1, "{}", case.name);
+            let kept = &merged.sources[0].accounts;
+            assert_eq!(kept.len(), 1, "{}", case.name);
+            let kept = &kept[0];
+            assert_eq!(kept.identity, case.identity, "{}", case.name);
+            let aliases: Vec<String> = case.aliases.into_iter().flatten().collect();
+            assert_eq!(kept.aliases, aliases, "{}", case.name);
+            assert_eq!(kept.label, Some(address(case.label)), "{}", case.name);
+            assert_eq!(
+                kept.windows[0].used_percent,
+                Some(case.used),
+                "{}",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_replaced_hub_credential_pools_only_with_the_account_it_holds_now() {
+        use h4rn_harness::account_limits::identity::google_account_identity;
+        let g1 = Some(google_account_identity("1"));
+        let g2 = Some(google_account_identity("2"));
+        let e1 = email_identity("antigravity", &address("one"));
+        let e2 = email_identity("antigravity", &address("two"));
+        // Orion's old snapshot still has the credential on G1; this
+        // machine's read finds it on G2 now. This machine is signed in to
+        // G1 locally.
+        let mut old = antigravity("9", g1.clone(), 10.0, 0);
+        old.aliases = e1.clone().into_iter().collect();
+        let mut now = antigravity("9", g2.clone(), 70.0, 5);
+        now.aliases = e2.clone().into_iter().collect();
+        let mut local_g1 = antigravity("antigravity", g1.clone(), 30.0, 5);
+        local_g1.aliases = e1.clone().into_iter().collect();
+        let merged = merge(
+            &report(vec![
+                local(vec![local_g1]),
+                proxy("home", Some("hub-1"), vec![now.clone()]),
+            ]),
+            &this(),
+            &[snapshot(
+                "orion",
+                vec![proxy("office", Some("hub-1"), vec![old.clone()])],
+            )],
+            None,
+        );
+        // Two accounts, two rows: the local G1 sign-in is not folded into
+        // the credential that now holds G2.
+        assert_eq!(
+            shape(&merged),
+            ids(&[("this/local", &["antigravity"]), ("this/home", &["9"])]),
+            "{merged:?}"
+        );
+        assert_eq!(merged.sources[0].accounts[0].identity, g1);
+        assert_eq!(
+            merged.sources[0].accounts[0].windows[0].used_percent,
+            Some(30.0)
+        );
+        let hub = &merged.sources[1].accounts[0];
+        assert_eq!(hub.identity, g2);
+        assert_eq!(hub.windows[0].used_percent, Some(70.0));
+        assert!(!hub.aliases.iter().any(|alias| Some(alias) == g1.as_ref()));
+
+        // A local sign-in to G2 is the hub's account now and pools with it.
+        let mut local_g2 = antigravity("antigravity", g2.clone(), 30.0, 5);
+        local_g2.aliases = e2.into_iter().collect();
+        let merged = merge(
+            &report(vec![
+                local(vec![local_g2]),
+                proxy("home", Some("hub-1"), vec![now]),
+            ]),
+            &this(),
+            &[snapshot(
+                "orion",
+                vec![proxy("office", Some("hub-1"), vec![old])],
+            )],
+            None,
+        );
+        assert_eq!(shape(&merged), ids(&[("this/local", &["antigravity"])]));
     }
 
     #[test]
