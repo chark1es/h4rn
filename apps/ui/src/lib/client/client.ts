@@ -404,6 +404,8 @@ export type ResponseOf<T extends ClientRequest["type"]> = T extends "list_worktr
           ? Extract<ResponseBody, { type: "rewind_plan" }>
           : T extends "get_rewind_settings" | "set_rewind_settings_enabled"
             ? Extract<ResponseBody, { type: "rewind_settings" }>
+            : T extends "get_account_limits_settings" | "set_account_limits_settings"
+              ? Extract<ResponseBody, { type: "account_limits_settings" }>
             : T extends "get_agent_alert_settings" | "set_agent_alert_settings"
               ? Extract<ResponseBody, { type: "agent_alert_settings" }>
               : T extends "get_thread_lifecycle_settings" | "set_thread_lifecycle_settings"

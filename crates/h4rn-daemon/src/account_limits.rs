@@ -172,6 +172,7 @@ impl AccountLimitService {
         AccountLimitsReport {
             sources,
             checked_at: Utc::now(),
+            remote_state: None,
         }
     }
 
@@ -284,6 +285,7 @@ impl AccountLimitService {
             detail: None,
             accounts,
             checked_at: Utc::now(),
+            ..AccountLimitSource::default()
         })
     }
 

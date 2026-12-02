@@ -82,6 +82,7 @@ pub async fn read_account_limits(http: &Client, profile: &ResolvedProfile) -> Ac
         detail: None,
         accounts: Vec::new(),
         checked_at,
+        ..AccountLimitSource::default()
     };
     let Some(key) = profile.management_key.as_deref() else {
         source.state = AccountLimitSourceState::ManagementKeyMissing;
@@ -442,6 +443,7 @@ fn account_base(file: &Value, checked_at: DateTime<Utc>) -> AccountLimit {
         cooling_until: cooling_until(file, checked_at),
         reset_credits: None,
         checked_at,
+        ..AccountLimit::default()
     }
 }
 

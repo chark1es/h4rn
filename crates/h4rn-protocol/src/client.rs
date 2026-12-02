@@ -1095,6 +1095,17 @@ pub enum ClientRequest {
         #[serde(default)]
         refresh: bool,
     },
+    /// This machine's account-limit settings (the background read interval).
+    ///
+    /// Answered with [`crate::ResponseBody::AccountLimitsSettings`].
+    GetAccountLimitsSettings,
+    /// Save this machine's account-limit settings.
+    ///
+    /// Answered with the saved [`crate::ResponseBody::AccountLimitsSettings`].
+    SetAccountLimitsSettings {
+        /// The new settings.
+        settings: crate::usage::AccountLimitsSettings,
+    },
     /// List persisted auto-resume schedules and limit history.
     ListResets,
     /// Cancel auto-resume for one thread.
@@ -2029,6 +2040,7 @@ impl ClientRequest {
             | Self::GetUsage { .. }
             | Self::GetLimits
             | Self::GetAccountLimits { .. }
+            | Self::GetAccountLimitsSettings
             | Self::ListResets
             | Self::ListFailoverOptions { .. }
             | Self::ListHarnessVersions
@@ -2193,6 +2205,7 @@ impl ClientRequest {
             | Self::ClearWorktrees { .. }
             | Self::SetWorktreeSettings { .. }
             | Self::SetRewindSettingsEnabled { .. }
+            | Self::SetAccountLimitsSettings { .. }
             | Self::AddTextGenerator { .. }
             | Self::UpdateTextGenerator { .. }
             | Self::RemoveTextGenerator { .. }

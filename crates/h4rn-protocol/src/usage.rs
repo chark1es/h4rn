@@ -407,6 +407,126 @@ pub struct AccountLimitsReport {
     /// When the daemon assembled this report.
     #[serde(default)]
     pub checked_at: DateTime<Utc>,
+    /// Whether other machines' accounts could be gathered through
+    /// h4rn-connect (ADR-064). `None` from a daemon that predates it, and in
+    /// a machine's own snapshot as stored on connect.
+    #[serde(default)]
+    pub remote_state: Option<AccountLimitsRemoteState>,
+}
+
+/// Whether a report includes the user's other machines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountLimitsRemoteState {
+    /// Connect answered; every other machine's latest snapshot is merged in
+    /// (there may be none).
+    Ok,
+    /// This daemon is not signed in to h4rn-connect; only this machine is
+    /// shown.
+    SignedOut,
+    /// Connect could not be reached or failed; only this machine is shown.
+    Unreachable,
+    /// The connect server predates shared account limits; only this machine
+    /// is shown until it is updated.
+    Unsupported,
+}
+
+/// A machine an account or source was seen on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AccountLimitMachine {
+    /// The connect machine id; empty for this machine when the daemon is
+    /// not signed in to connect.
+    #[serde(default)]
+    pub id: String,
+    /// The machine's name in connect; empty when unknown. Clients call the
+    /// answering daemon's own machine "This machine" whatever this says.
+    #[serde(default)]
+    pub label: String,
+    /// `true` for the machine whose daemon assembled the report.
+    #[serde(default)]
+    pub local: bool,
+    /// When that machine last read the account (or the source).
+    #[serde(default)]
+    pub observed_at: DateTime<Utc>,
+}
+
+/// Another source an account was also found in, besides the one it is
+/// listed under.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AccountLimitSighting {
+    /// That source's id (`local` or a proxy profile id, unique per machine).
+    #[serde(default)]
+    pub source_id: String,
+    /// Local CLIs or a proxy profile.
+    #[serde(default)]
+    pub kind: AccountLimitSourceKind,
+    /// The proxy profile's name; empty for a local source.
+    #[serde(default)]
+    pub label: String,
+    /// The machine that source belongs to.
+    #[serde(default)]
+    pub machine: AccountLimitMachine,
+}
+
+/// A stable reason behind an account's state, for clients to word
+/// themselves; [`AccountLimit::detail`] stays the English diagnostic.
+///
+/// A code added later reads as [`Self::Unknown`] on an older peer instead of
+/// failing the whole report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountLimitDetailCode {
+    /// The CLI's saved sign-in has expired and h4rn cannot renew it; using
+    /// the harness once renews it (Antigravity).
+    SignInExpired,
+    /// A code this client does not know yet.
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for AccountLimitDetailCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let code = String::deserialize(deserializer)?;
+        Ok(match code.as_str() {
+            "sign_in_expired" => Self::SignInExpired,
+            _ => Self::Unknown,
+        })
+    }
+}
+
+/// How often the daemon reads every account in the background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountLimitsInterval {
+    /// Never in the background; only when the Usage page asks.
+    Off,
+    /// Every minute.
+    OneMinute,
+    /// Every five minutes (the default).
+    #[default]
+    FiveMinutes,
+    /// Every fifteen minutes.
+    FifteenMinutes,
+}
+
+impl AccountLimitsInterval {
+    /// The wait between background reads, or `None` when off.
+    pub fn period(self) -> Option<std::time::Duration> {
+        let minutes = match self {
+            Self::Off => return None,
+            Self::OneMinute => 1,
+            Self::FiveMinutes => 5,
+            Self::FifteenMinutes => 15,
+        };
+        Some(std::time::Duration::from_secs(minutes * 60))
+    }
+}
+
+/// This machine's account-limit settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AccountLimitsSettings {
+    /// How often every account is read in the background.
+    #[serde(default)]
+    pub refresh_interval: AccountLimitsInterval,
 }
 
 /// Where a set of accounts is read from.
@@ -471,6 +591,20 @@ pub struct AccountLimitSource {
     /// the cache.
     #[serde(default)]
     pub checked_at: DateTime<Utc>,
+    /// The machine this source belongs to; `None` for the answering
+    /// daemon's own sources.
+    #[serde(default)]
+    pub machine: Option<AccountLimitMachine>,
+    /// For a proxy profile on a remote (non-loopback) endpoint, a hash of
+    /// that endpoint: two machines' profiles with the same `hub` read the
+    /// same proxy and are shown once. `None` for a local source and a
+    /// machine-local proxy (loopback or wildcard address).
+    #[serde(default)]
+    pub hub: Option<String>,
+    /// `true` when this came from another machine's snapshot that is more
+    /// than 15 minutes old.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 /// What could be learned about one account's limits.
@@ -534,6 +668,26 @@ pub struct AccountLimit {
     /// When this account was read.
     #[serde(default)]
     pub checked_at: DateTime<Utc>,
+    /// An opaque, stable key for the account itself, the same on every
+    /// machine and source that sees it: a hash of the provider family and
+    /// email (plus the ChatGPT workspace for Codex), or a provider
+    /// fingerprint (OpenCode Go key, Google account). Never a secret.
+    /// `None` when nothing identifies the account; such entries are never
+    /// merged.
+    #[serde(default)]
+    pub identity: Option<String>,
+    /// A stable reason for [`Self::state`] a client can word itself.
+    #[serde(default)]
+    pub detail_code: Option<AccountLimitDetailCode>,
+    /// Every machine this account was seen on, this machine first, each
+    /// with when it was last read there. Filled when the daemon merges
+    /// machines and sources; empty in a machine's own snapshot.
+    #[serde(default)]
+    pub machines: Vec<AccountLimitMachine>,
+    /// The other sources (on this or another machine) the same account was
+    /// found in; the entry is listed once, under its first source.
+    #[serde(default)]
+    pub also_in: Vec<AccountLimitSighting>,
 }
 
 /// The span an allowance window covers.
@@ -604,6 +758,36 @@ pub struct Resets {
     pub schedules: Vec<ResumeSchedule>,
     /// Observed limit hits, newest first.
     pub history: Vec<LimitStatus>,
+}
+
+/// One machine's latest account-limits snapshot as connect returns it
+/// (`GET /v1/account-limits`, ADR-064).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountLimitsMachineSnapshot {
+    /// The machine that pushed it.
+    #[serde(default)]
+    pub machine_id: String,
+    /// The machine's name in connect.
+    #[serde(default)]
+    pub machine_name: String,
+    /// When connect stored it.
+    #[serde(default)]
+    pub received_at: DateTime<Utc>,
+    /// `true` when older than 15 minutes.
+    #[serde(default)]
+    pub stale: bool,
+    /// The machine's own sources, as it read them.
+    #[serde(default)]
+    pub report: AccountLimitsReport,
+}
+
+/// Every machine's latest account-limits snapshot for the signed-in user.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountLimitsSnapshots {
+    /// One entry per machine with a snapshot from the last 24 hours, oldest
+    /// machine first.
+    #[serde(default)]
+    pub machines: Vec<AccountLimitsMachineSnapshot>,
 }
 
 /// One ledger row as synced to h4rn-connect.
@@ -769,6 +953,60 @@ mod tests {
         assert_eq!(value, "management_key_rejected");
         let value = serde_json::to_value(AccountLimitState::NoPlanLimits).expect("serialize");
         assert_eq!(value, "no_plan_limits");
+    }
+
+    #[test]
+    fn round_two_fields_default_for_an_older_peer() {
+        let report: AccountLimitsReport = serde_json::from_str(
+            r#"{"sources":[{"id":"home","kind":"proxy","accounts":[{"id":"1"}]}]}"#,
+        )
+        .expect("report");
+        assert_eq!(report.remote_state, None);
+        let source = &report.sources[0];
+        assert_eq!(source.machine, None);
+        assert_eq!(source.hub, None);
+        assert!(!source.stale);
+        let account = &source.accounts[0];
+        assert_eq!(account.identity, None);
+        assert_eq!(account.detail_code, None);
+        assert!(account.machines.is_empty() && account.also_in.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_detail_code_still_reads() {
+        let account: AccountLimit =
+            serde_json::from_str(r#"{"id":"x","detail_code":"brand_new"}"#).expect("account");
+        assert_eq!(account.detail_code, Some(AccountLimitDetailCode::Unknown));
+        let value = serde_json::to_value(AccountLimitDetailCode::SignInExpired).expect("serialize");
+        assert_eq!(value, "sign_in_expired");
+    }
+
+    #[test]
+    fn the_refresh_interval_defaults_to_five_minutes() {
+        let settings: AccountLimitsSettings = serde_json::from_str("{}").expect("settings");
+        assert_eq!(
+            settings.refresh_interval,
+            AccountLimitsInterval::FiveMinutes
+        );
+        assert_eq!(
+            AccountLimitsInterval::FifteenMinutes.period(),
+            Some(std::time::Duration::from_secs(900))
+        );
+        assert_eq!(AccountLimitsInterval::Off.period(), None);
+        let value = serde_json::to_value(AccountLimitsInterval::OneMinute).expect("serialize");
+        assert_eq!(value, "one_minute");
+    }
+
+    #[test]
+    fn account_limit_settings_are_read_with_view_and_saved_with_admin() {
+        let get: crate::ClientRequest =
+            serde_json::from_str(r#"{"type":"get_account_limits_settings"}"#).expect("get");
+        assert_eq!(get.required_scope(), crate::connect::PairScope::View);
+        let set: crate::ClientRequest = serde_json::from_str(
+            r#"{"type":"set_account_limits_settings","settings":{"refresh_interval":"off"}}"#,
+        )
+        .expect("set");
+        assert_eq!(set.required_scope(), crate::connect::PairScope::Admin);
     }
 
     #[test]

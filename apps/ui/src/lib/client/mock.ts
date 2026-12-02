@@ -11,6 +11,7 @@ import { BinaryKind, decodeFrame, encodeFrame } from "@/features/attachments/fra
 import { createMockFs } from "@/features/ide/mockFs";
 import type {
   AccountLimit,
+  AccountLimitsInterval,
   AccountLimitsReport,
   AcpAgent,
   AcpAgentSpec,
@@ -2044,6 +2045,7 @@ class MockDaemon {
   private skillInventory: SkillInventory;
   /** Settings → Labs → Rewind files with Edit from here, off by default. */
   private rewindFilesEnabled = false;
+  private accountLimitsInterval: AccountLimitsInterval = "five_minutes";
   private lifecycleSettings: ThreadLifecycleSettings = {
     auto_settle_after_days: 7,
     settle_on_merge: true,
@@ -3374,6 +3376,19 @@ class MockDaemon {
         return;
       case "get_account_limits":
         this.ok(frame.id, { type: "account_limits", report: this.accountLimitsReport() });
+        return;
+      case "get_account_limits_settings":
+        this.ok(frame.id, {
+          type: "account_limits_settings",
+          settings: { refresh_interval: this.accountLimitsInterval },
+        });
+        return;
+      case "set_account_limits_settings":
+        this.accountLimitsInterval = body.settings.refresh_interval;
+        this.ok(frame.id, {
+          type: "account_limits_settings",
+          settings: { refresh_interval: this.accountLimitsInterval },
+        });
         return;
       case "pairing_confirmations":
         this.ok(frame.id, { type: "pairing_confirmations", confirmations: [] });
@@ -4771,12 +4786,17 @@ class MockDaemon {
       windows: [],
       cooling_until: null,
       reset_credits: null,
+      identity: null,
+      detail_code: null,
+      machines: [],
+      also_in: [],
       checked_at: checked,
       ...fields,
     });
     const seenAt = iso(-12 * MIN);
     return {
       checked_at: checked,
+      remote_state: null,
       sources: [
         {
           id: "local",
@@ -4786,6 +4806,9 @@ class MockDaemon {
           state: "ok",
           detail: null,
           checked_at: checked,
+          machine: null,
+          hub: null,
+          stale: false,
           accounts: [
             account({
               id: "codex",
@@ -4824,6 +4847,9 @@ class MockDaemon {
           state: "ok",
           detail: null,
           checked_at: checked,
+          machine: null,
+          hub: null,
+          stale: false,
           accounts: [
             account({
               id: "3",
@@ -4907,6 +4933,9 @@ class MockDaemon {
           state: "management_key_missing",
           detail: "no management key is saved for this profile",
           checked_at: checked,
+          machine: null,
+          hub: null,
+          stale: false,
           accounts: [],
         },
       ],

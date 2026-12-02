@@ -70,6 +70,17 @@ pub enum ServerFrame {
         /// The tick, limit status or schedule change.
         event: crate::usage::UsageStreamEvent,
     },
+    /// A fresh account-limits report, outside the durable log (ADR-064).
+    ///
+    /// Sent on the `usage` topic after each background read and each
+    /// refresh, already merged across machines like
+    /// [`ResponseBody::AccountLimits`]. A reconnecting client asks again
+    /// with [`crate::ClientRequest::GetAccountLimits`]; frames are not
+    /// replayed.
+    AccountLimitsChanged {
+        /// The whole report.
+        report: crate::usage::AccountLimitsReport,
+    },
     /// Stepped output of a running harness update, outside the durable log.
     ///
     /// A reconnecting client re-reads the versions with
@@ -783,6 +794,11 @@ pub enum ResponseBody {
     AccountLimits {
         /// Sources and their accounts.
         report: crate::usage::AccountLimitsReport,
+    },
+    /// This machine's account-limit settings.
+    AccountLimitsSettings {
+        /// Current settings.
+        settings: crate::usage::AccountLimitsSettings,
     },
     /// Persisted schedules and limit history.
     Resets {

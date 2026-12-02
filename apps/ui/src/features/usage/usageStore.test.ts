@@ -296,6 +296,7 @@ describe("auto-resume actions", () => {
 function accountLimits(label: string): AccountLimitsReport {
   return {
     checked_at: "2026-11-13T15:30:00Z",
+    remote_state: null,
     sources: [
       {
         id: "local",
@@ -306,6 +307,9 @@ function accountLimits(label: string): AccountLimitsReport {
         detail: null,
         accounts: [],
         checked_at: "2026-11-13T15:30:00Z",
+        machine: null,
+        hub: null,
+        stale: false,
       },
     ],
   };

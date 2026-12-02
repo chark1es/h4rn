@@ -71,6 +71,10 @@ function account(fields: Partial<AccountLimit> & Pick<AccountLimit, "id">): Acco
     windows: [],
     cooling_until: null,
     reset_credits: null,
+    identity: null,
+    detail_code: null,
+    machines: [],
+    also_in: [],
     checked_at: at(-2 * MIN),
     ...fields,
   };
@@ -78,6 +82,7 @@ function account(fields: Partial<AccountLimit> & Pick<AccountLimit, "id">): Acco
 
 const report: AccountLimitsReport = {
   checked_at: at(-2 * MIN),
+  remote_state: null,
   sources: [
     {
       id: "local",
@@ -87,6 +92,9 @@ const report: AccountLimitsReport = {
       state: "ok",
       detail: null,
       checked_at: at(-2 * MIN),
+      machine: null,
+      hub: null,
+      stale: false,
       accounts: [
         account({
           id: "codex",
@@ -125,6 +133,9 @@ const report: AccountLimitsReport = {
       state: "ok",
       detail: null,
       checked_at: at(-2 * MIN),
+      machine: null,
+      hub: null,
+      stale: false,
       accounts: [
         account({
           id: "4",
@@ -173,6 +184,9 @@ const report: AccountLimitsReport = {
       state: "management_key_missing",
       detail: null,
       checked_at: at(-2 * MIN),
+      machine: null,
+      hub: null,
+      stale: false,
       accounts: [],
     },
     {
@@ -183,6 +197,9 @@ const report: AccountLimitsReport = {
       state: "unreachable",
       detail: "connection refused",
       checked_at: at(-2 * MIN),
+      machine: null,
+      hub: null,
+      stale: false,
       accounts: [],
     },
   ],
@@ -313,7 +330,7 @@ describe("the Limits view", () => {
   it("says when there are no accounts to show", async () => {
     mock.responses.get_account_limits = {
       type: "account_limits",
-      report: { sources: [], checked_at: at(0) },
+      report: { sources: [], checked_at: at(0), remote_state: null },
     };
     render(<UsagePage />);
     await act(async () => {

@@ -2,11 +2,17 @@
 // Do not edit it by hand; run `cargo test -p h4rn-protocol` instead.
 
 export type * from "./AccountLimit";
+export type * from "./AccountLimitDetailCode";
+export type * from "./AccountLimitMachine";
+export type * from "./AccountLimitSighting";
 export type * from "./AccountLimitSource";
 export type * from "./AccountLimitSourceKind";
 export type * from "./AccountLimitSourceState";
 export type * from "./AccountLimitState";
+export type * from "./AccountLimitsInterval";
+export type * from "./AccountLimitsRemoteState";
 export type * from "./AccountLimitsReport";
+export type * from "./AccountLimitsSettings";
 export type * from "./AcpAgent";
 export type * from "./AcpAgentMode";
 export type * from "./AcpAgentModel";
