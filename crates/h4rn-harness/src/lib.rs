@@ -97,9 +97,9 @@ pub fn rewind_method(kind: HarnessKind) -> RewindMethod {
     }
 }
 pub use versions::{
-    NpmRegistry, ProcessUpdateRunner, RegistryClient, UpdateLine, UpdateRunner,
-    detect_update_method, is_newer, npm_package, parse_registry_latest, parse_version,
-    self_update_args, update_command,
+    NpmRegistry, OPENCODE_LEGACY_PACKAGE, OPENCODE_PACKAGE, ProcessUpdateRunner, RegistryClient,
+    UpdateLine, UpdateRunner, detect_update_method, is_newer, npm_package, parse_registry_latest,
+    parse_version, registry_package, self_update_args, update_command,
 };
 
 /// A detected harness installation on this host.

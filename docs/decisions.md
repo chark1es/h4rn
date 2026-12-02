@@ -1541,12 +1541,19 @@ auto-check choice is the view's (`localStorage`), pushed to the shell at startup
 
 The **harness CLIs** are installation facts of a host, so the daemon owns them. It reads each CLI's
 version through the existing detection, asks the npm registry for the latest version of
-`@anthropic-ai/claude-code`, `@openai/codex` and `opencode-ai` (cached three hours; an offline
+`@anthropic-ai/claude-code`, `@openai/codex` and `@opencode/cli` (OpenCode 2.x moved there;
+a 1.x install is still compared with the frozen `opencode-ai` line its updater stays on) (cached three hours; an offline
 registry is cached for five minutes and reported as unknown, never as an error), and classifies the
-install: the CLI's own updater first (`claude update`, `opencode upgrade`), then `npm i -g` for a
-`node_modules` install or `bun add -g` under the bun global directory, otherwise a command shown to
-the person and never run (Homebrew, a distro package, a manual copy). Antigravity has no registry
-source, so its latest version is unknown and no update is offered.
+install by who owns it: a copy under the bun global directory updates with `bun add -g` and a
+`node_modules` install with `npm i -g` (the `npm` beside the CLI when there is one, so nvm/fnm/volta
+prefixes update the right tree), naming the package the path came from; pnpm, yarn and Homebrew
+installs get their own command (`pnpm add -g`, `yarn global add`, `brew upgrade <formula|cask>`) shown
+to the person and never run; everything else, Claude's native build, OpenCode's `curl` install and
+Codex's standalone installer among them, uses the CLI's own updater (`claude update`, `codex update`,
+`opencode upgrade`). A package manager wins over the CLI's updater because the updaters cannot always
+tell how they were installed (Codex's launcher only knows it is npm-managed when npm started it).
+The install search follows `PATH` order, so the copy checked is the copy the person runs. Antigravity
+has no registry source, so its latest version is unknown and no update is offered.
 
 `UpdateHarness` replaces a binary a live session may be running, so it needs the admin scope and is
 refused while any thread on that harness has an active turn. The command runs as a child process
