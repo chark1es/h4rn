@@ -779,6 +779,11 @@ pub enum ResponseBody {
         /// Limits and policy.
         report: crate::usage::LimitsReport,
     },
+    /// How much is left on every account this host's harnesses use.
+    AccountLimits {
+        /// Sources and their accounts.
+        report: crate::usage::AccountLimitsReport,
+    },
     /// Persisted schedules and limit history.
     Resets {
         /// Schedules and history.

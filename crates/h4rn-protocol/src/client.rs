@@ -1084,6 +1084,17 @@ pub enum ClientRequest {
     },
     /// Read known usage limits and the auto-resume policy.
     GetLimits,
+    /// Read how much is left on every account this host's harnesses use:
+    /// the local CLIs' own accounts and each CLIProxyAPI profile's
+    /// credentials.
+    ///
+    /// Answers from a short cache; `refresh` reads again, at most once every
+    /// few seconds per source.
+    GetAccountLimits {
+        /// Read the sources again instead of answering from the cache.
+        #[serde(default)]
+        refresh: bool,
+    },
     /// List persisted auto-resume schedules and limit history.
     ListResets,
     /// Cancel auto-resume for one thread.
@@ -2017,6 +2028,7 @@ impl ClientRequest {
             | Self::UsageQuery { .. }
             | Self::GetUsage { .. }
             | Self::GetLimits
+            | Self::GetAccountLimits { .. }
             | Self::ListResets
             | Self::ListFailoverOptions { .. }
             | Self::ListHarnessVersions

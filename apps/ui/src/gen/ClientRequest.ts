@@ -1040,7 +1040,11 @@ label: string | null, } | { "type": "cancel_direct_pairing" } | { "type": "list_
 /**
  * The device's Noise static key, hex, from [`Self::ListDirectDevices`].
  */
-key: string, } | { "type": "get_limits" } | { "type": "list_resets" } | { "type": "cancel_resume", 
+key: string, } | { "type": "get_limits" } | { "type": "get_account_limits", 
+/**
+ * Read the sources again instead of answering from the cache.
+ */
+refresh: boolean, } | { "type": "list_resets" } | { "type": "cancel_resume", 
 /**
  * Thread whose schedule is cleared.
  */
