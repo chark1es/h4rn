@@ -6,6 +6,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   TriangleAlertIcon,
+  XIcon,
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
@@ -17,6 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import type {
   AgentState,
   HarnessKind,
+  ProxyAccessKey,
   ProxyCapabilities,
   ProxyDiagnostic,
   ProxyModel,
@@ -30,9 +32,14 @@ import { cn } from "@/lib/utils";
 import {
   addProxyProfile,
   applyProxyOverrides,
+  firstAccessKey,
+  harnessAccessKey,
   loadProxyModels,
   loadProxyProfiles,
+  proxyCatalogKey,
+  proxyPatch,
   selectProxyProfile,
+  setHarnessAccessKey,
   setHarnessOverride,
   testProxyProfile,
   updateProxyProfile,
@@ -277,6 +284,15 @@ function formatContext(tokens: number): string {
   return formatNumber(tokens, { notation: "compact", maximumFractionDigits: 1 });
 }
 
+type KeyDraft = { id: number; label: string; key: string };
+
+let keyDraftId = 0;
+
+function newKeyDraft(label: string): KeyDraft {
+  keyDraftId += 1;
+  return { id: keyDraftId, label, key: "" };
+}
+
 function AddProfile() {
   const { t } = useTranslation(["settings", "common"]);
   const host = useHostName();
@@ -284,9 +300,12 @@ function AddProfile() {
   const [name, setName] = useState("CLIProxyAPI");
   const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:8317");
   const [managementKey, setManagementKey] = useState("");
-  const [apiKey, setApiKey] = useState("");
+  const [keys, setKeys] = useState<KeyDraft[]>(() => [newKeyDraft(t("proxy.keys.defaultLabel"))]);
   const [isDefault, setIsDefault] = useState(false);
   const [saving, setSaving] = useState(false);
+  // A key with a value needs a label; a row left blank is skipped.
+  const entered = keys.filter((key) => key.key.trim());
+  const unlabelled = entered.some((key) => !key.label.trim());
 
   if (!open) {
     return (
@@ -342,20 +361,69 @@ function AddProfile() {
           />
         </div>
       </div>
-      <div className="q-field">
+      <div className="q-field" style={{ alignItems: "flex-start" }}>
         <div className="lab">
-          <div className="t">{t("proxy.accessKey")}</div>
+          <div className="t">{t("proxy.keys.title")}</div>
           <div className="s">{t("proxy.accessKeyHint")}</div>
         </div>
-        <div className="ctl">
-          <input
-            className="q-input q-mono"
-            type="password"
-            value={apiKey}
-            onChange={(event) => setApiKey(event.target.value)}
-            placeholder={t("proxy.storedOn", { host })}
-            aria-label={t("proxy.accessKey")}
-          />
+        <div className="ctl" style={{ display: "block" }}>
+          <div className="q-keydrafts">
+            {keys.map((key, index) => (
+              <div key={key.id} className="row">
+                <input
+                  className="q-input lbl"
+                  value={key.label}
+                  onChange={(event) =>
+                    setKeys(
+                      keys.map((row) =>
+                        row.id === key.id ? { ...row, label: event.target.value } : row,
+                      ),
+                    )
+                  }
+                  placeholder={t("proxy.keys.labelPlaceholder")}
+                  aria-label={t("proxy.keys.labelLabel", { index: index + 1 })}
+                  maxLength={64}
+                />
+                <input
+                  className="q-input q-mono"
+                  type="password"
+                  value={key.key}
+                  onChange={(event) =>
+                    setKeys(
+                      keys.map((row) =>
+                        row.id === key.id ? { ...row, key: event.target.value } : row,
+                      ),
+                    )
+                  }
+                  placeholder={t("proxy.storedOn", { host })}
+                  aria-label={t("proxy.keys.secretLabel", {
+                    label: key.label.trim() || t("proxy.keys.labelPlaceholder"),
+                  })}
+                />
+                {keys.length > 1 ? (
+                  <button
+                    type="button"
+                    className="q-ibtn"
+                    onClick={() => setKeys(keys.filter((row) => row.id !== key.id))}
+                    aria-label={t("proxy.keys.removeDraft", {
+                      label: key.label.trim() || t("proxy.keys.labelPlaceholder"),
+                    })}
+                  >
+                    <XIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="q-btn ghost"
+            style={{ marginTop: 6 }}
+            onClick={() => setKeys([...keys, newKeyDraft("")])}
+          >
+            <PlusIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+            {t("proxy.keys.addAnother")}
+          </button>
         </div>
       </div>
       <div className="q-field">
@@ -377,14 +445,18 @@ function AddProfile() {
         <button
           type="button"
           className="q-btn primary"
-          disabled={saving || !name.trim() || !baseUrl.trim()}
+          disabled={saving || !name.trim() || !baseUrl.trim() || unlabelled}
           onClick={() => {
             setSaving(true);
             void addProxyProfile({
               name: name.trim(),
               base_url: baseUrl.trim(),
               management_key: managementKey.trim() || null,
-              api_key: apiKey.trim() || null,
+              api_key: null,
+              access_keys: entered.map((key) => ({
+                label: key.label.trim(),
+                key: key.key.trim(),
+              })),
               default: isDefault,
             }).then((profile) => {
               setSaving(false);
@@ -507,18 +579,257 @@ function SecretField({
   );
 }
 
+/** The harnesses whose enabled toggle uses `key`, in display order. */
+function harnessesUsing(profile: ProxyProfile, key: ProxyAccessKey): HarnessKind[] {
+  return HARNESSES.filter((harness) => {
+    const override = profile.harnesses.find((candidate) => candidate.harness === harness);
+    return override?.enabled === true && harnessAccessKey(profile, override) === key.id;
+  });
+}
+
+/** One stored key: its label, where it is used, and rename / replace / remove. */
+function AccessKeyRow({
+  profile,
+  accessKey,
+}: {
+  profile: ProxyProfile;
+  accessKey: ProxyAccessKey;
+}) {
+  const { t } = useTranslation(["settings", "common"]);
+  const host = useHostName();
+  const [mode, setMode] = useState<"view" | "rename" | "replace">("view");
+  const [value, setValue] = useState("");
+  const users = harnessesUsing(profile, accessKey);
+  const close = () => {
+    setMode("view");
+    setValue("");
+  };
+  const save = () => {
+    const next = value.trim();
+    if (!next) return;
+    void updateProxyProfile(
+      profile.id,
+      proxyPatch({
+        update_access_keys: [
+          mode === "rename"
+            ? { id: accessKey.id, label: next, key: null }
+            : { id: accessKey.id, label: null, key: next },
+        ],
+      }),
+    ).then((saved) => {
+      if (saved) close();
+    });
+  };
+  return (
+    <div className="q-field">
+      <div className="lab">
+        <div className="t">{accessKey.label}</div>
+        <div className="s">
+          {users.length > 0
+            ? t("proxy.keys.usedBy", {
+                harnesses: formatList(
+                  users.map((harness) => HARNESS_LABELS[harness]),
+                  "conjunction",
+                ),
+              })
+            : t("proxy.keys.unused")}
+        </div>
+      </div>
+      <div className="ctl">
+        {mode === "view" ? (
+          <>
+            <span className="q-secret">
+              <KeyRoundIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+              {t("proxy.storedOn", { host })}
+            </span>
+            <span style={{ flex: 1 }} />
+            <button
+              type="button"
+              className="q-btn ghost"
+              onClick={() => {
+                setValue(accessKey.label);
+                setMode("rename");
+              }}
+              aria-label={t("proxy.keys.renameLabel", { label: accessKey.label })}
+            >
+              {t("proxy.keys.rename")}
+            </button>
+            <button
+              type="button"
+              className="q-btn secondary"
+              onClick={() => setMode("replace")}
+              aria-label={t("proxy.keys.replaceLabel", { label: accessKey.label })}
+            >
+              {t("proxy.replace")}
+            </button>
+            <button
+              type="button"
+              className="q-btn danger"
+              onClick={() =>
+                void updateProxyProfile(
+                  profile.id,
+                  proxyPatch({ remove_access_keys: [accessKey.id] }),
+                )
+              }
+              aria-label={t("proxy.keys.removeLabel", { label: accessKey.label })}
+            >
+              {t("common:remove")}
+            </button>
+          </>
+        ) : (
+          <form
+            className="contents"
+            onSubmit={(event) => {
+              event.preventDefault();
+              save();
+            }}
+          >
+            <input
+              className={cn("q-input", mode === "replace" && "q-mono")}
+              type={mode === "replace" ? "password" : "text"}
+              value={value}
+              onChange={(event) => setValue(event.target.value)}
+              placeholder={
+                mode === "replace" ? t("proxy.newKey") : t("proxy.keys.labelPlaceholder")
+              }
+              aria-label={
+                mode === "replace"
+                  ? t("proxy.newKeyLabel", { label: accessKey.label })
+                  : t("proxy.keys.renameLabel", { label: accessKey.label })
+              }
+              maxLength={mode === "rename" ? 64 : undefined}
+              // biome-ignore lint/a11y/noAutofocus: the field the person just asked to edit
+              autoFocus
+            />
+            <button type="submit" className="q-btn primary" disabled={!value.trim()}>
+              {t("common:save")}
+            </button>
+            <button type="button" className="q-btn ghost" onClick={close}>
+              {t("common:cancel")}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Adds one key to a stored profile. */
+function AddAccessKey({ profile }: { profile: ProxyProfile }) {
+  const { t } = useTranslation(["settings", "common"]);
+  const host = useHostName();
+  const [open, setOpen] = useState(false);
+  const [label, setLabel] = useState("");
+  const [key, setKey] = useState("");
+  const close = () => {
+    setOpen(false);
+    setLabel("");
+    setKey("");
+  };
+  if (!open) {
+    return (
+      <div className="flex justify-end" style={{ paddingTop: 10 }}>
+        <button type="button" className="q-btn secondary" onClick={() => setOpen(true)}>
+          <PlusIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+          {t("proxy.keys.add")}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="q-field">
+      <div className="lab">
+        <div className="t">{t("proxy.keys.newTitle")}</div>
+        <div className="s">{t("proxy.keys.newHint")}</div>
+      </div>
+      <form
+        className="ctl"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!label.trim() || !key.trim()) return;
+          void updateProxyProfile(
+            profile.id,
+            proxyPatch({ add_access_keys: [{ label: label.trim(), key: key.trim() }] }),
+          ).then((saved) => {
+            if (saved) close();
+          });
+        }}
+      >
+        <input
+          className="q-input"
+          style={{ maxWidth: 140 }}
+          value={label}
+          onChange={(event) => setLabel(event.target.value)}
+          placeholder={t("proxy.keys.labelPlaceholder")}
+          aria-label={t("proxy.keys.newLabelLabel")}
+          maxLength={64}
+          // biome-ignore lint/a11y/noAutofocus: the form the person just opened
+          autoFocus
+        />
+        <input
+          className="q-input q-mono"
+          type="password"
+          value={key}
+          onChange={(event) => setKey(event.target.value)}
+          placeholder={t("proxy.storedOn", { host })}
+          aria-label={t("proxy.keys.secretLabel", {
+            label: label.trim() || t("proxy.keys.labelPlaceholder"),
+          })}
+        />
+        <button type="submit" className="q-btn primary" disabled={!label.trim() || !key.trim()}>
+          {t("proxy.keys.addShort")}
+        </button>
+        <button type="button" className="q-btn ghost" onClick={close}>
+          {t("common:cancel")}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function AccessKeys({ profile }: { profile: ProxyProfile }) {
+  const { t } = useTranslation(["settings", "common"]);
+  return (
+    <div className="q-group">
+      <h2>{t("proxy.keys.title")}</h2>
+      <p className="desc">{t("proxy.keys.hint")}</p>
+      {profile.access_keys.length === 0 ? (
+        <p className="q-faint" style={{ fontSize: 12, margin: 0 }}>
+          {t("proxy.keys.none")}
+        </p>
+      ) : (
+        profile.access_keys.map((accessKey) => (
+          <AccessKeyRow key={accessKey.id} profile={profile} accessKey={accessKey} />
+        ))
+      )}
+      <AddAccessKey profile={profile} />
+    </div>
+  );
+}
+
 function HarnessRow({ profile, harness }: { profile: ProxyProfile; harness: HarnessKind }) {
   const { t } = useTranslation(["settings", "common"]);
   const host = useHostName();
   const override = profile.harnesses.find((candidate) => candidate.harness === harness);
   const enabled = override?.enabled ?? false;
   const saving = useProxy((state) => state.overridesSaving[`${profile.id}:${harness}`] ?? false);
+  // With one key there is nothing to choose; with several, the row names the
+  // key and offers the others.
+  const keyId = harnessAccessKey(profile, override);
+  const several = profile.access_keys.length > 1;
+  const keyLabel = profile.access_keys.find((key) => key.id === keyId)?.label;
   return (
     <>
       <div className="q-field q-harness">
         <div className="lab">
           <div className="t">{HARNESS_LABELS[harness]}</div>
-          <div className="s">{enabled ? t("proxy.harness.routed") : t("proxy.harness.own")}</div>
+          <div className="s">
+            {!enabled
+              ? t("proxy.harness.own")
+              : several && keyLabel
+                ? t("proxy.harness.routedWith", { key: keyLabel })
+                : t("proxy.harness.routed")}
+          </div>
         </div>
         <div className="ctl">
           <Switch
@@ -527,6 +838,18 @@ function HarnessRow({ profile, harness }: { profile: ProxyProfile; harness: Harn
             disabled={saving}
             onCheckedChange={() => void setHarnessOverride(profile.id, harness, !enabled)}
           />
+          {several && override ? (
+            <ChipSelect
+              size="chip"
+              label={t("proxy.harness.keyLabel", { harness: HARNESS_LABELS[harness] })}
+              value={keyId ?? ""}
+              disabled={saving}
+              options={profile.access_keys.map((key) => ({ value: key.id, label: key.label }))}
+              onChange={(next) => {
+                if (next !== keyId) void setHarnessAccessKey(profile.id, harness, next);
+              }}
+            />
+          ) : null}
           <span className="q-mono q-faint q-cfgpath" title={override?.config_path}>
             {override?.config_path}
           </span>
@@ -621,7 +944,13 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
   const { t } = useTranslation(["settings", "common"]);
   const report = useProxy((state) => state.reports[profile.id]);
   const testing = useProxy((state) => state.testing[profile.id] ?? false);
-  const catalog = useProxy((state) => state.catalogs[profile.id]);
+  // The catalogue shown is one key's: a proxy can list different models per key.
+  const [viewKey, setViewKey] = useState<string | null>(null);
+  const shownKey =
+    viewKey && profile.access_keys.some((key) => key.id === viewKey)
+      ? viewKey
+      : firstAccessKey(profile);
+  const catalog = useProxy((state) => state.catalogs[proxyCatalogKey(profile.id, shownKey)]);
   const limits = useProxy((state) => state.limits[profile.id]);
   const catalogLoading = useProxy((state) => state.catalogLoading);
   const host = useHostName();
@@ -643,69 +972,16 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
         <ProfileField
           label={t("forges.add.baseUrl")}
           value={profile.base_url}
-          onSave={(next) =>
-            void updateProxyProfile(profile.id, {
-              name: null,
-              base_url: next,
-              management_key: null,
-              clear_management_key: false,
-              api_key: null,
-              clear_api_key: false,
-              default: null,
-            })
-          }
+          onSave={(next) => void updateProxyProfile(profile.id, proxyPatch({ base_url: next }))}
         />
         <SecretField
           label={t("proxy.managementKey")}
           hasKey={profile.has_management_key}
           onReplace={(value) =>
-            void updateProxyProfile(profile.id, {
-              name: null,
-              base_url: null,
-              management_key: value,
-              clear_management_key: false,
-              api_key: null,
-              clear_api_key: false,
-              default: null,
-            })
+            void updateProxyProfile(profile.id, proxyPatch({ management_key: value }))
           }
           onClear={() =>
-            void updateProxyProfile(profile.id, {
-              name: null,
-              base_url: null,
-              management_key: null,
-              clear_management_key: true,
-              api_key: null,
-              clear_api_key: false,
-              default: null,
-            })
-          }
-        />
-        <SecretField
-          label={t("proxy.accessKey")}
-          sub={t("proxy.accessKeyHint")}
-          hasKey={profile.has_api_key}
-          onReplace={(value) =>
-            void updateProxyProfile(profile.id, {
-              name: null,
-              base_url: null,
-              management_key: null,
-              clear_management_key: false,
-              api_key: value,
-              clear_api_key: false,
-              default: null,
-            })
-          }
-          onClear={() =>
-            void updateProxyProfile(profile.id, {
-              name: null,
-              base_url: null,
-              management_key: null,
-              clear_management_key: false,
-              api_key: null,
-              clear_api_key: true,
-              default: null,
-            })
+            void updateProxyProfile(profile.id, proxyPatch({ clear_management_key: true }))
           }
         />
         <div className="q-field" style={{ alignItems: "flex-start" }}>
@@ -800,9 +1076,24 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
         </div>
       </div>
 
+      <AccessKeys profile={profile} />
+
       <div className="q-group">
         <h2>
           {t("proxy.models.title")}
+          {profile.access_keys.length > 1 ? (
+            <ChipSelect
+              size="chip"
+              className="ml-2 font-normal"
+              label={t("proxy.models.keyLabel")}
+              value={shownKey ?? ""}
+              options={profile.access_keys.map((key) => ({ value: key.id, label: key.label }))}
+              onChange={(next) => {
+                setViewKey(next);
+                void loadProxyModels(profile.id, { accessKey: next });
+              }}
+            />
+          ) : null}
           <span className="grow" />
           <span className="q-faint" style={{ fontSize: 12, fontWeight: 400 }}>
             {catalogLoading
@@ -816,7 +1107,12 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
             size="sm"
             className="ml-1.5 font-normal"
             disabled={catalogLoading}
-            onClick={() => void loadProxyModels(profile.id, { refresh: true })}
+            onClick={() =>
+              void loadProxyModels(profile.id, {
+                refresh: true,
+                ...(shownKey ? { accessKey: shownKey } : {}),
+              })
+            }
             title={t("proxy.models.refreshTitle", { profile: profile.name })}
             aria-label={t("proxy.models.refreshAria")}
           >

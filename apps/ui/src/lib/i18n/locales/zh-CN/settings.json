@@ -855,13 +855,34 @@
     "startDaemon": "请在能访问该代理的主机上启动守护进程。",
     "connection": "连接",
     "managementKey": "管理密钥",
-    "accessKey": "访问密钥",
     "accessKeyHint": "harness 发送的密钥",
     "storedOn": "保存在 {{host}}",
     "noKeyStored": "未保存密钥",
     "newKey": "新密钥",
     "newKeyLabel": "新的{{label}}",
     "replace": "替换",
+    "keys": {
+      "title": "访问密钥",
+      "hint": "harness 发送给代理的密钥。下面每个 harness 使用其中一个密钥；代理可以把某个密钥限制在部分模型上，所以每个密钥都有自己的模型列表。",
+      "none": "还没有访问密钥。harness 不带密钥访问代理。",
+      "defaultLabel": "默认",
+      "labelPlaceholder": "标签",
+      "labelLabel": "第 {{index}} 个密钥的标签",
+      "secretLabel": "{{label}} 的密钥",
+      "removeDraft": "移除 {{label}}",
+      "addAnother": "再添加一个密钥",
+      "usedBy": "由 {{harnesses}} 使用",
+      "unused": "没有 harness 使用",
+      "rename": "重命名",
+      "renameLabel": "重命名 {{label}}",
+      "replaceLabel": "替换 {{label}} 的密钥",
+      "removeLabel": "移除 {{label}}",
+      "add": "添加密钥",
+      "addShort": "添加",
+      "newTitle": "新密钥",
+      "newHint": "一个标签，以及代理提供的密钥",
+      "newLabelLabel": "新密钥的标签"
+    },
     "noTrouble": "未发现问题。h4rn 可以从此配置读取模型和用量。",
     "build": {
       "notTested": "未测试",
@@ -922,7 +943,8 @@
       "fromResponses_other": "{{count}} 个，来自响应",
       "fromAliases_other": "{{count}} 个，来自响应和别名",
       "refreshTitle": "重新读取 {{profile}} 的模型",
-      "refreshAria": "刷新模型"
+      "refreshAria": "刷新模型",
+      "keyLabel": "访问密钥"
     },
     "add": {
       "button": "添加配置",
@@ -941,7 +963,9 @@
       "own": "自有凭据",
       "routeLabel": "通过 CLIProxyAPI 路由 {{harness}}",
       "preview": "{{harness}} 设置预览",
-      "storedOn": "保存在 {{host}}"
+      "storedOn": "保存在 {{host}}",
+      "routedWith": "已路由 · {{key}}",
+      "keyLabel": "{{harness}} 使用的访问密钥"
     },
     "apply": {
       "interruptsOne": "将中断 {{host}} 上的 <em>{{title}}</em>。",

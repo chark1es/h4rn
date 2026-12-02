@@ -1745,13 +1745,26 @@ const MOCK_PROXY_MODELS: ProxyModel[] = [
   },
 ];
 
-function mockProxyCatalog(profileId: string): ProxyModelCatalog {
+/**
+ * One access key's catalogue. The demo's second and later keys stand for a
+ * key the proxy limits to some models, so they list fewer.
+ */
+function mockProxyCatalog(profileId: string, accessKey: string | null = null): ProxyModelCatalog {
+  const restricted = accessKey !== null && accessKey !== "k0";
   return {
     profile_id: profileId,
-    models: MOCK_PROXY_MODELS,
-    aliases_merged: true,
+    access_key: accessKey,
+    models: restricted
+      ? MOCK_PROXY_MODELS.filter((_, index) => index % 2 === 1)
+      : MOCK_PROXY_MODELS,
+    aliases_merged: !restricted,
     fetched_at: iso(),
   };
+}
+
+/** Where the demo keeps one key's catalogue. */
+function mockCatalogKey(profileId: string, accessKey: string | null): string {
+  return accessKey ? `${profileId}#${accessKey}` : profileId;
 }
 
 const MOCK_HARNESS_PATHS: Record<HarnessKind, string> = {
@@ -1769,6 +1782,7 @@ function mockHarnessRow(
   verified: boolean,
   note: string | null,
   baseUrl = "http://127.0.0.1:8317",
+  accessKey: string | null = null,
 ): ProxyHarnessOverride {
   // The thread's model is only known when a session starts, so the preview
   // leaves out every model-bearing line, as the daemon does.
@@ -1795,6 +1809,7 @@ function mockHarnessRow(
   return {
     harness,
     enabled,
+    access_key: accessKey,
     verified,
     note,
     config_path: MOCK_HARNESS_PATHS[harness],
@@ -1810,9 +1825,13 @@ function mockProxyProfile(): ProxyProfile {
     default: true,
     has_management_key: true,
     has_api_key: true,
+    access_keys: [
+      { id: "k0", label: "main" },
+      { id: "k1", label: "cheap" },
+    ],
     harnesses: [
       mockHarnessRow("claude_code", true, true, null),
-      mockHarnessRow("codex", false, true, null),
+      mockHarnessRow("codex", false, true, null, "http://127.0.0.1:8317", "k1"),
       mockHarnessRow("opencode", false, true, null),
       mockHarnessRow("antigravity", false, false, "Unverified in this repository"),
     ],
@@ -2213,7 +2232,7 @@ class MockDaemon {
       }
     }
     this.proxyProfiles = [mockProxyProfile()];
-    this.proxyCatalogs.set("prx_mock", mockProxyCatalog("prx_mock"));
+    this.proxyCatalogs.set(mockCatalogKey("prx_mock", "k0"), mockProxyCatalog("prx_mock", "k0"));
   }
 
   dispose(): void {
@@ -3638,18 +3657,27 @@ class MockDaemon {
         this.ok(frame.id, { type: "proxy_profiles", profiles: this.proxyProfiles });
         return;
       case "add_proxy_profile": {
+        const drafts = body.profile.api_key
+          ? [{ label: "Default", key: body.profile.api_key }]
+          : body.profile.access_keys;
+        const access_keys = drafts.map((draft, index) => ({ id: `k${index}`, label: draft.label }));
         const profile: ProxyProfile = {
           id: `prx_${this.proxyProfiles.length + 1}`,
           name: body.profile.name,
           base_url: body.profile.base_url,
           default: body.profile.default || this.proxyProfiles.length === 0,
           has_management_key: Boolean(body.profile.management_key),
-          has_api_key: Boolean(body.profile.api_key),
+          has_api_key: access_keys.length > 0,
+          access_keys,
           harnesses: [],
           capabilities: null,
         };
         this.proxyProfiles = [...this.proxyProfiles, profile];
-        this.proxyCatalogs.set(profile.id, mockProxyCatalog(profile.id));
+        const first = access_keys[0]?.id ?? null;
+        this.proxyCatalogs.set(
+          mockCatalogKey(profile.id, first),
+          mockProxyCatalog(profile.id, first),
+        );
         this.ok(frame.id, { type: "proxy_profile", profile });
         return;
       }
@@ -3660,6 +3688,36 @@ class MockDaemon {
           return;
         }
         const patch: ProxyProfilePatch = body.patch;
+        const removed = new Set(patch.remove_access_keys);
+        if (patch.clear_api_key && !patch.api_key && profile.access_keys[0]) {
+          removed.add(profile.access_keys[0].id);
+        }
+        let access_keys = profile.access_keys
+          .filter((key) => !removed.has(key.id))
+          .map((key) => {
+            const update = patch.update_access_keys.find((candidate) => candidate.id === key.id);
+            return update?.label ? { ...key, label: update.label } : key;
+          });
+        let next_key =
+          Math.max(-1, ...profile.access_keys.map((key) => Number(key.id.slice(1)))) + 1;
+        const added = [
+          ...(patch.api_key && access_keys.length === 0 ? [{ label: "Default" }] : []),
+          ...patch.add_access_keys,
+        ];
+        for (const draft of added) {
+          access_keys = [...access_keys, { id: `k${next_key}`, label: draft.label }];
+          next_key += 1;
+        }
+        const labels = access_keys.map((key) => key.label.toLowerCase());
+        if (new Set(labels).size !== labels.length) {
+          this.err(
+            frame.id,
+            "invalid_request",
+            "this profile already has an access key with that label",
+            "Give each access key its own label",
+          );
+          return;
+        }
         const next: ProxyProfile = {
           ...profile,
           name: patch.name ?? profile.name,
@@ -3670,11 +3728,13 @@ class MockDaemon {
             : patch.management_key !== null
               ? true
               : profile.has_management_key,
-          has_api_key: patch.clear_api_key
-            ? false
-            : patch.api_key !== null
-              ? true
-              : profile.has_api_key,
+          has_api_key: access_keys.length > 0,
+          access_keys,
+          harnesses: profile.harnesses.map((override) =>
+            override.access_key && removed.has(override.access_key)
+              ? { ...override, access_key: null }
+              : override,
+          ),
         };
         this.proxyProfiles = this.proxyProfiles.map((candidate) =>
           candidate.id === profile.id ? next : candidate,
@@ -3684,7 +3744,11 @@ class MockDaemon {
       }
       case "remove_proxy_profile": {
         this.proxyProfiles = this.proxyProfiles.filter((profile) => profile.id !== body.profile_id);
-        this.proxyCatalogs.delete(body.profile_id);
+        for (const key of [...this.proxyCatalogs.keys()]) {
+          if (key === body.profile_id || key.startsWith(`${body.profile_id}#`)) {
+            this.proxyCatalogs.delete(key);
+          }
+        }
         this.ok(frame.id, { type: "proxy_profiles", profiles: this.proxyProfiles });
         return;
       }
@@ -3699,9 +3763,14 @@ class MockDaemon {
         return;
       }
       case "list_proxy_models": {
-        const catalog =
-          this.proxyCatalogs.get(body.profile_id) ?? mockProxyCatalog(body.profile_id);
-        this.proxyCatalogs.set(body.profile_id, catalog);
+        const profile = this.proxyProfiles.find((candidate) => candidate.id === body.profile_id);
+        const accessKey =
+          profile?.access_keys.find((key) => key.id === body.access_key)?.id ??
+          profile?.access_keys[0]?.id ??
+          null;
+        const id = mockCatalogKey(body.profile_id, accessKey);
+        const catalog = this.proxyCatalogs.get(id) ?? mockProxyCatalog(body.profile_id, accessKey);
+        this.proxyCatalogs.set(id, catalog);
         this.ok(frame.id, { type: "proxy_models", catalog });
         return;
       }
@@ -3711,6 +3780,15 @@ class MockDaemon {
           this.err(frame.id, "not_found", "That profile is gone.", "Reload profiles.");
           return;
         }
+        if (body.access_key && !current.access_keys.some((key) => key.id === body.access_key)) {
+          this.err(
+            frame.id,
+            "invalid_request",
+            `this profile has no access key \`${body.access_key}\``,
+            "Refresh the profile list, then choose an existing key",
+          );
+          return;
+        }
         const existing = current.harnesses.find((override) => override.harness === body.harness);
         const override = mockHarnessRow(
           body.harness,
@@ -3718,6 +3796,7 @@ class MockDaemon {
           existing?.verified ?? false,
           existing?.note ?? null,
           current.base_url,
+          body.access_key ?? existing?.access_key ?? null,
         );
         const next: ProxyProfile = {
           ...current,

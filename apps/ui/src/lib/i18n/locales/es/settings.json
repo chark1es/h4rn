@@ -887,13 +887,34 @@
     "startDaemon": "Inicia el daemon en un host que pueda acceder al proxy.",
     "connection": "Conexión",
     "managementKey": "Clave de administración",
-    "accessKey": "Clave de acceso",
     "accessKeyHint": "Lo que envían los harnesses",
     "storedOn": "Guardada en {{host}}",
     "noKeyStored": "No hay clave guardada",
     "newKey": "Clave nueva",
     "newKeyLabel": "Nuevo valor: {{label}}",
     "replace": "Sustituir",
+    "keys": {
+      "title": "Claves de acceso",
+      "hint": "Lo que los harnesses envían al proxy. Cada harness de abajo usa una clave, y el proxy puede limitar una clave a algunos modelos, así que cada clave tiene su propia lista de modelos.",
+      "none": "Todavía no hay ninguna clave de acceso. Los harnesses llegan al proxy sin clave.",
+      "defaultLabel": "Predeterminada",
+      "labelPlaceholder": "Etiqueta",
+      "labelLabel": "Etiqueta de la clave {{index}}",
+      "secretLabel": "Clave de {{label}}",
+      "removeDraft": "Quitar {{label}}",
+      "addAnother": "Añadir otra clave",
+      "usedBy": "Usada por {{harnesses}}",
+      "unused": "Ningún harness la usa",
+      "rename": "Cambiar nombre",
+      "renameLabel": "Cambiar el nombre de {{label}}",
+      "replaceLabel": "Sustituir la clave de {{label}}",
+      "removeLabel": "Quitar {{label}}",
+      "add": "Añadir clave",
+      "addShort": "Añadir",
+      "newTitle": "Clave nueva",
+      "newHint": "Una etiqueta y la clave del proxy",
+      "newLabelLabel": "Etiqueta de la clave nueva"
+    },
     "noTrouble": "No hay problemas. h4rn puede leer modelos y uso de este perfil.",
     "build": {
       "notTested": "Sin probar",
@@ -958,7 +979,8 @@
       "fromAliases_many": "{{count}} de respuestas + alias",
       "fromAliases_other": "{{count}} de respuestas + alias",
       "refreshTitle": "Volver a leer los modelos de {{profile}}",
-      "refreshAria": "Actualizar modelos"
+      "refreshAria": "Actualizar modelos",
+      "keyLabel": "Clave de acceso"
     },
     "add": {
       "button": "Añadir perfil",
@@ -977,7 +999,9 @@
       "own": "Credencial propia",
       "routeLabel": "Enrutar {{harness}} a través de CLIProxyAPI",
       "preview": "Vista previa de los ajustes de {{harness}}",
-      "storedOn": "guardada en {{host}}"
+      "storedOn": "guardada en {{host}}",
+      "routedWith": "Enrutado · {{key}}",
+      "keyLabel": "Clave de acceso de {{harness}}"
     },
     "apply": {
       "interruptsOne": "Interrumpe <em>{{title}}</em> en {{host}}.",
