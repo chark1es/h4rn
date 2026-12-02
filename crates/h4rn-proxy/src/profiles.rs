@@ -1050,10 +1050,7 @@ fn plan_keys(
 
     for update in &patch.update_access_keys {
         if plan.deletes.contains(&update.id) {
-            return Err(ProxyError::new(
-                ProxyErrorKind::InvalidRequest,
-                "an access key cannot be changed and removed in one update",
-            ));
+            return Err(changed_and_removed());
         }
         let key = profile
             .access_keys
@@ -1085,7 +1082,13 @@ fn plan_keys(
         },
         None if patch.clear_api_key && !profile.access_keys.is_empty() => {
             let first = profile.access_keys.remove(0);
-            plan.writes.retain(|(id, _)| *id != first.id);
+            if patch
+                .update_access_keys
+                .iter()
+                .any(|update| update.id == first.id)
+            {
+                return Err(changed_and_removed());
+            }
             plan.deletes.push(first.id);
         }
         None => {}
@@ -1124,6 +1127,13 @@ fn plan_keys(
         }
     }
     Ok(plan)
+}
+
+fn changed_and_removed() -> ProxyError {
+    ProxyError::new(
+        ProxyErrorKind::InvalidRequest,
+        "an access key cannot be changed and removed in one update",
+    )
 }
 
 fn validate_key_draft(draft: ProxyAccessKeyDraft) -> Result<(String, String), ProxyError> {
@@ -1763,6 +1773,16 @@ mod tests {
                     id: "k0".into(),
                     label: Some("x".repeat(MAX_KEY_LABEL_CHARS + 1)),
                     key: None,
+                }],
+                ..ProxyProfilePatch::empty()
+            },
+            // Changing the first key while clearing it the older way.
+            ProxyProfilePatch {
+                clear_api_key: true,
+                update_access_keys: vec![h4rn_protocol::ProxyAccessKeyUpdate {
+                    id: "k0".into(),
+                    label: Some("renamed".into()),
+                    key: Some("secret-new".into()),
                 }],
                 ..ProxyProfilePatch::empty()
             },
