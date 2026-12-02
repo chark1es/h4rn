@@ -10,16 +10,14 @@ use h4rn_protocol::{AccountLimitsMachineSnapshot, AccountLimitsReport};
 
 use crate::error::AppError;
 
-/// The largest snapshot connect stores.
-pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
-/// At most this many sources per snapshot.
-pub const MAX_SOURCES: usize = 64;
-/// At most this many accounts per source.
-pub const MAX_ACCOUNTS: usize = 256;
-/// At most this many windows per account.
-pub const MAX_WINDOWS: usize = 64;
-/// At most this many characters in any one text field.
-pub const MAX_TEXT: usize = 512;
+// The caps are shared with the daemon, which trims its own snapshot to them
+// before pushing it, so a valid machine is never refused whole.
+pub use h4rn_protocol::{
+    ACCOUNT_LIMITS_MAX_ACCOUNTS as MAX_ACCOUNTS, ACCOUNT_LIMITS_MAX_ALIASES as MAX_ALIASES,
+    ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES as MAX_SNAPSHOT_BYTES,
+    ACCOUNT_LIMITS_MAX_SOURCES as MAX_SOURCES, ACCOUNT_LIMITS_MAX_TEXT as MAX_TEXT,
+    ACCOUNT_LIMITS_MAX_WINDOWS as MAX_WINDOWS,
+};
 
 /// Snapshots older than this are not returned.
 pub fn retention() -> Duration {
@@ -35,8 +33,8 @@ pub fn staleness() -> Duration {
 /// to store.
 ///
 /// Only the machine's own read is kept: anything a daemon merged in from
-/// other machines (`machine`, `machines`, `also_in`, `remote_state`,
-/// `stale`) is cleared, so a snapshot can never re-publish another
+/// other machines (`machine`, `machines`, `also_in`, `read_on`,
+/// `remote_state`, `stale`) is cleared, so a snapshot can never re-publish another
 /// machine's data. Unknown fields are dropped by the re-encoding.
 pub fn normalize_snapshot(body: &[u8]) -> Result<String, AppError> {
     if body.len() > MAX_SNAPSHOT_BYTES {
@@ -69,9 +67,17 @@ pub fn normalize_snapshot(body: &[u8]) -> Result<String, AppError> {
             if account.windows.len() > MAX_WINDOWS {
                 return Err(too_many("windows in an account", MAX_WINDOWS));
             }
+            if account.aliases.len() > MAX_ALIASES {
+                return Err(too_many("aliases in an account", MAX_ALIASES));
+            }
             account.machines.clear();
             account.also_in.clear();
+            account.read_on = None;
+            account.stale = false;
             check_text(&account.id)?;
+            for alias in &account.aliases {
+                check_text(alias)?;
+            }
             check_text(&account.provider)?;
             for text in [
                 account.label.as_deref(),

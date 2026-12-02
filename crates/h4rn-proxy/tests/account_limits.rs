@@ -318,7 +318,7 @@ async fn a_v8_only_proxy_is_read_through_its_v8_routes_once_discovered() {
         ]})))
         .mount(&server)
         .await;
-    // Both accounts may race the first probe; after that v0 is skipped.
+    // Every call in flight may race the first probe; after that v0 is skipped.
     Mock::given(method("POST"))
         .and(path("/v0/management/api-call"))
         .respond_with(ResponseTemplate::new(404))
@@ -376,9 +376,11 @@ async fn a_v8_only_proxy_is_read_through_its_v8_routes_once_discovered() {
         .iter()
         .filter(|request| request.url.path() == "/v0/management/api-call")
         .count();
-    let accounts = 2;
+    // Each Codex account asks usage and credits side by side, so both calls
+    // of both accounts may race the first probe; nothing after it.
+    let racing = 2 * 2;
     assert!(
-        v0_calls <= accounts,
+        v0_calls <= racing,
         "v0 api-call is not retried once v8 answered ({v0_calls} calls)"
     );
 }
@@ -594,4 +596,69 @@ async fn a_slow_reset_credits_call_does_not_cost_the_codex_usage() {
     assert_eq!(codex.state, AccountLimitState::Ok, "{:?}", codex.detail);
     assert_eq!(codex.windows.len(), 2);
     assert_eq!(codex.reset_credits, None);
+}
+
+#[tokio::test]
+async fn an_antigravity_credential_read_by_its_plugin_is_still_named_by_google() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/auth-files"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"files": [
+            {"auth_index": "7", "provider": "antigravity", "email": email("ag"),
+             "supports_quota": true, "quota_plugin_id": "antigravity-quota"}
+        ]})))
+        .mount(&server)
+        .await;
+    // Every direct Cloud Code read fails; the fork's quota plugin answers.
+    for operation in ["retrieveUserQuotaSummary", "fetchAvailableModels"] {
+        for host in [
+            "https://daily-cloudcode-pa.googleapis.com",
+            "https://cloudcode-pa.googleapis.com",
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/v0/management/api-call"))
+                .and(body_partial_json(
+                    json!({"url": format!("{host}/v1internal:{operation}")}),
+                ))
+                .respond_with(provider_reply(503, &json!({})))
+                .mount(&server)
+                .await;
+        }
+    }
+    Mock::given(method("POST"))
+        .and(path("/v0/management/quota/fetch"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "groups": [{"displayName": "Gemini", "buckets": [
+                {"bucketId": "daily", "window": "daily", "remainingFraction": 0.4}
+            ]}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v0/management/api-call"))
+        .and(body_partial_json(json!({
+            "method": "GET",
+            "url": "https://www.googleapis.com/oauth2/v2/userinfo",
+        })))
+        .respond_with(provider_reply(200, &json!({"id": "1234567890"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let source = read(&server.uri(), Some(management_key())).await;
+    let account = account(&source, "7");
+    assert_eq!(account.state, AccountLimitState::Ok, "{:?}", account.detail);
+    assert_eq!(account.windows.len(), 1);
+    // The same key a local read of this Google account takes, whichever
+    // path read the quota, with the email kept as an alias.
+    assert_eq!(
+        account.identity,
+        Some(identity::google_account_identity("1234567890"))
+    );
+    assert_eq!(
+        account.aliases,
+        identity::email_identity("antigravity", &email("ag"))
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
 }

@@ -911,6 +911,8 @@ fn snapshot_of(local: &AccountLimitsReport) -> AccountLimitsReport {
         for account in &mut source.accounts {
             account.machines.clear();
             account.also_in.clear();
+            account.read_on = None;
+            account.stale = false;
         }
     }
     snapshot

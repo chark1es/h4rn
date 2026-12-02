@@ -14,14 +14,21 @@
 //!    its staleness included. Loopback
 //!    profiles have no hub and are never folded.
 //! 3. Accounts with the same identity fold into the first one in that order.
-//!    A Codex identity without a workspace takes the workspace of the only
-//!    other reading of that email that names one; with several workspaces
-//!    known it is not merged. Two accounts in one source are never folded,
-//!    and an account without an identity is never merged.
+//!    An identity that is another reading's alias (the email of an
+//!    Antigravity account named by its Google account) stands for that
+//!    reading's identity when exactly one reading claims it. A Codex identity
+//!    without a workspace takes the workspace of the only other reading of
+//!    that email that names one; with several workspaces known it is not
+//!    merged. Two accounts in one source are never folded, and an account
+//!    without an identity is never merged.
 //! 4. A folded account keeps the best reading: an `ok` one over a failed
 //!    one, then the freshest. A reading of passive windows only is as fresh
-//!    as its observation, not as the fetch that returned it. `machines` lists every machine it was seen on
-//!    (this machine first) and `also_in` every other source.
+//!    as its observation, not as the fetch that returned it. The account
+//!    keeps the strongest identity any of its readings knew, whichever
+//!    reading wins. `read_on` names the machine and moment of the reading
+//!    shown and `stale` whether it came from an old snapshot; `machines`
+//!    lists every machine it was seen on (this machine first) and `also_in`
+//!    every other source.
 //! 5. A source left with no accounts by the folding is dropped; one that had
 //!    none to begin with (an unreachable proxy) stays.
 
@@ -112,6 +119,11 @@ fn entry(mut source: AccountLimitSource, machine: AccountLimitMachine, stale: bo
             observed_at: account.checked_at,
             ..machine.clone()
         }];
+        account.read_on = Some(AccountLimitMachine {
+            observed_at: reading_time(account).unwrap_or(account.checked_at),
+            ..machine.clone()
+        });
+        account.stale = stale;
     }
     Entry {
         had_accounts: !source.accounts.is_empty(),
@@ -205,13 +217,11 @@ fn fold_accounts(entries: &mut [Entry]) {
                             kept.also_in.push(sighting);
                         }
                     }
-                    if kept
-                        .identity
-                        .as_deref()
-                        .is_some_and(|identity| !identity.contains(WORKSPACE_SEPARATOR))
-                        && key.contains(WORKSPACE_SEPARATOR)
-                    {
-                        kept.identity = Some(key);
+                    // The resolved key is the stronger name (a workspace, a
+                    // Google account): the listed entry carries it.
+                    if kept.identity.as_deref() != Some(key.as_str()) {
+                        let weaker = kept.identity.replace(key);
+                        add_alias(kept, weaker);
                     }
                 }
                 Some(_) => account_index += 1,
@@ -224,25 +234,39 @@ fn fold_accounts(entries: &mut [Entry]) {
     }
 }
 
-/// The merge key of each identity: a Codex email without a workspace takes
-/// the one workspace seen for it, or is not merged when several are.
+/// The merge key of each identity: an alias claimed by exactly one other
+/// identity stands for it; a Codex email without a workspace takes the one
+/// workspace seen for it, or is not merged when several are.
 fn workspace_resolver(entries: &[Entry]) -> impl Fn(&str) -> Option<String> + use<> {
     let mut workspaces: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut claimed: HashMap<String, BTreeSet<String>> = HashMap::new();
     for entry in entries.iter().filter(|entry| !entry.removed) {
         for account in &entry.source.accounts {
-            if let Some((base, workspace)) = account
-                .identity
-                .as_deref()
-                .and_then(|identity| identity.split_once(WORKSPACE_SEPARATOR))
-            {
+            let Some(identity) = account.identity.as_deref() else {
+                continue;
+            };
+            if let Some((base, workspace)) = identity.split_once(WORKSPACE_SEPARATOR) {
                 workspaces
                     .entry(base.to_owned())
                     .or_default()
                     .insert(workspace.to_owned());
             }
+            for alias in &account.aliases {
+                if alias != identity {
+                    claimed
+                        .entry(alias.clone())
+                        .or_default()
+                        .insert(identity.to_owned());
+                }
+            }
         }
     }
     move |identity: &str| {
+        // Conservative: an alias two identities claim names neither.
+        let identity = match claimed.get(identity) {
+            Some(owners) if owners.len() == 1 => owners.iter().next().map_or(identity, String::as_str),
+            _ => identity,
+        };
         if identity.contains(WORKSPACE_SEPARATOR) {
             return Some(identity.to_owned());
         }
@@ -267,8 +291,47 @@ fn sighting(entry: &Entry) -> AccountLimitSighting {
     }
 }
 
-/// Folds `other` into `kept`: the machines join, the better reading wins.
+/// Adds `alias` to what `account` is also known by, unless it is its
+/// identity or already there.
+fn add_alias(account: &mut AccountLimit, alias: Option<String>) {
+    if let Some(alias) = alias
+        && account.identity.as_deref() != Some(alias.as_str())
+        && !account.aliases.contains(&alias)
+    {
+        account.aliases.push(alias);
+    }
+}
+
+/// Whether `candidate` names an account more precisely than `current` does:
+/// any identity over none, a Google account over the email it aliases, a
+/// Codex workspace over the bare email.
+fn stronger_identity(candidate: &AccountLimit, current: &AccountLimit) -> bool {
+    let Some(candidate_id) = candidate.identity.as_deref() else {
+        return false;
+    };
+    match current.identity.as_deref() {
+        None => true,
+        Some(current_id) if current_id == candidate_id => false,
+        Some(current_id) => {
+            candidate.aliases.iter().any(|alias| alias == current_id)
+                || candidate_id
+                    .strip_prefix(current_id)
+                    .is_some_and(|rest| rest.starts_with(WORKSPACE_SEPARATOR))
+        }
+    }
+}
+
+/// Folds `other` into `kept`: the machines join, the better reading wins,
+/// and the strongest identity either knew stays.
 fn absorb(kept: &mut AccountLimit, other: AccountLimit) {
+    if stronger_identity(&other, kept) {
+        let weaker = kept.identity.take();
+        kept.identity.clone_from(&other.identity);
+        add_alias(kept, weaker);
+    }
+    for alias in other.aliases.iter().cloned().chain(other.identity.clone()) {
+        add_alias(kept, Some(alias));
+    }
     for machine in &other.machines {
         match kept
             .machines
@@ -293,6 +356,9 @@ fn absorb(kept: &mut AccountLimit, other: AccountLimit) {
         kept.cooling_until = other.cooling_until;
         kept.reset_credits = other.reset_credits.or(kept.reset_credits);
         kept.checked_at = other.checked_at;
+        // The reading shown says where and when it was made.
+        kept.read_on = other.read_on;
+        kept.stale = other.stale;
     } else if kept.plan.is_none() {
         kept.plan = other.plan;
     }
@@ -709,6 +775,120 @@ mod tests {
         );
         assert_eq!(shape(&merged), ids(&[("this/local", &["antigravity"])]));
         assert_eq!(merged.sources[0].accounts[0].also_in.len(), 1);
+    }
+
+    fn antigravity(id: &str, identity: Option<String>, used: f64, minute: i64) -> AccountLimit {
+        let mut account = account(id, identity, used, minute);
+        account.provider = "antigravity".into();
+        account.harness = Some(HarnessKind::Antigravity);
+        account
+    }
+
+    #[test]
+    fn a_shared_hub_keeps_the_google_account_one_reader_learned() {
+        use h4rn_harness::account_limits::identity::google_account_identity;
+        let google = Some(google_account_identity("1234567890"));
+        let email = email_identity("antigravity", &address("ag"));
+        // This machine's read of the hub could not ask userinfo: the listing
+        // names no email, so the credential has no identity at all. Orion's
+        // read of the same hub learned the Google account.
+        let here = proxy("home", Some("hub-1"), vec![antigravity("9", None, 10.0, 0)]);
+        let mut theirs = antigravity("9", google.clone(), 20.0, 1);
+        theirs.aliases = email.clone().into_iter().collect();
+        let local_sign_in = antigravity("antigravity", google.clone(), 30.0, 2);
+        let merged = merge(
+            &report(vec![local(vec![local_sign_in]), here]),
+            &this(),
+            &[snapshot("orion", vec![proxy("office", Some("hub-1"), vec![theirs.clone()])])],
+            None,
+        );
+        // Folded by credential, the hub's account keeps orion's Google
+        // account and so pools with the local sign-in.
+        assert_eq!(shape(&merged), ids(&[("this/local", &["antigravity"])]), "{merged:?}");
+
+        // The first reader only knew the email; the Google account wins.
+        let here = proxy("home", Some("hub-1"), vec![antigravity("9", email.clone(), 10.0, 0)]);
+        let merged = merge(
+            &report(vec![here]),
+            &this(),
+            &[snapshot("orion", vec![proxy("office", Some("hub-1"), vec![theirs])])],
+            None,
+        );
+        let kept = &merged.sources[0].accounts[0];
+        assert_eq!(kept.identity, google);
+        assert_eq!(kept.aliases, email.into_iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_expired_sign_in_known_only_by_email_pools_with_the_one_google_account_that_claims_it() {
+        use h4rn_harness::account_limits::identity::google_account_identity;
+        let email = email_identity("antigravity", &address("ag"));
+        let mut expired = antigravity("antigravity", email.clone(), 0.0, 0);
+        expired.state = AccountLimitState::Error;
+        expired.windows.clear();
+        let mut proxied = antigravity("9", Some(google_account_identity("1")), 20.0, 1);
+        proxied.aliases = email.clone().into_iter().collect();
+        let merged = merge(
+            &report(vec![local(vec![expired.clone()]), proxy("home", None, vec![proxied.clone()])]),
+            &this(),
+            &[],
+            None,
+        );
+        assert_eq!(shape(&merged), ids(&[("this/local", &["antigravity"])]));
+        let kept = &merged.sources[0].accounts[0];
+        assert_eq!(kept.state, AccountLimitState::Ok, "the proxy's reading is shown");
+        assert_eq!(kept.identity, Some(google_account_identity("1")));
+
+        // Two Google accounts claim the email: neither takes the sign-in.
+        let mut other = antigravity("10", Some(google_account_identity("2")), 20.0, 1);
+        other.aliases = email.into_iter().collect();
+        let merged = merge(
+            &report(vec![local(vec![expired]), proxy("home", None, vec![proxied, other])]),
+            &this(),
+            &[],
+            None,
+        );
+        assert_eq!(
+            shape(&merged),
+            ids(&[("this/local", &["antigravity"]), ("this/home", &["9", "10"])])
+        );
+    }
+
+    #[test]
+    fn a_folded_reading_says_which_machine_made_it_and_when() {
+        // Orion read the hub two minutes ago and failed; atlas's snapshot,
+        // twenty minutes old and stale, has the only usable reading.
+        let mut failed = account("1", None, 0.0, -2);
+        failed.state = AccountLimitState::Error;
+        failed.windows.clear();
+        let mut atlas = snapshot("atlas", vec![proxy("lab", Some("hub-1"), vec![account("1", None, 30.0, -20)])]);
+        atlas.stale = true;
+        let remotes = [
+            snapshot("orion", vec![proxy("office", Some("hub-1"), vec![failed.clone()])]),
+            atlas,
+        ];
+        let merged = merge(&report(vec![]), &this(), &remotes, None);
+        let kept = &merged.sources[0].accounts[0];
+        assert_eq!(kept.windows[0].used_percent, Some(30.0));
+        let read_on = kept.read_on.as_ref().expect("provenance");
+        assert_eq!((read_on.label.as_str(), read_on.observed_at), ("atlas", at(-20)));
+        assert!(kept.stale, "the reading shown is atlas's old one");
+
+        // A fresh failure folded in later does not hide that.
+        let mut fresh_failure = failed;
+        fresh_failure.checked_at = at(0);
+        let mut more = remotes.to_vec();
+        more.push(snapshot("vega", vec![proxy("x", Some("hub-1"), vec![fresh_failure])]));
+        let merged = merge(&report(vec![]), &this(), &more, None);
+        let kept = &merged.sources[0].accounts[0];
+        assert!(kept.stale);
+        assert_eq!(kept.read_on.as_ref().map(|m| m.label.as_str()), Some("atlas"));
+
+        // A local reading is this machine's, as of its read.
+        let merged = merge(&report(vec![local(vec![account("codex", None, 1.0, 3)])]), &this(), &[], None);
+        let read_on = merged.sources[0].accounts[0].read_on.as_ref().expect("provenance");
+        assert!(read_on.local);
+        assert_eq!(read_on.observed_at, at(3));
     }
 
     #[test]

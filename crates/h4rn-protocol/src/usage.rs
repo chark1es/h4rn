@@ -688,6 +688,23 @@ pub struct AccountLimit {
     /// found in; the entry is listed once, under its first source.
     #[serde(default)]
     pub also_in: Vec<AccountLimitSighting>,
+    /// Other identities the reader also knows this account by, such as the
+    /// email key of an Antigravity account named by its Google account. The
+    /// merge uses them to list an account once when another reading only
+    /// knows the weaker key (an expired sign-in that can only name its
+    /// email). Hashes like [`Self::identity`]; never a secret.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// The machine whose reading is shown and the moment that reading
+    /// describes. Filled when the daemon merges machines and sources; `None`
+    /// in a machine's own snapshot.
+    #[serde(default)]
+    pub read_on: Option<AccountLimitMachine>,
+    /// The reading shown comes from another machine's snapshot that is old
+    /// (connect calls it stale, or connect is unreachable and the last good
+    /// one stands in). Filled by the merge; `false` in a snapshot.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 /// The span an allowance window covers.
@@ -759,6 +776,20 @@ pub struct Resets {
     /// Observed limit hits, newest first.
     pub history: Vec<LimitStatus>,
 }
+
+/// The largest account-limits snapshot connect stores, in bytes of JSON. A
+/// daemon trims its own snapshot to these limits before pushing it.
+pub const ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
+/// At most this many sources in one snapshot.
+pub const ACCOUNT_LIMITS_MAX_SOURCES: usize = 64;
+/// At most this many accounts in one source of a snapshot.
+pub const ACCOUNT_LIMITS_MAX_ACCOUNTS: usize = 256;
+/// At most this many windows on one account of a snapshot.
+pub const ACCOUNT_LIMITS_MAX_WINDOWS: usize = 64;
+/// At most this many aliases on one account of a snapshot.
+pub const ACCOUNT_LIMITS_MAX_ALIASES: usize = 8;
+/// At most this many characters in any one text field of a snapshot.
+pub const ACCOUNT_LIMITS_MAX_TEXT: usize = 512;
 
 /// One machine's latest account-limits snapshot as connect returns it
 /// (`GET /v1/account-limits`, ADR-064).

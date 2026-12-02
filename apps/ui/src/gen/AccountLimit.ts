@@ -82,4 +82,24 @@ machines: Array<AccountLimitMachine>,
  * The other sources (on this or another machine) the same account was
  * found in; the entry is listed once, under its first source.
  */
-also_in: Array<AccountLimitSighting>, };
+also_in: Array<AccountLimitSighting>, 
+/**
+ * Other identities the reader also knows this account by, such as the
+ * email key of an Antigravity account named by its Google account. The
+ * merge uses them to list an account once when another reading only
+ * knows the weaker key (an expired sign-in that can only name its
+ * email). Hashes like [`Self::identity`]; never a secret.
+ */
+aliases: Array<string>, 
+/**
+ * The machine whose reading is shown and the moment that reading
+ * describes. Filled when the daemon merges machines and sources; `None`
+ * in a machine's own snapshot.
+ */
+read_on: AccountLimitMachine | null, 
+/**
+ * The reading shown comes from another machine's snapshot that is old
+ * (connect calls it stale, or connect is unreachable and the last good
+ * one stands in). Filled by the merge; `false` in a snapshot.
+ */
+stale: boolean, };

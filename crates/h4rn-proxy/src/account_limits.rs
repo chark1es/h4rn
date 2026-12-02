@@ -20,9 +20,16 @@
 //! Each account carries an identity (ADR-064) so the daemon can list it once
 //! when the same account is also signed in locally or read through another
 //! machine's profile: the email (plus the ChatGPT workspace for Codex) when
-//! the credential lists one, else for Antigravity the Google account id from
-//! `userinfo`, asked through `api-call`. A profile on a remote endpoint gets
-//! a `hub` key so two machines' profiles for one proxy are shown once.
+//! the credential lists one. An Antigravity credential is named by its
+//! Google account, asked from `userinfo` through `api-call` as a step of its
+//! own, beside the quota read and whichever quota path answers, with the
+//! email kept as an alias. A profile on a remote endpoint gets a `hub` key
+//! so two machines' profiles for one proxy are shown once.
+//!
+//! Optional calls (Codex reset credits, Antigravity `userinfo`) never sit on
+//! the read's critical path: each starts beside the quota call with a small
+//! budget of its own that also ends before the profile's deadline, and is
+//! attached only if it answered in time.
 //!
 //! Provider replies can carry tokens: only the fields below are read, and a
 //! failure is described by its HTTP status alone. A disabled credential is
@@ -53,9 +60,43 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Upper bound on one profile's whole read.
 const READ_BUDGET: Duration = Duration::from_secs(25);
 
-/// Budget for Codex's optional reset-credits call, so it never holds up the
-/// usage it follows.
+/// Budget for Codex's optional reset-credits call, which runs beside the
+/// usage call.
 const CREDITS_BUDGET: Duration = Duration::from_secs(5);
+
+/// Budget for Antigravity's `userinfo` call, which runs beside the quota
+/// read.
+const IDENTITY_BUDGET: Duration = Duration::from_secs(5);
+
+/// An optional call ends at least this long before the profile's deadline,
+/// so waiting for it never costs the reading it accompanies.
+const OPTIONAL_MARGIN: Duration = Duration::from_millis(500);
+
+/// The time limits of one profile read.
+#[derive(Clone, Copy, Debug)]
+struct Budgets {
+    read: Duration,
+    credits: Duration,
+    identity: Duration,
+}
+
+impl Budgets {
+    const DEFAULT: Self = Self {
+        read: READ_BUDGET,
+        credits: CREDITS_BUDGET,
+        identity: IDENTITY_BUDGET,
+    };
+}
+
+/// When an optional call that starts now must have answered: its own
+/// budget, and never later than [`OPTIONAL_MARGIN`] before `deadline`.
+fn optional_deadline(budget: Duration, deadline: tokio::time::Instant) -> tokio::time::Instant {
+    let own = tokio::time::Instant::now() + budget;
+    let last = deadline
+        .checked_sub(OPTIONAL_MARGIN)
+        .unwrap_or_else(tokio::time::Instant::now);
+    own.min(last)
+}
 
 /// Accounts read at once per profile.
 const CONCURRENCY: usize = 4;
@@ -81,6 +122,10 @@ const ONE_MONTH: u32 = 30 * ONE_DAY;
 /// Never fails: a profile that cannot be read is a source whose `state`
 /// says why. `harnesses` is left empty for the caller to fill in.
 pub async fn read_account_limits(http: &Client, profile: &ResolvedProfile) -> AccountLimitSource {
+    read_with(http, profile, Budgets::DEFAULT).await
+}
+
+async fn read_with(http: &Client, profile: &ResolvedProfile, budgets: Budgets) -> AccountLimitSource {
     let checked_at = Utc::now();
     let mut source = AccountLimitSource {
         id: profile.id.as_str().to_owned(),
@@ -109,7 +154,7 @@ pub async fn read_account_limits(http: &Client, profile: &ResolvedProfile) -> Ac
         key,
         api_call: AtomicU8::new(ROUTE_UNKNOWN),
     };
-    let deadline = tokio::time::Instant::now() + READ_BUDGET;
+    let deadline = tokio::time::Instant::now() + budgets.read;
     let files = match tokio::time::timeout_at(deadline, management.credentials()).await {
         Ok(Ok(files)) => files,
         Ok(Err((state, detail))) => {
@@ -134,10 +179,10 @@ pub async fn read_account_limits(http: &Client, profile: &ResolvedProfile) -> Ac
                     ..base
                 };
             }
-            let read = read_account(management, &file, base.clone());
+            let read = read_account(management, &file, base.clone(), deadline, budgets);
             match tokio::time::timeout_at(deadline, read).await {
                 Ok(account) => account,
-                Err(_) => out_of_time(&file, base),
+                Err(_) => out_of_time(&file, base, budgets.read),
             }
         })
         .buffered(CONCURRENCY)
@@ -148,8 +193,8 @@ pub async fn read_account_limits(http: &Client, profile: &ResolvedProfile) -> Ac
 
 /// An account whose live read did not finish within the profile's budget:
 /// what the proxy last observed when it has that, else an error.
-fn out_of_time(file: &Value, mut account: AccountLimit) -> AccountLimit {
-    let late = format!("the read did not finish within {}s", READ_BUDGET.as_secs());
+fn out_of_time(file: &Value, mut account: AccountLimit, budget: Duration) -> AccountLimit {
+    let late = format!("the read did not finish within {}s", budget.as_secs());
     let (observed, plan) = observed_windows(&account.provider, file, account.checked_at);
     if observed.is_empty() {
         account.state = AccountLimitState::Error;
@@ -430,9 +475,6 @@ struct Reading {
     windows: Vec<LimitWindow>,
     plan: Option<String>,
     reset_credits: Option<u32>,
-    /// The account's identity when the read learned it (Antigravity's
-    /// Google account id).
-    identity: Option<String>,
 }
 
 /// The account as listed, before any read: identity, plan hint, cooldown.
@@ -528,6 +570,8 @@ async fn read_account(
     management: &Management<'_>,
     file: &Value,
     base: AccountLimit,
+    deadline: tokio::time::Instant,
+    budgets: Budgets,
 ) -> AccountLimit {
     let mut account = base;
     if file.get("disabled").and_then(Value::as_bool) == Some(true) {
@@ -535,10 +579,41 @@ async fn read_account(
         return account;
     }
     let auth_index = account.id.clone();
+    // Who the account is, as a step of its own: whichever quota path answers
+    // (a direct read, a plugin, the passive signals or none), the account is
+    // named the same way.
+    let identity = async {
+        if account.provider != "antigravity" {
+            return None;
+        }
+        let until = optional_deadline(budgets.identity, deadline);
+        tokio::time::timeout_at(until, google_account(management, &auth_index))
+            .await
+            .ok()
+            .flatten()
+    };
+    let quota = read_quota(management, file, &account, deadline, budgets);
+    let ((reading, failure), google) = futures::join!(quota, identity);
+    if let Some(google) = google {
+        name_antigravity(&mut account, file, google);
+    }
+    settle(account, file, reading, failure)
+}
+
+/// The live read of an account's quota: the provider's own endpoint, else
+/// the credential's quota plugin. Answers the reading, or why there is none.
+async fn read_quota(
+    management: &Management<'_>,
+    file: &Value,
+    account: &AccountLimit,
+    deadline: tokio::time::Instant,
+    budgets: Budgets,
+) -> (Option<Reading>, Option<Failure>) {
+    let auth_index = account.id.as_str();
     let live = match account.provider.as_str() {
-        "codex" => Some(read_codex(management, &auth_index, file).await),
-        "claude" => Some(read_claude(management, &auth_index).await),
-        "antigravity" => Some(read_antigravity(management, &auth_index, file).await),
+        "codex" => Some(read_codex(management, auth_index, file, deadline, budgets).await),
+        "claude" => Some(read_claude(management, auth_index).await),
+        "antigravity" => Some(read_antigravity(management, auth_index, file).await),
         _ => None,
     };
     let mut failure = None;
@@ -552,7 +627,7 @@ async fn read_account(
     };
     if reading.is_none() && file.get("supports_quota").and_then(Value::as_bool) == Some(true) {
         let plugin = text(file, "quota_plugin_id");
-        match management.quota_fetch(&auth_index, plugin.as_deref()).await {
+        match management.quota_fetch(auth_index, plugin.as_deref()).await {
             Ok(value) => {
                 reading = Some(plugin_reading(&value));
                 failure = None;
@@ -562,12 +637,17 @@ async fn read_account(
             Err(_) => {}
         }
     }
+    (reading, failure)
+}
+
+/// The account with what its reading (or failure) says.
+fn settle(
+    mut account: AccountLimit,
+    file: &Value,
+    reading: Option<Reading>,
+    failure: Option<Failure>,
+) -> AccountLimit {
     if let Some(reading) = reading {
-        // A read that learned the account (Antigravity's Google account)
-        // names it over the listing's email.
-        if reading.identity.is_some() {
-            account.identity = reading.identity;
-        }
         account.windows = reading.windows;
         account.plan = reading.plan.or(account.plan);
         account.reset_credits = reading.reset_credits;
@@ -610,6 +690,8 @@ async fn read_codex(
     management: &Management<'_>,
     auth_index: &str,
     file: &Value,
+    deadline: tokio::time::Instant,
+    budgets: Budgets,
 ) -> Result<Reading, Failure> {
     let mut header = Map::new();
     header.insert("Authorization".into(), "Bearer $TOKEN$".into());
@@ -622,17 +704,21 @@ async fn read_codex(
     {
         header.insert("Chatgpt-Account-Id".into(), account.into());
     }
-    let body = management
-        .api_call(auth_index, "GET", CODEX_USAGE_URL, header.clone(), None)
-        .await?;
-    let usage = parse_body(&body)?;
-    let mut reading = codex_usage(&usage);
-    // Reset credits are a nicety: a failure, or an answer slower than
-    // [`CREDITS_BUDGET`], leaves them unreported and keeps the usage.
-    let credits = management.api_call(auth_index, "GET", CODEX_CREDITS_URL, header, None);
-    if let Ok(Ok(body)) = tokio::time::timeout(CREDITS_BUDGET, credits).await
-        && let Ok(credits) = serde_json::from_str::<Value>(&body)
-    {
+    // Reset credits are a nicety asked beside the usage: a failure, or an
+    // answer past their own budget, leaves them unreported, and waiting for
+    // them never takes the usage past the profile's deadline.
+    let until = optional_deadline(budgets.credits, deadline);
+    let credits = async {
+        let call = management.api_call(auth_index, "GET", CODEX_CREDITS_URL, header.clone(), None);
+        match tokio::time::timeout_at(until, call).await {
+            Ok(Ok(body)) => serde_json::from_str::<Value>(&body).ok(),
+            _ => None,
+        }
+    };
+    let usage = management.api_call(auth_index, "GET", CODEX_USAGE_URL, header.clone(), None);
+    let (usage, credits) = futures::join!(usage, credits);
+    let mut reading = codex_usage(&parse_body(&usage?)?);
+    if let Some(credits) = credits {
         reading.reset_credits = Some(codex_reset_credits(&credits, Utc::now()));
     }
     Ok(reading)
@@ -670,7 +756,6 @@ fn codex_usage(usage: &Value) -> Reading {
         windows,
         plan: plan.map(|plan| plan_label(&plan)),
         reset_credits: None,
-        identity: None,
     }
 }
 
@@ -898,29 +983,53 @@ async fn read_antigravity(
     if windows.is_empty() {
         return Err(failure.unwrap_or_else(|| Failure::new("Antigravity reported no quota")));
     }
-    // The credential is named by its Google account, the same fingerprint
-    // a local Antigravity read takes, whether or not the listing has an
-    // email; the email stands in only when `userinfo` cannot be read.
-    let mut header = Map::new();
-    header.insert("Authorization".into(), "Bearer $TOKEN$".into());
-    let info = management
-        .api_call(auth_index, "GET", cloud_code::USERINFO_URL, header, None)
-        .await
-        .ok()
-        .and_then(|reply| serde_json::from_str::<Value>(&reply).ok());
-    let identity = info.as_ref().and_then(|info| {
-        text(info, "id")
-            .map(|id| identity::google_account_identity(&id))
-            .or_else(|| {
-                text(info, "email")
-                    .and_then(|email| identity::email_identity("antigravity", &email))
-            })
-    });
     Ok(Reading {
         windows,
-        identity,
         ..Reading::default()
     })
+}
+
+/// What Google's `userinfo` says about the credential's account.
+#[derive(Debug, Default)]
+struct GoogleAccount {
+    id: Option<String>,
+    email: Option<String>,
+}
+
+/// Asks `userinfo` through the credential; `None` when it cannot be read.
+async fn google_account(management: &Management<'_>, auth_index: &str) -> Option<GoogleAccount> {
+    let mut header = Map::new();
+    header.insert("Authorization".into(), "Bearer $TOKEN$".into());
+    let reply = management
+        .api_call(auth_index, "GET", cloud_code::USERINFO_URL, header, None)
+        .await
+        .ok()?;
+    let info = serde_json::from_str::<Value>(&reply).ok()?;
+    Some(GoogleAccount {
+        id: text(&info, "id"),
+        email: text(&info, "email"),
+    })
+}
+
+/// Names an Antigravity credential by its Google account, the fingerprint a
+/// local Antigravity read takes too, with its email as an alias; by its
+/// email when Google gave no account id.
+fn name_antigravity(account: &mut AccountLimit, file: &Value, google: GoogleAccount) {
+    let email = text(file, "email").or(google.email);
+    let email_key = email
+        .as_deref()
+        .and_then(|email| identity::email_identity("antigravity", email));
+    match google.id {
+        Some(id) => {
+            account.identity = Some(identity::google_account_identity(&id));
+            account.aliases = email_key.into_iter().collect();
+        }
+        None => {
+            if account.identity.is_none() {
+                account.identity = email_key;
+            }
+        }
+    }
 }
 
 /// Windows from a quota plugin's `QuotaFetchResponse`.
@@ -941,7 +1050,6 @@ fn plugin_reading(value: &Value) -> Reading {
         windows,
         plan,
         reset_credits: None,
-        identity: None,
     }
 }
 
@@ -1322,7 +1430,7 @@ mod tests {
             "X-Codex-Primary-Used-Percent": "90",
             "X-Codex-Primary-Window-Minutes": "300"
         }}});
-        let account = out_of_time(&seen, account_base(&seen, at(1_796_000_000)));
+        let account = out_of_time(&seen, account_base(&seen, at(1_796_000_000)), READ_BUDGET);
         assert_eq!(account.state, AccountLimitState::Ok);
         assert_eq!(account.windows.len(), 1);
         assert!(account.windows[0].observed);
@@ -1334,9 +1442,118 @@ mod tests {
         );
 
         let unseen = json!({"auth_index": "2", "provider": "codex"});
-        let account = out_of_time(&unseen, account_base(&unseen, at(1_796_000_000)));
+        let account = out_of_time(&unseen, account_base(&unseen, at(1_796_000_000)), READ_BUDGET);
         assert_eq!(account.state, AccountLimitState::Error);
         assert!(account.windows.is_empty());
+    }
+
+    /// A management API whose Codex usage answers just inside a short
+    /// profile budget, while both optional calls answer far too late.
+    async fn slow_optional_calls() -> wiremock::MockServer {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let reply = |status: u16, body: Value, delay: Duration| {
+            ResponseTemplate::new(200)
+                .set_delay(delay)
+                .set_body_json(json!({"status_code": status, "body": body.to_string()}))
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v0/management/auth-files"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(1000))
+                    .set_body_json(json!({"files": [
+                        {"auth_index": "1", "provider": "codex"},
+                        {"auth_index": "2", "provider": "antigravity",
+                         "email": format!("ag@{}", "example.test")}
+                    ]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(body_partial_json(json!({"url": CODEX_USAGE_URL})))
+            .respond_with(reply(
+                200,
+                json!({"rate_limit": {"primary_window": {"used_percent": 10, "limit_window_seconds": 18_000}}}),
+                Duration::from_millis(1700),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(body_partial_json(json!({"url": CODEX_CREDITS_URL})))
+            .respond_with(reply(200, json!({"credits": []}), Duration::from_secs(6)))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(body_partial_json(json!({"url": cloud_code::USERINFO_URL})))
+            .respond_with(reply(200, json!({"id": "1234567890"}), Duration::from_secs(6)))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(body_partial_json(json!({
+                "url": format!("{}/v1internal:retrieveUserQuotaSummary", cloud_code::DAILY_ENDPOINT),
+            })))
+            .respond_with(reply(
+                200,
+                json!({"groups": [{"displayName": "Gemini", "buckets": [
+                    {"bucketId": "daily", "window": "daily", "remainingFraction": 0.5}
+                ]}]}),
+                Duration::ZERO,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(body_partial_json(json!({
+                "url": format!("{}/v1internal:retrieveUserQuotaSummary", cloud_code::PROD_ENDPOINT),
+            })))
+            .respond_with(reply(503, json!({}), Duration::ZERO))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn optional_calls_never_cost_the_reading_they_accompany_at_the_deadline() {
+        let server = slow_optional_calls().await;
+        let profile = ResolvedProfile {
+            id: h4rn_protocol::ProxyProfileId::new("home"),
+            name: "home".into(),
+            base_url: format!("{}/v1", server.uri()),
+            default: true,
+            management_key: Some(["mgmt", "fixture"].join("-")),
+            has_management_key: true,
+            access_keys: Vec::new(),
+            harnesses: Vec::new(),
+        };
+        // Listing takes 1 s and Codex usage 1.7 s more, inside a 3 s
+        // profile; credits and userinfo would each take 6 s.
+        let budgets = Budgets {
+            read: Duration::from_secs(3),
+            credits: Duration::from_secs(1),
+            identity: Duration::from_secs(1),
+        };
+        let started = std::time::Instant::now();
+        let source = read_with(&Client::new(), &profile, budgets).await;
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        let codex = &source.accounts[0];
+        assert_eq!(codex.state, AccountLimitState::Ok, "{:?}", codex.detail);
+        assert_eq!(codex.windows.len(), 1);
+        assert!(!codex.windows[0].observed, "the live usage, not a fallback");
+        assert_eq!(codex.reset_credits, None);
+        let antigravity = &source.accounts[1];
+        assert_eq!(antigravity.state, AccountLimitState::Ok, "{:?}", antigravity.detail);
+        assert_eq!(antigravity.windows.len(), 1);
+        // Without userinfo in time, the listed email names it.
+        assert_eq!(
+            antigravity.identity,
+            identity::email_identity("antigravity", &format!("ag@{}", "example.test"))
+        );
     }
 
     #[test]

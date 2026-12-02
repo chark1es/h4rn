@@ -22,9 +22,12 @@
 //!   token's beside it, else personal.
 //! - The account is named by its Google account on every path: Google's
 //!   `userinfo` id is fingerprinted (the key the CLIProxyAPI reader uses too,
-//!   so the account is listed once). Only when `userinfo` cannot be read (an
-//!   expired sign-in, a failed call) does the email name it. Neither the
-//!   token nor a response body is ever logged or returned.
+//!   so the account is listed once), with the email key as an alias. Only
+//!   when `userinfo` cannot be read (an expired sign-in, a failed or slow
+//!   call) does the email name it. `userinfo` is asked beside the quota
+//!   calls with [`IDENTITY_BUDGET`] of its own, so it never costs the
+//!   reading. Neither the token nor a response body is ever logged or
+//!   returned.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -53,6 +56,8 @@ pub const USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// The whole read's budget.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// The `userinfo` call's budget; it runs beside the quota calls.
+pub const IDENTITY_BUDGET: Duration = Duration::from_secs(5);
 
 /// The account's provider name.
 pub const PROVIDER: &str = "antigravity";
@@ -91,6 +96,8 @@ pub struct Endpoints {
     pub daily: String,
     /// The prod Cloud Code host.
     pub prod: String,
+    /// How long `userinfo` may take.
+    pub identity_budget: Duration,
 }
 
 impl Default for Endpoints {
@@ -100,6 +107,7 @@ impl Default for Endpoints {
             userinfo: USERINFO_URL.into(),
             daily: DAILY_ENDPOINT.into(),
             prod: PROD_ENDPOINT.into(),
+            identity_budget: IDENTITY_BUDGET,
         }
     }
 }
@@ -382,33 +390,6 @@ async fn read_inner(
             (token, project_id, business, None)
         }
     };
-    // The Google account names the account on every path, so a local
-    // sign-in and a proxy credential of one account are listed once; the
-    // email stands in only when `userinfo` cannot be read.
-    let info = get_json(http.get(&endpoints.userinfo).bearer_auth(&access_token))
-        .await
-        .ok();
-    let email = email.or_else(|| {
-        info.as_ref()
-            .and_then(|info| info.get("email"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|email| !email.is_empty())
-            .map(str::to_owned)
-    });
-    account.label.clone_from(&email);
-    account.identity = info
-        .as_ref()
-        .and_then(|info| info.get("id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(google_account_identity)
-        .or_else(|| {
-            email
-                .as_deref()
-                .and_then(|email| email_identity(PROVIDER, email))
-        });
     let hosts = if business {
         [endpoints.prod.as_str(), endpoints.daily.as_str()]
     } else {
@@ -418,44 +399,82 @@ async fn read_inner(
         Some(project) => json!({ "project": project }),
         None => json!({}),
     };
-    let mut failure = None;
-    let mut windows = Vec::new();
-    for (operation, summary) in [
-        ("retrieveUserQuotaSummary", true),
-        ("fetchAvailableModels", false),
-    ] {
-        let requests = hosts.iter().map(|host| {
-            let requested_at = Utc::now();
-            let request = http
-                .post(format!("{host}/v1internal:{operation}"))
-                .bearer_auth(&access_token)
-                .header(reqwest::header::USER_AGENT, user_agent())
-                .json(&body);
-            async move { (get_json(request).await, requested_at) }
-        });
-        for (reply, requested_at) in futures::future::join_all(requests).await {
-            match reply {
-                Ok(reply) => {
-                    let found = if summary {
-                        summary_windows(&reply, requested_at)
-                    } else {
-                        model_windows(&reply)
-                    };
-                    for window in found {
-                        if !windows
-                            .iter()
-                            .any(|seen: &LimitWindow| seen.id == window.id)
-                        {
-                            windows.push(window);
+    // Who the account is, beside the quota calls and on a budget of its
+    // own: a slow `userinfo` never costs the reading.
+    let identity = async {
+        let request = http.get(&endpoints.userinfo).bearer_auth(&access_token);
+        tokio::time::timeout(endpoints.identity_budget, get_json(request))
+            .await
+            .ok()
+            .and_then(Result::ok)
+    };
+    let quota = async {
+        let mut failure = None;
+        let mut windows: Vec<LimitWindow> = Vec::new();
+        for (operation, summary) in [
+            ("retrieveUserQuotaSummary", true),
+            ("fetchAvailableModels", false),
+        ] {
+            let requests = hosts.iter().map(|host| {
+                let requested_at = Utc::now();
+                let request = http
+                    .post(format!("{host}/v1internal:{operation}"))
+                    .bearer_auth(&access_token)
+                    .header(reqwest::header::USER_AGENT, user_agent())
+                    .json(&body);
+                async move { (get_json(request).await, requested_at) }
+            });
+            for (reply, requested_at) in futures::future::join_all(requests).await {
+                match reply {
+                    Ok(reply) => {
+                        let found = if summary {
+                            summary_windows(&reply, requested_at)
+                        } else {
+                            model_windows(&reply)
+                        };
+                        for window in found {
+                            if !windows.iter().any(|seen| seen.id == window.id) {
+                                windows.push(window);
+                            }
                         }
                     }
+                    Err(detail) => failure = failure.or(Some(detail)),
                 }
-                Err(detail) => failure = failure.or(Some(detail)),
+            }
+            if !windows.is_empty() {
+                break;
             }
         }
-        if !windows.is_empty() {
-            break;
+        (windows, failure)
+    };
+    let (info, (windows, failure)) = futures::join!(identity, quota);
+    let email = email.or_else(|| {
+        info.as_ref()
+            .and_then(|info| info.get("email"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|email| !email.is_empty())
+            .map(str::to_owned)
+    });
+    account.label.clone_from(&email);
+    let email_key = email
+        .as_deref()
+        .and_then(|email| email_identity(PROVIDER, email));
+    let google = info
+        .as_ref()
+        .and_then(|info| info.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(google_account_identity);
+    match google {
+        // The email stays an alias, so a reading that only knows it (an
+        // expired sign-in elsewhere) still pools with this one.
+        Some(google) => {
+            account.identity = Some(google);
+            account.aliases = email_key.into_iter().collect();
         }
+        None => account.identity = email_key,
     }
     if windows.is_empty() {
         account.state = AccountLimitState::Error;
@@ -798,6 +817,7 @@ mod tests {
             userinfo: format!("{}/userinfo", server.uri()),
             daily: format!("{}/daily", server.uri()),
             prod: format!("{}/prod", server.uri()),
+            identity_budget: IDENTITY_BUDGET,
         }
     }
 
@@ -1022,6 +1042,68 @@ mod tests {
         // the proxy's credential for the same account pools with it.
         assert_eq!(account.identity, Some(google_account_identity("g-42")));
         assert_eq!(account.label.as_deref(), Some(email().as_str()));
+        // The email key stays an alias, for a reading that only knows it.
+        assert_eq!(
+            account.aliases,
+            email_identity(PROVIDER, &email()).into_iter().collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_slow_userinfo_never_costs_the_reading() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/daily/v1internal:retrieveUserQuotaSummary"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(600))
+                    .set_body_json(summary()),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/prod/v1internal:retrieveUserQuotaSummary"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/userinfo"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(8))
+                    .set_body_json(json!({"id": "g-42"})),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::create_dir_all(dir.path().join("antigravity-acp")).expect("dir");
+        std::fs::write(
+            dir.path()
+                .join("antigravity-acp")
+                .join("antigravity-oauth-token"),
+            cli_token(now() + chrono::Duration::hours(1), "consumer"),
+        )
+        .expect("token");
+        let endpoints = Endpoints {
+            identity_budget: Duration::from_millis(300),
+            ..endpoints(&server)
+        };
+        let started = std::time::Instant::now();
+        let account = read_antigravity(
+            dir.path(),
+            false,
+            &reqwest::Client::new(),
+            &endpoints,
+            now(),
+        )
+        .await
+        .expect("account");
+        // As long as the quota call, not the quota call plus userinfo.
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert_eq!(account.state, AccountLimitState::Ok, "{:?}", account.detail);
+        assert!(!account.windows.is_empty());
+        assert_eq!(account.identity, email_identity(PROVIDER, &email()));
+        assert!(account.aliases.is_empty());
     }
 
     #[tokio::test]

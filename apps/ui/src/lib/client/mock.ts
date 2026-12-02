@@ -4829,6 +4829,9 @@ class MockDaemon {
       detail_code: null,
       machines: [],
       also_in: [],
+      aliases: [],
+      read_on: null,
+      stale: false,
       checked_at: checked,
       ...fields,
     });
