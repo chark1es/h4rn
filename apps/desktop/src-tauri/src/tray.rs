@@ -131,12 +131,18 @@ pub fn watch_window(app: &AppHandle) {
                 }
                 CloseAction::Minimize => {
                     api.prevent_close();
-                    // A window manager that cannot minimize leaves the window
-                    // where it was: still open, still nothing stopped.
                     if let Err(error) = target.minimize() {
                         crate::diagnostics::warn(&format!(
                             "could not minimize the window on close: {error}"
                         ));
+                        // Some window managers cannot minimize. With a tray
+                        // icon the window hides to it; without one it stays
+                        // open (Settings says Quit closes h4rn there).
+                        let tray = handle.tray_by_id(TRAY_ID).is_some();
+                        if crate::lifecycle::after_failed_minimize(tray) == Some(CloseAction::Hide)
+                        {
+                            let _ = target.hide();
+                        }
                     }
                 }
             }

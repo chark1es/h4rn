@@ -285,7 +285,7 @@ export function StartupSettings() {
           ? t("startup.closeDock")
           : trayAvailable
             ? t("startup.closeTaskbar")
-            : t("startup.trayMissing");
+            : t("startup.trayMissing", { shortcut: chordText(QUIT_BINDING) });
 
   return (
     <div className="q-group">

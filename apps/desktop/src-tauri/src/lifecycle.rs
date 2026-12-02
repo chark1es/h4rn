@@ -121,6 +121,15 @@ pub fn close_target(keep_in_tray: bool, tray_available: bool, macos: bool) -> Cl
     }
 }
 
+/// What the close button does when the window manager refuses to minimize
+/// (some Linux window managers cannot): with a tray icon, hide the window to
+/// it, since the tray brings it back; without one, keep the window where it
+/// is (Quit or Ctrl+Q closes h4rn there), because hiding would leave no way
+/// back.
+pub fn after_failed_minimize(tray_available: bool) -> Option<CloseAction> {
+    tray_available.then_some(CloseAction::Hide)
+}
+
 impl Quitting {
     fn transition(&self, step: impl Fn(u8) -> u8) -> (u8, u8) {
         let mut current = self.state.load(Ordering::SeqCst);
@@ -657,6 +666,12 @@ mod tests {
         assert_eq!(close_target(false, true, false), CloseTarget::Taskbar);
         assert_eq!(close_target(true, false, false), CloseTarget::Taskbar);
         assert_eq!(close_target(false, false, false), CloseTarget::Taskbar);
+    }
+
+    #[test]
+    fn a_window_that_cannot_minimize_hides_to_the_tray_when_there_is_one() {
+        assert_eq!(after_failed_minimize(true), Some(CloseAction::Hide));
+        assert_eq!(after_failed_minimize(false), None);
     }
 
     /// A fake spawner admitted by `gate` that pauses between creating its

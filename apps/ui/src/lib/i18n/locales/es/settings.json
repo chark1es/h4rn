@@ -59,7 +59,7 @@
     "closeTray": "Cerrar la ventana oculta h4rn en la bandeja y los hilos siguen en marcha; haz clic en el icono de la bandeja para mostrarlo",
     "closeDock": "Cerrar la ventana deja h4rn en el Dock y los hilos siguen en marcha",
     "closeTaskbar": "Cerrar la ventana minimiza h4rn y los hilos siguen en marcha",
-    "trayMissing": "No hay ningún icono en la bandeja, así que cerrar la ventana minimiza h4rn y los hilos siguen en marcha",
+    "trayMissing": "No hay ningún icono en la bandeja, así que cerrar la ventana minimiza h4rn y los hilos siguen en marcha. Si tu escritorio no puede minimizar ventanas, la ventana sigue abierta; Salir de h4rn ({{shortcut}}) la cierra",
     "quit": "Salir de h4rn",
     "quitHint": "Detiene h4rn y los hilos que ejecuta en este equipo ({{shortcut}})"
   },
