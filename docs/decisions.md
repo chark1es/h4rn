@@ -3336,7 +3336,7 @@ pressing Refresh. Each part follows T3 Code's implementation.
 command for it, so the read takes the Go key where OpenCode keeps it and asks
 `GET https://opencode.ai/zen/go/v1/usage` (5 s). Keys, in OpenCode's order: the
 active `opencode` then `opencode-go` row of the `credential` table in
-`<data>/opencode/opencode.db` (`$OPENCODE_DB` relative to that folder;
+`<data>/opencode/opencode.db`, whose `value` is `{type:"key",key,metadata?}` (`$OPENCODE_DB` relative to that folder;
 `:memory:` means none), opened read-only with a 100 ms busy timeout and skipped
 when `metadata.server` is not `https://opencode.ai/console`; then auth.json's
 `opencode-go` `{type:"api",key}` (`$OPENCODE_AUTH_CONTENT` replaces the file and
