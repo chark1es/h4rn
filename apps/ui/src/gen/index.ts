@@ -315,6 +315,7 @@ export type * from "./TerminalExit";
 export type * from "./TerminalExitNotice";
 export type * from "./TerminalId";
 export type * from "./TerminalInfo";
+export type * from "./TerminalShell";
 export type * from "./TextGenerationSettings";
 export type * from "./TextGenerationSettingsUpdate";
 export type * from "./TextGenerator";

@@ -99,6 +99,7 @@ import type { SkillSyncStatus } from "./SkillSyncStatus";
 import type { SkippedWorktree } from "./SkippedWorktree";
 import type { SubagentView } from "./SubagentView";
 import type { TerminalInfo } from "./TerminalInfo";
+import type { TerminalShell } from "./TerminalShell";
 import type { TextGenerationSettings } from "./TextGenerationSettings";
 import type { TextGenerator } from "./TextGenerator";
 import type { TextGeneratorTestReport } from "./TextGeneratorTestReport";
@@ -332,7 +333,11 @@ snapshot: string,
 /**
  * Last output sequence already contained in `snapshot`.
  */
-start_seq: number, } | { "type": "terminals", 
+start_seq: number, } | { "type": "terminal_shells", 
+/**
+ * Detected shells; the first one has `default` set.
+ */
+shells: Array<TerminalShell>, } | { "type": "terminals", 
 /**
  * Matching terminals.
  */
