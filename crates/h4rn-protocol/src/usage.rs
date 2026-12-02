@@ -412,6 +412,11 @@ pub struct AccountLimitsReport {
     /// a machine's own snapshot as stored on connect.
     #[serde(default)]
     pub remote_state: Option<AccountLimitsRemoteState>,
+    /// Connect could be read but refused or missed this machine's last
+    /// snapshot, so other machines may not list its accounts. `false` from
+    /// a daemon that predates it, and in a stored snapshot.
+    #[serde(default)]
+    pub share_failed: bool,
 }
 
 /// Whether a report includes the user's other machines.

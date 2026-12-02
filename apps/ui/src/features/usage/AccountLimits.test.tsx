@@ -95,6 +95,7 @@ function account(fields: Partial<AccountLimit> & Pick<AccountLimit, "id">): Acco
 const report: AccountLimitsReport = {
   checked_at: at(-2 * MIN),
   remote_state: null,
+  share_failed: false,
   sources: [
     {
       id: "local",
@@ -399,6 +400,7 @@ function source(fields: Partial<AccountLimitSource> & Pick<AccountLimitSource, "
 const merged: AccountLimitsReport = {
   checked_at: at(-2 * MIN),
   remote_state: "ok",
+  share_failed: false,
   sources: [
     source({
       id: "local",
@@ -566,6 +568,18 @@ describe("the Limits view across machines", () => {
     await openLimits();
     expect(
       screen.getByText("Couldn't reach Connect; other machines are shown as last seen"),
+    ).toBeTruthy();
+    cleanup();
+
+    // Connect answered but did not store this machine's snapshot.
+    resetUsageStoreForTests();
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: { ...report, remote_state: "ok", share_failed: true },
+    };
+    await openLimits();
+    expect(
+      screen.getByText("Couldn't share this machine's limits with your other machines"),
     ).toBeTruthy();
     cleanup();
     mock.app.hosts = { atlas: {}, orion: {} };

@@ -4851,6 +4851,7 @@ class MockDaemon {
     return {
       checked_at: checked,
       remote_state: "ok",
+      share_failed: false,
       sources: [
         {
           id: "local",

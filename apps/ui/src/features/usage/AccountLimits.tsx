@@ -90,8 +90,9 @@ export function showsOtherMachines(sources: AccountLimitSource[]): boolean {
 
 /**
  * One quiet line when other machines' accounts are missing: signed out of
- * Connect, Connect unreachable, or a Connect too old to share them. Nothing
- * while every machine is in.
+ * Connect, Connect unreachable, or a Connect too old to share them; or when
+ * Connect did not store this machine's own, so the others may miss it.
+ * Nothing while every machine is in.
  *
  * Unreachable and unsupported are only reported by a daemon signed in to
  * Connect, so they always show. Signed out shows only when the user has other
@@ -107,12 +108,15 @@ export function AccountLimitsRemoteNote({ phone = false }: { phone?: boolean }) 
     (state) =>
       Object.keys(state.hostSwitches ?? {}).length > 1 || Object.keys(state.hosts ?? {}).length > 1,
   );
-  if (!remote || remote === "ok") return null;
+  const shareFailed = useUsage((state) => state.accountLimits?.share_failed ?? false);
+  if (!remote || (remote === "ok" && !shareFailed)) return null;
   if (remote === "signed_out" && !otherMachines) return null;
   const text =
-    remote === "unreachable" && showsOthers
-      ? t("accountLimits.remote.unreachableStale")
-      : t(`accountLimits.remote.${remote}`);
+    remote === "ok"
+      ? t("accountLimits.remote.shareFailed")
+      : remote === "unreachable" && showsOthers
+        ? t("accountLimits.remote.unreachableStale")
+        : t(`accountLimits.remote.${remote}`);
   if (phone) return <p className="q-faint q-acct-remote">{text}</p>;
   return (
     <>

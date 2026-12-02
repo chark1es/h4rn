@@ -189,7 +189,8 @@
       "signed_out": "仅显示本机 — 登录 Connect 即可包含你的其他机器",
       "unreachable": "无法连接 Connect，仅显示本机",
       "unreachableStale": "无法连接 Connect，其他机器显示的是上次读取的数据",
-      "unsupported": "你的 Connect 服务器尚不支持共享账户限额，仅显示本机"
+      "unsupported": "你的 Connect 服务器尚不支持共享账户限额，仅显示本机",
+      "shareFailed": "无法将本机的账户限额共享给你的其他机器"
     },
     "signInExpired": "登录已过期 — 在 {{harness}} 中运行一个轮次即可续期"
   },

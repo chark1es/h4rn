@@ -25,4 +25,10 @@ checked_at: string,
  * h4rn-connect (ADR-064). `None` from a daemon that predates it, and in
  * a machine's own snapshot as stored on connect.
  */
-remote_state: AccountLimitsRemoteState | null, };
+remote_state: AccountLimitsRemoteState | null, 
+/**
+ * Connect could be read but refused or missed this machine's last
+ * snapshot, so other machines may not list its accounts. `false` from
+ * a daemon that predates it, and in a stored snapshot.
+ */
+share_failed: boolean, };

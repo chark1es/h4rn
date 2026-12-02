@@ -53,6 +53,7 @@ pub fn normalize_snapshot(body: &[u8]) -> Result<String, AppError> {
         return Err(too_many("sources", MAX_SOURCES));
     }
     report.remote_state = None;
+    report.share_failed = false;
     for source in &mut report.sources {
         if source.accounts.len() > MAX_ACCOUNTS {
             return Err(too_many("accounts in a source", MAX_ACCOUNTS));
@@ -209,6 +210,18 @@ mod tests {
         );
         // An older daemon's minimal report is fine.
         assert_eq!(code(br#"{"sources":[]}"#), "");
+
+        // Exactly at the caps a daemon trims to: stored.
+        let mut at_cap = report();
+        at_cap.sources[0].accounts = vec![at_cap.sources[0].accounts[0].clone(); MAX_ACCOUNTS];
+        at_cap.sources[0].accounts[0].aliases = vec!["a".into(); MAX_ALIASES];
+        at_cap.sources[0].accounts[0].label = Some("x".repeat(MAX_TEXT));
+        assert_eq!(code(&serde_json::to_vec(&at_cap).expect("encode")), "");
+        at_cap.sources[0].accounts.push(AccountLimit::default());
+        assert_eq!(
+            code(&serde_json::to_vec(&at_cap).expect("encode")),
+            "account_limits_too_large"
+        );
     }
 
     #[test]

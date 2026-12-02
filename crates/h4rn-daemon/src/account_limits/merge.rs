@@ -107,6 +107,7 @@ pub fn merge(
             .collect(),
         checked_at: local.checked_at,
         remote_state,
+        share_failed: false,
     }
 }
 
@@ -463,6 +464,7 @@ mod tests {
             sources,
             checked_at: at(0),
             remote_state: None,
+            share_failed: false,
         }
     }
 

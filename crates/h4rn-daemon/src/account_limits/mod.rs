@@ -164,6 +164,10 @@ struct State {
     failed: HashSet<String>,
     /// When this machine's snapshot was last pushed.
     pushed_at: Option<Instant>,
+    /// Whether connect refused or missed the last push.
+    share_failed: bool,
+    /// Whether a trimmed snapshot has been logged, so it is said once.
+    trim_logged: bool,
 }
 
 /// Which sources a report reads again instead of taking from the cache.
@@ -336,7 +340,9 @@ impl AccountLimitService {
                 // publication pushes whatever the gap.
                 self.lock().pushed_at = None;
             }
-            let merged = merge::merge(&local.report, &this, &snapshots, Some(state));
+            let mut merged = merge::merge(&local.report, &this, &snapshots, Some(state));
+            merged.share_failed =
+                state == AccountLimitsRemoteState::Ok && self.lock().share_failed;
             if share {
                 let _ = self.changes.send(merged.clone());
             }
@@ -457,6 +463,7 @@ impl AccountLimitService {
             sources,
             checked_at: Utc::now(),
             remote_state: None,
+            share_failed: false,
         };
         LocalRead {
             report,
@@ -579,21 +586,45 @@ impl AccountLimitService {
         {
             return;
         }
-        let snapshot = snapshot_of(local);
-        match tokio::time::timeout(REMOTE_TIMEOUT, remote.push(&snapshot)).await {
-            Ok(Ok(())) => {}
+        let mut snapshot = snapshot_of(local);
+        let trimmed = trim_snapshot(&mut snapshot);
+        if trimmed > 0 {
+            let first = !std::mem::replace(&mut self.lock().trim_logged, true);
+            if first {
+                tracing::info!(
+                    accounts_left_out = trimmed,
+                    "this machine's account limits are past connect's size limits; sharing the \
+                     first accounts only"
+                );
+            }
+        }
+        let failed = match tokio::time::timeout(REMOTE_TIMEOUT, remote.push(&snapshot)).await {
+            Ok(Ok(()) | Err(RemoteError::SignedOut)) => false,
             Ok(Err(RemoteError::Unsupported)) => {
                 tracing::debug!("connect has no account-limit routes; not sharing this machine's");
                 *self.remote_read.lock().await = Some(remote_read(
                     AccountLimitsRemoteState::Unsupported,
                     Vec::new(),
                 ));
+                false
             }
             Ok(Err(error)) => {
                 tracing::debug!(?error, "could not share this machine's account limits");
+                true
             }
-            Err(_) => tracing::debug!("connect did not take this machine's account limits in time"),
+            Err(_) => {
+                tracing::debug!("connect did not take this machine's account limits in time");
+                true
+            }
+        };
+        let mut state = self.lock();
+        if failed && !state.share_failed {
+            tracing::warn!(
+                "connect did not store this machine's account limits; other machines may not \
+                 list them until a later read is shared"
+            );
         }
+        state.share_failed = failed;
     }
 
     /// What each source covers right now.
@@ -943,6 +974,94 @@ fn snapshot_of(local: &AccountLimitsReport) -> AccountLimitsReport {
     snapshot
 }
 
+/// Cuts this machine's snapshot down to what connect stores (the caps in
+/// `h4rn_protocol`), deterministically: the first sources, the first
+/// accounts of each, the first windows and aliases of each, each text field
+/// cut to its length limit; then, while the whole is still too large, the
+/// last account of the source with the most accounts goes. Answers how many
+/// accounts were left out.
+fn trim_snapshot(snapshot: &mut AccountLimitsReport) -> usize {
+    use h4rn_protocol::{
+        ACCOUNT_LIMITS_MAX_ACCOUNTS, ACCOUNT_LIMITS_MAX_ALIASES, ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES,
+        ACCOUNT_LIMITS_MAX_SOURCES, ACCOUNT_LIMITS_MAX_TEXT, ACCOUNT_LIMITS_MAX_WINDOWS,
+    };
+    fn cut(text: &mut String) {
+        if let Some((at, _)) = text.char_indices().nth(ACCOUNT_LIMITS_MAX_TEXT) {
+            text.truncate(at);
+        }
+    }
+    fn cut_optional(text: &mut Option<String>) {
+        if let Some(text) = text {
+            cut(text);
+        }
+    }
+    let mut left_out: usize = snapshot
+        .sources
+        .iter()
+        .skip(ACCOUNT_LIMITS_MAX_SOURCES)
+        .map(|source| source.accounts.len())
+        .sum();
+    snapshot.sources.truncate(ACCOUNT_LIMITS_MAX_SOURCES);
+    for source in &mut snapshot.sources {
+        left_out += source
+            .accounts
+            .len()
+            .saturating_sub(ACCOUNT_LIMITS_MAX_ACCOUNTS);
+        source.accounts.truncate(ACCOUNT_LIMITS_MAX_ACCOUNTS);
+        cut(&mut source.id);
+        cut(&mut source.label);
+        cut_optional(&mut source.detail);
+        cut_optional(&mut source.hub);
+        for account in &mut source.accounts {
+            account.windows.truncate(ACCOUNT_LIMITS_MAX_WINDOWS);
+            account.aliases.truncate(ACCOUNT_LIMITS_MAX_ALIASES);
+            cut(&mut account.id);
+            cut(&mut account.provider);
+            cut_optional(&mut account.label);
+            cut_optional(&mut account.plan);
+            cut_optional(&mut account.detail);
+            cut_optional(&mut account.identity);
+            account.aliases.iter_mut().for_each(cut);
+            for window in &mut account.windows {
+                cut(&mut window.id);
+                cut_optional(&mut window.label);
+                cut_optional(&mut window.unit);
+            }
+        }
+    }
+    let size = |snapshot: &AccountLimitsReport| serde_json::to_vec(snapshot).map_or(0, |b| b.len());
+    let mut total = size(snapshot);
+    while total > ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES {
+        // Drop from the source with the most accounts (the last one of
+        // equals) until the estimate fits, then measure again.
+        let mut over = total - ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES;
+        let mut dropped_any = false;
+        while over > 0 {
+            let Some(index) = snapshot
+                .sources
+                .iter()
+                .enumerate()
+                .filter(|(_, source)| !source.accounts.is_empty())
+                .max_by_key(|(index, source)| (source.accounts.len(), *index))
+                .map(|(index, _)| index)
+            else {
+                break;
+            };
+            let account = snapshot.sources[index].accounts.pop().expect("non-empty");
+            // Its JSON and the comma before it.
+            over = over.saturating_sub(serde_json::to_vec(&account).map_or(1, |b| b.len() + 1));
+            left_out += 1;
+            dropped_any = true;
+        }
+        if !dropped_any {
+            // Nothing left to drop: whatever remains goes as it is.
+            break;
+        }
+        total = size(snapshot);
+    }
+    left_out
+}
+
 /// Whether `kind` keeps using its own signed-in account while a proxy
 /// toggle routes it.
 ///
@@ -1001,6 +1120,7 @@ mod tests {
         fetch: Mutex<Result<Vec<AccountLimitsMachineSnapshot>, RemoteError>>,
         fetches: AtomicUsize,
         pushes: Mutex<Vec<AccountLimitsReport>>,
+        push_error: Mutex<Option<RemoteError>>,
     }
 
     impl FakeRemote {
@@ -1013,6 +1133,7 @@ mod tests {
                 fetch: Mutex::new(fetch),
                 fetches: AtomicUsize::new(0),
                 pushes: Mutex::new(Vec::new()),
+                push_error: Mutex::new(None),
             })
         }
 
@@ -1033,6 +1154,9 @@ mod tests {
 
         async fn push(&self, report: &AccountLimitsReport) -> Result<(), RemoteError> {
             self.pushes.lock().expect("pushes").push(report.clone());
+            if let Some(error) = self.push_error.lock().expect("push").clone() {
+                return Err(error);
+            }
             match &*self.fetch.lock().expect("fetch") {
                 Err(RemoteError::Unsupported) => Err(RemoteError::Unsupported),
                 _ => Ok(()),
@@ -1575,6 +1699,86 @@ mod tests {
         assert_eq!(account.state, AccountLimitState::Error);
         assert_eq!(account.detail.as_deref(), Some("the CLI could not be started"));
         assert_eq!(limits.reads(), 0, "the read never started");
+    }
+
+    fn many_accounts(count: usize, detail: usize) -> AccountLimitSource {
+        AccountLimitSource {
+            id: "home".into(),
+            kind: AccountLimitSourceKind::Proxy,
+            accounts: (0..count)
+                .map(|index| AccountLimit {
+                    id: index.to_string(),
+                    provider: "codex".into(),
+                    detail: Some("x".repeat(detail)),
+                    ..AccountLimit::default()
+                })
+                .collect(),
+            ..AccountLimitSource::default()
+        }
+    }
+
+    #[test]
+    fn a_snapshot_is_trimmed_to_connects_caps_and_one_at_them_is_left_alone() {
+        use h4rn_protocol::{ACCOUNT_LIMITS_MAX_ACCOUNTS, ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES};
+        let bytes = |report: &AccountLimitsReport| serde_json::to_vec(report).expect("json").len();
+
+        // Exactly at the account cap: nothing goes.
+        let mut at_cap = AccountLimitsReport {
+            sources: vec![many_accounts(ACCOUNT_LIMITS_MAX_ACCOUNTS, 0)],
+            ..AccountLimitsReport::default()
+        };
+        assert!(bytes(&at_cap) <= ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES);
+        let before = at_cap.clone();
+        assert_eq!(trim_snapshot(&mut at_cap), 0);
+        assert_eq!(at_cap, before);
+
+        // One shared hub with 300 credentials: the first 256 are shared.
+        let mut hub = AccountLimitsReport {
+            sources: vec![many_accounts(300, 0)],
+            ..AccountLimitsReport::default()
+        };
+        assert_eq!(trim_snapshot(&mut hub), 300 - ACCOUNT_LIMITS_MAX_ACCOUNTS);
+        let ids: Vec<&str> = hub.sources[0].accounts.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids.len(), ACCOUNT_LIMITS_MAX_ACCOUNTS);
+        assert_eq!((ids[0], ids[ids.len() - 1]), ("0", "255"));
+
+        // Over the byte cap: the largest source loses its last accounts until
+        // the whole fits, the same way every time.
+        let mut large = AccountLimitsReport {
+            sources: vec![many_accounts(200, 500), many_accounts(300, 500)],
+            ..AccountLimitsReport::default()
+        };
+        assert!(bytes(&large) > ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES);
+        let mut again = large.clone();
+        let dropped = trim_snapshot(&mut large);
+        assert!(dropped > 0);
+        assert!(bytes(&large) <= ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES, "{}", bytes(&large));
+        assert_eq!(trim_snapshot(&mut again), dropped);
+        assert_eq!(again, large);
+        assert_eq!(large.sources[0].accounts[0].id, "0");
+        // Long text is cut to the field limit.
+        let mut long = AccountLimitsReport {
+            sources: vec![many_accounts(1, 2_000)],
+            ..AccountLimitsReport::default()
+        };
+        trim_snapshot(&mut long);
+        assert_eq!(
+            long.sources[0].accounts[0].detail.as_deref().map(str::len),
+            Some(h4rn_protocol::ACCOUNT_LIMITS_MAX_TEXT)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_push_is_reported_once_connect_can_be_read() {
+        let remote = FakeRemote::new(Some("m-this"), Ok(Vec::new()));
+        *remote.push_error.lock().expect("push") = Some(RemoteError::Failed("HTTP 413".into()));
+        let (service, _dir) = service(Some(Arc::clone(&remote)));
+        let report = service.report(true).await;
+        assert_eq!(report.remote_state, Some(AccountLimitsRemoteState::Ok));
+        assert!(report.share_failed);
+        *remote.push_error.lock().expect("push") = None;
+        service.lock().pushed_at = None;
+        assert!(!service.report(true).await.share_failed);
     }
 
     #[test]
