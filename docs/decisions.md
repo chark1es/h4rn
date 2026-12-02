@@ -3099,7 +3099,13 @@ a repository or gone again. A half-clone (this repository's `origin`, no
 commit) is never registered as the repository; when the record names it as
 h4rn's own leftover (the wait ran out, or the daemon was killed), the next
 clone into that folder removes it and clones there instead of moving to
-`<repository>-<owner>`. A half-clone h4rn did not record is left alone.
+`<repository>-<owner>`. It is removed only while it holds nothing but
+`.git` (what git leaves when stopped before checking anything out) and no
+running clone owns it, checked under the lock a new clone registers under; a
+folder with any other file in it may be the person's and is left alone. A
+record whose folder no longer exists is dropped when the daemon starts, so a
+folder made there later is never taken for h4rn's. A half-clone h4rn did not
+record is left alone.
 
 **The managed folder.** Clones without an explicit parent go into one folder,
 `~/h4rn` unless the person sets another (`get_project_settings`,

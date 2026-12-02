@@ -128,11 +128,19 @@ impl ProjectService {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => ProjectsFile::default(),
             Err(error) => return Err(error.into()),
         };
-        let unfinished = std::fs::read(data_dir.join(UNFINISHED_FILE))
+        let recorded: Vec<Unfinished> = std::fs::read(data_dir.join(UNFINISHED_FILE))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        Ok(Self {
+        // A record whose folder is gone has nothing left to reclaim; a folder
+        // made there later is someone else's.
+        let unfinished: Vec<Unfinished> = recorded
+            .iter()
+            .filter(|leftover| leftover.path.exists())
+            .cloned()
+            .collect();
+        let pruned = unfinished.len() != recorded.len();
+        let service = Self {
             path,
             host,
             home,
@@ -143,7 +151,11 @@ impl ProjectService {
             clone_events: broadcast::channel(256).0,
             stall_timeout: STALL_TIMEOUT,
             fs: None,
-        })
+        };
+        if pruned {
+            service.save_unfinished(&lock(&service.unfinished));
+        }
+        Ok(service)
     }
 
     /// Stops a clone after this long without progress instead of
@@ -602,7 +614,14 @@ impl ProjectService {
     /// lock a new clone is registered under, so a folder that belongs to a
     /// running clone (one that started after the caller looked) is never
     /// removed.
+    ///
+    /// Only a folder that holds nothing but `.git` is removed: what git
+    /// leaves when it is stopped before checking anything out. A folder with
+    /// any other file in it may be the person's, whatever the record says.
     fn reclaim_leftover(&self, leftover: &Unfinished) -> bool {
+        if !holds_only_git(&leftover.path) {
+            return false;
+        }
         let jobs = lock(&self.clones);
         if jobs.values().any(|job| {
             job.clone.state == CloneState::Running && same_folder(&job.path, &leftover.path)
@@ -1134,6 +1153,24 @@ fn folder_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Whether `path` is a folder whose only entry is `.git`.
+fn holds_only_git(path: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return false;
+    };
+    let mut saw_git = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        if entry.file_name() != ".git" {
+            return false;
+        }
+        saw_git = true;
+    }
+    saw_git
 }
 
 fn is_empty_dir(path: &Path) -> bool {
@@ -1720,6 +1757,64 @@ mod tests {
             path: path.to_path_buf(),
             ended_at: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_recorded_half_clone_with_the_persons_files_in_it_is_never_removed() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let origin = home.path().join("src/acme/api");
+        if !origin_repo(&origin) {
+            eprintln!("git is not available; skipping the clone test");
+            return;
+        }
+        let url = format!("file://{}", origin.display());
+        let partial = home.path().join("h4rn/api");
+        // h4rn recorded a clone here once; the person has since made the
+        // folder again, with the same origin, and put their own work in it.
+        half_clone(&partial, &url);
+        std::fs::write(partial.join("notes.md"), "mine").unwrap();
+        service(data.path(), home.path()).note_unfinished(Unfinished {
+            path: partial.clone(),
+            fresh: true,
+        });
+
+        let projects = Arc::new(service(data.path(), home.path()));
+        let mut events = projects.subscribe_clones();
+        let started = projects.start_clone(&url, None, None, None).await.unwrap();
+        assert_eq!(Path::new(&started.path), home.path().join("h4rn/api-acme"));
+        let done = until_ended(&mut events, &started.clone_id).await;
+        assert_eq!(done.state, CloneState::Done, "{:?}", done.error);
+        assert_eq!(
+            std::fs::read_to_string(partial.join("notes.md")).unwrap(),
+            "mine"
+        );
+    }
+
+    #[test]
+    fn records_of_folders_that_are_gone_are_dropped_at_start() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let kept = home.path().join("h4rn/kept");
+        std::fs::create_dir_all(&kept).unwrap();
+        let first = service(data.path(), home.path());
+        for path in [kept.clone(), home.path().join("h4rn/gone")] {
+            first.note_unfinished(Unfinished { path, fresh: true });
+        }
+        drop(first);
+
+        let reopened = service(data.path(), home.path());
+        assert_eq!(
+            *lock(&reopened.unfinished),
+            vec![Unfinished {
+                path: kept.clone(),
+                fresh: true
+            }]
+        );
+        let stored: Vec<Unfinished> =
+            serde_json::from_slice(&std::fs::read(data.path().join(UNFINISHED_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(stored.len(), 1, "the file is rewritten without it");
     }
 
     #[tokio::test]
