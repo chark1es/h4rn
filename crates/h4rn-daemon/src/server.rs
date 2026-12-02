@@ -1668,11 +1668,11 @@ impl Connection {
                 let tx = self.tx.clone();
                 let frame_limit = self.frame_limit();
                 tokio::spawn(async move {
-                    let frame =
-                        match handlers::account_limits::handle_deferred(&state, body).await {
-                            Ok(body) => response_frame(id, body, frame_limit),
-                            Err(error) => error_frame(id, error),
-                        };
+                    let frame = match handlers::account_limits::handle_deferred(&state, body).await
+                    {
+                        Ok(body) => response_frame(id, body, frame_limit),
+                        Err(error) => error_frame(id, error),
+                    };
                     let _ = tx.send(Outbound::Text(frame)).await;
                 });
                 return None;

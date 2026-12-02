@@ -4,10 +4,10 @@
 use h4rn_protocol::{ClientRequest, ProtoError, ProtoErrorCode, ResponseBody, ServerFrame, Topic};
 use tokio::task::JoinHandle;
 
-use crate::server::{AppState, Connection};
 use crate::server::forward::{
     ForwardConfig, ForwardContext, ForwardFrame, FullPolicy, LagPolicy, forward_loop,
 };
+use crate::server::{AppState, Connection};
 
 /// Requests owned by this service.
 pub(super) fn matches(request: &ClientRequest) -> bool {

@@ -265,7 +265,9 @@ fn workspace_resolver(entries: &[Entry]) -> impl Fn(&str) -> Option<String> + us
     move |identity: &str| {
         // Conservative: an alias two identities claim names neither.
         let identity = match claimed.get(identity) {
-            Some(owners) if owners.len() == 1 => owners.iter().next().map_or(identity, String::as_str),
+            Some(owners) if owners.len() == 1 => {
+                owners.iter().next().map_or(identity, String::as_str)
+            }
             _ => identity,
         };
         if identity.contains(WORKSPACE_SEPARATOR) {
@@ -801,19 +803,33 @@ mod tests {
         let merged = merge(
             &report(vec![local(vec![local_sign_in]), here]),
             &this(),
-            &[snapshot("orion", vec![proxy("office", Some("hub-1"), vec![theirs.clone()])])],
+            &[snapshot(
+                "orion",
+                vec![proxy("office", Some("hub-1"), vec![theirs.clone()])],
+            )],
             None,
         );
         // Folded by credential, the hub's account keeps orion's Google
         // account and so pools with the local sign-in.
-        assert_eq!(shape(&merged), ids(&[("this/local", &["antigravity"])]), "{merged:?}");
+        assert_eq!(
+            shape(&merged),
+            ids(&[("this/local", &["antigravity"])]),
+            "{merged:?}"
+        );
 
         // The first reader only knew the email; the Google account wins.
-        let here = proxy("home", Some("hub-1"), vec![antigravity("9", email.clone(), 10.0, 0)]);
+        let here = proxy(
+            "home",
+            Some("hub-1"),
+            vec![antigravity("9", email.clone(), 10.0, 0)],
+        );
         let merged = merge(
             &report(vec![here]),
             &this(),
-            &[snapshot("orion", vec![proxy("office", Some("hub-1"), vec![theirs])])],
+            &[snapshot(
+                "orion",
+                vec![proxy("office", Some("hub-1"), vec![theirs])],
+            )],
             None,
         );
         let kept = &merged.sources[0].accounts[0];
@@ -831,28 +847,41 @@ mod tests {
         let mut proxied = antigravity("9", Some(google_account_identity("1")), 20.0, 1);
         proxied.aliases = email.clone().into_iter().collect();
         let merged = merge(
-            &report(vec![local(vec![expired.clone()]), proxy("home", None, vec![proxied.clone()])]),
+            &report(vec![
+                local(vec![expired.clone()]),
+                proxy("home", None, vec![proxied.clone()]),
+            ]),
             &this(),
             &[],
             None,
         );
         assert_eq!(shape(&merged), ids(&[("this/local", &["antigravity"])]));
         let kept = &merged.sources[0].accounts[0];
-        assert_eq!(kept.state, AccountLimitState::Ok, "the proxy's reading is shown");
+        assert_eq!(
+            kept.state,
+            AccountLimitState::Ok,
+            "the proxy's reading is shown"
+        );
         assert_eq!(kept.identity, Some(google_account_identity("1")));
 
         // Two Google accounts claim the email: neither takes the sign-in.
         let mut other = antigravity("10", Some(google_account_identity("2")), 20.0, 1);
         other.aliases = email.into_iter().collect();
         let merged = merge(
-            &report(vec![local(vec![expired]), proxy("home", None, vec![proxied, other])]),
+            &report(vec![
+                local(vec![expired]),
+                proxy("home", None, vec![proxied, other]),
+            ]),
             &this(),
             &[],
             None,
         );
         assert_eq!(
             shape(&merged),
-            ids(&[("this/local", &["antigravity"]), ("this/home", &["9", "10"])])
+            ids(&[
+                ("this/local", &["antigravity"]),
+                ("this/home", &["9", "10"])
+            ])
         );
     }
 
@@ -863,32 +892,59 @@ mod tests {
         let mut failed = account("1", None, 0.0, -2);
         failed.state = AccountLimitState::Error;
         failed.windows.clear();
-        let mut atlas = snapshot("atlas", vec![proxy("lab", Some("hub-1"), vec![account("1", None, 30.0, -20)])]);
+        let mut atlas = snapshot(
+            "atlas",
+            vec![proxy(
+                "lab",
+                Some("hub-1"),
+                vec![account("1", None, 30.0, -20)],
+            )],
+        );
         atlas.stale = true;
         let remotes = [
-            snapshot("orion", vec![proxy("office", Some("hub-1"), vec![failed.clone()])]),
+            snapshot(
+                "orion",
+                vec![proxy("office", Some("hub-1"), vec![failed.clone()])],
+            ),
             atlas,
         ];
         let merged = merge(&report(vec![]), &this(), &remotes, None);
         let kept = &merged.sources[0].accounts[0];
         assert_eq!(kept.windows[0].used_percent, Some(30.0));
         let read_on = kept.read_on.as_ref().expect("provenance");
-        assert_eq!((read_on.label.as_str(), read_on.observed_at), ("atlas", at(-20)));
+        assert_eq!(
+            (read_on.label.as_str(), read_on.observed_at),
+            ("atlas", at(-20))
+        );
         assert!(kept.stale, "the reading shown is atlas's old one");
 
         // A fresh failure folded in later does not hide that.
         let mut fresh_failure = failed;
         fresh_failure.checked_at = at(0);
         let mut more = remotes.to_vec();
-        more.push(snapshot("vega", vec![proxy("x", Some("hub-1"), vec![fresh_failure])]));
+        more.push(snapshot(
+            "vega",
+            vec![proxy("x", Some("hub-1"), vec![fresh_failure])],
+        ));
         let merged = merge(&report(vec![]), &this(), &more, None);
         let kept = &merged.sources[0].accounts[0];
         assert!(kept.stale);
-        assert_eq!(kept.read_on.as_ref().map(|m| m.label.as_str()), Some("atlas"));
+        assert_eq!(
+            kept.read_on.as_ref().map(|m| m.label.as_str()),
+            Some("atlas")
+        );
 
         // A local reading is this machine's, as of its read.
-        let merged = merge(&report(vec![local(vec![account("codex", None, 1.0, 3)])]), &this(), &[], None);
-        let read_on = merged.sources[0].accounts[0].read_on.as_ref().expect("provenance");
+        let merged = merge(
+            &report(vec![local(vec![account("codex", None, 1.0, 3)])]),
+            &this(),
+            &[],
+            None,
+        );
+        let read_on = merged.sources[0].accounts[0]
+            .read_on
+            .as_ref()
+            .expect("provenance");
         assert!(read_on.local);
         assert_eq!(read_on.observed_at, at(3));
     }

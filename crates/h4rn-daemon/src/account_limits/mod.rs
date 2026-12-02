@@ -341,8 +341,7 @@ impl AccountLimitService {
                 self.lock().pushed_at = None;
             }
             let mut merged = merge::merge(&local.report, &this, &snapshots, Some(state));
-            merged.share_failed =
-                state == AccountLimitsRemoteState::Ok && self.lock().share_failed;
+            merged.share_failed = state == AccountLimitsRemoteState::Ok && self.lock().share_failed;
             if share {
                 let _ = self.changes.send(merged.clone());
             }
@@ -683,7 +682,9 @@ impl AccountLimitService {
                 let mut state = self.lock();
                 let limit = if refresh { REFRESH_INTERVAL } else { CACHE_TTL };
                 match state.cache.get(&key) {
-                    Some(cached) if cached.generation == generation && cached.at.elapsed() < limit => {
+                    Some(cached)
+                        if cached.generation == generation && cached.at.elapsed() < limit =>
+                    {
                         Ok(cached.read.clone())
                     }
                     _ => Err(match state.inflight.get(&key) {
@@ -839,13 +840,15 @@ impl AccountLimitService {
                 Ok(Ok(Some(install))) => install,
                 // Not installed (any more), or its detection panicked.
                 Ok(_) => return None,
-                Err(_) => return Some(Err(HarnessError::Spawn {
-                    harness: kind,
-                    message: format!(
-                        "the CLI did not answer --version within {}s",
-                        DETECT_BUDGET.as_secs()
-                    ),
-                })),
+                Err(_) => {
+                    return Some(Err(HarnessError::Spawn {
+                        harness: kind,
+                        message: format!(
+                            "the CLI did not answer --version within {}s",
+                            DETECT_BUDGET.as_secs()
+                        ),
+                    }));
+                }
             };
             Some(adapter.read_account_limits(&install).await)
         };
@@ -1514,7 +1517,10 @@ mod tests {
         );
     }
 
-    fn profile_draft(name: &str, server: &wiremock::MockServer) -> h4rn_protocol::ProxyProfileDraft {
+    fn profile_draft(
+        name: &str,
+        server: &wiremock::MockServer,
+    ) -> h4rn_protocol::ProxyProfileDraft {
         h4rn_protocol::ProxyProfileDraft {
             name: name.into(),
             base_url: format!("{}/v1", server.uri()),
@@ -1547,13 +1553,21 @@ mod tests {
             let service = Arc::clone(&service);
             async move { service.report(true).await }
         });
-        while slow.received_requests().await.unwrap_or_default().is_empty() {
+        while slow
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+        {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // A has answered (and is cached) by now; B is still on its way.
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(
-            service.lock().cache.contains_key(&format!("proxy:{}", a.id)),
+            service
+                .lock()
+                .cache
+                .contains_key(&format!("proxy:{}", a.id)),
             "A answered before the edit"
         );
         service
@@ -1575,17 +1589,18 @@ mod tests {
             )
             .expect("edit");
         let report = pending.await.expect("report");
-        let source = |report: &AccountLimitsReport, id: &str| -> (AccountLimitSourceState, Vec<String>) {
-            let source = report
-                .sources
-                .iter()
-                .find(|source| source.id == id)
-                .unwrap_or_else(|| panic!("{id} in {report:?}"));
-            (
-                source.state,
-                source.accounts.iter().map(|a| a.id.clone()).collect(),
-            )
-        };
+        let source =
+            |report: &AccountLimitsReport, id: &str| -> (AccountLimitSourceState, Vec<String>) {
+                let source = report
+                    .sources
+                    .iter()
+                    .find(|source| source.id == id)
+                    .unwrap_or_else(|| panic!("{id} in {report:?}"));
+                (
+                    source.state,
+                    source.accounts.iter().map(|a| a.id.clone()).collect(),
+                )
+            };
         assert_eq!(
             source(&report, a.id.as_str()),
             (AccountLimitSourceState::ManagementKeyMissing, Vec::new()),
@@ -1697,7 +1712,10 @@ mod tests {
         assert!(started.elapsed() <= DETECT_BUDGET + Duration::from_secs(1));
         let account = &report.sources[0].accounts[0];
         assert_eq!(account.state, AccountLimitState::Error);
-        assert_eq!(account.detail.as_deref(), Some("the CLI could not be started"));
+        assert_eq!(
+            account.detail.as_deref(),
+            Some("the CLI could not be started")
+        );
         assert_eq!(limits.reads(), 0, "the read never started");
     }
 
@@ -1738,7 +1756,11 @@ mod tests {
             ..AccountLimitsReport::default()
         };
         assert_eq!(trim_snapshot(&mut hub), 300 - ACCOUNT_LIMITS_MAX_ACCOUNTS);
-        let ids: Vec<&str> = hub.sources[0].accounts.iter().map(|a| a.id.as_str()).collect();
+        let ids: Vec<&str> = hub.sources[0]
+            .accounts
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
         assert_eq!(ids.len(), ACCOUNT_LIMITS_MAX_ACCOUNTS);
         assert_eq!((ids[0], ids[ids.len() - 1]), ("0", "255"));
 
@@ -1752,7 +1774,11 @@ mod tests {
         let mut again = large.clone();
         let dropped = trim_snapshot(&mut large);
         assert!(dropped > 0);
-        assert!(bytes(&large) <= ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES, "{}", bytes(&large));
+        assert!(
+            bytes(&large) <= ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES,
+            "{}",
+            bytes(&large)
+        );
         assert_eq!(trim_snapshot(&mut again), dropped);
         assert_eq!(again, large);
         assert_eq!(large.sources[0].accounts[0].id, "0");

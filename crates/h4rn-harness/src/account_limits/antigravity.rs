@@ -1045,7 +1045,9 @@ mod tests {
         // The email key stays an alias, for a reading that only knows it.
         assert_eq!(
             account.aliases,
-            email_identity(PROVIDER, &email()).into_iter().collect::<Vec<_>>()
+            email_identity(PROVIDER, &email())
+                .into_iter()
+                .collect::<Vec<_>>()
         );
     }
 
@@ -1099,7 +1101,11 @@ mod tests {
         .await
         .expect("account");
         // As long as the quota call, not the quota call plus userinfo.
-        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
         assert_eq!(account.state, AccountLimitState::Ok, "{:?}", account.detail);
         assert!(!account.windows.is_empty());
         assert_eq!(account.identity, email_identity(PROVIDER, &email()));

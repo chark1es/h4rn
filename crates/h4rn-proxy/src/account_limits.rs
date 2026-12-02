@@ -125,7 +125,11 @@ pub async fn read_account_limits(http: &Client, profile: &ResolvedProfile) -> Ac
     read_with(http, profile, Budgets::DEFAULT).await
 }
 
-async fn read_with(http: &Client, profile: &ResolvedProfile, budgets: Budgets) -> AccountLimitSource {
+async fn read_with(
+    http: &Client,
+    profile: &ResolvedProfile,
+    budgets: Budgets,
+) -> AccountLimitSource {
     let checked_at = Utc::now();
     let mut source = AccountLimitSource {
         id: profile.id.as_str().to_owned(),
@@ -1442,7 +1446,11 @@ mod tests {
         );
 
         let unseen = json!({"auth_index": "2", "provider": "codex"});
-        let account = out_of_time(&unseen, account_base(&unseen, at(1_796_000_000)), READ_BUDGET);
+        let account = out_of_time(
+            &unseen,
+            account_base(&unseen, at(1_796_000_000)),
+            READ_BUDGET,
+        );
         assert_eq!(account.state, AccountLimitState::Error);
         assert!(account.windows.is_empty());
     }
@@ -1490,7 +1498,11 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/v0/management/api-call"))
             .and(body_partial_json(json!({"url": cloud_code::USERINFO_URL})))
-            .respond_with(reply(200, json!({"id": "1234567890"}), Duration::from_secs(6)))
+            .respond_with(reply(
+                200,
+                json!({"id": "1234567890"}),
+                Duration::from_secs(6),
+            ))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -1540,14 +1552,23 @@ mod tests {
         };
         let started = std::time::Instant::now();
         let source = read_with(&Client::new(), &profile, budgets).await;
-        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
         let codex = &source.accounts[0];
         assert_eq!(codex.state, AccountLimitState::Ok, "{:?}", codex.detail);
         assert_eq!(codex.windows.len(), 1);
         assert!(!codex.windows[0].observed, "the live usage, not a fallback");
         assert_eq!(codex.reset_credits, None);
         let antigravity = &source.accounts[1];
-        assert_eq!(antigravity.state, AccountLimitState::Ok, "{:?}", antigravity.detail);
+        assert_eq!(
+            antigravity.state,
+            AccountLimitState::Ok,
+            "{:?}",
+            antigravity.detail
+        );
         assert_eq!(antigravity.windows.len(), 1);
         // Without userinfo in time, the listed email names it.
         assert_eq!(
