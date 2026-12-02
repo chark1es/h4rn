@@ -62,4 +62,10 @@ hub: string | null,
  * `true` when this came from another machine's snapshot that is more
  * than 15 minutes old.
  */
-stale: boolean, };
+stale: boolean, 
+/**
+ * `true` when the snapshot this came from was cut to connect's caps and
+ * left some of the source's accounts out: a credential missing from it
+ * may still be on the proxy. Absent (false) from an older daemon.
+ */
+partial?: boolean, };

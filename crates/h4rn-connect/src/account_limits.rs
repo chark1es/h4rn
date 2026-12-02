@@ -180,6 +180,26 @@ mod tests {
         let account = &source.accounts[0];
         assert!(account.machines.is_empty() && account.also_in.is_empty());
         assert_eq!(account.identity.as_deref(), Some("openai:email:abc"));
+        assert!(!source.partial);
+    }
+
+    #[test]
+    fn a_snapshot_cut_by_its_daemon_stays_marked_partial() {
+        let mut cut = report();
+        cut.sources[0].partial = true;
+        let body = serde_json::to_vec(&cut).expect("encode");
+        let stored = normalize_snapshot(&body).expect("valid");
+        let stored: AccountLimitsReport = serde_json::from_str(&stored).expect("decode");
+        assert!(stored.sources[0].partial);
+        let view = snapshot_view(
+            "m".into(),
+            "orion".into(),
+            Utc::now(),
+            &serde_json::to_string(&stored).expect("encode"),
+            Utc::now(),
+        )
+        .expect("view");
+        assert!(view.report.sources[0].partial);
     }
 
     #[test]

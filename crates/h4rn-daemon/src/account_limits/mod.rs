@@ -1204,8 +1204,9 @@ fn snapshot_of(local: &AccountLimitsReport) -> AccountLimitsReport {
 /// `h4rn_protocol`), deterministically: the first sources, the first
 /// accounts of each, the first windows and aliases of each, each text field
 /// cut to its length limit; then, while the whole is still too large, the
-/// last account of the source with the most accounts goes. Answers how many
-/// accounts were left out.
+/// last account of the source with the most accounts goes. A source that
+/// loses accounts either way is marked `partial`. Answers how many accounts
+/// were left out.
 fn trim_snapshot(snapshot: &mut AccountLimitsReport) -> usize {
     use h4rn_protocol::{
         ACCOUNT_LIMITS_MAX_ACCOUNTS, ACCOUNT_LIMITS_MAX_ALIASES, ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES,
@@ -1229,10 +1230,15 @@ fn trim_snapshot(snapshot: &mut AccountLimitsReport) -> usize {
         .sum();
     snapshot.sources.truncate(ACCOUNT_LIMITS_MAX_SOURCES);
     for source in &mut snapshot.sources {
-        left_out += source
+        let over = source
             .accounts
             .len()
             .saturating_sub(ACCOUNT_LIMITS_MAX_ACCOUNTS);
+        left_out += over;
+        // A source that loses accounts says so: its listing is no longer
+        // the whole hub's, and no reader may take an absence from it as a
+        // removal.
+        source.partial |= over > 0;
         source.accounts.truncate(ACCOUNT_LIMITS_MAX_ACCOUNTS);
         cut(&mut source.id);
         cut(&mut source.label);
@@ -1273,7 +1279,9 @@ fn trim_snapshot(snapshot: &mut AccountLimitsReport) -> usize {
             else {
                 break;
             };
-            let account = snapshot.sources[index].accounts.pop().expect("non-empty");
+            let source = &mut snapshot.sources[index];
+            let account = source.accounts.pop().expect("non-empty");
+            source.partial = true;
             // Its JSON and the comma before it.
             over = over.saturating_sub(serde_json::to_vec(&account).map_or(1, |b| b.len() + 1));
             left_out += 1;
@@ -2442,6 +2450,7 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), ACCOUNT_LIMITS_MAX_ACCOUNTS);
         assert_eq!((ids[0], ids[ids.len() - 1]), ("0", "255"));
+        assert!(hub.sources[0].partial, "a cut source says so");
 
         // Over the byte cap: the largest source loses its last accounts until
         // the whole fits, the same way every time.
@@ -2461,7 +2470,11 @@ mod tests {
         assert_eq!(trim_snapshot(&mut again), dropped);
         assert_eq!(again, large);
         assert_eq!(large.sources[0].accounts[0].id, "0");
-        // Long text is cut to the field limit.
+        for (source, had) in large.sources.iter().zip([200, 300]) {
+            assert_eq!(source.partial, source.accounts.len() < had);
+        }
+        assert!(large.sources[1].partial, "the largest source lost accounts");
+        // Long text is cut to the field limit; no account goes.
         let mut long = AccountLimitsReport {
             sources: vec![many_accounts(1, 2_000)],
             ..AccountLimitsReport::default()
@@ -2471,6 +2484,71 @@ mod tests {
             long.sources[0].accounts[0].detail.as_deref().map(str::len),
             Some(h4rn_protocol::ACCOUNT_LIMITS_MAX_TEXT)
         );
+        assert!(!long.sources[0].partial);
+    }
+
+    #[test]
+    fn a_newer_snapshot_cut_for_size_never_hides_accounts_a_full_read_listed() {
+        use h4rn_protocol::{ACCOUNT_LIMITS_MAX_ACCOUNTS, AccountLimitsMachineSnapshot};
+        // One hub of 200 credentials, under the account cap but, with five
+        // windows each, over the byte cap.
+        let hub_read = |minutes: i64| {
+            let at = Utc::now() - chrono::Duration::minutes(minutes);
+            let mut source = many_accounts(200, 100);
+            source.hub = Some("hub-1".into());
+            source.checked_at = at;
+            for account in &mut source.accounts {
+                account.checked_at = at;
+                account.windows = (0..5)
+                    .map(|index| h4rn_protocol::LimitWindow {
+                        id: format!("window-{index}"),
+                        label: Some("w".repeat(300)),
+                        used_percent: Some(10.0),
+                        ..h4rn_protocol::LimitWindow::default()
+                    })
+                    .collect();
+            }
+            source
+        };
+        let local = AccountLimitsReport {
+            sources: vec![hub_read(2)],
+            ..AccountLimitsReport::default()
+        };
+        // Orion read the same hub a minute later and shared a cut snapshot.
+        let mut theirs = AccountLimitsReport {
+            sources: vec![hub_read(1)],
+            ..AccountLimitsReport::default()
+        };
+        assert!(trim_snapshot(&mut theirs) > 0);
+        let kept = theirs.sources[0].accounts.len();
+        assert!(kept < 200 && kept < ACCOUNT_LIMITS_MAX_ACCOUNTS);
+        assert!(theirs.sources[0].partial);
+        // Through connect's storage and back.
+        let stored = serde_json::to_string(&theirs).expect("json");
+        let theirs: AccountLimitsReport = serde_json::from_str(&stored).expect("json");
+        let orion = AccountLimitsMachineSnapshot {
+            machine_id: "m-orion".into(),
+            machine_name: "orion".into(),
+            received_at: Utc::now(),
+            stale: false,
+            report: theirs,
+        };
+        let this = merge::ThisMachine {
+            id: "m-this".into(),
+            label: "this".into(),
+        };
+        let merged = merge::merge(&local, &this, std::slice::from_ref(&orion), None);
+        assert_eq!(merged.sources.len(), 1);
+        assert_eq!(
+            merged.sources[0].accounts.len(),
+            200,
+            "every credential this machine read is still listed"
+        );
+        // Without the mark, the cut listing would have read as removals.
+        let mut unmarked = orion;
+        unmarked.report.sources[0].partial = false;
+        let merged = merge::merge(&local, &this, &[unmarked], None);
+        assert_eq!(merged.sources[0].accounts.len(), kept);
     }
 
     #[tokio::test]

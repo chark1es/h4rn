@@ -154,7 +154,7 @@ struct Listing {
     /// Each listed credential's reading, by credential id.
     accounts: HashMap<String, AccountLimit>,
     /// Whether it may be missing credentials the hub has (a snapshot cut to
-    /// connect's account cap).
+    /// connect's caps).
     partial: bool,
 }
 
@@ -183,7 +183,10 @@ fn latest_listings(entries: &[Entry]) -> HashMap<String, Listing> {
                     .iter()
                     .map(|account| (account.id.clone(), account.clone()))
                     .collect(),
-                partial: source.accounts.len() >= h4rn_protocol::ACCOUNT_LIMITS_MAX_ACCOUNTS,
+                // A snapshot cut to connect's caps says so; one from an
+                // older daemon at the account cap may have been cut too.
+                partial: source.partial
+                    || source.accounts.len() >= h4rn_protocol::ACCOUNT_LIMITS_MAX_ACCOUNTS,
             },
         );
     }
@@ -1015,7 +1018,11 @@ mod tests {
                 assert_eq!(row.label, Some(address("bob")), "{name}");
                 assert_eq!(row.state, state, "{name}");
                 assert!(row.windows.is_empty(), "{name}: no allowance of alice's");
-                assert!(!row.aliases.iter().any(|alias| Some(alias) == alice.as_ref()));
+                assert!(
+                    !row.aliases
+                        .iter()
+                        .any(|alias| Some(alias) == alice.as_ref())
+                );
                 assert!(!row.stale, "{name}");
                 // Alice's local sign-in keeps its own row and reading.
                 let local = &merged.sources[0].accounts[0];

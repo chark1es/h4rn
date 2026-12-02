@@ -636,6 +636,12 @@ pub struct AccountLimitSource {
     /// than 15 minutes old.
     #[serde(default)]
     pub stale: bool,
+    /// `true` when the snapshot this came from was cut to connect's caps and
+    /// left some of the source's accounts out: a credential missing from it
+    /// may still be on the proxy. Absent (false) from an older daemon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub partial: bool,
 }
 
 /// What could be learned about one account's limits.
