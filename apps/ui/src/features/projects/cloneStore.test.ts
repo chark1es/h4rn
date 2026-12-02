@@ -29,7 +29,12 @@ vi.mock("./store", () => ({
     home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path,
 }));
 
-import { beginAddThenThread, clearPendingAdd } from "../newThread/continueAfterAdd";
+import {
+  addedProject,
+  beginAddThenThread,
+  clearPendingAdd,
+  pendingAdd,
+} from "../newThread/continueAfterAdd";
 import {
   applyClone,
   cancelClone,
@@ -224,6 +229,21 @@ describe("background clones", () => {
     await startClone({ url: "acme/api", parent: null, folder: null });
     applyClone(clone({ state: "done", percent: 100, project }));
     expect(toasts.pushToast.mock.calls.at(-1)?.[0].action).toBeUndefined();
+  });
+
+  it("continues into the most recent project when the clone only reopened it", async () => {
+    // The project is already listed last, so the list itself does not change
+    // in a way that names it; the finished clone does.
+    const before = [{ ...project, id: "prj_0", path: "/home/me/h4rn/web" }, project];
+    beginAddThenThread(before);
+    appState.ui.addProjectOpen = true;
+    request.mockResolvedValueOnce({
+      type: "project_clone",
+      clone: clone({ state: "done", percent: 100, project, reused: true }),
+    });
+    await startClone({ url: "acme/api", parent: null, folder: null });
+    const waiting = pendingAdd();
+    expect(waiting && addedProject(waiting, [...before])).toEqual(project);
   });
 
   it("offers nothing extra for an ordinary clone", async () => {

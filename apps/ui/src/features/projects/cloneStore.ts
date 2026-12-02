@@ -17,7 +17,7 @@ import { i18n } from "@/lib/i18n";
 import { joinSentences } from "@/lib/i18n/sentences";
 import { getClient, getState, openNewThread } from "@/lib/store/appStore";
 import { dismissToast, progressToast, pushToast } from "@/lib/toast";
-import { pendingAdd } from "../newThread/continueAfterAdd";
+import { markAdded, pendingAdd } from "../newThread/continueAfterAdd";
 import { getProjectsState, rememberProject, shortPath } from "./store";
 
 export type CloneState = {
@@ -255,6 +255,16 @@ export function applyClone(clone: ProjectClone): void {
   // Frames can cross a request's answer; never step back from an ending.
   if (previous && previous.state !== "running" && clone.state === "running") return;
   set({ clones: { ...state.clones, [clone.clone_id]: clone } });
+  // A clone for a new thread that ends while the dialog shows it continues
+  // into the draft, even when it only reopened the project listed last.
+  if (
+    clone.state === "done" &&
+    clone.project &&
+    forNewThread.has(clone.clone_id) &&
+    dialogShows(clone.clone_id)
+  ) {
+    markAdded(clone.project);
+  }
   if (clone.project) rememberProject(clone.project);
   if (clone.state === "running") {
     syncToast(clone);
