@@ -3511,6 +3511,7 @@ mod tests {
             active_turn_id: None,
             steer: true,
             chat: false,
+            start_id: None,
         };
         assert!(guest_event(Event::ThreadUpserted(summary)).is_none());
         assert!(

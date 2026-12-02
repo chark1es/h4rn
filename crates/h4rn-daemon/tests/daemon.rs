@@ -516,6 +516,7 @@ async fn create_in_workspace(
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect("create thread");
@@ -1579,6 +1580,143 @@ async fn list_threads_filters_by_tab_and_search() {
     daemon.stop().await;
 }
 
+fn start_request(host: HostId, prompt: &str, start_id: &str) -> ClientRequest {
+    ClientRequest::CreateThread {
+        host,
+        harness: HarnessKind::ClaudeCode,
+        agent_id: None,
+        workspace_path: "/tmp/h4rn-workspace".into(),
+        model: "fake-model".into(),
+        prompt: prompt.into(),
+        attachments: Vec::new(),
+        runtime_mode: h4rn_protocol::RuntimeMode::ApprovalRequired,
+        reasoning_effort: None,
+        fast: false,
+        worktree: None,
+        start_from_origin: false,
+        chat: false,
+        start_id: Some(start_id.into()),
+    }
+}
+
+fn created(
+    response: Result<ResponseBody, ProtoError>,
+) -> (ThreadId, String, h4rn_protocol::ThreadSummary) {
+    match response.expect("create thread") {
+        ResponseBody::ThreadCreated {
+            thread_id,
+            turn_id,
+            summary,
+        } => (thread_id, turn_id.as_str().to_owned(), summary),
+        other => panic!("unexpected CreateThread response: {other:?}"),
+    }
+}
+
+/// One start id makes one thread (ADR-061): the same `create_thread` sent
+/// while the first is running, after it finished, or after a daemon restart
+/// answers with the thread the first one made.
+#[tokio::test]
+async fn a_resent_start_id_never_makes_a_second_thread() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let boot = |dir: &tempfile::TempDir| {
+        boot_at(
+            dir.path().to_path_buf(),
+            None,
+            ThreadManagerOptions::default(),
+            FakeHarness::new(),
+            false,
+            None,
+            None,
+        )
+    };
+    let daemon = boot(&dir).await;
+    let host = host_id_for(&daemon).await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+
+    // Sent twice before either answer: the second joins the first.
+    let first = client
+        .send(start_request(host.clone(), "one draft", "start-a"))
+        .await;
+    let second = client
+        .send(start_request(host.clone(), "one draft", "start-a"))
+        .await;
+    let (thread_a, turn_a, summary_a) = created(client.response(first).await);
+    let (thread_b, turn_b, _) = created(client.response(second).await);
+    assert_eq!(
+        thread_a, thread_b,
+        "a concurrent resend joins the running start"
+    );
+    assert_eq!(turn_a, turn_b);
+    assert_eq!(summary_a.start_id.as_deref(), Some("start-a"));
+
+    // Sent again after it finished, from another connection (a reconnect).
+    let mut reconnected = Client::connect(&daemon).await;
+    reconnected.hello().await;
+    let (thread_c, turn_c, summary_c) = created(
+        reconnected
+            .request(start_request(host.clone(), "one draft", "start-a"))
+            .await,
+    );
+    assert_eq!(
+        thread_c, thread_a,
+        "a finished start answers with its thread"
+    );
+    assert_eq!(turn_c, turn_a);
+    assert_eq!(summary_c.start_id.as_deref(), Some("start-a"));
+
+    // A different start id is a different thread.
+    let (other, _, _) = created(
+        reconnected
+            .request(start_request(host.clone(), "another draft", "start-b"))
+            .await,
+    );
+    assert_ne!(other, thread_a);
+
+    // An id the daemon cannot use is refused, and nothing is created.
+    let refused = reconnected
+        .request(start_request(host.clone(), "bad id", "has spaces"))
+        .await
+        .expect_err("a start id with spaces is refused");
+    assert_eq!(refused.code, ProtoErrorCode::InvalidRequest);
+
+    let count = |response: ResponseBody| match response {
+        ResponseBody::Threads { threads } => threads.len(),
+        other => panic!("unexpected ListThreads response: {other:?}"),
+    };
+    let listed = reconnected
+        .request(ClientRequest::ListThreads {
+            filter: ThreadFilter::default(),
+        })
+        .await
+        .expect("list threads");
+    assert_eq!(count(listed), 2);
+    drop(client);
+    drop(reconnected);
+    daemon.stop().await;
+
+    // After a restart the registry is empty; the journal still knows.
+    let daemon = boot(&dir).await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+    let (thread_d, turn_d, summary_d) = created(
+        client
+            .request(start_request(host, "one draft", "start-a"))
+            .await,
+    );
+    assert_eq!(thread_d, thread_a, "a restart does not forget a start");
+    assert_eq!(turn_d, turn_a, "the replay names the first prompt's turn");
+    assert_eq!(summary_d.start_id.as_deref(), Some("start-a"));
+    let listed = client
+        .request(ClientRequest::ListThreads {
+            filter: ThreadFilter::default(),
+        })
+        .await
+        .expect("list threads");
+    assert_eq!(count(listed), 2);
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn restored_threads_replay_after_a_daemon_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1730,6 +1868,7 @@ async fn create_and_send_report_durable_ids_and_a_non_git_workspace_is_refused_f
             worktree: Some(h4rn_protocol::WorktreeRequest::Generated(true)),
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect_err("a folder that is not a repository has no worktree");
@@ -1751,6 +1890,7 @@ async fn create_and_send_report_durable_ids_and_a_non_git_workspace_is_refused_f
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect("create thread");
@@ -1864,6 +2004,7 @@ async fn a_thread_runs_in_its_new_worktree_and_the_tracker_shows_the_thread() {
             worktree: Some(h4rn_protocol::WorktreeRequest::Generated(true)),
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect("create a thread in a worktree")
@@ -2081,6 +2222,7 @@ async fn a_named_branch_checked_out_elsewhere_is_refused() {
             worktree: Some(h4rn_protocol::WorktreeRequest::Named("busy".into())),
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect_err("a branch already checked out cannot be reused");
@@ -2137,6 +2279,7 @@ async fn a_worktree_for_another_host_is_refused_before_anything_is_created() {
             worktree: Some(h4rn_protocol::WorktreeRequest::Generated(true)),
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect_err("another host's thread is not this daemon's");
@@ -3363,6 +3506,7 @@ async fn a_thread_without_a_chosen_model_is_refused() {
         worktree: None,
         start_from_origin: false,
         chat: false,
+        start_id: None,
     };
     for model in ["", "   ", "\t\n"] {
         let error = client
@@ -4519,6 +4663,7 @@ async fn an_edit_tool_call_reaches_the_client_with_its_diffstat() {
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect("create thread");
@@ -4585,6 +4730,7 @@ async fn turn_completed_carries_the_turns_change_set() {
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect("create thread");
@@ -4648,6 +4794,7 @@ async fn thread_summary_names_the_workspace_branch() {
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect("create thread");
@@ -5928,6 +6075,7 @@ async fn opening_a_pr_from_a_thread_links_it() {
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect("create thread");

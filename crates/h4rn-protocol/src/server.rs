@@ -14,7 +14,7 @@ use crate::subagents::SubagentView;
 use crate::terminal::{TerminalExitNotice, TerminalInfo};
 
 /// The thread-lifecycle model this protocol speaks (ADR-056).
-pub const THREAD_LIFECYCLE: u32 = 4;
+pub const THREAD_LIFECYCLE: u32 = 5;
 
 fn legacy_thread_lifecycle() -> u32 {
     1
@@ -182,6 +182,8 @@ pub enum ResponseBody {
         /// `section_keys`) and the shared snooze options in
         /// `ThreadLifecycleSettings`. `4` settles threads from their linked
         /// pull requests' merges and closes, honouring `settle_on_merge`.
+        /// `5` makes `CreateThread` idempotent by its `start_id` and echoes
+        /// the id on the new thread's summary (ADR-061).
         #[serde(default = "legacy_thread_lifecycle")]
         #[ts(as = "Option<u32>", optional)]
         thread_lifecycle: u32,

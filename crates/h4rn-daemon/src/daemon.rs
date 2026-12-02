@@ -1168,6 +1168,7 @@ impl Daemon {
             manager: Arc::clone(&self.manager),
             subagents: Arc::clone(&self.subagents),
             worktrees: Arc::clone(&self.worktrees),
+            thread_starts: Arc::default(),
             worktree_settings: Arc::clone(&self.worktree_settings),
             rewind_settings: Arc::clone(&self.rewind_settings),
             hosts,

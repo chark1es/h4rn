@@ -149,7 +149,20 @@ start_from_origin?: boolean,
  * managed chats folder and ignores `workspace_path`. A chat cannot
  * use a worktree.
  */
-chat?: boolean, } | { "type": "fork_thread", 
+chat?: boolean, 
+/**
+ * Client-generated id for this start, normally a UUID.
+ *
+ * Makes the start idempotent: a second `create_thread` with the same
+ * id never makes a second thread. While the first is still running
+ * it waits for that outcome; once it has finished it gets the same
+ * answer (`thread_created` for the thread it made, or the same
+ * error). A client resends with the same id after a timeout, a
+ * dropped connection or a reopened draft to learn what happened.
+ * The created thread's summary carries it back as
+ * [`crate::ThreadSummary::start_id`].
+ */
+start_id?: string, } | { "type": "fork_thread", 
 /**
  * Thread to copy.
  */

@@ -656,6 +656,14 @@ pub struct ThreadSummary {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub chat: bool,
+    /// The client start id the thread was created with
+    /// (`create_thread.start_id`), when it had one.
+    ///
+    /// Lets the client that started the thread match its optimistic row to
+    /// this one exactly, rather than guessing from the title or the order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub start_id: Option<String>,
     /// Workspace path on the host.
     pub workspace_path: String,
     /// Checkout this thread belongs to for grouping, when it differs from the
@@ -1335,6 +1343,7 @@ mod tests {
             steer: false,
             lifecycle: Box::default(),
             chat: false,
+            start_id: None,
         }
     }
 

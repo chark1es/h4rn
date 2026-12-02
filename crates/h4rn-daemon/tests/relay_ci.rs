@@ -1129,6 +1129,7 @@ async fn relay_pairing_waits_for_host_sas_confirmation() {
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
     {
@@ -1234,6 +1235,7 @@ async fn boot_sharing_daemon(
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
     {

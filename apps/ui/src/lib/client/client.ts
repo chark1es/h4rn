@@ -430,8 +430,32 @@ const DISCONNECTED = new WeakSet<H4rnRequestError>();
 
 const READ_PREFIXES = ["list_", "get_", "read_", "search_"];
 
-/** Read-only requests that are safe to send a second time. */
+/**
+ * Whether a failed request may still have run on the daemon: no answer came
+ * back because it timed out, the connection dropped, or it never got onto a
+ * socket. A daemon's own refusal is never one of these.
+ */
+export function outcomeUnknown(error: unknown): boolean {
+  if (!(error instanceof H4rnRequestError)) return false;
+  if (DISCONNECTED.has(error)) return true;
+  const kind = (error.proto as { client?: { kind?: string } }).client?.kind;
+  return kind !== undefined && UNKNOWN_OUTCOME_KINDS.has(kind);
+}
+
+const UNKNOWN_OUTCOME_KINDS = new Set([
+  "requestTimeout",
+  "notConnected",
+  "handshakeTimeout",
+  "closed",
+  "sendFailed",
+]);
+
+/**
+ * Requests that are safe to send a second time: reads, and a thread start
+ * that carries a start id (the daemon runs one start id once, ADR-061).
+ */
 function isIdempotent(body: ClientRequest): boolean {
+  if (body.type === "create_thread") return body.start_id !== undefined;
   if (body.type === "mcp_list") return true;
   if (body.type === "mcp") {
     const inner = (body as { request?: { type?: string } }).request?.type ?? "";

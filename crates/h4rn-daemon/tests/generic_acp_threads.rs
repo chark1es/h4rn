@@ -174,6 +174,7 @@ async fn create_with_model(
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect("create")
@@ -321,6 +322,7 @@ async fn a_switch_to_a_configured_agent_resolves_its_catalogue() {
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect("create")
@@ -952,6 +954,7 @@ async fn a_fixed_working_directory_is_the_threads_workspace() {
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         })
         .await
         .expect("create");

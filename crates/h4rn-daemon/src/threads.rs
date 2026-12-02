@@ -340,6 +340,10 @@ pub struct NewThread {
     /// A chat: no project, its own new folder under the chats folder. The
     /// daemon picks the folder; `workspace_path` is ignored.
     pub chat: bool,
+    /// Client start id (`create_thread.start_id`), recorded on the thread so
+    /// a resent start finds it. The caller deduplicates; see
+    /// [`crate::thread_starts`].
+    pub start_id: Option<String>,
 }
 
 /// Removes a just-created thread worktree unless the thread was created.
@@ -792,6 +796,13 @@ struct Inner {
     /// appends to let through first, and the message.
     append_failure: std::sync::Mutex<Option<(usize, String)>>,
     threads: Mutex<HashMap<String, ThreadHandle>>,
+    /// Client start id → the thread it created, for every thread that has one.
+    ///
+    /// Filled from the journal at restore and by each create, so a start a
+    /// client resends (after a timeout, a reconnect or a daemon restart) finds
+    /// the thread it already made. An entry whose thread was deleted is left;
+    /// the lookup then reports the thread as gone.
+    start_index: std::sync::Mutex<HashMap<String, ThreadId>>,
     ticker: std::sync::Mutex<Option<JoinHandle<()>>>,
     closed: AtomicBool,
     /// Pre-turn file snapshots for "diff vs agent changes" (IDE mode).
@@ -3110,6 +3121,7 @@ impl ThreadRecord {
             agent_id: self.meta.agent_id.clone(),
             title: self.meta.title.clone(),
             chat: self.meta.chat,
+            start_id: self.meta.start_id.clone(),
             workspace_path: self.meta.workspace_path.clone(),
             project_path: self
                 .meta
@@ -4585,6 +4597,7 @@ impl ThreadManager {
             append_failure: std::sync::Mutex::new(None),
             emit_lock: Arc::new(Mutex::new(())),
             threads: Mutex::new(HashMap::new()),
+            start_index: std::sync::Mutex::new(HashMap::new()),
             ticker: std::sync::Mutex::new(None),
             closed: AtomicBool::new(false),
             snapshots: std::sync::OnceLock::new(),
@@ -5105,6 +5118,34 @@ impl ThreadManager {
         let handle = self.inner.handle(thread_id).await.ok()?;
         Some(ThreadRecordHold {
             guard: handle.lock_owned().await,
+        })
+    }
+
+    /// The thread a client start id created, when one did.
+    ///
+    /// Covers every thread created with a start id since the journal began,
+    /// including before a daemon restart. The thread may since have been
+    /// deleted; [`Self::thread_summary`] answers that.
+    pub fn thread_for_start(&self, start_id: &str) -> Option<ThreadId> {
+        self.inner
+            .start_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(start_id)
+            .cloned()
+    }
+
+    /// The turn a thread's first prompt started, read from its first event.
+    pub async fn first_turn_id(&self, thread_id: &ThreadId) -> Option<TurnId> {
+        let page = self
+            .get_thread_page(thread_id, 0, 1, usize::MAX)
+            .await
+            .ok()?;
+        page.events.into_iter().find_map(|event| match event.event {
+            Event::ItemCompleted { turn_id, .. } | Event::TurnStarted { turn_id, .. } => {
+                Some(turn_id)
+            }
+            _ => None,
         })
     }
 
@@ -5678,6 +5719,7 @@ impl ThreadManager {
         };
         let title_eligible = request.parent_thread_id.is_none() && request.subagent_id.is_none();
         let title_prompt = request.prompt.clone();
+        let start_id = request.start_id.clone();
         // The default title mode uses this thread's own harness, so a prompt is
         // never handed to a different provider unasked.
         let title_harness = request.harness;
@@ -5713,6 +5755,7 @@ impl ThreadManager {
             handoff_pending: false,
             switch_generation: 0,
             chat: request.chat,
+            start_id: request.start_id.clone(),
         };
         meta.worktree_identity =
             crate::worktrees::git::linked_identity(std::path::Path::new(&meta.workspace_path));
@@ -5815,6 +5858,13 @@ impl ThreadManager {
             .lock()
             .await
             .insert(thread_id.as_str().to_owned(), handle.clone());
+        if let Some(start_id) = start_id {
+            self.inner
+                .start_index
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(start_id, thread_id.clone());
+        }
 
         // The row is durable and in memory: the thread now owns its checkout.
         // Do this before any job or session starts, so a shutdown can only see
@@ -5927,6 +5977,7 @@ impl ThreadManager {
             handoff_pending: !native_resume,
             switch_generation: 0,
             chat: false,
+            start_id: None,
         };
         let mut state = ThreadState::new(created_at);
         state.last_activity = last_active;
@@ -6269,6 +6320,7 @@ impl ThreadManager {
             switch_generation: 0,
             // A fork runs in its source's folder, so a chat's fork is a chat too.
             chat: meta.chat,
+            start_id: None,
         };
         let mut state = ThreadState::new(created_at);
         state.last_activity = last_active;
@@ -12429,6 +12481,12 @@ impl Inner {
         let mut migration_failed = false;
 
         for mut meta in metas {
+            if let Some(start_id) = meta.start_id.clone() {
+                self.start_index
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(start_id, meta.thread_id.clone());
+            }
             // A row written before imports learned to carry their history has
             // no flag. A conversation that was imported with no native resume
             // to spend owes the same handoff, so the upgrade adds it here; an
@@ -20624,6 +20682,7 @@ mod tests {
             worktree: None,
             start_from_origin: false,
             chat: false,
+            start_id: None,
         }
     }
 
@@ -21617,6 +21676,7 @@ mod tests {
                 worktree: None,
                 start_from_origin: false,
                 chat: false,
+                start_id: None,
             })
             .await
             .expect("create");

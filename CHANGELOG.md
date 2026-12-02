@@ -30,9 +30,8 @@ All notable changes to h4rn are recorded here. The format follows
   or whatever it is) and starts the new worktree's branch from the fresh commit, without tracking
   it, like T3 Code's `startFromOrigin`. It works with any git remote. When the repository has no
   remote or the remote cannot be reached, nothing is created and the draft offers to start from the
-  local branch instead. A local thread never fetches, as in T3. A slow fetch is waited for (up to
-  five minutes) rather than reported as a failure, so starting again never makes a second
-  worktree.
+  local branch instead. A local thread never fetches, as in T3. A slow fetch is waited for
+  rather than reported as a failure.
 - **Repositories clone into one h4rn folder, `~/h4rn`, without asking where.** **Add project →
   Clone repository** takes a URL or `owner/repo` and clones it into `~/h4rn/<repository>`.
   **Advanced** picks another folder for one clone, and **Settings → Worktrees → Cloned
@@ -66,6 +65,14 @@ All notable changes to h4rn are recorded here. The format follows
 
 ### Fixed
 
+- **One draft makes one thread, whatever happens while it starts.** A slow start (a worktree that
+  fetches first) could become two threads and two worktrees when the app stopped waiting for the
+  answer, the connection dropped, or the draft was closed and opened again before the thread
+  appeared. Each Start now carries its own start id, saved with the draft, and the server runs a
+  start id once: asking again joins the start still running or returns the thread it already
+  made, even after a server restart. Until it answers the draft says **Starting…**, and h4rn asks
+  again on its own after a timeout, a reconnect or a reopen. A thread started on another device
+  never takes the place of yours in the list.
 - **A collapsed sidebar can always be brought back.** On the inbox, pull requests, issues, usage
   and settings, hiding the sidebar left no button to show it again, and ⌘B/Ctrl+B did nothing while
   a text field had focus. Those pages now keep Show sidebar and New thread in a slim rail on the

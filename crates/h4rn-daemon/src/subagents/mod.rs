@@ -814,6 +814,7 @@ impl Inner {
                     worktree: None,
                     start_from_origin: false,
                     chat: false,
+                    start_id: None,
                 },
                 ceiling,
                 grant,

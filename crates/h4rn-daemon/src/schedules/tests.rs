@@ -2318,6 +2318,7 @@ fn idle_thread_meta(
         handoff_pending: false,
         switch_generation: 0,
         chat: false,
+        start_id: None,
     }
 }
 

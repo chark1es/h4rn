@@ -64,6 +64,9 @@ const mock = vi.hoisted(() => {
     closeNewThread: vi.fn(),
     openNewThread: vi.fn(),
     request: vi.fn(async (_body: unknown): Promise<unknown> => undefined),
+    /** Whether the daemon takes start ids (`thread_lifecycle` 5). */
+    startIds: true,
+    startCounter: 0,
   };
 });
 
@@ -80,6 +83,8 @@ vi.mock("@/lib/store/appStore", () => ({
     (await mock.createThread(input)) ? { ok: true } : { ok: false, error: mock.startError },
   closeNewThread: mock.closeNewThread,
   openNewThread: mock.openNewThread,
+  startIdsSupported: () => mock.startIds,
+  newStartId: () => `start-${++mock.startCounter}`,
 }));
 
 vi.mock("@/features/harnesses/harnessStore", () => ({
@@ -115,6 +120,7 @@ import {
   readNewThreadDraft,
   writeNewThreadDraft,
 } from "@/lib/drafts";
+import { readPendingDraftStart, writePendingDraftStart } from "@/lib/pendingStarts";
 import { installPopupStubs } from "@/test/popups";
 import { NewThreadView } from "./NewThreadView";
 
@@ -236,6 +242,8 @@ describe("NewThreadView drafts", () => {
     mock.projects = [];
     mock.home = null;
     mock.createThread.mockReset();
+    mock.startIds = true;
+    mock.startCounter = 0;
     mock.startError = { code: "conflict", message: "refused", hint: null };
     mock.closeNewThread.mockReset();
     mock.openNewThread.mockReset();
@@ -1084,6 +1092,102 @@ describe("NewThreadView drafts", () => {
 
     await act(async () => finish(true));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Starting…" })).toBeNull());
+  });
+
+  it("keeps Start busy across a close and reopen, and asks again with the same start id", async () => {
+    let finish: (ok: boolean) => void = () => undefined;
+    mock.createThread.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({ startId: "start-1" });
+    expect(readPendingDraftStart("host_a", DEFAULT_NEW_THREAD_WORKSPACE)?.startId).toBe("start-1");
+
+    // Close the draft while the start runs, then open it again.
+    mock.state.ui.newThreadOpen = false;
+    view.rerender(<NewThreadView />);
+    mock.state.ui.newThreadOpen = true;
+    view.rerender(<NewThreadView />);
+
+    // Still the same start: Start is busy, and the start is asked for again
+    // under its own id, never a new one.
+    const send = await screen.findByRole("button", { name: "Starting…" });
+    expect((send as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(2));
+    fireEvent.keyDown(textarea(), { key: "Enter", ctrlKey: true });
+    fireEvent.click(send);
+    expect(mock.createThread).toHaveBeenCalledTimes(2);
+    for (const [input] of mock.createThread.mock.calls) {
+      expect(input).toMatchObject({ startId: "start-1", prompt: "build it" });
+    }
+
+    await act(async () => finish(true));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Starting…" })).toBeNull());
+    expect(readPendingDraftStart("host_a", DEFAULT_NEW_THREAD_WORKSPACE)).toBeNull();
+  });
+
+  it("sends a start saved before a reload again under its start id", async () => {
+    mock.createThread.mockResolvedValue(true);
+    writeNewThreadDraft("host_a", DEFAULT_NEW_THREAD_WORKSPACE, "saved prompt");
+    flushDrafts();
+    writePendingDraftStart({
+      startId: "start-before-reload",
+      input: {
+        host: "host_a",
+        harness: "claude_code",
+        workspacePath: DEFAULT_NEW_THREAD_WORKSPACE,
+        model: "default",
+        prompt: "saved prompt",
+      },
+      submission: {
+        host: "host_a",
+        workspace: DEFAULT_NEW_THREAD_WORKSPACE,
+        text: "saved prompt",
+        slotWorkspace: DEFAULT_NEW_THREAD_WORKSPACE,
+        revision: null,
+      },
+      at: Date.now(),
+    });
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+
+    render(<NewThreadView />);
+
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).toMatchObject({
+      startId: "start-before-reload",
+      prompt: "saved prompt",
+      fromDraft: true,
+    });
+    await waitFor(() =>
+      expect(readPendingDraftStart("host_a", DEFAULT_NEW_THREAD_WORKSPACE)).toBeNull(),
+    );
+  });
+
+  it("sends no start id to a daemon that cannot take one", async () => {
+    mock.startIds = false;
+    mock.createThread.mockResolvedValue(true);
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+    expect(mock.createThread.mock.calls[0]?.[0]).not.toHaveProperty("startId");
+    expect(readPendingDraftStart("host_a", DEFAULT_NEW_THREAD_WORKSPACE)).toBeNull();
   });
 
   it("starts on the harness's own default and lists what it detected", async () => {

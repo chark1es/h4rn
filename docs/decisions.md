@@ -3167,3 +3167,37 @@ way back. Quitting is its own action: the tray menu, the macOS app menu
 marks the shell as quitting first, and only then does a close really close
 the window. During an update's handoff a close hides the window, and a quit
 asked for then is carried out after it, as before.
+
+## ADR-061: A thread start is idempotent by a client start id
+
+**Status:** Accepted
+
+A start that makes a worktree can run for minutes (listing remotes, finding
+and fetching the default branch, adding the checkout), and a client can lose
+track of it: its request times out, the connection drops, or the person closes
+and reopens the draft. Each of those used to let the same draft start again,
+and every path patched on its own produced a new way to make two threads and
+two worktrees. Guessing which new thread was ours (by title, else the oldest
+pending row) also let another device's thread take the place of this client's
+start.
+
+`CreateThread.start_id` is an optional, client-generated id (a UUID) that
+makes a start idempotent. The daemon runs one start id once: a second request
+while it runs waits for the first one's outcome, and one after it finished gets
+that outcome again (`thread_created` for the same thread, or the same error),
+for an hour in memory. A start that made a thread is also found after that, and
+after a daemon restart, because the journal keeps the id on the thread row. The
+create runs in its own task, so a request whose connection drops never cancels
+the start a later request joins, and the reply comes from that task so the
+connection keeps serving other frames. `ThreadSummary.start_id` echoes the id,
+and a client matches its optimistic row by it alone; a thread without an id (an
+older client or daemon) can only take a row that has none. `hello`'s
+`thread_lifecycle` 5 says a daemon does all this.
+
+The new-thread draft makes the id when Start is pressed and saves it with the
+draft's slot (host and folder), with what it sent. While it is saved, Start says
+Starting…, and a timeout, a reconnect, a reopen or a reload sends the same
+request with the same id until the daemon answers; a refusal clears it and
+keeps the text. The client's wait for a worktree start covers the daemon's
+whole budget (15 minutes), but correctness no longer depends on it. Against a
+daemon below `thread_lifecycle` 5 the client sends no id and never resends.

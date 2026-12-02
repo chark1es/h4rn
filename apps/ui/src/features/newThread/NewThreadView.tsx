@@ -50,7 +50,20 @@ import { projectName } from "@/lib/grouping";
 import { hostEnabled } from "@/lib/host-switch";
 import { detectedHarnesses, HARNESS_THINKING } from "@/lib/models";
 import { NewThreadDraftSession, type NewThreadDraftSnapshot } from "@/lib/newThreadDraft";
-import { closeNewThread, openNewThread, startThread, useApp } from "@/lib/store/appStore";
+import {
+  clearPendingDraftStart,
+  type PendingDraftStart,
+  readPendingDraftStart,
+  writePendingDraftStart,
+} from "@/lib/pendingStarts";
+import {
+  closeNewThread,
+  newStartId,
+  openNewThread,
+  startIdsSupported,
+  startThread,
+  useApp,
+} from "@/lib/store/appStore";
 import { defaultThreadHostId, localOnlyHostOptions } from "@/lib/thread-hosts";
 import {
   isDefaultModelChoice,
@@ -169,7 +182,13 @@ export function NewThreadView() {
   /** A start-from-origin the daemon could not do, offered again from local. */
   const [originError, setOriginError] = useState<ProtoError | null>(null);
   const [prompt, setPrompt] = useState("");
-  const [starting, setStarting] = useState(false);
+  /**
+   * The start this draft is waiting on, by start id; `null` when Start is
+   * free. It is restored from the slot's saved start on every open, so a
+   * close and reopen never re-enables Start while that start runs.
+   */
+  const [startingId, setStartingId] = useState<string | null>(null);
+  const starting = startingId !== null;
   /** Host + folder slot the prompt box is showing; one per open. */
   const sessionRef = useRef<NewThreadDraftSession | null>(null);
   /** The preset is applied once per target; later host-list refreshes must not reset the form. */
@@ -219,7 +238,8 @@ export function NewThreadView() {
       setEnvMode("local");
       setWorktreeBranch("");
       setOriginError(null);
-      setStarting(false);
+      // The slot's saved start (if any) keeps running; the next open shows it.
+      setStartingId(null);
       return;
     }
     if (sessionRef.current === null) {
@@ -486,6 +506,61 @@ export function NewThreadView() {
               : null);
   const canStart = !starting && disabledReason === null;
 
+  /**
+   * Sends one start and settles the draft when the daemon answers. A start
+   * that is already running in this window is joined, not sent twice.
+   */
+  const runStart = useCallback(
+    async (pending: PendingDraftStart | null, input: PendingDraftStart["input"], key: string) => {
+      setStartingId(key);
+      setOriginError(null);
+      const result = await startThread({
+        ...input,
+        ...(pending ? { startId: pending.startId } : {}),
+        fromDraft: true,
+      });
+      if (pending) clearPendingDraftStart(pending);
+      setStartingId((current) => (current === key ? null : current));
+      return result;
+    },
+    [],
+  );
+
+  /** Clears what a successful start sent, unless newer text replaced it. */
+  const settleStarted = useCallback(
+    (submission: PendingDraftStart["submission"], isChat: boolean) => {
+      const session = sessionRef.current;
+      if (session) {
+        // Only the text's own slot, and only while it still holds the
+        // revision that was sent: newer text from another tab survives.
+        session.clearSubmitted(submission);
+        setPrompt(session.snapshot().text);
+      } else {
+        drafts.clearNewThreadDraftIfRevision(
+          submission.host,
+          submission.slotWorkspace,
+          submission.revision,
+        );
+      }
+      if (!isChat) drafts.writeLastWorkspace(submission.host, submission.workspace);
+      attachments.clear();
+    },
+    [attachments.clear],
+  );
+
+  // A start saved for the slot on screen is still waiting for its answer:
+  // Start stays busy, and the same start is sent again (a reload or a
+  // reconnect lost the first answer). The daemon runs a start id once.
+  useEffect(() => {
+    if (!open || !boundHost) return;
+    const pending = readPendingDraftStart(boundHost, workspace);
+    if (!pending) return;
+    void runStart(pending, pending.input, pending.startId).then((result) => {
+      if (result.ok) settleStarted(pending.submission, pending.input.chat === true);
+      else if (result.error.code === "origin_unavailable") setOriginError(result.error);
+    });
+  }, [open, boundHost, workspace, runStart, settleStarted]);
+
   const submit = async (options: { fromOrigin?: boolean } = {}) => {
     if (starting || attachments.blockedReason || !preset) return;
     // Cmd+Enter with no host yet: nothing has been committed or saved.
@@ -495,9 +570,7 @@ export function NewThreadView() {
     if (!model.trim()) return;
     if (!draft.text.trim() && attachments.attachments.length === 0) return;
     const origin = options.fromOrigin ?? fromOrigin;
-    setStarting(true);
-    setOriginError(null);
-    const result = await startThread({
+    const input: PendingDraftStart["input"] = {
       host: draft.host,
       harness,
       agentId: harness === "acp" ? agentId : null,
@@ -514,16 +587,16 @@ export function NewThreadView() {
       worktree: worktree ? (worktreeBranch.trim() === "" ? true : worktreeBranch.trim()) : null,
       startFromOrigin: worktree && origin,
       chat,
-      fromDraft: true,
-    });
-    setStarting(false);
+    };
+    // Saved with the draft's slot before it is sent, so a lost answer is
+    // asked for again under the same id instead of starting twice.
+    const pending: PendingDraftStart | null = startIdsSupported()
+      ? { startId: newStartId(), input, submission: draft, at: Date.now() }
+      : null;
+    if (pending) writePendingDraftStart(pending);
+    const result = await runStart(pending, input, pending?.startId ?? "local");
     if (result.ok) {
-      // Only the text's own slot, and only while it still holds the revision
-      // that was sent: newer text from another tab survives.
-      session.clearSubmitted(draft);
-      if (!chat) drafts.writeLastWorkspace(draft.host, draft.workspace);
-      setPrompt("");
-      attachments.clear();
+      settleStarted(draft, chat);
       return;
     }
     if (result.error.code === "origin_unavailable") setOriginError(result.error);

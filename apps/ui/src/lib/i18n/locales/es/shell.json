@@ -20,7 +20,8 @@
     "failed": "No se pudo iniciar el hilo en {{host}}.",
     "nothingRunning": "No hay nada en ejecución.",
     "stillStarting": "Todavía se está iniciando en {{host}}.",
-    "stillStartingHint": "Obtener la rama puede tardar unos minutos. El hilo se abrirá aquí cuando esté listo; no hace falta iniciarlo de nuevo."
+    "stillStartingHint": "Obtener la rama puede tardar unos minutos. El hilo se abrirá aquí cuando esté listo; no hace falta iniciarlo de nuevo.",
+    "stillStartingOfflineHint": "La conexión se cortó mientras se iniciaba. h4rn volverá a preguntar al servidor cuando se reconecte; no hace falta iniciarlo de nuevo."
   },
   "phoneIde": {
     "title": "El IDE es una vista de escritorio.",

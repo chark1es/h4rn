@@ -171,6 +171,7 @@ fn new_thread(host: &HostId, workspace: &std::path::Path, prompt: &str) -> NewTh
         worktree: None,
         start_from_origin: false,
         chat: false,
+        start_id: None,
     }
 }
 

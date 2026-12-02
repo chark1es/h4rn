@@ -3690,6 +3690,7 @@ mod tests {
                 worktree: None,
                 start_from_origin: false,
                 chat: false,
+                start_id: None,
             })
             .await
             .expect("create");
@@ -4418,6 +4419,7 @@ mod tests {
                 worktree: None,
                 start_from_origin: false,
                 chat: false,
+                start_id: None,
             })
             .await
             .expect("create");
@@ -4517,6 +4519,7 @@ mod tests {
                 worktree: None,
                 start_from_origin: false,
                 chat: false,
+                start_id: None,
             })
             .await
             .expect("create");
@@ -5561,6 +5564,7 @@ mod tests {
                 worktree: None,
                 start_from_origin: false,
                 chat: false,
+                start_id: None,
             })
             .await
             .expect("create")

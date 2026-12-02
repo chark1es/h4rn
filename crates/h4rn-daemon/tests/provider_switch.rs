@@ -32,6 +32,7 @@ fn thread_request(host: &HostId, workspace: &Path, prompt: &str) -> NewThread {
         worktree: None,
         start_from_origin: false,
         chat: false,
+        start_id: None,
     }
 }
 

@@ -159,6 +159,19 @@ pub enum ClientRequest {
         #[serde(default)]
         #[ts(as = "Option<bool>", optional)]
         chat: bool,
+        /// Client-generated id for this start, normally a UUID.
+        ///
+        /// Makes the start idempotent: a second `create_thread` with the same
+        /// id never makes a second thread. While the first is still running
+        /// it waits for that outcome; once it has finished it gets the same
+        /// answer (`thread_created` for the thread it made, or the same
+        /// error). A client resends with the same id after a timeout, a
+        /// dropped connection or a reopened draft to learn what happened.
+        /// The created thread's summary carries it back as
+        /// [`crate::ThreadSummary::start_id`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        start_id: Option<String>,
     },
     /// Fork a thread at a settled turn.
     ///
@@ -2998,6 +3011,48 @@ mod tests {
         assert_eq!(runtime_mode, RuntimeMode::ApprovalRequired);
         assert_eq!(reasoning_effort, None);
         assert!(!fast);
+    }
+
+    #[test]
+    fn a_create_thread_start_id_is_optional_and_round_trips() {
+        let json = serde_json::json!({
+            "type": "create_thread",
+            "host": "host_1",
+            "harness": "claude_code",
+            "workspace_path": "/tmp/work",
+            "model": "m",
+            "prompt": "hello",
+            "attachments": [],
+            "start_id": "0193b2c4-7d1e-7a00-8000-000000000000",
+        });
+        let request: ClientRequest = serde_json::from_value(json).expect("JSON with a start id");
+        let ClientRequest::CreateThread { start_id, .. } = &request else {
+            panic!("expected create_thread");
+        };
+        assert_eq!(
+            start_id.as_deref(),
+            Some("0193b2c4-7d1e-7a00-8000-000000000000")
+        );
+        let back: ClientRequest =
+            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+        assert_eq!(back, request);
+
+        // An old client sends none, and none is written back.
+        let old = serde_json::json!({
+            "type": "create_thread",
+            "host": "host_1",
+            "harness": "claude_code",
+            "workspace_path": "/tmp/work",
+            "model": "m",
+            "prompt": "hello",
+            "attachments": [],
+        });
+        let request: ClientRequest = serde_json::from_value(old).expect("old JSON");
+        assert!(
+            !serde_json::to_string(&request)
+                .unwrap()
+                .contains("start_id")
+        );
     }
 
     #[test]

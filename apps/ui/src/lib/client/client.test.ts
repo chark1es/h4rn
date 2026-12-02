@@ -967,6 +967,60 @@ describe("H4rnClient", () => {
     }
   });
 
+  it("resends a thread start that carries a start id after a reconnect, and no other start", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = (startId?: string) => ({
+        type: "create_thread" as const,
+        host: "h1",
+        harness: "claude_code" as const,
+        agent_id: null,
+        workspace_path: "/tmp/w",
+        model: "m",
+        prompt: "go",
+        attachments: [],
+        runtime_mode: "approval_required" as const,
+        reasoning_effort: null,
+        fast: false,
+        worktree: null,
+        ...(startId ? { start_id: startId } : {}),
+      });
+      const { client, transports } = harness((context) =>
+        context.attempt === 0
+          ? new FakeTransport((frame) => frame.body.type === "create_thread")
+          : new FakeTransport((frame, reply) => {
+              if (frame.body.type !== "create_thread") return false;
+              reply({ type: "threads", threads: [] } as never);
+              return true;
+            }),
+      );
+
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const keyed = client.request(start("start-1")).then(
+        () => "answered",
+        () => "answered",
+      );
+      const unkeyed = client.request(start()).then(
+        () => "resolved",
+        () => "rejected",
+      );
+      await vi.advanceTimersByTimeAsync(1);
+
+      transports[0]?.drop();
+      await vi.advanceTimersByTimeAsync(20);
+
+      await expect(keyed).resolves.toBe("answered");
+      await expect(unkeyed).resolves.not.toBe("resolved");
+      const resent = transports[1]?.sent.filter((frame) => frame.body.type === "create_thread");
+      expect(resent?.map((frame) => (frame.body as { start_id?: string }).start_id)).toEqual([
+        "start-1",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("resumes the subscription from the last applied sequence", async () => {
     const { client, transports } = harness();
 

@@ -137,7 +137,7 @@ fn a_drag_request_names_its_placement_and_an_older_one_still_parses() {
             ..
         }
     ));
-    assert_eq!(h4rn_protocol::THREAD_LIFECYCLE, 4);
+    assert_eq!(h4rn_protocol::THREAD_LIFECYCLE, 5);
 }
 
 #[test]
