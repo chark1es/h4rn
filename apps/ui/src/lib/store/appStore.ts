@@ -2854,12 +2854,12 @@ export async function createThread(input: CreateThreadInput): Promise<boolean> {
 }
 
 /**
- * How long one wait for a worktree start's reply lasts. It covers the
- * daemon's whole budget (`worktrees/create.rs`: up to five git steps of two
- * minutes each, listing remotes, finding and fetching the default branch and
- * adding the checkout) with room to spare. Correctness does not depend on it:
- * a start with a start id that outlives this is asked again, and the daemon
- * answers with the one start it ran.
+ * How long one wait for a worktree start's reply lasts: a generous wait, sized
+ * well above the git steps a typical start runs (`worktrees/create.rs` gives
+ * each step two minutes), not a bound on the whole start, which also waits on
+ * the harness and on anything else the daemon is doing. Correctness comes from
+ * the start id: a start that outlives this wait is asked again with the same
+ * id, and the daemon answers with the one start it ran, so the resend is safe.
  */
 export const WORKTREE_START_TIMEOUT_MS = 900_000;
 

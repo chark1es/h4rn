@@ -3207,6 +3207,7 @@ until the daemon answers; a reopen in the same window joins it. A saved start
 this window is not running (sent before a reload, or from another tab) is only
 shown on the draft with its prompt: Start sends it again, never the open
 itself, so opening New thread does not jump to an older thread. A refusal
-clears it and keeps the text. The client's wait for a worktree start covers the daemon's
-whole budget (15 minutes), but correctness no longer depends on it. Against a
+clears it and keeps the text. The client waits 15 minutes for a worktree start's reply: a
+generous wait, not a bound on how long a start can take. Correctness comes
+from the start id, so a start that outlives the wait is asked again safely. Against a
 daemon below `thread_lifecycle` 5 the client sends no id and never resends.
