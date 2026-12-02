@@ -79,12 +79,31 @@ struct StoredProfile {
     /// Numbers the next access key; ids are never reused.
     #[serde(default)]
     next_key: u64,
-    /// Key `k0` was removed here but its `api-key` secret may outlive it (a
-    /// keychain that refused the delete). Until the secret is gone, its
-    /// presence is not read as an older daemon setting a key. Kept in the
-    /// key file.
+    /// Removed keys whose secrets may outlive them (a keychain that refused
+    /// the delete). Each start retries the delete; while `k0` is listed, its
+    /// `api-key` secret is not read as an older daemon setting a key. Kept in
+    /// the key file.
     #[serde(skip)]
-    first_key_retired: bool,
+    pending_deletes: Vec<PendingDelete>,
+}
+
+/// A removed key whose secret is still to be deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct PendingDelete {
+    /// The removed key's id.
+    key: String,
+    /// SHA-256 (hex) of the secret it had when it was removed, never the
+    /// secret itself. Only a secret with this digest is deleted, so a new
+    /// key an older daemon stored under the same name is left alone. `None`
+    /// when the secret could not be read then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+}
+
+/// The hex SHA-256 of a secret, for [`PendingDelete::sha256`].
+fn digest(secret: &str) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(secret.as_bytes()))
 }
 
 impl StoredProfile {
@@ -95,7 +114,8 @@ impl StoredProfile {
         if self.access_keys.is_empty() {
             // A `k0` this profile had before is gone (its harness choices were
             // reset with it); the new secret replaces whatever is left of it.
-            self.first_key_retired = false;
+            self.pending_deletes
+                .retain(|pending| pending.key != FIRST_KEY_ID);
             self.next_key = self.next_key.max(1);
             return FIRST_KEY_ID.to_owned();
         }
@@ -412,8 +432,12 @@ struct KeyEntry {
     /// Harness slug → the id of the key it chose.
     #[serde(default)]
     harnesses: BTreeMap<String, String>,
-    /// See `StoredProfile::first_key_retired`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// See `StoredProfile::pending_deletes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_deletes: Vec<PendingDelete>,
+    /// Read from key files written before `pending_deletes`: a removed `k0`
+    /// whose secret delete failed, with no digest.
+    #[serde(default, skip_serializing)]
     first_key_retired: bool,
 }
 
@@ -501,7 +525,19 @@ impl ProfileStore {
                 Some(entry) => {
                     profile.access_keys = entry.keys;
                     profile.next_key = entry.next_key;
-                    profile.first_key_retired = entry.first_key_retired;
+                    profile.pending_deletes = entry.pending_deletes;
+                    changed |= entry.first_key_retired;
+                    if entry.first_key_retired
+                        && !profile
+                            .pending_deletes
+                            .iter()
+                            .any(|pending| pending.key == FIRST_KEY_ID)
+                    {
+                        profile.pending_deletes.push(PendingDelete {
+                            key: FIRST_KEY_ID.into(),
+                            sha256: None,
+                        });
+                    }
                     for (slug, toggle) in &mut profile.harnesses {
                         toggle.access_key = entry.harnesses.get(slug).cloned();
                     }
@@ -526,6 +562,7 @@ impl ProfileStore {
                     }
                 }
             }
+            changed |= self.retry_pending_deletes(profile);
             changed |= self.follow_first_key(profile);
             profile.next_key = profile.next_key.max(1);
             let ids: Vec<String> = profile
@@ -571,37 +608,64 @@ impl ProfileStore {
         }
     }
 
-    /// Keeps key `k0` in step with the `api-key` secret it names. Returns
-    /// whether the key list (or the retired mark) changed.
+    /// Retries the secret deletes earlier removals could not finish. Returns
+    /// whether the pending list changed.
     ///
-    /// A `k0` this daemon removed is retired: while its secret is still there
-    /// (the delete failed), the delete is retried and the key stays gone.
+    /// A secret is deleted only while it is the one the key had: one with
+    /// another digest was stored since (an older daemon setting `api-key`
+    /// after a downgrade) and is kept. A store that cannot be read keeps the
+    /// entry for the next start.
+    fn retry_pending_deletes(&self, profile: &mut StoredProfile) -> bool {
+        let before = profile.pending_deletes.len();
+        let listed: Vec<String> = profile
+            .access_keys
+            .iter()
+            .map(|key| key.id.clone())
+            .collect();
+        let id = profile.id.clone();
+        profile.pending_deletes.retain(|pending| {
+            if listed.contains(&pending.key) {
+                return false;
+            }
+            let name = key_secret(&id, &pending.key);
+            match self.secrets.get(&name) {
+                Ok(None) => false,
+                Ok(Some(secret)) if pending.sha256.as_ref().is_some_and(|d| *d != digest(&secret)) => {
+                    false
+                }
+                Ok(Some(_)) => match self.secrets.delete(&name) {
+                    Ok(()) => false,
+                    Err(error) => {
+                        tracing::warn!(%error, profile = %id, key = %pending.key, "could not delete a removed access key's secret; will retry");
+                        true
+                    }
+                },
+                Err(_) => true,
+            }
+        });
+        profile.pending_deletes.len() != before
+    }
+
+    /// Keeps key `k0` in step with the `api-key` secret it names. Returns
+    /// whether the key list changed.
+    ///
+    /// A `k0` this daemon removed whose secret could not be deleted stays
+    /// gone while that delete is pending (see
+    /// [`Self::retry_pending_deletes`]).
     fn follow_first_key(&self, profile: &mut StoredProfile) -> bool {
         let name = secret_key(&profile.id, API_SECRET);
         let stored = self.secrets.get(&name);
         let listed = profile.access_keys.iter().any(|key| key.id == FIRST_KEY_ID);
+        let pending = profile
+            .pending_deletes
+            .iter()
+            .any(|pending| pending.key == FIRST_KEY_ID);
         match stored {
-            Ok(None) if profile.first_key_retired => {
-                profile.first_key_retired = false;
-                true
-            }
-            Ok(Some(_)) if profile.first_key_retired && !listed => {
-                match self.secrets.delete(&name) {
-                    Ok(()) => {
-                        profile.first_key_retired = false;
-                        true
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, profile = %profile.id, "could not delete a removed access key's secret; will retry");
-                        false
-                    }
-                }
-            }
             Ok(None) if listed => {
                 profile.access_keys.retain(|key| key.id != FIRST_KEY_ID);
                 true
             }
-            Ok(Some(_)) if !listed => {
+            Ok(Some(_)) if !listed && !pending => {
                 let label = unique_label(&profile.access_keys, DEFAULT_KEY_LABEL);
                 profile.access_keys.insert(
                     0,
@@ -721,7 +785,8 @@ impl ProfileStore {
                         profile.id.clone(),
                         KeyEntry {
                             next_key: profile.next_key,
-                            first_key_retired: profile.first_key_retired,
+                            pending_deletes: profile.pending_deletes.clone(),
+                            first_key_retired: false,
                             keys: profile.access_keys.clone(),
                             harnesses: profile
                                 .harnesses
@@ -901,7 +966,7 @@ impl ProfileStore {
             harnesses: BTreeMap::new(),
             access_keys: Vec::new(),
             next_key: 0,
-            first_key_retired: false,
+            pending_deletes: Vec::new(),
         };
         let mut writes = Vec::new();
         for (label, secret) in drafts {
@@ -961,6 +1026,24 @@ impl ProfileStore {
         }
         let management = normalise_secret(patch.management_key.clone())?;
         let keys = plan_keys(profile, &patch)?;
+        // Recorded before anything is written, so a delete that fails (or a
+        // stop before it runs) is retried at the next start; the digest says
+        // which secret it was, never what.
+        for key_id in &keys.deletes {
+            let sha256 = self
+                .secrets
+                .get(&key_secret(id.as_str(), key_id))
+                .ok()
+                .flatten()
+                .map(|secret| digest(&secret));
+            profile
+                .pending_deletes
+                .retain(|pending| pending.key != *key_id);
+            profile.pending_deletes.push(PendingDelete {
+                key: key_id.clone(),
+                sha256,
+            });
+        }
 
         if patch.default == Some(true) {
             for profile in &mut next.profiles {
@@ -991,26 +1074,27 @@ impl ProfileStore {
             secret_clears.push(secret_key(id.as_str(), MANAGEMENT_SECRET));
         }
         self.commit(&mut state, next, &secret_writes, &secret_clears)?;
+        let mut done = Vec::new();
         for key_id in &keys.deletes {
             match self.secrets.delete(&key_secret(id.as_str(), key_id)) {
-                // `k0` was marked retired before the write; with its secret
-                // gone the mark has done its job.
-                Ok(()) if key_id == FIRST_KEY_ID => {
-                    if let Some(profile) = state
-                        .profiles
-                        .iter_mut()
-                        .find(|profile| profile.id == id.as_str())
-                    {
-                        profile.first_key_retired = false;
-                    }
-                    if let Err(error) = self.persist(&state, WriteOrder::KeysFirst) {
-                        tracing::warn!(%error, "could not clear a retired access key; the next start does");
-                    }
-                }
-                Ok(()) => {}
+                Ok(()) => done.push(key_id.clone()),
                 Err(error) => {
-                    tracing::warn!(%error, profile = %id, key = %key_id, "could not delete a removed access key's secret");
+                    tracing::warn!(%error, profile = %id, key = %key_id, "could not delete a removed access key's secret; the next start retries");
                 }
+            }
+        }
+        if !done.is_empty() {
+            if let Some(profile) = state
+                .profiles
+                .iter_mut()
+                .find(|profile| profile.id == id.as_str())
+            {
+                profile
+                    .pending_deletes
+                    .retain(|pending| !done.contains(&pending.key));
+            }
+            if let Err(error) = self.persist(&state, WriteOrder::KeysFirst) {
+                tracing::warn!(%error, "could not clear finished secret deletes; the next start does");
             }
         }
         drop(state);
@@ -1275,12 +1359,6 @@ fn plan_keys(
     // A new first key took `k0` again: its secret is written, not deleted.
     if profile.access_keys.iter().any(|key| key.id == FIRST_KEY_ID) {
         plan.deletes.retain(|id| id != FIRST_KEY_ID);
-    }
-
-    // Until its secret is deleted, a removed `k0` must not read as a key an
-    // older daemon set (see `ProfileStore::follow_first_key`).
-    if plan.deletes.iter().any(|id| id == FIRST_KEY_ID) {
-        profile.first_key_retired = true;
     }
 
     // A toggle that used a removed key goes back to the first key.
@@ -2444,7 +2522,7 @@ mod tests {
         );
         assert_eq!(store.get(&id).expect("profile").access_keys.len(), 1);
         let keys = std::fs::read_to_string(dir.path().join(KEYS_FILE)).expect("key file");
-        assert!(!keys.contains("first_key_retired"));
+        assert!(!keys.contains("pending_deletes"));
 
         // ...so an older daemon setting the key again is followed as before.
         drop(store);
@@ -2754,5 +2832,111 @@ mod tests {
             )
             .expect("clear");
         assert!(!store.public(&id, None).expect("profile").has_management_key);
+    }
+
+    fn refuse(secrets: &StubbornStore, on: bool) {
+        secrets
+            .refuse
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_removed_key_whose_secret_could_not_be_deleted_is_retried_at_start() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = Arc::new(StubbornStore::default());
+        let id = {
+            let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+            let id = store.add(multi("home")).expect("add").id;
+            refuse(&secrets, true);
+            store
+                .update(
+                    &id,
+                    ProxyProfilePatch {
+                        remove_access_keys: vec!["k1".into()],
+                        ..ProxyProfilePatch::empty()
+                    },
+                )
+                .expect("removed");
+            id
+        };
+        let name = key_secret(id.as_str(), "k1");
+        assert!(
+            secrets.get(&name).expect("get").is_some(),
+            "the secret outlived the key"
+        );
+        let keys = std::fs::read_to_string(dir.path().join(KEYS_FILE)).expect("key file");
+        assert!(keys.contains("pending_deletes"));
+        assert!(keys.contains(&digest("secret-cheap")));
+        assert!(!keys.contains("secret-cheap"), "a digest, never the secret");
+
+        // Still refused: kept for the next start.
+        drop(ProfileStore::open(dir.path(), secrets.clone()).expect("reopen"));
+        assert!(secrets.get(&name).expect("get").is_some());
+        // Allowed: deleted, and the entry goes.
+        refuse(&secrets, false);
+        drop(ProfileStore::open(dir.path(), secrets.clone()).expect("reopen"));
+        assert!(secrets.get(&name).expect("get").is_none());
+        let keys = std::fs::read_to_string(dir.path().join(KEYS_FILE)).expect("key file");
+        assert!(!keys.contains("pending_deletes"));
+    }
+
+    #[test]
+    fn a_new_api_key_set_by_an_older_daemon_is_not_deleted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = Arc::new(StubbornStore::default());
+        let id = {
+            let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+            let id = store.add(multi("home")).expect("add").id;
+            refuse(&secrets, true);
+            store
+                .update(
+                    &id,
+                    ProxyProfilePatch {
+                        remove_access_keys: vec!["k0".into()],
+                        ..ProxyProfilePatch::empty()
+                    },
+                )
+                .expect("removed");
+            id
+        };
+        // After a downgrade the older daemon stores a different key under
+        // `api-key`; the refused delete was for the old one.
+        refuse(&secrets, false);
+        secrets
+            .set(
+                &secret_key(id.as_str(), API_SECRET),
+                "secret-from-old-daemon",
+            )
+            .expect("set");
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
+        let profile = store.get(&id).expect("profile");
+        assert_eq!(profile.access_keys[0].id, "k0", "the new key is followed");
+        assert_eq!(profile.api_key(), Some("secret-from-old-daemon"));
+        let keys = std::fs::read_to_string(dir.path().join(KEYS_FILE)).expect("key file");
+        assert!(!keys.contains("pending_deletes"));
+    }
+
+    #[test]
+    fn a_key_file_with_the_earlier_retired_mark_still_keeps_k0_away() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = Arc::new(StubbornStore::default());
+        let id = {
+            let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+            store.add(multi("home")).expect("add").id
+        };
+        // What this branch wrote before `pending_deletes`: k0 gone, its
+        // secret left, a bare mark.
+        let path = dir.path().join(KEYS_FILE);
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+        let entry = &mut file["profiles"][id.as_str()];
+        entry["keys"] = serde_json::json!([{"id": "k1", "label": "cheap"}]);
+        entry["first_key_retired"] = true.into();
+        std::fs::write(&path, serde_json::to_vec(&file).expect("json")).expect("write");
+        refuse(&secrets, true);
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
+        assert_eq!(store.get(&id).expect("profile").access_keys.len(), 1);
+        let keys = std::fs::read_to_string(&path).expect("key file");
+        assert!(keys.contains("pending_deletes") && !keys.contains("first_key_retired"));
     }
 }

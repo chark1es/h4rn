@@ -67,8 +67,11 @@ may have changed in between:
 - `k0` follows the `api-key` secret: it is dropped only when the secret store says the secret is
   gone (a store that cannot be read, such as a locked keychain, keeps it), and it comes back, first
   in the list and under a label that does not clash, when the secret is there but the key is not.
-  A `k0` removed in h4rn is marked retired in the key file until its secret is really deleted, so
-  a keychain that refused the delete cannot bring the key back; each start retries the delete;
+  A key removed in h4rn whose secret the store refused to delete is listed under
+  `pending_deletes` in the key file, with a SHA-256 digest of that secret (never the secret), and
+  each start retries the delete. While `k0` is pending it does not come back. A secret whose
+  digest differs was stored since (an older daemon setting a new `api-key` after a downgrade): it
+  is kept, and `k0` follows it as above;
 - a harness choice that names a key that no longer exists reads as the first key;
 - a missing `proxy-profiles.json` (deleted to reset, or not yet restored from a backup) proves
   nothing was removed: no secret is deleted, the key-file entries are kept aside as `detached`,
