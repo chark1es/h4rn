@@ -703,7 +703,9 @@ export function NewThreadView() {
       <span className="truncate">{t("newThread.branch.fixed", { path: shownPath })}</span>
     </p>
   ) : gitProject ? (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2">
+    // Its parts join the row under the composer, so on a narrow screen they
+    // wrap after the host as one flow instead of stacking beside it.
+    <div className="contents">
       <SegmentedControl
         aria-label={t("newThread.branch.where")}
         value={envMode}
@@ -922,7 +924,7 @@ export function NewThreadView() {
 
           <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-1">
             {hostChip}
-            <div className="min-w-0 flex-1">{branchToolbar}</div>
+            {branchToolbar}
             {note ? (
               <span
                 role={modelProblem ? "alert" : undefined}
@@ -931,7 +933,7 @@ export function NewThreadView() {
                 {note}
               </span>
             ) : null}
-            <span className="hidden shrink-0 items-center gap-1.5 text-xs text-fg-3 sm:inline-flex">
+            <span className="ms-auto hidden shrink-0 items-center gap-1.5 text-xs text-fg-3 sm:inline-flex">
               <Kbd>
                 {MOD} {ENTER}
               </Kbd>
