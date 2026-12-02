@@ -140,8 +140,10 @@ GET  /v1beta/models                   -> gemini_models                          
 
 The three client-route probes run once per access key (once keyless when the profile has none).
 A model-shape boolean is true when any key read it. A key the proxy rejects is reported as
-`client_key_rejected` naming the key by its label, and a key that lists no models (a fork key
-whose allowlist matches nothing) as `client_key_no_models`.
+`client_key_rejected` naming the key by its label, and a key that lists no models as
+`client_key_no_models`. That one blames the key only when the management config shows a
+`client-keys` allowlist for it; otherwise it says the proxy lists no models for the key, which is
+what an upstream proxy with nothing configured does.
 
 A 404 only means "absent" once the keyless management probe established that management routes are
 registered at all; otherwise "disabled" and "route missing" are indistinguishable. The `X-CPA-*`

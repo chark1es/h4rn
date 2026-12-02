@@ -427,3 +427,84 @@ async fn every_access_key_is_probed_and_a_rejected_one_is_named() {
     assert!(!rendered.contains(&good));
     assert!(!rendered.contains(&bad));
 }
+
+/// A healthy proxy whose model routes list nothing, with management open to
+/// `mgmt-secret` and a config of `config`.
+async fn empty_proxy(config: serde_json::Value) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/healthz"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/debug"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/config"))
+        .and(header("authorization", "Bearer mgmt-secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(config))
+        .mount(&server)
+        .await;
+    for route in ["/v1/models", "/v1beta/models"] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data": [], "models": []})),
+            )
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+fn labelled(server: &MockServer, secret: &str) -> ProbeTarget {
+    ProbeTarget::new(server.uri(), Some("mgmt-secret".into()), None).with_access_keys(vec![
+        h4rn_proxy::ProbeKey {
+            label: Some("cheap".into()),
+            secret: Some(secret.into()),
+        },
+    ])
+}
+
+#[tokio::test]
+async fn an_empty_list_blames_the_key_only_when_its_allowlist_restricts_it() {
+    let restricted = ["restricted", "-client-", "key"].concat();
+    let server = empty_proxy(json!({
+        "client-keys": [{"name": "cheap", "key": restricted, "models": ["nothing-*"]}]
+    }))
+    .await;
+    let report = probe_at(labelled(&server, &restricted)).await;
+    let diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "client_key_no_models")
+        .expect("diagnostic");
+    assert!(
+        diagnostic.message.contains("client-keys"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(
+        !serde_json::to_string(&report)
+            .expect("json")
+            .contains(&restricted)
+    );
+
+    // The same empty proxy without an allowlist for this key: a neutral
+    // message that does not blame the key.
+    let open = ["open", "-client-", "key"].concat();
+    let server = empty_proxy(json!({})).await;
+    let report = probe_at(labelled(&server, &open)).await;
+    let diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "client_key_no_models")
+        .expect("diagnostic");
+    assert_eq!(
+        diagnostic.message,
+        "the proxy lists no models for the access key “cheap”"
+    );
+}

@@ -405,8 +405,35 @@ async fn probe_models(
     } else {
         target.access_keys.clone()
     };
+    // Read only to tell a key the fork restricts (`client-keys[].models`)
+    // from a proxy that simply serves nothing, when a key lists no models.
+    let config = match target.management_key.as_deref() {
+        Some(key)
+            if matches!(
+                capabilities.management,
+                ProxyManagementAccess::Available | ProxyManagementAccess::Open
+            ) =>
+        {
+            crate::models::read_management_config(http, key, &target.base_url).await
+        }
+        _ => None,
+    };
     for key in &keys {
-        if !probe_key_models(http, &target.base_url, key, capabilities, diagnostics).await {
+        let restricted = config.as_ref().is_some_and(|config| {
+            key.secret
+                .as_deref()
+                .is_some_and(|secret| crate::models::key_allowlist(config, secret).is_some())
+        });
+        if !probe_key_models(
+            http,
+            &target.base_url,
+            key,
+            restricted,
+            capabilities,
+            diagnostics,
+        )
+        .await
+        {
             // The route itself is unreachable; every other key would say so
             // again.
             break;
@@ -421,6 +448,7 @@ async fn probe_key_models(
     http: &Client,
     base_url: &str,
     key: &ProbeKey,
+    restricted: bool,
     capabilities: &mut ProxyCapabilities,
     diagnostics: &mut Vec<ProxyDiagnostic>,
 ) -> bool {
@@ -450,16 +478,29 @@ async fn probe_key_models(
             })
         });
         if !listed && let Some(label) = &key.label {
-            diagnostics.push(ProxyDiagnostic::new(
-                ProxyDiagnosticLevel::Warning,
-                "client_key_no_models",
-                format!("the access key “{label}” lists no models"),
-                Some(
-                    "If the proxy restricts this key with `client-keys[].models`, check that \
-                     the list names models the proxy serves"
-                        .into(),
-                ),
-            ));
+            // Blame the key only when the fork's config restricts it;
+            // otherwise the proxy may simply have nothing configured.
+            diagnostics.push(if restricted {
+                ProxyDiagnostic::new(
+                    ProxyDiagnosticLevel::Warning,
+                    "client_key_no_models",
+                    format!(
+                        "the access key “{label}” lists no models: its `client-keys` model list \
+                         matches none the proxy serves"
+                    ),
+                    Some(
+                        "Check that the key's `client-keys[].models` names models the proxy serves"
+                            .into(),
+                    ),
+                )
+            } else {
+                ProxyDiagnostic::new(
+                    ProxyDiagnosticLevel::Warning,
+                    "client_key_no_models",
+                    format!("the proxy lists no models for the access key “{label}”"),
+                    Some("Check that the proxy has a provider or credential configured".into()),
+                )
+            });
         }
     } else {
         diagnostics.push(auth_diagnostic(

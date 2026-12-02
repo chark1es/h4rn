@@ -110,7 +110,7 @@ fn named(detail: String, key: Option<&ResolvedKey>) -> String {
 /// restricts it. `None` means unrestricted: no entry for this key (an
 /// upstream `access.api-keys` key, or no `client-keys` at all) or an empty
 /// list. Patterns are lower-cased, as the fork stores them.
-fn key_allowlist(config: &Value, secret: &str) -> Option<Vec<String>> {
+pub(crate) fn key_allowlist(config: &Value, secret: &str) -> Option<Vec<String>> {
     let secret = secret.trim();
     let entry = config
         .get("client-keys")
@@ -415,7 +415,11 @@ async fn fetch_management_config(
     profile: &ResolvedProfile,
     base: &str,
 ) -> Option<Value> {
-    let key = profile.management_key.as_ref()?;
+    read_management_config(http, profile.management_key.as_deref()?, base).await
+}
+
+/// The proxy's management config, from `/v0` or `/v8`, when `key` opens it.
+pub(crate) async fn read_management_config(http: &Client, key: &str, base: &str) -> Option<Value> {
     // Both management generations are asked at once; the older path wins
     // when both answer, matching the previous sequential preference.
     let v0_url = format!("{base}/v0/management/config");
