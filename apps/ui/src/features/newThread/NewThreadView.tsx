@@ -219,6 +219,7 @@ export function NewThreadView() {
       setEnvMode("local");
       setWorktreeBranch("");
       setOriginError(null);
+      setStarting(false);
       return;
     }
     if (sessionRef.current === null) {
@@ -252,7 +253,8 @@ export function NewThreadView() {
         showDraft(session.rebindHost(first.host_id));
       }
     }
-    setStarting(false);
+    // `starting` is never reset here: a host list or harness refresh during a
+    // slow start must not re-enable Start (a second click would start twice).
   }, [
     open,
     onlineHosts,

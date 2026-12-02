@@ -1053,6 +1053,39 @@ describe("NewThreadView drafts", () => {
     );
   });
 
+  it("keeps Start disabled while a start is in flight, even when hosts or harnesses refresh", async () => {
+    let finish: (ok: boolean) => void = () => undefined;
+    mock.createThread.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.change(textarea(), { target: { value: "build it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mock.createThread).toHaveBeenCalledTimes(1));
+
+    // hosts_changed and a harness versions reply arrive as new objects.
+    mock.state.hosts = { host_a: { ...host("host_a", "atlas") } };
+    mock.harness.rows = [{ harness: "claude_code", installed: "1.0.0" }];
+    mock.harness.loaded = true;
+    view.rerender(<NewThreadView />);
+
+    const send = screen.getByRole("button", { name: "Starting…" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.keyDown(textarea(), { key: "Enter", ctrlKey: true });
+    fireEvent.click(send);
+    expect(mock.createThread).toHaveBeenCalledTimes(1);
+
+    await act(async () => finish(true));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Starting…" })).toBeNull());
+  });
+
   it("starts on the harness's own default and lists what it detected", async () => {
     mock.state.hosts = {
       host_a: { ...host("host_a", "atlas"), harnesses: ["codex"] },
