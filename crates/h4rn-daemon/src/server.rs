@@ -1181,7 +1181,6 @@ impl Connection {
     }
 }
 
-/// Records one remote action, when this daemon keeps an audit trail.
 /// Creates a thread for a client's `create_thread`.
 ///
 /// With a start id the create is idempotent (ADR-061): it runs once, in its
@@ -1364,6 +1363,7 @@ async fn create_thread_recorded(
     Ok(created)
 }
 
+/// Records one remote action, when this daemon keeps an audit trail.
 pub(crate) fn record_audit(
     state: &AppState,
     origin: &SessionOrigin,

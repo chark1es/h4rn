@@ -1235,7 +1235,6 @@ function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
-/** Folds one server event into a state; exposed for tests. */
 /**
  * The optimistic row a new thread replaces, if it is one this client started.
  *
@@ -1259,6 +1258,7 @@ function pendingCreateFor(
   );
 }
 
+/** Folds one server event into a state; exposed for tests. */
 export function applyEvent(state: AppState, envelope: EventEnvelope): AppState {
   const { event } = envelope;
 
