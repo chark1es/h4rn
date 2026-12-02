@@ -1047,7 +1047,9 @@ sleep 30"#
 
         // A CLI that cannot be started names neither its path nor the OS error.
         let missing = dir.path().join(format!("missing-{secret}"));
-        let error = probe_codex_limits(&missing, &[]).await.expect_err("missing");
+        let error = probe_codex_limits(&missing, &[])
+            .await
+            .expect_err("missing");
         assert_clean("error", &error.to_string());
     }
 

@@ -722,7 +722,10 @@ mod tests {
         let merged = merge(
             &report(vec![local(vec![live.clone()])]),
             &this(),
-            &[snapshot("orion", vec![proxy("lab", None, vec![passive.clone()])])],
+            &[snapshot(
+                "orion",
+                vec![proxy("lab", None, vec![passive.clone()])],
+            )],
             None,
         );
         let kept = &merged.sources[0].accounts[0];
@@ -734,10 +737,16 @@ mod tests {
         let merged = merge(
             &report(vec![local(vec![live.clone()])]),
             &this(),
-            &[snapshot("orion", vec![proxy("lab", None, vec![passive.clone()])])],
+            &[snapshot(
+                "orion",
+                vec![proxy("lab", None, vec![passive.clone()])],
+            )],
             None,
         );
-        assert_eq!(merged.sources[0].accounts[0].windows[0].used_percent, Some(10.0));
+        assert_eq!(
+            merged.sources[0].accounts[0].windows[0].used_percent,
+            Some(10.0)
+        );
 
         // Observed after the live read, it is the newer reading and keeps its
         // provenance.

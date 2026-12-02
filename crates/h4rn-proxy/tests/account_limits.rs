@@ -568,7 +568,9 @@ async fn a_slow_reset_credits_call_does_not_cost_the_codex_usage() {
         .await;
     Mock::given(method("POST"))
         .and(path("/v0/management/api-call"))
-        .and(body_partial_json(json!({"url": "https://chatgpt.com/backend-api/wham/usage"})))
+        .and(body_partial_json(
+            json!({"url": "https://chatgpt.com/backend-api/wham/usage"}),
+        ))
         .respond_with(provider_reply(200, &codex_usage()))
         .mount(&server)
         .await;
@@ -579,7 +581,8 @@ async fn a_slow_reset_credits_call_does_not_cost_the_codex_usage() {
             "url": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
         })))
         .respond_with(
-            provider_reply(200, &json!({"credits": []})).set_delay(std::time::Duration::from_secs(8)),
+            provider_reply(200, &json!({"credits": []}))
+                .set_delay(std::time::Duration::from_secs(8)),
         )
         .mount(&server)
         .await;

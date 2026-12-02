@@ -1065,9 +1065,7 @@ mod tests {
     /// Makes the cached connect read due again.
     async fn expire_remote(service: &AccountLimitService) {
         if let Some(read) = service.remote_read.lock().await.as_mut() {
-            read.at = Instant::now()
-                .checked_sub(REMOTE_TTL * 2)
-                .expect("uptime");
+            read.at = Instant::now().checked_sub(REMOTE_TTL * 2).expect("uptime");
         }
     }
 
@@ -1089,7 +1087,9 @@ mod tests {
 
         // Connect goes away; the last good read stays, marked stale, through
         // every failed read after it.
-        remote.answer(Err(RemoteError::Failed("could not reach h4rn-connect".into())));
+        remote.answer(Err(RemoteError::Failed(
+            "could not reach h4rn-connect".into(),
+        )));
         for _ in 0..3 {
             expire_remote(&service).await;
             let report = service.report(false).await;
@@ -1181,13 +1181,11 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v0/management/auth-files"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_delay(delay)
-                    .set_body_json(serde_json::json!({"files": [
-                        {"auth_index": auth_index, "provider": "gemini", "label": auth_index}
-                    ]})),
-            )
+            .respond_with(ResponseTemplate::new(200).set_delay(delay).set_body_json(
+                serde_json::json!({"files": [
+                    {"auth_index": auth_index, "provider": "gemini", "label": auth_index}
+                ]}),
+            ))
             .mount(&server)
             .await;
         server

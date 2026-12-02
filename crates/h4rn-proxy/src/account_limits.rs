@@ -912,7 +912,8 @@ async fn read_antigravity(
         text(info, "id")
             .map(|id| identity::google_account_identity(&id))
             .or_else(|| {
-                text(info, "email").and_then(|email| identity::email_identity("antigravity", &email))
+                text(info, "email")
+                    .and_then(|email| identity::email_identity("antigravity", &email))
             })
     });
     Ok(Reading {
@@ -1317,10 +1318,10 @@ mod tests {
     #[test]
     fn an_account_out_of_time_falls_back_to_what_the_proxy_observed() {
         let seen = json!({"auth_index": "1", "provider": "codex",
-            "quota": {"observed_at": "2026-12-01T10:00:00Z", "signals": {
-                "X-Codex-Primary-Used-Percent": "90",
-                "X-Codex-Primary-Window-Minutes": "300"
-            }}});
+        "quota": {"observed_at": "2026-12-01T10:00:00Z", "signals": {
+            "X-Codex-Primary-Used-Percent": "90",
+            "X-Codex-Primary-Window-Minutes": "300"
+        }}});
         let account = out_of_time(&seen, account_base(&seen, at(1_796_000_000)));
         assert_eq!(account.state, AccountLimitState::Ok);
         assert_eq!(account.windows.len(), 1);
