@@ -1,11 +1,14 @@
 # CLIProxyAPI
 
 h4rn treats [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) ("CPA") as an optional
-upstream, not as a harness. A profile stores a proxy root URL and two independent keys, and each
-harness has its own toggle, so Claude Code can route through a proxy while Codex stays direct.
+upstream, not as a harness. A profile stores a proxy root URL, an optional management key and a
+list of labelled client access keys. Each harness has its own toggle and chooses which access key
+it sends, so Claude Code can route through a proxy on one key, OpenCode on another, while Codex
+stays direct.
 
-The integration is specified by [ADR-015](decisions.md#adr-015-cliproxyapi-is-feature-detected-never-version-detected)
-and [ADR-016](decisions.md#adr-016-secrets-in-os-keychains-envelope-encrypted-in-postgres). The
+The integration is specified by [ADR-015](decisions.md#adr-015-cliproxyapi-is-feature-detected-never-version-detected),
+[ADR-016](decisions.md#adr-016-secrets-in-os-keychains-envelope-encrypted-in-postgres) and
+[ADR-058](decisions.md#adr-058-a-proxy-profile-holds-several-access-keys-each-harness-chooses-one). The
 research behind it, including route inventories and source citations, is in
 [`docs/research/cliproxyapi.md`](research/cliproxyapi.md).
 
@@ -13,30 +16,42 @@ research behind it, including route inventories and source citations, is in
 
 1. Run a reachable CPA listener. The default is `http://127.0.0.1:8317`; a reverse proxy with TLS is
    fine as long as h4rn can reach `/healthz`.
-2. Have two values ready:
-   - **client API key** — one entry of `access.api-keys`, used by harnesses for `/v1` and `/v1beta`;
+2. Have these values ready:
+   - **client access keys** — one or more entries of `access.api-keys` (or, on the fork,
+     `client-keys[].key`), used by harnesses for `/v1` and `/v1beta`. Give each a label ("main",
+     "cheap"); labels are unique within a profile (case-insensitive) and at most 64 characters;
    - **management key** (optional) — `remote-management.secret-key` or `MANAGEMENT_PASSWORD`, needed
      for aliases, credential health and the optional v8/usage routes.
-3. Add a profile with `AddProxyProfile`. The profile root may be entered as `https://proxy.example`,
-   `.../v1` or `.../v1beta`; h4rn normalises it for probes and per-harness recipes.
+3. Add a profile with `AddProxyProfile`, its keys in `access_keys: [{ label, key }]`. The profile
+   root may be entered as `https://proxy.example`, `.../v1` or `.../v1beta`; h4rn normalises it for
+   probes and per-harness recipes.
 4. Call `TestProxyProfile` to see capabilities and diagnostics. Nothing is inferred from a version
    string: each boolean records that a probe succeeded.
-5. Enable routing per harness with `SetProxyHarnessOverride { profile_id, harness, enabled }`.
-   A routed harness's model picker lists the profile's catalogue (`ListHarnessModels`); the
-   catalogue is cached on disk, served from cache, and re-read with `refresh: true`.
+5. Enable routing per harness with `SetProxyHarnessOverride { profile_id, harness, enabled,
+   access_key }`. `access_key` names the key by id; without one the harness keeps its current
+   choice, and a harness that never chose uses the profile's first key. A routed harness's model
+   picker lists the catalogue of its key (`ListHarnessModels`); the catalogue is cached on disk,
+   served from cache, and re-read with `refresh: true`.
 
 ### Where the data lives
 
 | Data | Location |
 |---|---|
-| Profile metadata (id, label, root URL, default flag, toggles) | `<data-dir>/proxy/proxy-profiles.json`, `0600` |
-| Management and client keys | OS keychain, `service = dev.h4rn.proxy` |
+| Profile metadata (id, label, root URL, default flag, access-key ids and labels, toggles and the key each uses) | `<data-dir>/proxy/proxy-profiles.json`, `0600` |
+| Management and client access keys | OS keychain, `service = dev.h4rn.proxy` |
 | Keys on headless hosts | `<data-dir>/proxy/secrets/*.secret`, ChaCha20-Poly1305, `0600` sibling key |
 
 Keys never enter the metadata file, a log line or a response. Requests that create or update a
 profile carry plaintext keys **into** the daemon; every profile that leaves the daemon exposes only
-`has_management_key` / `has_api_key`. The secret store falls back to the encrypted file when no
-credential store is available, and a broken keychain does not brick a headless host.
+`has_management_key` / `has_api_key` and `access_keys: [{ id, label }]`. The secret store falls
+back to the encrypted file when no credential store is available, and a broken keychain does not
+brick a headless host.
+
+Each access key's secret is stored under its own name, `proxy/<profile>/api-key/<key-id>`, except
+the profile's first key ever, `k0`, which keeps the name the single key had before access keys
+(`proxy/<profile>/api-key`). A metadata file written before access keys is migrated when the
+daemon opens it: a profile with that secret gets one key, `k0`, labelled "Default", and nothing is
+re-encrypted. Key ids come from a per-profile counter and are never reused.
 
 ### Protocol surface
 
@@ -47,10 +62,25 @@ credential store is available, and a broken keychain does not brick a headless h
 | `UpdateProxyProfile { profile_id, patch }` | `ProxyProfile { profile }` |
 | `RemoveProxyProfile { profile_id }` | `Ack` |
 | `TestProxyProfile { profile_id }` | `ProxyTested { report }` |
-| `ListProxyModels { profile_id, refresh }` | `ProxyModels { catalog }` |
-| `SetProxyHarnessOverride { profile_id, harness, enabled }` | `ProxyProfile { profile }` |
+| `ListProxyModels { profile_id, refresh, access_key? }` | `ProxyModels { catalog }` |
+| `SetProxyHarnessOverride { profile_id, harness, enabled, access_key? }` | `ProxyProfile { profile }` |
 | `ListProxyLimits { profile_id }` | `ProxyLimits { limits }` |
 | `PickProxyFailover { profile_id, current_model, policy }` | `ProxyFailover { choice }` |
+
+Access keys:
+
+- `ProxyProfileDraft.access_keys` lists the new profile's keys. The older `api_key` still works and
+  becomes one key labelled "Default"; sending both is rejected.
+- `ProxyProfilePatch` gains `add_access_keys: [{ label, key }]`, `update_access_keys: [{ id,
+  label?, key? }]` and `remove_access_keys: [id]`. `api_key` replaces the first key's secret (or
+  adds a "Default" key to a profile with none) and `clear_api_key` removes the first key, so an
+  older client edits the key it knows. The daemon validates the whole patch first: an unknown id,
+  a blank or duplicate label, or a blank key rejects it and nothing changes.
+- Removing a key sends every harness toggle that used it back to the first key.
+- `ProxyHarnessOverride.access_key` is the toggle's choice (`null` = the first key), and
+  `ProxyModelCatalog.access_key` says which key a catalogue was read with.
+- To change only a harness's key, resend its current `enabled` with the new `access_key`.
+- Every new field has a serde default, so older clients and older daemons interoperate.
 
 Changes are also broadcast as ephemeral `ServerFrame::ProxyEvent` frames (`profiles_changed`,
 `profile_tested`, `models_changed`, `limits_changed`). They are daemon-global, carry no sequence
@@ -72,10 +102,15 @@ GET  /v8/management/performance       -> performance
 POST /v8/management/credentials/verify-> credentials_verify
 GET  /v0/management/auth-files        -> cooldowns
 GET  /v0/management/quota/providers   -> quota_providers
-GET  /v1/models                       -> openai_models, fork_model_enrichment
-GET  /v1/models  + Anthropic-Version  -> claude_models
-GET  /v1beta/models                   -> gemini_models
+GET  /v1/models                       -> openai_models, fork_model_enrichment   (per access key)
+GET  /v1/models  + Anthropic-Version  -> claude_models                          (per access key)
+GET  /v1beta/models                   -> gemini_models                          (per access key)
 ```
+
+The three client-route probes run once per access key (once keyless when the profile has none).
+A model-shape boolean is true when any key read it. A key the proxy rejects is reported as
+`client_key_rejected` naming the key by its label, and a key that lists no models (a fork key
+whose allowlist matches nothing) as `client_key_no_models`.
 
 A 404 only means "absent" once the keyless management probe established that management routes are
 registered at all; otherwise "disabled" and "route missing" are indistinguishable. The `X-CPA-*`
@@ -99,6 +134,7 @@ headers are informational — h4rn records them but never uses them to decide a 
 | Claude model shape | `/v1/models` + `Anthropic-Version` | yes | yes |
 | Gemini model shape | `/v1beta/models` | yes | yes |
 | Forge enrichment | `max_output_length`, `reasoning_parameters` | no | **yes** (registry-dependent) |
+| Per-key model allowlists | `client-keys[].models` in the management config; `/v1/models` filtered per calling key | no (keys are unrestricted) | **yes** |
 
 The fork is based on an older tag than upstream, so "newer version means more features" is false in
 practice. This is why the table is a list of probes rather than a version range.
@@ -124,6 +160,11 @@ Notes:
 - The profile's default flag wins when its toggle is on; otherwise the first profile (in creation
   order) with that harness enabled is used, so different harnesses can route through different
   proxies.
+- The key in each recipe (`ANTHROPIC_AUTH_TOKEN`, `CLIPROXY_API_KEY`, `H4RN_OPENCODE_API_KEY`,
+  `GEMINI_API_KEY`) is the one the harness's toggle chose. The settings preview redacts it the same
+  way whichever key it is.
+- A subagent routed through the proxy shows its credential as "CLIProxyAPI: home", with the key's
+  label when the profile has more than one ("CLIProxyAPI: home · cheap").
 - Live verification of the Claude Code recipe is an ignored test:
 
   ```bash
@@ -142,16 +183,27 @@ Notes:
 twice — once without an identifying header for OpenAI and once with `Anthropic-Version` for Claude —
 and separately calls `/v1beta/models` for Gemini. Entries are merged by id and carry their source.
 
+A catalogue belongs to one access key: it is read with that key, cached per profile and key, and
+`ListProxyModels` names the key (the first when `access_key` is left out). On the fork, `/v1/models`
+lists only what the calling key may use.
+
 When a management key is available, aliases are merged from `oauth.model-alias`,
 `openai-compatibility[].models` and `api-keys.<provider>[].models`. The management config is read
-only for ids and display names; its secret values are never copied into the catalogue.
+only for ids, display names and the matching `client-keys` entry; its secret values are never
+copied into the catalogue. If the config has a `client-keys` entry for the catalogue's key with a
+non-empty `models` list, an alias is merged only when that list admits the alias id, matched with
+the fork's own rules (`internal/clientkeys/policy.go`: case-insensitive `*`/`?` globs, also tried
+without a `(level)` thinking suffix, a `models/` prefix or a provider prefix). A key with no entry
+(an upstream `access.api-keys` key) is unrestricted, as the fork treats it.
 
 The three model reads run concurrently, and so do the management-config reads. The last catalogue
-per profile is kept in `proxy-models.json` next to the profile store and served from memory, so a
-picker never waits on the network: `ListProxyModels` answers from that copy and re-reads the proxy
-only with `refresh: true` (Settings' Refresh, and after Probe). Two readers of one profile share a
-single read. Editing or removing a profile drops its copy, and a read that overlapped the edit is
-retried against the new settings instead of being cached. The catalogue has no default entry: a
+per profile and key is kept in `proxy-models.json` next to the profile store and served from
+memory, so a picker never waits on the network: `ListProxyModels` answers from that copy and
+re-reads the proxy only with `refresh: true` (Settings' Refresh, and after Probe). Two readers of
+one key share a single read. Editing or removing a profile drops all its copies, and a read that
+overlapped the edit is retried against the new settings instead of being cached. A
+`proxy-models.json` from before access keys is still read: each profile's catalogue becomes its
+first key's, which is the key it was read with. The catalogue has no default entry: a
 routed harness's picker starts on its first model (see [models.md](models.md)).
 
 ## Credential health and failover
@@ -161,7 +213,9 @@ optionally scoped to a model, read from `/v0/management/auth-files` and exposed 
 `ListProxyLimits`. Without a management key the response is `available: false` with a note, not an
 error.
 
-`PickProxyFailover` is a pure selection over the current catalogue and cooldown snapshot:
+`PickProxyFailover` is a pure selection over the current catalogue and cooldown snapshot. When a
+session fails over, the candidates come from the catalogue of the key its harness uses;
+`PickProxyFailover` itself reads the profile's first key.
 
 | Strategy | Choice |
 |---|---|
@@ -177,5 +231,5 @@ on the next turn.
 
 `ProxyTestReport.diagnostics` is ordered error, warning, info. Codes include
 `unreachable`, `unhealthy`, `management_disabled`, `management_key_missing`, `management_open`,
-`management_key_rejected`, `client_key_rejected`, `client_route_absent`, `models_unreachable` and
-`management_basic`. Messages and hints never contain a key.
+`management_key_rejected`, `client_key_rejected` (names the access key's label),
+`client_key_no_models`, `client_route_absent`, `models_unreachable` and `management_basic`. Messages and hints never contain a key.
