@@ -11,16 +11,16 @@
 //! for every harness — never as an error — and remembered for a short while so a
 //! sleeping laptop does not retry on every screen open.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
-use h4rn_harness::HarnessInstall;
 use h4rn_harness::versions::{
     CACHE_TTL, REGISTRY_TIMEOUT, RegistryClient, UNKNOWN_TTL, UpdateLine, UpdateRunner,
     detect_update_method, is_newer, registry_package, update_command,
 };
+use h4rn_harness::{Detection, HarnessInstall};
 use h4rn_protocol::{
     HarnessKind, HarnessUpdateEvent, HarnessUpdateMethod, HarnessVersionInfo, ProtoError,
     ProtoErrorCode,
@@ -29,6 +29,7 @@ use tokio::sync::{Mutex, broadcast};
 use tokio::time::Instant;
 
 use crate::harnesses::HarnessCatalog;
+use crate::hosts::HostInventory;
 use crate::threads::ThreadManager;
 
 /// Asks whether a harness currently has a turn in flight.
@@ -50,7 +51,17 @@ impl TurnBusy for ThreadManager {
 
 struct CachedListing {
     harnesses: Vec<HarnessVersionInfo>,
+    /// The harnesses whose `--version` did not answer in time.
+    timed_out: Vec<HarnessKind>,
     valid_until: Instant,
+}
+
+/// One listing: every harness's row, and the harnesses on disk whose
+/// `--version` did not answer in time (slow, not gone).
+#[derive(Clone)]
+struct Listing {
+    harnesses: Vec<HarnessVersionInfo>,
+    timed_out: Vec<HarnessKind>,
 }
 
 /// Version reporting and update execution for the four harness CLIs.
@@ -60,6 +71,9 @@ pub struct HarnessVersionService {
     runner: Arc<dyn UpdateRunner>,
     busy: Arc<dyn TurnBusy>,
     cache: Mutex<Option<CachedListing>>,
+    /// The last install each harness's detection found: a CLI too slow to
+    /// answer `--version` keeps it rather than being listed as missing.
+    last_installs: std::sync::Mutex<HashMap<HarnessKind, HarnessInstall>>,
     /// Bumped whenever the cache is cleared so a refresh that started before
     /// the invalidation cannot write its pre-invalidation snapshot back.
     generation: AtomicU64,
@@ -83,6 +97,7 @@ impl HarnessVersionService {
             runner,
             busy,
             cache: Mutex::new(None),
+            last_installs: std::sync::Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
             refresh: Mutex::new(()),
             updates,
@@ -102,6 +117,28 @@ impl HarnessVersionService {
     /// wait ([`REGISTRY_TIMEOUT`]) instead of stalling every other request on
     /// the connection. Offline rows are `latest: None`, never an error.
     pub async fn list(&self) -> Vec<HarnessVersionInfo> {
+        self.listing().await.harnesses
+    }
+
+    /// Like [`Self::list`], and records what it detected in the host list:
+    /// a harness found installed is listed, one found missing is not, and
+    /// one whose `--version` did not answer in time keeps its place by the
+    /// same rule as the host's own detection
+    /// ([`HostInventory::set_detected`]).
+    pub async fn list_into(&self, hosts: &HostInventory) -> Vec<HarnessVersionInfo> {
+        let listing = self.listing().await;
+        hosts.set_detected(
+            listing
+                .harnesses
+                .iter()
+                .filter(|row| row.installed.is_some())
+                .map(|row| row.harness),
+            &listing.timed_out,
+        );
+        listing.harnesses
+    }
+
+    async fn listing(&self) -> Listing {
         if let Some(cached) = self.cached().await {
             return cached;
         }
@@ -114,9 +151,14 @@ impl HarnessVersionService {
         }
 
         let generation = self.generation.load(Ordering::SeqCst);
-        let harnesses = self.refresh().await;
-        let known = harnesses.iter().any(|row| row.latest.is_some());
-        let ttl = if known { CACHE_TTL } else { UNKNOWN_TTL };
+        let listing = self.refresh().await;
+        let known = listing.harnesses.iter().any(|row| row.latest.is_some());
+        // A slow CLI is asked again soon rather than in three hours.
+        let ttl = if known && listing.timed_out.is_empty() {
+            CACHE_TTL
+        } else {
+            UNKNOWN_TTL
+        };
         {
             let mut cache = self.cache.lock().await;
             // An update that finished while this refresh was probing cleared
@@ -124,12 +166,13 @@ impl HarnessVersionService {
             // show the old version (and a phantom update) until the TTL ends.
             if self.generation.load(Ordering::SeqCst) == generation {
                 *cache = Some(CachedListing {
-                    harnesses: harnesses.clone(),
+                    harnesses: listing.harnesses.clone(),
+                    timed_out: listing.timed_out.clone(),
                     valid_until: Instant::now() + ttl,
                 });
             }
         }
-        harnesses
+        listing
     }
 
     /// Clears the cached listing for the next caller.
@@ -139,20 +182,44 @@ impl HarnessVersionService {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
-    async fn cached(&self) -> Option<Vec<HarnessVersionInfo>> {
+    async fn cached(&self) -> Option<Listing> {
         let cache = self.cache.lock().await;
         cache
             .as_ref()
             .filter(|cached| Instant::now() < cached.valid_until)
-            .map(|cached| cached.harnesses.clone())
+            .map(|cached| Listing {
+                harnesses: cached.harnesses.clone(),
+                timed_out: cached.timed_out.clone(),
+            })
     }
 
-    async fn refresh(&self) -> Vec<HarnessVersionInfo> {
+    async fn refresh(&self) -> Listing {
         // Detect the local installations first: this part is filesystem-only and
         // must still produce a full listing when the registry is unreachable.
         let mut entries = Vec::with_capacity(4);
+        let mut timed_out = Vec::new();
         for kind in crate::harnesses::all_harness_kinds() {
-            let install = self.catalog.detect(kind);
+            let install = {
+                let mut last = self
+                    .last_installs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match self.catalog.detect_install(kind) {
+                    Detection::Installed(install) => {
+                        last.insert(kind, install.clone());
+                        Some(install)
+                    }
+                    Detection::Missing => {
+                        last.remove(&kind);
+                        None
+                    }
+                    // Slow, not gone: the last install found stands.
+                    Detection::TimedOut => {
+                        timed_out.push(kind);
+                        last.get(&kind).cloned()
+                    }
+                }
+            };
             let method = match &install {
                 Some(install) => detect_update_method(kind, &install.path, Some(&install.version)),
                 None => HarnessUpdateMethod::Unavailable,
@@ -186,7 +253,7 @@ impl HarnessVersionService {
         .await;
 
         let mut latest = latest.into_iter();
-        entries
+        let harnesses = entries
             .into_iter()
             .map(|(kind, install, method, package)| {
                 let latest = if package.is_some() {
@@ -207,7 +274,11 @@ impl HarnessVersionService {
                     path: install.map(|install| install.path.display().to_string()),
                 }
             })
-            .collect()
+            .collect();
+        Listing {
+            harnesses,
+            timed_out,
+        }
     }
 
     /// Starts one harness update, refusing when it is unsafe.
@@ -509,6 +580,64 @@ mod tests {
         assert_eq!(codex.installed, None);
         assert!(!codex.update_available);
         assert_eq!(codex.method, HarnessUpdateMethod::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn a_cli_too_slow_to_report_its_version_is_not_uninstalled_by_the_listing() {
+        use h4rn_harness::FakeHarness;
+        let codex = FakeHarness::new().with_kind(HarnessKind::Codex);
+        let limits = codex.account_limits();
+        let catalog: Arc<dyn HarnessCatalog> =
+            Arc::new(StaticHarnessCatalog::with(Arc::new(codex)));
+        let hosts = HostInventory::detect(Arc::clone(&catalog));
+        let service = |catalog: &Arc<dyn HarnessCatalog>| {
+            HarnessVersionService::new(
+                Arc::clone(catalog),
+                Arc::new(FixedRegistry(Some("9.9.9"))),
+                Arc::new(ScriptedRunner {
+                    code: 0,
+                    calls: StdMutex::new(Vec::new()),
+                }),
+                Arc::new(Busy(false)),
+            )
+        };
+        let installed = |rows: &[HarnessVersionInfo]| {
+            rows.iter()
+                .find(|row| row.harness == HarnessKind::Codex)
+                .and_then(|row| row.installed.clone())
+        };
+
+        // Listed at startup; the version listing answers normally first.
+        hosts.set_installed([HarnessKind::Codex]);
+        let versions = service(&catalog);
+        let version = installed(&versions.list_into(&hosts).await).expect("installed");
+        // Then `--version` is slow: the CLI stays on the host list, and its
+        // row keeps the version last found.
+        versions.invalidate().await;
+        limits.time_out_detect(true);
+        let rows = versions.list_into(&hosts).await;
+        assert_eq!(hosts.installed_harnesses(), [HarnessKind::Codex]);
+        assert_eq!(installed(&rows), Some(version));
+        // A slow answer is not kept for three hours.
+        let valid_until = versions
+            .cache
+            .lock()
+            .await
+            .as_ref()
+            .map(|cached| cached.valid_until)
+            .expect("cached");
+        assert!(valid_until <= Instant::now() + UNKNOWN_TTL);
+
+        // Slow from the first listing on: kept, since the host lists it.
+        let versions = service(&catalog);
+        let rows = versions.list_into(&hosts).await;
+        assert_eq!(installed(&rows), None);
+        assert_eq!(hosts.installed_harnesses(), [HarnessKind::Codex]);
+        // Not brought back once a detection found it missing.
+        hosts.set_installed([]);
+        versions.invalidate().await;
+        versions.list_into(&hosts).await;
+        assert!(hosts.installed_harnesses().is_empty());
     }
 
     #[tokio::test]

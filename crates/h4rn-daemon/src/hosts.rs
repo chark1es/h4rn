@@ -304,12 +304,7 @@ impl HostInventory {
     /// left out only when an earlier detection found it missing.
     pub fn detect_installed(&self) -> bool {
         let catalog = &self.catalog;
-        let known: Option<Vec<HarnessKind>> = self
-            .installed
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let installed: Vec<HarnessKind> = std::thread::scope(|scope| {
+        let detections: Vec<(HarnessKind, Detection)> = std::thread::scope(|scope| {
             let probes: Vec<_> = catalog
                 .available()
                 .into_iter()
@@ -318,15 +313,41 @@ impl HostInventory {
             probes
                 .into_iter()
                 .filter_map(|probe| probe.join().ok())
-                .filter(|(kind, detection)| match detection {
-                    Detection::Installed(_) => true,
-                    Detection::Missing => false,
-                    Detection::TimedOut => known.as_ref().is_none_or(|known| known.contains(kind)),
-                })
-                .map(|(kind, _)| kind)
                 .collect()
         });
-        self.set_installed(installed)
+        let installed: Vec<HarnessKind> = detections
+            .iter()
+            .filter(|(_, detection)| matches!(detection, Detection::Installed(_)))
+            .map(|(kind, _)| *kind)
+            .collect();
+        let timed_out: Vec<HarnessKind> = detections
+            .iter()
+            .filter(|(_, detection)| matches!(detection, Detection::TimedOut))
+            .map(|(kind, _)| *kind)
+            .collect();
+        self.set_detected(installed, &timed_out)
+    }
+
+    /// Records a detection's answer: the harnesses found installed, and the
+    /// ones on disk whose `--version` did not answer in time. A timed-out
+    /// one keeps its place when it was listed before, or when nothing is
+    /// known yet; it is left out only when an earlier detection found it
+    /// missing. Returns whether the host list changed.
+    pub fn set_detected(
+        &self,
+        installed: impl IntoIterator<Item = HarnessKind>,
+        timed_out: &[HarnessKind],
+    ) -> bool {
+        let known: Option<Vec<HarnessKind>> = self
+            .installed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let kept = timed_out
+            .iter()
+            .copied()
+            .filter(|kind| known.as_ref().is_none_or(|known| known.contains(kind)));
+        self.set_installed(installed.into_iter().chain(kept))
     }
 
     /// The harnesses installed on this host, as the last detection found
