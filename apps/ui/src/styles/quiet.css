@@ -5272,6 +5272,28 @@
   height: 7px;
   box-shadow: 0 0 0 2px var(--bg);
 }
+/* New terminal: "+" opens the default shell, the chevron picks another.
+   The two read as one control; each keeps its own hit area so the chevron's
+   doesn't cover the "+". */
+.q-term-new {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.q-term-new > .q-ibtn {
+  border-radius: 6px 0 0 6px;
+}
+.q-term-new > .q-ibtn.q-term-new-more {
+  width: 16px;
+  border-radius: 0 6px 6px 0;
+}
+.q-term-new > .q-ibtn::after {
+  width: 100%;
+}
+.q-term-new-more[aria-expanded="true"] {
+  background: var(--fill);
+  color: var(--fg);
+}
 .q-ws-title {
   display: flex;
   align-items: center;

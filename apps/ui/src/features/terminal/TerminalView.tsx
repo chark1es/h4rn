@@ -14,7 +14,11 @@ import { useTranslation } from "react-i18next";
 import type { H4rnClient } from "@/lib/client/client";
 import { cn } from "@/lib/utils";
 
-import { TerminalController, type TerminalStatus } from "./terminal-controller";
+import {
+  TerminalController,
+  type TerminalShellChoice,
+  type TerminalStatus,
+} from "./terminal-controller";
 
 const CTRL_ARROWS: Record<string, string> = {
   ArrowUp: "\u001b[1;5A",
@@ -38,7 +42,9 @@ export function TerminalView({
   threadId,
   host,
   cwd,
+  shell = null,
   active,
+  onShell,
   onTitle,
   onController,
   onDimensions,
@@ -47,13 +53,22 @@ export function TerminalView({
   threadId: string | null;
   host: string;
   cwd: string;
+  /** Shell this session opens with; read when it (re)starts, never remounts it. */
+  shell?: TerminalShellChoice | null;
   active: boolean;
+  /** The executable the daemon spawned. */
+  onShell?: (shell: string) => void;
+  /** A title the program set (OSC 0/2). */
   onTitle?: (title: string) => void;
   onController?: (controller: TerminalController | null) => void;
   onDimensions?: (dimensions: { cols: number; rows: number }) => void;
 }) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<TerminalController | null>(null);
+  const shellRef = useRef(shell);
+  shellRef.current = shell;
+  const shellCallbackRef = useRef(onShell);
+  shellCallbackRef.current = onShell;
   const titleRef = useRef(onTitle);
   titleRef.current = onTitle;
   const controllerCallbackRef = useRef(onController);
@@ -85,8 +100,10 @@ export function TerminalView({
       host,
       cwd,
       element,
+      shell: shellRef.current,
       reducedMotion,
       onStatus: setStatus,
+      onShell: (spawned) => shellCallbackRef.current?.(spawned),
       onTitle: (title) => titleRef.current?.(title),
       onDimensions: (next) => {
         setDimensions(next);

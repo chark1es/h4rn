@@ -68,6 +68,7 @@ import type {
   SubagentView,
   TerminalExit,
   TerminalInfo,
+  TerminalShell,
   TextGenerationSettings,
   ThreadLifecycleSettings,
   ThreadOrderKey,
@@ -3056,6 +3057,24 @@ class MockDaemon {
           : { ...snoozed, section: mockSection(snoozed) };
         this.emit(body.thread_id, { type: "thread_upserted", ...entry.summary });
         this.arrangeNeighbours("active_order_key", body.placement?.section_keys);
+        return;
+      }
+      case "terminal_shells": {
+        const shell = (name: string, path: string, isDefault = false): TerminalShell => ({
+          id: name,
+          name,
+          path,
+          args: [],
+          default: isDefault,
+        });
+        this.ok(frame.id, {
+          type: "terminal_shells",
+          shells: [
+            shell("zsh", "/bin/zsh", true),
+            shell("bash", "/bin/bash"),
+            shell("fish", "/opt/homebrew/bin/fish"),
+          ],
+        });
         return;
       }
       case "terminal_open": {

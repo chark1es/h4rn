@@ -7,6 +7,7 @@ import {
   ptyInputReplySeq,
 } from "@/lib/client/binary";
 import type { H4rnClient } from "@/lib/client/client";
+import type { TerminalShellChoice } from "./terminal-controller";
 
 /**
  * xterm is replaced by a fake that records the callbacks the controller
@@ -109,10 +110,16 @@ const TERMINAL_INFO = {
 
 type BinarySink = { handler: ((data: ArrayBuffer) => void) | null };
 
-function fakeClient(sent: BinaryFrame[], binary: BinarySink, startSeq = 0) {
+function fakeClient(
+  sent: BinaryFrame[],
+  binary: BinarySink,
+  startSeq = 0,
+  requests: Array<Record<string, unknown>> = [],
+) {
   return {
     getSnapshot: () => ({ status: "online" }),
     request: async (body: { type: string; reply_positions_v2?: boolean }) => {
+      requests.push(body);
       if (body.type === "terminal_open") {
         return { type: "terminal_opened", terminal: TERMINAL_INFO };
       }
@@ -141,15 +148,25 @@ function fakeClient(sent: BinaryFrame[], binary: BinarySink, startSeq = 0) {
   } as unknown as H4rnClient;
 }
 
-async function startController(sent: BinaryFrame[], startSeq = 0) {
+async function startController(
+  sent: BinaryFrame[],
+  startSeq = 0,
+  extra: {
+    requests?: Array<Record<string, unknown>>;
+    shell?: TerminalShellChoice | null;
+    onShell?: (shell: string) => void;
+  } = {},
+) {
   const controller = new TerminalController();
   const binary: BinarySink = { handler: null };
   await controller.start({
-    client: fakeClient(sent, binary, startSeq),
+    client: fakeClient(sent, binary, startSeq, extra.requests),
     threadId: null,
     host: "host_test",
     cwd: "/tmp",
     element: { clientWidth: 0, clientHeight: 0 } as HTMLElement,
+    shell: extra.shell ?? null,
+    ...(extra.onShell ? { onShell: extra.onShell } : {}),
   });
   const term = fakes.FakeTerminal.last;
   if (!term) throw new Error("xterm was not created");
@@ -214,6 +231,30 @@ describe("terminal controller query replies", () => {
     Reflect.deleteProperty(globalThis, "window");
     Reflect.deleteProperty(globalThis, "document");
     Reflect.deleteProperty(globalThis, "MutationObserver");
+  });
+
+  it("opens the chosen shell with its arguments and reports what was spawned", async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    const spawned: string[] = [];
+    const { controller } = await startController([], 0, {
+      requests,
+      shell: { path: "C:\\Windows\\System32\\wsl.exe", args: ["-d", "Ubuntu"] },
+      onShell: (shell) => spawned.push(shell),
+    });
+    const open = requests.find((body) => body.type === "terminal_open");
+    expect(open?.shell).toBe("C:\\Windows\\System32\\wsl.exe");
+    expect(open?.args).toEqual(["-d", "Ubuntu"]);
+    expect(spawned).toEqual(["/bin/sh"]);
+    controller.dispose();
+  });
+
+  it("opens the host default when no shell is chosen", async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    const { controller } = await startController([], 0, { requests });
+    const open = requests.find((body) => body.type === "terminal_open");
+    expect(open?.shell).toBeNull();
+    expect(open?.args).toEqual([]);
+    controller.dispose();
   });
 
   it("marks xterm's answer on the wire and forwards the same bytes as input without a query", async () => {

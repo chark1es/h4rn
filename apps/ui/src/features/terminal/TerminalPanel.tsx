@@ -1,29 +1,50 @@
 import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
 
-import { ChevronLeftIcon, PlusIcon, SearchIcon, TerminalIcon, XIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  PlusIcon,
+  SearchIcon,
+  TerminalIcon,
+  XIcon,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { EntityAvatar } from "@/components/agent/EntityAvatar";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
+import type { TerminalShell } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
 import { machineSeed } from "@/lib/entities";
 import { getClient, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
-
+import { shellName, shortPath } from "./names";
 import { TerminalView } from "./TerminalView";
-import type { TerminalController } from "./terminal-controller";
+import type { TerminalController, TerminalShellChoice } from "./terminal-controller";
+import { useTerminalShells } from "./use-terminal-shells";
 
-type Tab = { key: string; title: string };
+type Tab = {
+  key: string;
+  /** The picked shell's name; `null` for the host default. */
+  name: string | null;
+  /** Shell to open; `null` opens the host default. */
+  shell: TerminalShellChoice | null;
+  /** The executable the daemon spawned, once open. */
+  spawned: string | null;
+  /** The program's own title (OSC), shown only as the tab's tooltip. */
+  osc: string | null;
+};
 
-function shortTitle(title: string): string {
-  if (!title.startsWith("/")) return title;
-  const parts = title.split("/").filter(Boolean);
-  return parts[parts.length - 1] ?? title;
-}
-
-function shortPath(path: string): string {
-  return path.replace(/^\/(?:home|Users)\/[^/]+/, "~");
+/**
+ * A tab's label is a shell's short name, never a path or the program's
+ * title: the picked shell's name, else the host default's, else the
+ * spawned executable's file name.
+ */
+function tabLabel(tab: Tab, fallback: TerminalShell | undefined): string {
+  if (tab.name) return tab.name;
+  if (fallback) return fallback.name;
+  return tab.spawned ? shellName(tab.spawned) : "";
 }
 
 export function TerminalPanel({
@@ -45,7 +66,9 @@ export function TerminalPanel({
   const isPhone = useIsPhone();
   const online = useApp((state) => state.connection.status === "online");
   const hostName = useApp((state) => state.hosts[host]?.name ?? host);
-  const [tabs, setTabs] = useState<Tab[]>(() => [{ key: "tab-1", title: "zsh" }]);
+  const [tabs, setTabs] = useState<Tab[]>(() => [
+    { key: "tab-1", name: null, shell: null, spawned: null, osc: null },
+  ]);
   const [activeKey, setActiveKey] = useState<string>("tab-1");
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -53,17 +76,57 @@ export function TerminalPanel({
   const nextKey = useRef(1);
   const controllers = useRef(new Map<string, TerminalController>());
   const searchRef = useRef<HTMLInputElement>(null);
+  const { shells, retry: retryShells } = useTerminalShells(client, host);
+  const defaultShell = shells?.find((shell) => shell.default);
+  const others = shells?.filter((shell) => !shell.default) ?? [];
 
   useEffect(() => {
     if (searchOpen && !hidden) searchRef.current?.focus();
   }, [searchOpen, hidden]);
 
-  const addTab = () => {
+  // A daemon that was offline when the panel opened is asked again once the
+  // connection comes back (only on that transition, so an older daemon that
+  // refuses the request is not asked in a loop).
+  const wasOnline = useRef(online);
+  useEffect(() => {
+    if (online && !wasOnline.current) retryShells();
+    wasOnline.current = online;
+  }, [online, retryShells]);
+
+  /** Opens a tab in `shell`, or in the host default when it is `null`. */
+  const addTab = (shell: TerminalShell | null = null) => {
     nextKey.current += 1;
     const key = `tab-${nextKey.current}`;
-    setTabs((current) => [...current, { key, title: "zsh" }]);
+    const tab: Tab =
+      shell && !shell.default
+        ? {
+            key,
+            name: shell.name,
+            shell: { path: shell.path, args: shell.args },
+            spawned: null,
+            osc: null,
+          }
+        : { key, name: null, shell: null, spawned: null, osc: null };
+    setTabs((current) => [...current, tab]);
     setActiveKey(key);
   };
+
+  const updateTab = (key: string, patch: Partial<Tab>) =>
+    setTabs((current) => current.map((tab) => (tab.key === key ? { ...tab, ...patch } : tab)));
+
+  /** The shell list, default first; just the default until the daemon answers. */
+  const shellItems = (
+    <>
+      <MenuItem onSelect={() => addTab(null)} trailing={<span>{t("terminal.defaultHint")}</span>}>
+        {defaultShell?.name ?? t("terminal.defaultShell")}
+      </MenuItem>
+      {others.map((shell) => (
+        <MenuItem key={shell.id} onSelect={() => addTab(shell)}>
+          {shell.name}
+        </MenuItem>
+      ))}
+    </>
+  );
 
   const closeTab = (key: string) => {
     setTabs((current) => {
@@ -102,14 +165,29 @@ export function TerminalPanel({
               {t("terminal.thread")}
             </button>
             <span className="ttl">{t("terminal.title")}</span>
-            <button
-              type="button"
-              className="navbtn"
-              aria-label={t("terminal.new")}
-              onClick={addTab}
-            >
-              <PlusIcon className="q-icon s22" strokeWidth={1.5} aria-hidden />
-            </button>
+            {others.length > 0 ? (
+              <Menu
+                onOpenChange={(open) => {
+                  if (open) retryShells();
+                }}
+              >
+                <MenuTrigger className="navbtn" aria-label={t("terminal.new")}>
+                  <PlusIcon className="q-icon s22" strokeWidth={1.5} aria-hidden />
+                </MenuTrigger>
+                <MenuContent align="end" className="w-56">
+                  {shellItems}
+                </MenuContent>
+              </Menu>
+            ) : (
+              <button
+                type="button"
+                className="navbtn"
+                aria-label={t("terminal.new")}
+                onClick={() => addTab(null)}
+              >
+                <PlusIcon className="q-icon s22" strokeWidth={1.5} aria-hidden />
+              </button>
+            )}
           </div>
           <div className="q-ph-term-meta">
             <EntityAvatar seed={machineSeed(host)} kind="machine" label={hostName} size={14} />
@@ -133,9 +211,10 @@ export function TerminalPanel({
           >
             <TabsList variant="bare" aria-label={t("terminal.tabs")} className="q-ttabs">
               {tabs.map((tab, index) => {
+                const label = tabLabel(tab, defaultShell);
                 return (
                   <div key={tab.key} className="q-ttab-wrap">
-                    <TabsTab value={tab.key} className="q-ttab" title={tab.title}>
+                    <TabsTab value={tab.key} className="q-ttab" title={tab.osc ?? label}>
                       {index === 0 ? (
                         <TerminalIcon
                           className="q-icon s14 q-faint"
@@ -143,12 +222,12 @@ export function TerminalPanel({
                           aria-hidden
                         />
                       ) : null}
-                      {tab.title}
+                      {label || "…"}
                       <span className="q-faint">{hostName}</span>
                     </TabsTab>
                     <button
                       type="button"
-                      aria-label={t("terminal.close", { name: tab.title })}
+                      aria-label={t("terminal.close", { name: label || t("terminal.title") })}
                       className="q-ttab-x"
                       onClick={() => closeTab(tab.key)}
                     >
@@ -157,14 +236,6 @@ export function TerminalPanel({
                   </div>
                 );
               })}
-              <button
-                type="button"
-                aria-label={t("terminal.new")}
-                className="q-ibtn"
-                onClick={addTab}
-              >
-                <PlusIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-              </button>
             </TabsList>
           </Tabs>
 
@@ -201,6 +272,32 @@ export function TerminalPanel({
           >
             <span className={cn("q-dot", online ? "on" : "off")} aria-hidden />
             {online ? t("terminal.live") : t("terminal.offline")}
+          </span>
+
+          <span className="q-term-new">
+            <button
+              type="button"
+              aria-label={t("terminal.new")}
+              className="q-ibtn"
+              onClick={() => addTab(null)}
+            >
+              <PlusIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+            </button>
+            <Menu
+              onOpenChange={(open) => {
+                if (open) retryShells();
+              }}
+            >
+              <MenuTrigger
+                className="q-ibtn q-term-new-more"
+                aria-label={t("terminal.chooseShell")}
+              >
+                <ChevronDownIcon className="q-icon s12" strokeWidth={1.5} aria-hidden />
+              </MenuTrigger>
+              <MenuContent align="end" className="w-56">
+                {shellItems}
+              </MenuContent>
+            </Menu>
           </span>
 
           <button
@@ -247,7 +344,7 @@ export function TerminalPanel({
               components={{ path: <span className="q-mono" /> }}
             />
           </p>
-          <button type="button" className="q-btn secondary" onClick={addTab}>
+          <button type="button" className="q-btn secondary" onClick={() => addTab(null)}>
             <PlusIcon className="q-icon s12" strokeWidth={1.5} aria-hidden />
             {t("terminal.new")}
           </button>
@@ -279,17 +376,13 @@ export function TerminalPanel({
                   threadId={threadId}
                   host={host}
                   cwd={cwd}
+                  shell={tab.shell}
                   active={active && !hidden}
                   onDimensions={(next) => {
                     if (active) setDimensions(next);
                   }}
-                  onTitle={(title) =>
-                    setTabs((current) =>
-                      current.map((entry) =>
-                        entry.key === tab.key ? { ...entry, title: shortTitle(title) } : entry,
-                      ),
-                    )
-                  }
+                  onShell={(spawned) => updateTab(tab.key, { spawned })}
+                  onTitle={(osc) => updateTab(tab.key, { osc })}
                   onController={(controller) => {
                     if (controller) controllers.current.set(tab.key, controller);
                     else controllers.current.delete(tab.key);
