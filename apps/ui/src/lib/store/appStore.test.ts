@@ -73,6 +73,7 @@ import {
   unsettleThread,
   WORKTREE_START_TIMEOUT_MS,
 } from "./appStore";
+import { createThreadLog } from "./projection";
 
 function hostSummary(hostId: string): HostSummary {
   return {
@@ -699,6 +700,55 @@ describe("idempotent starts (ADR-061)", () => {
     expect(getState().pendingCreates).toEqual([]);
     expect(Object.keys(getState().threads)).toEqual([]);
     expect(lastToast()?.variant).toBe("error");
+  });
+
+  it("keeps the history of a thread already in the list when a resend answers with it", async () => {
+    // A reload or reconnect listed the thread, and its transcript is loaded.
+    const history = { ...createThreadLog(), loaded: true, nextSeq: 42 };
+    const state = getState();
+    store.setState({
+      ...state,
+      threads: {
+        ...state.threads,
+        th_listed: threadSummary({ threadId: "th_listed", host: "start_host" }),
+      },
+      logs: { ...state.logs, th_listed: history },
+    });
+    fake.request.mockImplementationOnce(async () => created("th_listed", "start-listed"));
+
+    expect(await startThread({ ...input, startId: "start-listed" })).toEqual({ ok: true });
+
+    expect(getState().logs.th_listed).toEqual(history);
+    expect(getState().pendingCreates).toEqual([]);
+    expect(getState().ui.route).toEqual({ kind: "thread", threadId: "th_listed" });
+  });
+
+  it("loads the history of a listed thread a resend answers with, when it has none yet", async () => {
+    const state = getState();
+    store.setState({
+      ...state,
+      threads: {
+        ...state.threads,
+        th_unread: threadSummary({ threadId: "th_unread", host: "start_host" }),
+      },
+    });
+    fake.request.mockImplementationOnce(async () => created("th_unread", "start-unread"));
+    fake.request.mockImplementationOnce(async () => ({
+      type: "thread",
+      events: [],
+      next_seq: 9,
+      more: false,
+    }));
+
+    expect(await startThread({ ...input, startId: "start-unread" })).toEqual({ ok: true });
+
+    expect(fake.request.mock.calls[1]?.[0]).toEqual({
+      type: "get_thread",
+      thread_id: "th_unread",
+      since_seq: 0,
+    });
+    await vi.waitFor(() => expect(getState().logs.th_unread?.loaded).toBe(true));
+    expect(getState().logs.th_unread?.nextSeq).toBe(9);
   });
 
   it("joins a start that is already running instead of sending it twice", async () => {

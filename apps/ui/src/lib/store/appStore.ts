@@ -2806,17 +2806,23 @@ function reconcileCreatedThread(
 ): void {
   const state = getState();
   const tempLog = state.logs[tempId];
-  const existingLog = state.logs[threadId];
+  // A start sent again (after a reload, a reopen or a reconnect) can name a
+  // thread this client already lists, with a history the empty optimistic
+  // log knows nothing of.
+  const known = state.threads[threadId] !== undefined;
   const threads = omitKey(state.threads, tempId);
   // The create reply carries no sequence, and it was written before the first
-  // event. If an upsert for this thread is already projected — a generated
-  // title can land this fast — that summary is the newer one and stays.
-  threads[threadId] =
-    state.threadSeqs[threadId] !== undefined ? (state.threads[threadId] ?? created) : created;
+  // event. A summary already here — an upsert (a generated title can land
+  // this fast) or the thread list — is the newer one and stays.
+  threads[threadId] = state.threads[threadId] ?? created;
   const logs = omitKey(state.logs, tempId);
-  logs[threadId] = tempLog
-    ? { ...tempLog, loaded: true, loading: false }
-    : (existingLog ?? { ...createThreadLog(), loaded: true });
+  // A thread already known keeps its log, or has none and loads its history
+  // when shown; only a thread new to this client takes the optimistic one.
+  if (!known) {
+    logs[threadId] = tempLog
+      ? { ...tempLog, loaded: true, loading: false }
+      : { ...createThreadLog(), loaded: true };
+  }
   const pendingCreates = state.pendingCreates.filter((pending) => pending.tempId !== tempId);
 
   moveLocalThreadDraft(created.host, tempId, threadId);
@@ -2832,6 +2838,7 @@ function reconcileCreatedThread(
   }
 
   setState({ ...state, threads, logs, pendingCreates, ui });
+  if (ui.route.kind === "thread" && ui.route.threadId === threadId) ensureThread(threadId);
 }
 
 export async function createThread(input: CreateThreadInput): Promise<boolean> {
