@@ -4738,6 +4738,17 @@ async fn each_harness_toggle_chooses_an_access_key_over_the_wire() {
     assert!(toggle.enabled);
     assert_eq!(toggle.access_key.as_deref(), Some(cheap_id.as_str()));
 
+    // An unknown key's catalogue is refused rather than read as the first.
+    let refused = client
+        .request(ClientRequest::ListProxyModels {
+            profile_id: profile.id.clone(),
+            refresh: false,
+            access_key: Some("k-unknown".into()),
+        })
+        .await
+        .expect_err("unknown key");
+    assert_eq!(refused.code, ProtoErrorCode::InvalidRequest);
+
     // Each key's catalogue, and the first key's when none is named.
     for (access_key, expected) in [
         (Some(cheap_id.clone()), "cheap-model"),

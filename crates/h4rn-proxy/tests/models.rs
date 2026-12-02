@@ -588,8 +588,14 @@ mod cached {
             // Both are cached, separately.
             assert_eq!(service.model_ids(&id, Some("k0")), ["main-model"]);
             assert_eq!(service.model_ids(&id, Some("k1")), ["cheap-model"]);
-            // An unknown key reads as the first.
-            assert_eq!(service.model_ids(&id, Some("k9")), ["main-model"]);
+            // A request naming an unknown key is refused, cached or not.
+            for refresh in [false, true] {
+                let error = service
+                    .models_cached(&id, Some("k9"), refresh)
+                    .await
+                    .expect_err("unknown key");
+                assert_eq!(error.kind, h4rn_proxy::ProxyErrorKind::InvalidRequest);
+            }
             service.catalogs_persisted().await;
             id
         };

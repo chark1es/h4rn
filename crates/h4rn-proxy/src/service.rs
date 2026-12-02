@@ -324,13 +324,15 @@ impl ProxyService {
     }
 
     /// The cached catalogue when there is one and `refresh` is off, otherwise
-    /// a fresh read (see [`Self::models`]).
+    /// a fresh read (see [`Self::models`]). A key the profile does not have
+    /// is rejected rather than read as the first.
     pub async fn models_cached(
         &self,
         id: &ProxyProfileId,
         access_key: Option<&str>,
         refresh: bool,
     ) -> Result<ProxyModelCatalog, ProxyError> {
+        self.store.check_key(id, access_key)?;
         if !refresh && let Some(catalog) = self.cached_models(id, access_key) {
             return Ok(catalog);
         }

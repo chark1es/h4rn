@@ -246,7 +246,8 @@ error.
 `PickProxyFailover` is a pure selection over the current catalogue and cooldown snapshot. When a
 session fails over, the candidates come from the catalogue of the key its harness uses.
 `PickProxyFailover` takes that key as `access_key`; without it (an older client) it reads the
-profile's first key, and a key the profile does not have is rejected.
+profile's first key. `ListProxyModels`, `PickProxyFailover` and `SetProxyHarnessOverride` all
+reject a key the profile does not have.
 
 | Strategy | Choice |
 |---|---|
