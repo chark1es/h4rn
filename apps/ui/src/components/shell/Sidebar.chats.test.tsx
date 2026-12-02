@@ -10,7 +10,7 @@ import { installPopupStubs } from "@/test/popups";
 import { Sidebar } from "./Sidebar";
 
 function chat(threadId: string): ThreadSummary {
-  return {
+  const fields: Partial<ThreadSummary> = {
     thread_id: threadId,
     parent_thread_id: null,
     host: "host_local",
@@ -32,7 +32,8 @@ function chat(threadId: string): ThreadSummary {
     unread: false,
     workspace_path: "/home/me/h4rn/chats/plan-a-trip",
     chat: true,
-  } as ThreadSummary;
+  };
+  return fields as ThreadSummary;
 }
 
 const initial = getState();

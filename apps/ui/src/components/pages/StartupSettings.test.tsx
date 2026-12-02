@@ -179,7 +179,9 @@ describe("Startup settings", () => {
     ).toBeTruthy();
     expect(screen.queryByText(/quits h4rn/)).toBeNull();
     // A desktop that cannot minimize keeps the window open; say what closes it.
-    expect(screen.getByText(/can’t minimize windows, the window stays open; Quit h4rn \(/)).toBeTruthy();
+    expect(
+      screen.getByText(/can’t minimize windows, the window stays open; Quit h4rn \(/),
+    ).toBeTruthy();
   });
 
   it("quits from the Quit button", async () => {
