@@ -49,10 +49,11 @@ back to the encrypted file when no credential store is available, and a broken k
 brick a headless host.
 
 Each access key's secret is stored under its own name, `proxy/<profile>/api-key/<key-id>`, except
-the profile's first key ever, `k0`, which keeps the name the single key had before access keys
-(`proxy/<profile>/api-key`). A metadata file written before access keys is migrated when the
-daemon opens it: a profile with that secret gets one key, `k0`, labelled "Default", and nothing is
-re-encrypted. Key ids come from a per-profile counter and are never reused.
+`k0`, which keeps the name the single key had before access keys (`proxy/<profile>/api-key`). A
+metadata file written before access keys is migrated when the daemon opens it: a profile with that
+secret gets one key, `k0`, labelled "Default", and nothing is re-encrypted. A key added to a
+profile with no keys is always `k0`, so its secret has the name an older daemon reads; every other
+key's id comes from a per-profile counter and is never reused.
 
 Keys live in their own file so a downgrade cannot lose them: an older daemon reads and rewrites
 `proxy-profiles.json` but never touches `proxy-access-keys.json`. Both are written atomically (a

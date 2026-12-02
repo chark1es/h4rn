@@ -88,9 +88,19 @@ struct StoredProfile {
 }
 
 impl StoredProfile {
+    /// The id for a new key. A profile's first key is always `k0`, whose
+    /// secret has the name a daemon from before access keys reads, so a
+    /// downgrade keeps it; later keys count up and are never reused.
     fn new_key_id(&mut self) -> String {
-        let id = format!("k{}", self.next_key);
-        self.next_key += 1;
+        if self.access_keys.is_empty() {
+            // A `k0` this profile had before is gone (its harness choices were
+            // reset with it); the new secret replaces whatever is left of it.
+            self.first_key_retired = false;
+            self.next_key = self.next_key.max(1);
+            return FIRST_KEY_ID.to_owned();
+        }
+        let id = format!("k{}", self.next_key.max(1));
+        self.next_key = self.next_key.max(1) + 1;
         id
     }
 
@@ -1091,6 +1101,11 @@ fn plan_keys(
         plan.writes.push((id, secret));
     }
     ensure_unique_labels(&profile.access_keys)?;
+
+    // A new first key took `k0` again: its secret is written, not deleted.
+    if profile.access_keys.iter().any(|key| key.id == FIRST_KEY_ID) {
+        plan.deletes.retain(|id| id != FIRST_KEY_ID);
+    }
 
     // Until its secret is deleted, a removed `k0` must not read as a key an
     // older daemon set (see `ProfileStore::follow_first_key`).
@@ -2364,5 +2379,62 @@ mod tests {
             ["main", "cheap"]
         );
         assert_eq!(reread.api_key(), Some("secret-main"));
+    }
+
+    #[test]
+    fn a_profile_s_first_key_is_always_k0_so_an_older_daemon_finds_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = Arc::new(MemorySecretStore::new());
+        let id = {
+            let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+            let mut keyless = draft("home");
+            keyless.api_key = None;
+            store.add(keyless).expect("add").id
+        };
+        // After a restart the first key added is still `k0`, under the name
+        // a daemon from before access keys reads.
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
+        let patched = store
+            .update(
+                &id,
+                ProxyProfilePatch {
+                    add_access_keys: vec![key_draft("main", "secret-main")],
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect("add key");
+        assert_eq!(patched.access_keys[0].id, "k0");
+        assert_eq!(
+            secrets
+                .get(&secret_key(id.as_str(), API_SECRET))
+                .expect("get")
+                .as_deref(),
+            Some("secret-main")
+        );
+        // Removing every key and adding one in the same change gives `k0`
+        // again, with the new secret (not deleted after the write).
+        let patched = store
+            .update(
+                &id,
+                ProxyProfilePatch {
+                    remove_access_keys: vec!["k0".into()],
+                    add_access_keys: vec![key_draft("fresh", "secret-fresh")],
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect("replace");
+        assert_eq!(patched.access_keys[0].id, "k0");
+        assert_eq!(patched.api_key(), Some("secret-fresh"));
+        // Later keys keep counting.
+        let patched = store
+            .update(
+                &id,
+                ProxyProfilePatch {
+                    add_access_keys: vec![key_draft("cheap", "secret-cheap")],
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect("second");
+        assert_eq!(patched.access_keys[1].id, "k1");
     }
 }

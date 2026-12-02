@@ -3068,8 +3068,12 @@ give each tool its own budget, for example a key limited to Claude models for Cl
 cheap key for OpenCode. A profile that held one client key (ADR-015) could not express that.
 
 **What a profile holds.** An ordered list of access keys, each `{id, label}` in the metadata file
-and its secret in the secret store (ADR-016) under its own name. Ids (`k0`, `k1`, …) come from a
-per-profile counter and are never reused, so a removed key's id can never point at a new secret.
+and its secret in the secret store (ADR-016) under its own name. A profile's first key (one added
+to a profile with no keys) is always `k0`, whose secret keeps the name the single key had before
+access keys, so an older daemon after a downgrade still finds a key for every profile that has
+one. Every other id (`k1`, `k2`, …) comes from a per-profile counter and is never reused, so a
+removed key's id can never point at a new secret; `k0` is reused only once no key is left, when
+the harness choices that named the old one have already been reset.
 Labels are required, trimmed, at most 64 characters and unique within the profile ignoring case.
 Clients only ever see ids and labels.
 
