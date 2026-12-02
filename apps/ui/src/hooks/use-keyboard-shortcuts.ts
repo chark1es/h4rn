@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { openGuestShare } from "@/features/guest/guestStore";
 import { folderRows, getProjectsState, sidebarProjects } from "@/features/projects/store";
+import { focusTerminalControls } from "@/features/terminal/focus-controls";
 import { openCustomSnooze } from "@/features/threads/customSnooze";
 import {
   currentSnoozePresets,
@@ -233,6 +234,9 @@ export function runCommand(id: CommandId, state: State = getState()): boolean {
       if (!inThreadView) return false;
       toggleTerminal();
       return true;
+    case "terminal.focusControls":
+      if (state.ui.paletteOpen || state.ui.shortcutsOpen) return false;
+      return focusTerminalControls();
     case "panel.changes":
       if (!inThreadView) return false;
       setPanelTab("changes");

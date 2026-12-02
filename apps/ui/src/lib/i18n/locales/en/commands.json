@@ -66,7 +66,8 @@
       "toggle": "Switch thread and IDE"
     },
     "terminal": {
-      "toggle": "Toggle terminal"
+      "toggle": "Toggle terminal",
+      "focusControls": "Focus terminal controls"
     }
   },
   "palette": {

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest";
 
 import { setLocalePreference } from "@/lib/i18n";
+import { rebind, resetAllBindings, resetBinding } from "@/lib/keybindings";
 import { getState, store } from "@/lib/store/appStore";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 
@@ -15,6 +16,7 @@ afterEach(async () => {
   cleanup();
   store.setState({ ...getState(), ui: { ...getState().ui, shortcutsOpen: false } });
   await act(() => setLocalePreference("system"));
+  resetAllBindings();
   window.localStorage.clear();
 });
 
@@ -40,5 +42,17 @@ describe("Keyboard shortcuts dialog", () => {
     expect(screen.getByText("Resolver o reabrir el hilo")).toBeTruthy();
     expect(screen.getByText("Nueva línea")).toBeTruthy();
     expect(screen.queryByText("Settle or un-settle thread")).toBeNull();
+  });
+
+  it("says Not set for a command without a chord, as Settings does", () => {
+    rebind("terminal.focusControls", "mod+shift+f9");
+    rebind("sidebar.toggle", "mod+shift+f6");
+    rebind("panel.toggle", "mod+shift+f7");
+    rebind("view.toggle", "mod+shift+f8");
+    resetBinding("terminal.focusControls");
+    renderDialog();
+    const row = screen.getByText("Focus terminal controls").closest("div");
+    expect(row?.querySelector("dd")?.textContent).toBe("Not set");
+    expect(row?.querySelector("kbd")).toBeNull();
   });
 });

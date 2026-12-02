@@ -151,6 +151,7 @@ pub use subagents::{
 };
 pub use terminal::{
     CREDIT_MAX_BYTES, CREDIT_MAX_CHUNKS, TerminalExit, TerminalExitNotice, TerminalInfo,
+    TerminalShell,
 };
 pub use text_generation::{
     MAX_SOURCE_CONTROL_INSTRUCTIONS, SourceControlModelMode, SourceControlModelSetting,

@@ -3272,3 +3272,73 @@ clears it and keeps the text. The client waits 15 minutes for a worktree start's
 generous wait, not a bound on how long a start can take. Correctness comes
 from the start id, so a start that outlives the wait is asked again safely. Against a
 daemon below `thread_lifecycle` 5 the client sends no id and never resends.
+
+## ADR-063: The daemon reports installed shells; the terminal picks one
+
+**Status:** Accepted
+
+A new terminal always ran the host default (`$SHELL`, or `%ComSpec%` on
+Windows), and its tab showed whatever the shell or its OSC title said, which on
+Windows was `C:\WINDOWS\system32\cmd.exe`. People on Windows want PowerShell,
+PowerShell 7, Git Bash or a WSL distro, and people everywhere want a tab that
+says `zsh` or `cmd`.
+
+The UI cannot know what is installed on a remote host, so the daemon reports
+it: `TerminalShells { host }` returns `TerminalShell` entries (stable `id`,
+short `name`, `path`, `args`), the host default first with `default` set.
+On Unix the candidates are the executable, absolute entries of `/etc/shells`
+(without `nologin`, `false`, `rbash`, `git-shell`, `tmux` and `screen`) plus
+`fish`, `nu`, `pwsh` and `xonsh` on `PATH`; a hit under a relative `PATH`
+entry is made absolute against the daemon's directory (not canonicalised, so
+it keeps the name it runs under). On Windows they are Command Prompt, Windows
+PowerShell, PowerShell 7 (`pwsh.exe` on `PATH`, else
+`%ProgramFiles%\PowerShell\7`), Git Bash (found from the `git.exe` on `PATH`,
+`%ProgramFiles%`, `%ProgramFiles(x86)%` or the per-user
+`%LOCALAPPDATA%\Programs\Git`, never `System32\bash.exe`), Nushell
+(`nu.exe` on `PATH`, named `nu` as on Unix) and one entry per WSL distro from
+`wsl.exe -l -q`. `PATH` lookups on Windows match the exact
+`.exe` name in absolute folders only, so a `pwsh.cmd` or `git.cmd` wrapper,
+which a PTY cannot start without `cmd`, is skipped. `wsl.exe -l -q` has a 2 s
+limit: when it runs out a plain `WSL` entry stands in (a cold VM can be slow),
+and when it fails or exits non-zero (no distro, or the feature off) there is
+no WSL entry. Entries are deduplicated by real executable, file name and
+arguments (shells act on `argv[0]`, so `sh` and `dash` stay two entries even
+when they are one file) and by name, and the default keeps the exact path
+`TerminalOpen` spawns without a `shell`. Detection runs off the async runtime
+in pure, input-driven functions so the Windows rules are tested on Linux. The
+daemon answers the request from its own task, so a slow `wsl.exe` never holds
+up other frames on the socket, and reuses a detected list for 30 s
+(concurrent requests share one detection); the UI asks again each time the
+shell menu opens, and on a phone each time `+` opens the default directly.
+
+The terminal drawer lists its terminals in a column at the inline end, headed
+by a split button: `+` opens the default, the chevron lists the shells. The
+column comes between the header and the output in the DOM (CSS grid places
+it), so keyboard focus reaches it before xterm, which keeps Tab for itself.
+Once a session has focus, the "Focus terminal controls" command
+(Ctrl+Shift+F6, ⌘⇧F6 on a Mac, rebindable in Settings → Shortcuts) moves
+focus back to the active terminal's row, or to `+` when none is open; the
+terminal controller lets that chord past xterm, and while the command has a
+chord, Tab and Shift+Tab still go to the shell. The chord is announced where it is needed: xterm's input is
+`aria-describedby` a hidden "Ctrl+Shift+F6 to reach terminal controls", the
+desktop header shows the same hint in faint text while the output has
+focus, and the list carries `aria-keyshortcuts` and a tooltip. A saved
+binding wins over another command's default; because this is the only
+keyboard way out of xterm, its default falls back to Ctrl+Shift+F7, then
+Ctrl+Shift+F8, when a binding saved on another command holds the previous
+one (not Ctrl+Alt+F-keys, which switch consoles on Linux). The one
+effective binding feeds the hint, `aria-keyshortcuts`, matching and xterm's
+pass-through alike. Only if all three are taken is it unbound; then, and
+only then, Shift+Tab leaves xterm for the terminal controls (plain Tab stays
+with the shell), and the hint says so and points to Settings → Shortcuts,
+where the row names the command holding its default and Reset names the
+chord it would actually restore. The command does nothing while any
+`aria-modal` dialog is open, and reports success only when focus moved. Picking one sends
+its `path` and `args` to `TerminalOpen`; nothing new is needed there. A tab is
+labelled with the shell's short name and OSC titles no longer replace it
+(they become the tab's tooltip). An older daemon cannot parse the request
+and never answers it, so the UI gives it a 5 s timeout (not the usual 10 s;
+a current daemon answers within its 2 s `wsl.exe` limit) and keeps at most
+one in flight, folding refreshes asked for meanwhile into one more request
+after it settles; once it fails the menu shows only the default, and `+`
+opens it as before.

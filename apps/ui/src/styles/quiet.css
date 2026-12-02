@@ -2805,8 +2805,24 @@
   min-height: 0;
   border-top: 1px solid var(--line);
   display: flex;
-  flex-direction: column;
   background: var(--bg-sunk);
+}
+/* On a phone: header, then output. */
+.q-term-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+/* On a desktop the terminal list is a column at the inline end, spanning the
+   header's row and the output's. In the DOM it comes between the two, so
+   keyboard focus reaches it before xterm, which keeps Tab for itself. The
+   column narrows to 128px on a narrow panel; it is not hidden. */
+.q-term-main.with-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(128px, 20%, 168px);
+  grid-template-rows: auto minmax(0, 1fr);
 }
 .q-term.hidden,
 .q-term[hidden] {
@@ -2821,24 +2837,78 @@
   border-bottom: 1px solid var(--line);
   flex: none;
 }
-.q-ttab {
-  display: inline-flex;
+.q-term-side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-inline-start: 1px solid var(--line);
+}
+.q-term-main.with-side > .q-term-head {
+  grid-area: 1 / 1;
+}
+.q-term-main.with-side > .q-term-side {
+  grid-area: 1 / 2 / 3 / 3;
+}
+.q-term-main.with-side > .q-term-out {
+  grid-area: 2 / 1;
+}
+/* Same height and hairline as the main header so the two read as one rule. */
+.q-term-side-head {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
+  justify-content: flex-end;
+  height: 36px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.q-term-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--fill) transparent;
+}
+.q-ttabs-v {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 6px;
+}
+.q-ttab-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline-end: 4px;
+  border-radius: 6px;
+  transition: background var(--duration-micro);
+}
+.q-ttab-row:hover {
+  background: var(--hover);
+}
+.q-ttab-row.sel {
+  background: var(--sel);
+}
+.q-ttab-v {
+  flex: 1;
+  justify-content: flex-start;
+  gap: 8px;
+  height: 28px;
+  padding-block: 0;
+  padding-inline: 8px 4px;
   border-radius: 6px;
   color: var(--fg-2);
   font-size: 12px;
   font-weight: 500;
 }
-.q-ttabs {
-  display: flex;
-  align-items: center;
-  gap: 2px;
+.q-ttab-v[aria-selected="true"] {
+  color: var(--fg);
+}
+.q-ttab-label {
   min-width: 0;
-  flex: 1;
-  overflow-x: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .q-ttab-wrap {
   display: inline-flex;
@@ -2863,21 +2933,47 @@
   background: var(--hover);
   color: var(--fg);
 }
+/* The active terminal always shows its close control. */
+.sel > .q-ttab-x {
+  opacity: 1;
+}
+/* A touch screen has no hover to reveal it, and a hidden control must not
+   take a tap, so every row of the terminal list shows its close control.
+   `any-pointer` also catches touchscreen laptops and tablets with a
+   trackpad, whose primary pointer is fine. */
+@media (any-pointer: coarse), (hover: none) {
+  .q-ttab-row > .q-ttab-x {
+    opacity: 1;
+  }
+}
 .q-term-meta {
-  flex: none;
-  margin-left: auto;
+  min-width: 0;
   margin-right: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   white-space: nowrap;
 }
 .q-term-meta .q-num {
   font-variant-numeric: tabular-nums;
 }
-
-.q-ttab[aria-selected="true"] {
-  background: var(--fill);
-  color: var(--fg);
+/* The way out of xterm (ADR-063): quiet, and the first thing to give way on a
+   narrow panel. */
+.q-term-hint {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-inline-end: 6px;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
+.q-term-hint > kbd {
+  vertical-align: top;
+}
+
 .q-term-body {
   flex: 1;
   overflow: auto;
@@ -5271,6 +5367,51 @@
   width: 7px;
   height: 7px;
   box-shadow: 0 0 0 2px var(--bg);
+}
+/* New terminal: "+" opens the default shell, the chevron picks another.
+   The two read as one control. Their hit areas grow away from each other so
+   neither covers the other: the "+" into the empty head before it, the 16 px
+   chevron into the head's 8 px end padding after it (24 px wide).
+   Both keep the usual height, and on touch the 44 px one. */
+.q-term-new {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.q-term-new > .q-ibtn {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.q-term-new > .q-ibtn.q-term-new-more {
+  width: 16px;
+  border-radius: 0;
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
+}
+.q-term-new > .q-ibtn::after {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+  width: max(100%, 2rem);
+  translate: 0 -50%;
+}
+.q-term-new > .q-ibtn.q-term-new-more::after {
+  inset-inline-start: 0;
+  inset-inline-end: auto;
+  /* The 8 px is .q-term-side-head's end padding. */
+  width: calc(100% + 8px);
+}
+@media (pointer: coarse), (max-width: 639px) {
+  .q-term-new > .q-ibtn::after {
+    width: max(100%, 2.75rem);
+    height: max(100%, 2.75rem);
+  }
+  .q-term-new > .q-ibtn.q-term-new-more::after {
+    width: calc(100% + 8px);
+  }
+}
+.q-term-new-more[aria-expanded="true"] {
+  background: var(--fill);
+  color: var(--fg);
 }
 .q-ws-title {
   display: flex;

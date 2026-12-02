@@ -44,6 +44,7 @@ export type CommandId =
   | "thread.undo"
   | "guest.share"
   | "terminal.toggle"
+  | "terminal.focusControls"
   | "panel.changes"
   | "panel.subagents"
   | "panel.files"
@@ -71,6 +72,13 @@ export type CommandSpec = {
    * at the start).
    */
   allowBareAlt?: boolean;
+  /**
+   * Chords to fall back on, in order, when a binding saved on another command
+   * already uses `binding`. For a command that must always have a chord
+   * (the only keyboard way out of the terminal). None may be another
+   * command's default.
+   */
+  fallbacks?: readonly string[];
 };
 
 export const COMMANDS: readonly CommandSpec[] = [
@@ -257,6 +265,19 @@ export const COMMANDS: readonly CommandSpec[] = [
     inInputs: true,
   },
   {
+    // From xterm (which keeps Tab and Shift+Tab for the shell) back to the
+    // terminal list, or to "+" when there is none. F6 is the usual pane key;
+    // readline and common shells leave Ctrl+Shift+F6 alone, and the terminal
+    // controller lets this chord through to the app. It is the only way out
+    // of xterm by keyboard, so it falls back to F7, then F8, if a saved
+    // binding took F6. (Not Ctrl+Alt+F-keys: Linux switches consoles on them.)
+    id: "terminal.focusControls",
+    group: "Panels",
+    binding: "mod+shift+f6",
+    fallbacks: ["mod+shift+f7", "mod+shift+f8"],
+    inInputs: true,
+  },
+  {
     id: "panel.changes",
     group: "Panels",
     binding: "mod+shift+d",
@@ -426,8 +447,49 @@ function commit(next: Partial<Record<CommandId, string>>): void {
   for (const listener of listeners) listener();
 }
 
+/** The other command whose saved binding is `binding`, if any. */
+function savedOnOther(binding: string, id: CommandId): CommandId | null {
+  for (const [other, saved] of Object.entries(overrides)) {
+    if (other !== id && saved === binding) return other as CommandId;
+  }
+  return null;
+}
+
+/**
+ * The chord that runs `id` now, or `""` when it has none.
+ *
+ * The command's own saved binding comes first. Otherwise its default, unless
+ * a binding saved on another command already uses it (saved before that
+ * default existed): a saved binding wins, so the default moves to the
+ * command's next free fallback, or is given up when it has none left.
+ * Every display and match goes through here, so an unbound command shows no
+ * shortcut and never matches.
+ */
 export function bindingFor(id: CommandId): string {
-  return overrides[id] ?? commandSpec(id).binding;
+  return overrides[id] ?? bindingAfterReset(id);
+}
+
+/**
+ * The chord `id` would have without its own saved binding: its default, or
+ * the first free fallback, or `""`. What Settings' Reset would give it.
+ */
+export function bindingAfterReset(id: CommandId): string {
+  const spec = commandSpec(id);
+  for (const candidate of [spec.binding, ...(spec.fallbacks ?? [])]) {
+    if (!savedOnOther(candidate, id)) return candidate;
+  }
+  return "";
+}
+
+/**
+ * When `id` is off its default because a binding saved on another command
+ * uses it: that default and the command holding it.
+ */
+export function defaultTakenBy(id: CommandId): { binding: string; by: CommandId } | null {
+  if (overrides[id] !== undefined) return null;
+  const binding = commandSpec(id).binding;
+  const by = savedOnOther(binding, id);
+  return by ? { binding, by } : null;
 }
 
 export function isCustomized(id: CommandId): boolean {
@@ -514,6 +576,11 @@ const KEY_DISPLAY: Record<string, string> = {
   escape: "Esc",
 };
 
+/** A single character or a function key (`f6`) in capitals; other names as is. */
+function capKey(key: string): string {
+  return key.length === 1 || /^f([1-9]|1[0-2])$/.test(key) ? key.toUpperCase() : key;
+}
+
 /** Keycap labels, one per key: `["⌘", "⇧", "N"]` or `["Ctrl", "Shift", "N"]`. */
 export function chordKeys(binding: string, apple = isApplePlatform): string[] {
   const chord = parseChord(binding);
@@ -522,9 +589,7 @@ export function chordKeys(binding: string, apple = isApplePlatform): string[] {
   if (chord.mod) keys.push(apple ? "⌘" : "Ctrl");
   if (chord.alt) keys.push(apple ? "⌥" : "Alt");
   if (chord.shift) keys.push(apple ? "⇧" : "Shift");
-  keys.push(
-    KEY_DISPLAY[chord.key] ?? (chord.key.length === 1 ? chord.key.toUpperCase() : chord.key),
-  );
+  keys.push(KEY_DISPLAY[chord.key] ?? capKey(chord.key));
   return keys;
 }
 
@@ -555,7 +620,7 @@ export function ariaKeyShortcut(binding: string, apple = isApplePlatform): strin
     chord.mod ? (apple ? "Meta" : "Control") : null,
     chord.alt ? "Alt" : null,
     chord.shift ? "Shift" : null,
-    ARIA_KEYS[chord.key] ?? (chord.key.length === 1 ? chord.key.toUpperCase() : chord.key),
+    ARIA_KEYS[chord.key] ?? capKey(chord.key),
   ]
     .filter(Boolean)
     .join("+");

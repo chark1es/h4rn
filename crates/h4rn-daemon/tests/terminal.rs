@@ -14,11 +14,13 @@ use h4rn_daemon::config::Config;
 use h4rn_daemon::daemon::DaemonBuilder;
 use h4rn_daemon::server::Outbound;
 use h4rn_daemon::terminal::{
-    OpenSpec, QueryReply, TerminalManager, TracingAudit, Viewer, run_viewer,
+    OpenSpec, QueryReply, SHELLS_TTL, ShellDetector, TerminalManager, TracingAudit, Viewer,
+    run_viewer,
 };
 use h4rn_protocol::{
     BINARY_HEADER_LEN, BinaryFrame, BinaryKind, ClientFrame, ClientRequest, DeviceId, DeviceInfo,
-    HostId, ResponseBody, ServerFrame, TerminalId, TerminalInfo, pty_input_reply_seq,
+    HostId, ResponseBody, ServerFrame, TerminalId, TerminalInfo, TerminalShell,
+    pty_input_reply_seq,
 };
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
@@ -43,6 +45,10 @@ impl TestDaemon {
 }
 
 async fn boot() -> TestDaemon {
+    boot_with(|builder| builder).await
+}
+
+async fn boot_with(configure: impl FnOnce(DaemonBuilder) -> DaemonBuilder) -> TestDaemon {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = Config {
         data_dir: dir.path().to_path_buf(),
@@ -53,9 +59,8 @@ async fn boot() -> TestDaemon {
         network_access: None,
         network_port: 0,
     };
-    let daemon = DaemonBuilder::new(config)
-        // Titles never spawn the machine's own claude or codex.
-        .without_title_agents()
+    // Titles never spawn the machine's own claude or codex.
+    let daemon = configure(DaemonBuilder::new(config).without_title_agents())
         .build()
         .await
         .expect("build");
@@ -403,6 +408,190 @@ async fn shell_command_runs_and_reports_exit() {
             assert_eq!(terminals[0].terminal_id, terminal.terminal_id);
         }
         other => panic!("unexpected list response: {other:?}"),
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn lists_installed_shells_with_the_default_first() {
+    let daemon = boot().await;
+    let host = host_id_for(&daemon).await;
+
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+    let shells = match client
+        .request(ClientRequest::TerminalShells { host })
+        .await
+        .expect("list shells")
+    {
+        ResponseBody::TerminalShells { shells } => shells,
+        other => panic!("unexpected shells response: {other:?}"),
+    };
+    assert!(!shells.is_empty(), "the default shell is always listed");
+    assert!(shells[0].default, "the default comes first: {shells:?}");
+    assert_eq!(shells.iter().filter(|shell| shell.default).count(), 1);
+    assert_eq!(shells[0].path, h4rn_daemon::terminal::default_shell());
+    for shell in &shells {
+        assert!(!shell.name.is_empty());
+        assert!(!shell.name.contains('/'), "names are short: {}", shell.name);
+    }
+    let mut ids: Vec<&str> = shells.iter().map(|shell| shell.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), shells.len(), "ids are unique: {shells:?}");
+
+    let error = client
+        .request(ClientRequest::TerminalShells {
+            host: HostId::new("host_elsewhere"),
+        })
+        .await
+        .expect_err("another host is rejected");
+    assert!(
+        error.message.contains("not served by this daemon"),
+        "{error:?}"
+    );
+    // The hint is about the host, not a working directory.
+    let hint = error.hint.clone().unwrap_or_default();
+    assert!(hint.contains("daemon that runs it"), "{error:?}");
+    assert!(!hint.contains("working directory"), "{error:?}");
+
+    // Opening a terminal on another host reads the same.
+    let open_error = client
+        .request(ClientRequest::TerminalOpen {
+            thread_id: None,
+            host: HostId::new("host_elsewhere"),
+            cwd: "/".to_owned(),
+            shell: None,
+            args: Vec::new(),
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .expect_err("another host is rejected");
+    assert_eq!(open_error.message, error.message);
+    assert_eq!(open_error.hint, error.hint);
+    daemon.stop().await;
+}
+
+fn fake_shell(name: &str) -> TerminalShell {
+    TerminalShell {
+        id: name.to_owned(),
+        name: name.to_owned(),
+        path: format!("/bin/{name}"),
+        args: Vec::new(),
+        default: true,
+    }
+}
+
+/// A detector that counts its runs and waits for `gate` before answering.
+fn gated_detector(
+    runs: Arc<std::sync::atomic::AtomicUsize>,
+    gate: Arc<tokio::sync::Semaphore>,
+) -> ShellDetector {
+    Arc::new(move || {
+        let runs = Arc::clone(&runs);
+        let gate = Arc::clone(&gate);
+        Box::pin(async move {
+            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            gate.acquire().await.expect("gate open").forget();
+            vec![fake_shell("zsh")]
+        })
+    })
+}
+
+/// Detection forks processes (`wsl.exe` on Windows), so its answer is reused
+/// for a while and callers that arrive during a run share it.
+#[tokio::test(start_paused = true)]
+async fn detected_shells_are_cached_and_shared() {
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let host = HostId::new("host_test");
+    let manager = Arc::new(
+        TerminalManager::new(host.clone(), Arc::new(TracingAudit))
+            .with_shell_detector(gated_detector(Arc::clone(&runs), Arc::clone(&gate))),
+    );
+    let count = || runs.load(std::sync::atomic::Ordering::SeqCst);
+
+    // Two callers while the first detection is still running.
+    let first = tokio::spawn({
+        let manager = Arc::clone(&manager);
+        let host = host.clone();
+        async move { manager.shells(&host).await }
+    });
+    let second = tokio::spawn({
+        let manager = Arc::clone(&manager);
+        let host = host.clone();
+        async move { manager.shells(&host).await }
+    });
+    while count() == 0 {
+        tokio::task::yield_now().await;
+    }
+    tokio::task::yield_now().await;
+    gate.add_permits(1);
+    assert_eq!(first.await.unwrap().unwrap(), vec![fake_shell("zsh")]);
+    assert_eq!(second.await.unwrap().unwrap(), vec![fake_shell("zsh")]);
+    assert_eq!(count(), 1, "concurrent callers share one detection");
+
+    // Within the TTL the list is reused without detecting again.
+    tokio::time::advance(SHELLS_TTL - Duration::from_secs(1)).await;
+    assert_eq!(manager.shells(&host).await.unwrap().len(), 1);
+    assert_eq!(count(), 1, "a fresh list is reused");
+
+    // Once it is stale, the next caller detects again.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    gate.add_permits(1);
+    assert_eq!(manager.shells(&host).await.unwrap().len(), 1);
+    assert_eq!(count(), 2, "a stale list is detected again");
+
+    // Another host is refused before any detection.
+    assert!(
+        manager
+            .shells(&HostId::new("host_elsewhere"))
+            .await
+            .is_err()
+    );
+    assert_eq!(count(), 2);
+}
+
+/// A slow detection (`wsl.exe -l -q` can wait seconds) must not hold up the
+/// other frames on the same connection.
+#[tokio::test]
+async fn a_slow_shell_detection_does_not_block_the_connection() {
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let detector = gated_detector(Arc::clone(&runs), Arc::clone(&gate));
+    let daemon = boot_with(|builder| builder.with_shell_detector(detector)).await;
+    let host = host_id_for(&daemon).await;
+
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+    let shells_id = client.send(ClientRequest::TerminalShells { host }).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while runs.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the detection starts");
+
+    // A request sent after it on the same socket answers while it waits.
+    let listed = client
+        .request(ClientRequest::TerminalList { thread_id: None })
+        .await;
+    assert!(
+        matches!(listed, Ok(ResponseBody::Terminals { .. })),
+        "{listed:?}"
+    );
+    assert_eq!(
+        gate.available_permits(),
+        0,
+        "the detection was still pending"
+    );
+
+    gate.add_permits(1);
+    match client.response(shells_id).await.expect("list shells") {
+        ResponseBody::TerminalShells { shells } => assert_eq!(shells, vec![fake_shell("zsh")]),
+        other => panic!("unexpected shells response: {other:?}"),
     }
     daemon.stop().await;
 }

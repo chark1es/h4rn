@@ -9,12 +9,19 @@ import {
   RefreshCwIcon,
   WifiOffIcon,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { H4rnClient } from "@/lib/client/client";
+import { useKeybindingsVersion } from "@/lib/keybindings";
 import { cn } from "@/lib/utils";
+import { focusControlsHint } from "./focus-controls";
 
-import { TerminalController, type TerminalStatus } from "./terminal-controller";
+import {
+  TerminalController,
+  type TerminalPhase,
+  type TerminalShellChoice,
+  type TerminalStatus,
+} from "./terminal-controller";
 
 const CTRL_ARROWS: Record<string, string> = {
   ArrowUp: "\u001b[1;5A",
@@ -38,7 +45,10 @@ export function TerminalView({
   threadId,
   host,
   cwd,
+  shell = null,
   active,
+  onShell,
+  onPhase,
   onTitle,
   onController,
   onDimensions,
@@ -47,13 +57,26 @@ export function TerminalView({
   threadId: string | null;
   host: string;
   cwd: string;
+  /** Shell this session opens with; read when it (re)starts, never remounts it. */
+  shell?: TerminalShellChoice | null;
   active: boolean;
+  /** The executable the daemon spawned. */
+  onShell?: (shell: string) => void;
+  /** The session's phase each time it changes (opening, attached, error…). */
+  onPhase?: (phase: TerminalPhase) => void;
+  /** A title the program set (OSC 0/2). */
   onTitle?: (title: string) => void;
   onController?: (controller: TerminalController | null) => void;
   onDimensions?: (dimensions: { cols: number; rows: number }) => void;
 }) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<TerminalController | null>(null);
+  const shellRef = useRef(shell);
+  shellRef.current = shell;
+  const shellCallbackRef = useRef(onShell);
+  shellCallbackRef.current = onShell;
+  const phaseRef = useRef(onPhase);
+  phaseRef.current = onPhase;
   const titleRef = useRef(onTitle);
   titleRef.current = onTitle;
   const controllerCallbackRef = useRef(onController);
@@ -68,6 +91,11 @@ export function TerminalView({
   statusRef.current = status;
   const [attempt, setAttempt] = useState(0);
   const [ctrlArmed, setCtrlArmed] = useState(false);
+  // xterm keeps Tab, so its input says which chord leads back to the panel's
+  // controls; empty when that command is unbound.
+  const hintId = useId();
+  useKeybindingsVersion();
+  const controlsHint = focusControlsHint();
 
   // `attempt` is a retry counter: bumping it tears the controller down and
   // starts a fresh xterm/session, which is the only reason it is a dependency.
@@ -85,8 +113,11 @@ export function TerminalView({
       host,
       cwd,
       element,
+      shell: shellRef.current,
+      inputDescribedBy: hintId,
       reducedMotion,
       onStatus: setStatus,
+      onShell: (spawned) => shellCallbackRef.current?.(spawned),
       onTitle: (title) => titleRef.current?.(title),
       onDimensions: (next) => {
         setDimensions(next);
@@ -99,6 +130,10 @@ export function TerminalView({
       controllerRef.current = null;
     };
   }, [client, threadId, host, cwd, attempt]);
+
+  useEffect(() => {
+    phaseRef.current?.(status.phase);
+  }, [status.phase]);
 
   useEffect(() => {
     if (!active) return;
@@ -149,6 +184,9 @@ export function TerminalView({
           role="application"
           aria-label={t("terminal.session")}
         />
+        <span id={hintId} className="sr-only">
+          {controlsHint.text}
+        </span>
 
         {showOpening ? (
           <div

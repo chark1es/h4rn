@@ -76,6 +76,8 @@ import {
   useLocalePreference,
 } from "@/lib/i18n";
 import {
+  bindingAfterReset,
+  bindingFor,
   COMMAND_GROUPS,
   COMMANDS,
   type CommandId,
@@ -84,6 +86,7 @@ import {
   chordText,
   commandGroupName,
   commandName,
+  defaultTakenBy,
   formatChord,
   isApplePlatform,
   isCustomized,
@@ -777,6 +780,11 @@ function ShortcutRow({
   const [error, setError] = useState<string | null>(null);
   const customized = isCustomized(command.id);
   const name = commandName(command.id);
+  const unbound = bindingFor(command.id) === "";
+  // Its default is held by a binding saved on another command.
+  const taken = defaultTakenBy(command.id);
+  // What Reset gives: the default, a fallback, or nothing when all are taken.
+  const afterReset = bindingAfterReset(command.id);
 
   useEffect(() => {
     if (!recording) return;
@@ -822,6 +830,13 @@ function ShortcutRow({
           </div>
         ) : recording ? (
           <div className="s">{t("shortcuts.pressNew")}</div>
+        ) : taken ? (
+          <div className="s">
+            {t("shortcuts.defaultTaken", {
+              shortcut: chordText(taken.binding),
+              command: commandName(taken.by),
+            })}
+          </div>
         ) : null}
       </div>
       <div className="ctl">
@@ -831,11 +846,16 @@ function ShortcutRow({
             className="q-btn ghost"
             style={{ height: 24 }}
             onClick={() => resetBinding(command.id)}
-            aria-label={t("shortcuts.resetLabel", {
-              command: name,
-              shortcut: chordText(command.binding),
-            })}
-            title={t("shortcuts.resetTitle", { shortcut: chordText(command.binding) })}
+            aria-label={
+              afterReset
+                ? t("shortcuts.resetLabel", { command: name, shortcut: chordText(afterReset) })
+                : t("shortcuts.resetLabelUnset", { command: name })
+            }
+            title={
+              afterReset
+                ? t("shortcuts.resetTitle", { shortcut: chordText(afterReset) })
+                : t("shortcuts.resetTitleUnset")
+            }
           >
             {t("common:reset")}
           </button>
@@ -848,7 +868,7 @@ function ShortcutRow({
               ? t("shortcuts.recordingLabel", { command: name })
               : t("shortcuts.changeLabel", {
                   command: name,
-                  shortcut: shortcutText(command.id),
+                  shortcut: unbound ? t("shortcuts.notSet") : shortcutText(command.id),
                 })
           }
           aria-pressed={recording}
@@ -856,6 +876,8 @@ function ShortcutRow({
         >
           {recording ? (
             <span className="q-faint">{t("shortcuts.pressKeys")}</span>
+          ) : unbound ? (
+            <span className="q-faint">{t("shortcuts.notSet")}</span>
           ) : (
             <ShortcutCaps command={command.id} />
           )}

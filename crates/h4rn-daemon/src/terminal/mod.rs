@@ -12,19 +12,24 @@
 
 pub mod audit;
 pub mod session;
+pub mod shells;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::Utc;
+use futures::future::BoxFuture;
 use h4rn_protocol::{
-    DeviceInfo, HostId, ProtoError, ProtoErrorCode, TerminalId, TerminalInfo, ThreadId,
+    DeviceInfo, HostId, ProtoError, ProtoErrorCode, TerminalId, TerminalInfo, TerminalShell,
+    ThreadId,
 };
 use h4rn_vt::{MAX_COLUMNS, MAX_ROWS, MIN_COLUMNS, MIN_ROWS};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use tokio::sync::broadcast;
+use tokio::time::Instant;
 
 pub use audit::{AuditEntry, AuditSink, FileAudit, TracingAudit};
 pub use session::{
@@ -77,6 +82,14 @@ pub enum TerminalError {
     /// The request was well formed but cannot be served.
     #[error("{0}")]
     Invalid(String),
+    /// The request names a host this daemon does not run.
+    #[error("host {host} is not served by this daemon ({served})")]
+    WrongHost {
+        /// The host the request named.
+        host: HostId,
+        /// The host this daemon serves.
+        served: HostId,
+    },
     /// The process or PTY could not be started.
     #[error("could not start terminal: {0}")]
     Spawn(String),
@@ -99,6 +112,11 @@ impl TerminalError {
                 message,
                 "Send an absolute working directory that exists on the host",
             ),
+            Self::WrongHost { host, served } => ProtoError::new(
+                ProtoErrorCode::InvalidRequest,
+                format!("host {host} is not served by this daemon ({served})"),
+                "Send terminal requests for that host to the daemon that runs it",
+            ),
             Self::Spawn(message) => ProtoError::new(
                 ProtoErrorCode::Internal,
                 format!("the shell could not be started: {message}"),
@@ -113,6 +131,15 @@ impl TerminalError {
     }
 }
 
+/// Finds the shells installed on the host; [`shells::detect`] unless a test
+/// or embedder supplies its own.
+pub type ShellDetector = Arc<dyn Fn() -> BoxFuture<'static, Vec<TerminalShell>> + Send + Sync>;
+
+/// How long a detected shell list is reused. Detection reads `/etc/shells`
+/// and `PATH`, and on Windows forks `wsl.exe`, so it is not redone for every
+/// menu open; a shell installed meanwhile shows up within this time.
+pub const SHELLS_TTL: Duration = Duration::from_secs(30);
+
 /// Owns every PTY on this daemon.
 pub struct TerminalManager {
     host: HostId,
@@ -121,6 +148,11 @@ pub struct TerminalManager {
     stream_ids: Mutex<HashMap<u32, TerminalId>>,
     next_stream: AtomicU64,
     next_viewer: AtomicU64,
+    detect_shells: ShellDetector,
+    /// The last detected shell list and when it was taken. The lock is held
+    /// across a detection, so concurrent callers wait for that one run
+    /// instead of starting their own.
+    shells: tokio::sync::Mutex<Option<(Instant, Vec<TerminalShell>)>>,
 }
 
 impl std::fmt::Debug for TerminalManager {
@@ -142,7 +174,16 @@ impl TerminalManager {
             stream_ids: Mutex::new(HashMap::new()),
             next_stream: AtomicU64::new(0),
             next_viewer: AtomicU64::new(0),
+            detect_shells: Arc::new(|| Box::pin(shells::detect())),
+            shells: tokio::sync::Mutex::new(None),
         }
+    }
+
+    /// Replaces how installed shells are found (tests and embedders).
+    #[must_use]
+    pub fn with_shell_detector(mut self, detector: ShellDetector) -> Self {
+        self.detect_shells = detector;
+        self
     }
 
     /// Host every terminal belongs to.
@@ -160,18 +201,42 @@ impl TerminalManager {
         lock(&self.sessions).len()
     }
 
+    /// Shells installed on `host`, default first (ADR-063).
+    ///
+    /// A list detected within [`SHELLS_TTL`] is reused, and callers that
+    /// arrive while a detection runs share its result. Detection can take
+    /// seconds on Windows, so the server answers this from its own task.
+    pub async fn shells(&self, host: &HostId) -> Result<Vec<TerminalShell>, TerminalError> {
+        self.require_host(host)?;
+        let mut cached = self.shells.lock().await;
+        if let Some((taken, shells)) = cached.as_ref()
+            && taken.elapsed() < SHELLS_TTL
+        {
+            return Ok(shells.clone());
+        }
+        let shells = (self.detect_shells)().await;
+        *cached = Some((Instant::now(), shells.clone()));
+        Ok(shells)
+    }
+
+    fn require_host(&self, host: &HostId) -> Result<(), TerminalError> {
+        if *host == self.host {
+            Ok(())
+        } else {
+            Err(TerminalError::WrongHost {
+                host: host.clone(),
+                served: self.host.clone(),
+            })
+        }
+    }
+
     /// Opens a PTY and starts feeding it.
     pub async fn open(
         &self,
         spec: OpenSpec,
         device: &DeviceInfo,
     ) -> Result<TerminalInfo, TerminalError> {
-        if spec.host != self.host {
-            return Err(TerminalError::Invalid(format!(
-                "host {} is not served by this daemon ({})",
-                spec.host, self.host
-            )));
-        }
+        self.require_host(&spec.host)?;
         let cwd = validate_cwd(&spec.cwd)?;
         let shell = match spec.shell {
             Some(shell) if !shell.trim().is_empty() => shell,

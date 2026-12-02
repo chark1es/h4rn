@@ -11,7 +11,7 @@ use crate::common::{
 };
 use crate::ids::{DeviceId, HostId, SubagentId, ThreadId, TurnId};
 use crate::subagents::SubagentView;
-use crate::terminal::{TerminalExitNotice, TerminalInfo};
+use crate::terminal::{TerminalExitNotice, TerminalInfo, TerminalShell};
 
 /// The thread-lifecycle model this protocol speaks (ADR-056).
 pub const THREAD_LIFECYCLE: u32 = 5;
@@ -339,6 +339,11 @@ pub enum ResponseBody {
         /// Last output sequence already contained in `snapshot`.
         #[ts(type = "number")]
         start_seq: u64,
+    },
+    /// Shells installed on the host, default first.
+    TerminalShells {
+        /// Detected shells; the first one has `default` set.
+        shells: Vec<TerminalShell>,
     },
     /// Terminals owned by the daemon, oldest first.
     Terminals {

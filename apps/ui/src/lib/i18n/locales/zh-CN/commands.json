@@ -66,7 +66,8 @@
       "toggle": "在对话和 IDE 之间切换"
     },
     "terminal": {
-      "toggle": "切换终端"
+      "toggle": "切换终端",
+      "focusControls": "聚焦终端控件"
     }
   },
   "palette": {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   bindingFor,
@@ -109,5 +109,80 @@ describe("keybindings", () => {
     expect(bindingFor("thread.settle")).toBe("mod+shift+s");
     expect(bindingFor("thread.pin")).toBe("mod+alt+p");
     expect(bindingFor("thread.undo")).toBe("mod+z");
+  });
+});
+
+describe("a saved binding on a chord that became another command's default", () => {
+  const f = (code: string) => ({ ...press(code, code, { shiftKey: true }), type: "keydown" });
+
+  it("moves Focus terminal controls to its next free fallback everywhere", async () => {
+    // Saved before "Focus terminal controls" took Ctrl+Shift+F6 as its default.
+    const saved = JSON.stringify({ "sidebar.toggle": "mod+shift+f6" });
+    vi.stubGlobal("window", {
+      localStorage: { getItem: () => saved, setItem: () => undefined },
+    });
+    vi.resetModules();
+    try {
+      const keys = await import("./keybindings");
+      const controls = await import("@/features/terminal/focus-controls");
+      expect(keys.bindingFor("sidebar.toggle")).toBe("mod+shift+f6");
+      expect(keys.bindingFor("terminal.focusControls")).toBe("mod+shift+f7");
+      expect(keys.defaultTakenBy("terminal.focusControls")).toEqual({
+        binding: "mod+shift+f6",
+        by: "sidebar.toggle",
+      });
+      // Matching: F6 runs the saved command, F7 the terminal one.
+      const f6 = keys.chordFromEvent(f("F6"));
+      const f7 = keys.chordFromEvent(f("F7"));
+      expect(f6 ? keys.matchCommand(f6) : null).toBe("sidebar.toggle");
+      expect(f7 ? keys.matchCommand(f7) : null).toBe("terminal.focusControls");
+      // The hint, aria-keyshortcuts and xterm's pass-through all follow.
+      expect(controls.focusControlsText()).toBe("Ctrl+Shift+F7");
+      expect(controls.focusControlsHint().text).toBe("Ctrl+Shift+F7 to reach terminal controls");
+      expect(keys.ariaKeyShortcut(keys.bindingFor("terminal.focusControls"))).toBe(
+        "Control+Shift+F7",
+      );
+      expect(controls.isFocusControlsChord(f("F7") as KeyboardEvent)).toBe(true);
+      expect(controls.isFocusControlsChord(f("F6") as KeyboardEvent)).toBe(false);
+      // Other defaults are untouched.
+      expect(keys.bindingFor("terminal.toggle")).toBe("mod+`");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+
+  it("is unbound only when every fallback is taken, and then says where to set it", async () => {
+    // The same module instance focus-controls reads (an earlier test reset
+    // the module registry).
+    const keys = await import("./keybindings");
+    const controls = await import("@/features/terminal/focus-controls");
+    // Free F6, F7 and F8 by moving the command, give them away, then reset it.
+    expect(keys.rebind("terminal.focusControls", "mod+shift+f9")).toEqual({ ok: true });
+    expect(keys.rebind("sidebar.toggle", "mod+shift+f6")).toEqual({ ok: true });
+    expect(keys.rebind("panel.toggle", "mod+shift+f7")).toEqual({ ok: true });
+    keys.resetBinding("terminal.focusControls");
+    expect(keys.bindingFor("terminal.focusControls")).toBe("mod+shift+f8");
+    expect(keys.rebind("terminal.focusControls", "mod+shift+f9")).toEqual({ ok: true });
+    expect(keys.rebind("view.toggle", "mod+shift+f8")).toEqual({ ok: true });
+    keys.resetBinding("terminal.focusControls");
+    expect(keys.bindingFor("terminal.focusControls")).toBe("");
+    expect(controls.focusControlsText()).toBe("");
+    expect(controls.focusControlsHint().text).toBe(
+      "Shift+Tab to reach terminal controls · set a shortcut in Settings → Shortcuts",
+    );
+    keys.resetAllBindings();
+  });
+
+  it("uses the person's own binding over any default", () => {
+    expect(rebind("terminal.focusControls", "mod+alt+o")).toEqual({ ok: true });
+    expect(bindingFor("terminal.focusControls")).toBe("mod+alt+o");
+    const chord = chordFromEvent(press("KeyO", "o", { altKey: true }));
+    expect(chord ? matchCommand(chord) : null).toBe("terminal.focusControls");
+  });
+
+  it("gives no command a default or fallback that another one uses", () => {
+    const all = COMMANDS.flatMap((command) => [command.binding, ...(command.fallbacks ?? [])]);
+    expect(new Set(all).size).toBe(all.length);
   });
 });

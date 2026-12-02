@@ -40,7 +40,7 @@ const TYPING: Array<[TypingKey, string[]]> = [
 
 export function ShortcutsDialog() {
   const open = useApp((state) => state.ui.shortcutsOpen);
-  const { t } = useTranslation("commands");
+  const { t } = useTranslation(["commands", "settings"]);
 
   return (
     <Dialog open={open} onOpenChange={(value) => (value ? undefined : closeShortcuts())}>
@@ -82,7 +82,7 @@ export function ShortcutsDialog() {
                   <div key={command.id} className="flex h-8 items-center justify-between gap-2">
                     <dt className="truncate text-sm text-fg-2">{commandName(command.id)}</dt>
                     <dd className="m-0 shrink-0">
-                      <ShortcutCaps command={command.id} />
+                      <ShortcutCaps command={command.id} unset={t("settings:shortcuts.notSet")} />
                     </dd>
                   </div>
                 ))}

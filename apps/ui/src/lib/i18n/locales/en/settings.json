@@ -177,9 +177,13 @@
     "holdCtrl": "Hold Ctrl with the key.",
     "needsModifier": "Shortcuts need Cmd or Ctrl plus a key.",
     "alreadyUsed": "Already used by “{{command}}”.",
+    "defaultTaken": "{{shortcut}} is used by {{command}}",
+    "notSet": "Not set",
     "pressNew": "Press the new shortcut. Esc cancels.",
     "resetLabel": "Reset {{command}} to {{shortcut}}",
     "resetTitle": "Reset to {{shortcut}}",
+    "resetLabelUnset": "Reset {{command}} to default",
+    "resetTitleUnset": "Reset to default",
     "recordingLabel": "Recording a shortcut for {{command}}",
     "changeLabel": "Change shortcut for {{command}}, now {{shortcut}}",
     "pressKeys": "Press keys…"
