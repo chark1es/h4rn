@@ -317,6 +317,9 @@ pub struct FakeHarness {
     install: Option<HarnessInstall>,
     /// What [`Harness::list_models`] answers, shared with [`FakeModels`].
     models: FakeModels,
+    /// What [`Harness::read_account_limits`] answers, shared with
+    /// [`FakeAccountLimits`].
+    account_limits: FakeAccountLimits,
     script: Option<Vec<HarnessEvent>>,
     /// Per-session scripts, consumed in order; the last one repeats.
     session_scripts: Option<Arc<SessionScripts>>,
@@ -912,6 +915,7 @@ impl Default for FakeHarness {
     fn default() -> Self {
         Self {
             kind: HarnessKind::ClaudeCode,
+            account_limits: FakeAccountLimits::default(),
             install: Some(HarnessInstall {
                 path: PathBuf::from("/usr/local/bin/fake-harness"),
                 version: "0.0.0-fake".into(),
@@ -1018,6 +1022,51 @@ impl Default for FakeModels {
     }
 }
 
+/// Controls what a [`FakeHarness`] answers to
+/// [`Harness::read_account_limits`], and counts the reads.
+///
+/// Until [`Self::set`] is called it answers "unsupported", like an adapter
+/// without a limit read.
+#[derive(Clone, Debug, Default)]
+pub struct FakeAccountLimits {
+    answer: Arc<Mutex<Option<Result<h4rn_protocol::AccountLimit, String>>>>,
+    reads: Arc<AtomicUsize>,
+    gate: Arc<Mutex<Option<Gate>>>,
+}
+
+impl FakeAccountLimits {
+    /// Makes later reads answer with `limit`.
+    pub fn set(&self, limit: h4rn_protocol::AccountLimit) {
+        *self
+            .answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Ok(limit));
+    }
+
+    /// Makes later reads fail with `message`.
+    pub fn fail(&self, message: impl Into<String>) {
+        *self
+            .answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Err(message.into()));
+    }
+
+    /// Holds later reads until the returned gate is released.
+    pub fn hold(&self) -> Gate {
+        let gate = Gate::new();
+        *self
+            .gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(gate.clone());
+        gate
+    }
+
+    /// How many reads have started.
+    pub fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 impl FakeModels {
     /// Makes later probes answer with `models`.
     pub fn set(&self, models: Vec<h4rn_protocol::HarnessModel>) {
@@ -1060,6 +1109,11 @@ impl FakeHarness {
     /// The handle that controls this harness's model list.
     pub fn models(&self) -> FakeModels {
         self.models.clone()
+    }
+
+    /// The handle that controls this harness's account limits.
+    pub fn account_limits(&self) -> FakeAccountLimits {
+        self.account_limits.clone()
     }
 
     /// A harness that is not installed.
@@ -1752,6 +1806,39 @@ impl Harness for FakeHarness {
 
     fn detect(&self) -> Option<HarnessInstall> {
         self.install.clone()
+    }
+
+    async fn read_account_limits(
+        &self,
+        _install: &HarnessInstall,
+    ) -> Result<h4rn_protocol::AccountLimit, HarnessError> {
+        let limits = &self.account_limits;
+        let answer = limits
+            .answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(answer) = answer else {
+            return Err(HarnessError::Unsupported {
+                harness: self.kind,
+                feature: "account limits".into(),
+            });
+        };
+        limits
+            .reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let gate = limits
+            .gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
+        answer.map_err(|message| HarnessError::Transport {
+            harness: self.kind,
+            message,
+        })
     }
 
     async fn list_models(

@@ -26,6 +26,7 @@ use h4rn_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+pub mod account_limits;
 pub mod acp;
 mod acp_agent;
 mod antigravity;
@@ -70,9 +71,9 @@ pub use codex::{
     detect_codex,
 };
 pub use fake::{
-    EventInjector, FakeHarness, FakeModels, FakeSession, Gate, InterruptCount, McpInjection,
-    RewindSpecs, SendCount, SentPrompts, SessionCount, SessionEfforts, SessionMcp, SessionModels,
-    SessionSettings, SessionStarts, SettingChange, StartSpec, SteerCount, test_spec,
+    EventInjector, FakeAccountLimits, FakeHarness, FakeModels, FakeSession, Gate, InterruptCount,
+    McpInjection, RewindSpecs, SendCount, SentPrompts, SessionCount, SessionEfforts, SessionMcp,
+    SessionModels, SessionSettings, SessionStarts, SettingChange, StartSpec, SteerCount, test_spec,
 };
 pub use homes::{HomeError, harness_home, home_variable, resolve_home};
 pub use opencode::{
@@ -881,6 +882,22 @@ pub trait Harness: Send + Sync {
         Err(HarnessError::Unsupported {
             harness: self.kind(),
             feature: "model listing".into(),
+        })
+    }
+
+    /// Reads how much is left on the account this harness's CLI is signed
+    /// in to (ADR-063), asking the CLI without a prompt.
+    ///
+    /// `install` is what [`Self::detect`] just returned. Adapters whose CLI
+    /// has no such read keep this default; the daemon leaves them out of the
+    /// local account limits.
+    async fn read_account_limits(
+        &self,
+        _install: &HarnessInstall,
+    ) -> Result<h4rn_protocol::AccountLimit, HarnessError> {
+        Err(HarnessError::Unsupported {
+            harness: self.kind(),
+            feature: "account limits".into(),
         })
     }
 

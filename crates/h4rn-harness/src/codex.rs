@@ -63,6 +63,8 @@ use crate::{
 mod limit;
 mod protocol;
 
+pub(crate) use limit::parse_reset_time as parse_codex_reset;
+
 pub use protocol::{ApprovalRequest, CodexParser, approval_from_request, approval_response};
 
 /// Environment key for the MCP hub bearer token.
@@ -150,6 +152,13 @@ impl Harness for CodexHarness {
         install: &HarnessInstall,
     ) -> Result<Vec<h4rn_protocol::HarnessModel>, HarnessError> {
         crate::models::probe_codex(&install.path, SCRUBBED_ENV).await
+    }
+
+    async fn read_account_limits(
+        &self,
+        install: &HarnessInstall,
+    ) -> Result<h4rn_protocol::AccountLimit, HarnessError> {
+        crate::account_limits::probe_codex_limits(&install.path, SCRUBBED_ENV).await
     }
 
     async fn start_session(

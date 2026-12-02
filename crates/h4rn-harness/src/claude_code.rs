@@ -196,6 +196,13 @@ impl Harness for ClaudeCodeHarness {
         crate::models::probe_claude(&install.path, SCRUBBED_ENV).await
     }
 
+    async fn read_account_limits(
+        &self,
+        install: &HarnessInstall,
+    ) -> Result<h4rn_protocol::AccountLimit, HarnessError> {
+        crate::account_limits::probe_claude_limits(&install.path, SCRUBBED_ENV).await
+    }
+
     async fn start_session(
         &self,
         spec: SessionSpec,
