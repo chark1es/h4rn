@@ -90,11 +90,14 @@ export function TerminalPanel({
     if (searchOpen && !hidden) searchRef.current?.focus();
   }, [searchOpen, hidden]);
 
-  // A new or newly active terminal's row scrolls into the list's view; focus
-  // stays where it is. (jsdom and old engines lack scrollIntoView.)
+  // A new or newly active terminal's row scrolls into the list's view, and
+  // so does the active row when the list appears (desktop layout, or the
+  // panel shown again); focus stays where it is. (jsdom and old engines lack
+  // scrollIntoView.)
   useEffect(() => {
+    if (isPhone || hidden) return;
     rows.current.get(activeKey)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activeKey]);
+  }, [activeKey, isPhone, hidden]);
 
   // A daemon that was offline when the panel opened is asked again once the
   // connection comes back (only on that transition, so an older daemon that
@@ -196,10 +199,13 @@ export function TerminalPanel({
   );
 
   // The body keeps the same place in the tree on a phone and on a desktop,
-  // so crossing the breakpoint never remounts (and reopens) a session.
+  // so crossing the breakpoint never remounts (and reopens) a session. On a
+  // desktop the terminal list sits between the header and the body in the
+  // DOM, so Tab reaches "+", the chooser and the list before xterm (which
+  // keeps Tab for itself); CSS still draws the list as a column at the end.
   return (
     <section aria-label={t("terminal.panel")} className={cn("q-term", hidden && "hidden")}>
-      <div className="q-term-main">
+      <div className={cn("q-term-main", !isPhone && "with-side")}>
         {isPhone ? (
           <>
             <div className="q-ph-nav">
@@ -311,8 +317,63 @@ export function TerminalPanel({
           </div>
         )}
 
+        {isPhone ? null : (
+          <div className="q-term-side">
+            <div className="q-term-side-head">{newControl}</div>
+            <Tabs
+              orientation="vertical"
+              className="q-term-list"
+              value={activeKey}
+              onValueChange={(value) => {
+                if (value) setActiveKey(value);
+              }}
+            >
+              <TabsList variant="bare" aria-label={t("terminal.tabs")} className="q-ttabs-v">
+                {tabs.map((tab) => {
+                  const label = tabLabel(tab, defaultShell, t("terminal.title"));
+                  return (
+                    <div
+                      key={tab.key}
+                      ref={(row) => {
+                        if (row) rows.current.set(tab.key, row);
+                        else rows.current.delete(tab.key);
+                      }}
+                      className={cn("q-ttab-wrap q-ttab-row", tab.key === activeKey && "sel")}
+                    >
+                      <TabsTab
+                        value={tab.key}
+                        className="q-ttab-v"
+                        title={t("terminal.tabTip", {
+                          title: tab.osc ?? (label || t("terminal.title")),
+                          host: hostName,
+                        })}
+                      >
+                        <TerminalIcon
+                          className="q-icon s14 q-faint"
+                          strokeWidth={1.5}
+                          aria-hidden
+                        />
+                        <span className="q-ttab-label">{label || "…"}</span>
+                      </TabsTab>
+                      <button
+                        type="button"
+                        aria-label={t("terminal.close", { name: label || t("terminal.title") })}
+                        className="q-ttab-x"
+                        onClick={() => closeTab(tab.key)}
+                      >
+                        <XIcon className="q-icon s12" strokeWidth={1.5} aria-hidden />
+                      </button>
+                    </div>
+                  );
+                })}
+              </TabsList>
+            </Tabs>
+          </div>
+        )}
+
         {tabs.length === 0 ? (
           <div
+            className="q-term-out"
             style={{
               display: "flex",
               flex: 1,
@@ -342,6 +403,7 @@ export function TerminalPanel({
           </div>
         ) : (
           <div
+            className="q-term-out"
             style={{
               position: "relative",
               display: "flex",
@@ -386,56 +448,6 @@ export function TerminalPanel({
           </div>
         )}
       </div>
-
-      {isPhone ? null : (
-        <div className="q-term-side">
-          <div className="q-term-side-head">{newControl}</div>
-          <Tabs
-            orientation="vertical"
-            className="q-term-list"
-            value={activeKey}
-            onValueChange={(value) => {
-              if (value) setActiveKey(value);
-            }}
-          >
-            <TabsList variant="bare" aria-label={t("terminal.tabs")} className="q-ttabs-v">
-              {tabs.map((tab) => {
-                const label = tabLabel(tab, defaultShell, t("terminal.title"));
-                return (
-                  <div
-                    key={tab.key}
-                    ref={(row) => {
-                      if (row) rows.current.set(tab.key, row);
-                      else rows.current.delete(tab.key);
-                    }}
-                    className={cn("q-ttab-wrap q-ttab-row", tab.key === activeKey && "sel")}
-                  >
-                    <TabsTab
-                      value={tab.key}
-                      className="q-ttab-v"
-                      title={t("terminal.tabTip", {
-                        title: tab.osc ?? (label || t("terminal.title")),
-                        host: hostName,
-                      })}
-                    >
-                      <TerminalIcon className="q-icon s14 q-faint" strokeWidth={1.5} aria-hidden />
-                      <span className="q-ttab-label">{label || "…"}</span>
-                    </TabsTab>
-                    <button
-                      type="button"
-                      aria-label={t("terminal.close", { name: label || t("terminal.title") })}
-                      className="q-ttab-x"
-                      onClick={() => closeTab(tab.key)}
-                    >
-                      <XIcon className="q-icon s12" strokeWidth={1.5} aria-hidden />
-                    </button>
-                  </div>
-                );
-              })}
-            </TabsList>
-          </Tabs>
-        </div>
-      )}
     </section>
   );
 }

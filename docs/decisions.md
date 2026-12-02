@@ -3310,11 +3310,15 @@ up other frames on the socket, and reuses a detected list for 30 s
 (concurrent requests share one detection); the UI asks again each time the
 shell menu opens, and on a phone each time `+` opens the default directly.
 
-The terminal drawer opens a new tab from a split button on the right of its
-header: `+` opens the default, the chevron lists the shells. Picking one sends
+The terminal drawer lists its terminals in a column at the inline end, headed
+by a split button: `+` opens the default, the chevron lists the shells. The
+column comes between the header and the output in the DOM (CSS grid places
+it), so keyboard focus reaches it before xterm, which keeps Tab for itself. Picking one sends
 its `path` and `args` to `TerminalOpen`; nothing new is needed there. A tab is
 labelled with the shell's short name and OSC titles no longer replace it
 (they become the tab's tooltip). An older daemon cannot parse the request
-and never answers it, so the UI gives it a 3 s timeout (not the usual 10 s)
-and keeps at most one in flight; once it fails the menu shows only the
-default, and `+` opens it as before.
+and never answers it, so the UI gives it a 5 s timeout (not the usual 10 s;
+a current daemon answers within its 2 s `wsl.exe` limit) and keeps at most
+one in flight, folding refreshes asked for meanwhile into one more request
+after it settles; once it fails the menu shows only the default, and `+`
+opens it as before.

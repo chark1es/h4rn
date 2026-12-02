@@ -15,6 +15,8 @@ type ViewProps = {
 
 const fakes = vi.hoisted(() => ({
   views: [] as ViewProps[],
+  /** Sessions opened (fake views mounted). */
+  mounts: 0,
   /** What the fake daemon says it spawned for a tab with no chosen shell. */
   spawned: "C:\\WINDOWS\\system32\\cmd.exe",
   shells: null as TerminalShell[] | null,
@@ -43,6 +45,7 @@ vi.mock("./TerminalView", () => ({
     // callbacks' identities do afterwards.
     // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per mount like a session open
     useEffect(() => {
+      fakes.mounts += 1;
       if (fakes.silent) return;
       if (fakes.failOpen) {
         props.onPhase?.("error");
@@ -223,7 +226,7 @@ describe("TerminalPanel", () => {
     const asked = () => fakes.requests.filter((request) => request.type === "terminal_shells");
     const before = asked().length;
     // An older daemon never answers this request, so it gets a short timeout.
-    expect(fakes.shellsOptions[0]).toEqual({ timeoutMs: 3_000 });
+    expect(fakes.shellsOptions[0]).toEqual({ timeoutMs: 5_000 });
 
     // A slow answer: the menu keeps showing the list it has.
     let release: (shells: TerminalShell[]) => void = () => {};
@@ -235,23 +238,32 @@ describe("TerminalPanel", () => {
     expect(asked()).toHaveLength(before + 1);
     await closeMenu();
 
-    // Opening again while it is pending sends nothing new.
+    // Opening again (twice) while it is pending sends nothing new yet.
+    await menuItems();
+    await closeMenu();
     await menuItems();
     expect(asked()).toHaveLength(before + 1);
 
-    // Its answer, with a newly installed shell, replaces the list.
+    // Its answer, with a newly installed shell, replaces the list, and the
+    // refreshes asked for meanwhile become exactly one more request.
+    const installed = [...WINDOWS_SHELLS, shell("Git Bash", "D:\\Git\\bin\\bash.exe")];
     await act(async () => {
-      release([...WINDOWS_SHELLS, shell("Git Bash", "D:\\Git\\bin\\bash.exe")]);
+      release(installed);
     });
     await waitFor(() =>
       expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toContain("Git Bash"),
     );
+    expect(asked()).toHaveLength(before + 2);
+    await act(async () => {
+      release(installed);
+    });
+    expect(asked()).toHaveLength(before + 2);
     await closeMenu();
 
-    // Once it has answered, the next open asks again.
+    // Once that has answered, the next open asks again.
     fakes.shellsAnswer = null;
     await menuItems();
-    expect(asked()).toHaveLength(before + 2);
+    expect(asked()).toHaveLength(before + 3);
   });
 
   it("scrolls a new terminal's row into view without taking focus", async () => {
@@ -322,15 +334,21 @@ describe("TerminalPanel", () => {
     });
     expect(fakes.views.at(-1)?.shell ?? null).toBeNull();
     expect(asked()).toHaveLength(2);
-    expect(fakes.shellsOptions.at(-1)).toEqual({ timeoutMs: 3_000 });
+    expect(fakes.shellsOptions.at(-1)).toEqual({ timeoutMs: 5_000 });
 
     // A press while that request is pending opens a tab but sends no request.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
     });
     expect(asked()).toHaveLength(2);
+    const both = [shell("zsh", "/bin/zsh", [], true), shell("fish", "/usr/bin/fish")];
     await act(async () => {
-      release([shell("zsh", "/bin/zsh", [], true), shell("fish", "/usr/bin/fish")]);
+      release(both);
+    });
+    // The press made while it was pending is answered by one more request.
+    expect(asked()).toHaveLength(3);
+    await act(async () => {
+      release(both);
     });
 
     // Now there is a choice: the same control opens the shell menu.
@@ -341,5 +359,55 @@ describe("TerminalPanel", () => {
     });
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual(["zshDefault", "fish"]);
+  });
+  it("puts the terminal list before the output in focus order", async () => {
+    renderPanel();
+    await screen.findByRole("tab", { name: /cmd/ });
+    const surface = document.querySelector(".q-term-out") as HTMLElement;
+    const closePanel = screen.getByRole("button", { name: "Close terminal panel" });
+    const column = [
+      screen.getByRole("button", { name: "New terminal" }),
+      screen.getByRole("button", { name: "Choose a shell" }),
+      screen.getByRole("tablist", { name: "Terminals" }),
+    ];
+    const follows = (a: Node, b: Node) =>
+      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    // Header, then the column, then the output (where xterm keeps Tab).
+    for (const control of column) {
+      expect(follows(closePanel, control)).toBe(true);
+      expect(follows(control, surface)).toBe(true);
+    }
+  });
+
+  it("shows the active row when the list appears", async () => {
+    const scrolled: Element[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    } as typeof Element.prototype.scrollIntoView;
+    try {
+      fakes.phone = true;
+      const view = renderPanel();
+      await waitFor(() => expect(fakes.views.length).toBeGreaterThan(0));
+      expect(scrolled).toHaveLength(0);
+      const mounts = fakes.mounts;
+
+      // Phone to desktop: same active terminal, but its row is new.
+      fakes.phone = false;
+      view.rerender(
+        <TerminalPanel
+          threadId="thread_1"
+          host="host_1"
+          cwd={"C:\\Users\\ada\\code"}
+          onClose={() => {}}
+        />,
+      );
+      const row = screen.getAllByRole("tab")[0]?.closest(".q-ttab-row");
+      await waitFor(() => expect(scrolled.at(-1)).toBe(row));
+      // The layout change did not reopen the session.
+      expect(fakes.mounts).toBe(mounts);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
   });
 });

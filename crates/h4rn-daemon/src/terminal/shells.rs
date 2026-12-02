@@ -156,6 +156,10 @@ pub struct WindowsEnv {
     pub program_files_x86: Option<String>,
     /// `%LOCALAPPDATA%`, where Git's per-user installer puts `Programs\Git`.
     pub local_app_data: Option<String>,
+    /// `%USERPROFILE%`, whose `scoop` folder is Scoop's default root.
+    pub user_profile: Option<String>,
+    /// `%SCOOP%`, Scoop's root when it was installed elsewhere.
+    pub scoop: Option<String>,
     /// The `PATH` directories, in order. `pwsh.exe` is looked up there, and
     /// `git.exe`, which locates a Git for Windows install in any folder.
     pub path: Vec<String>,
@@ -277,7 +281,8 @@ pub fn windows_candidates(
 /// Where Git Bash may be, most specific first: the installs that own a
 /// `git.exe` on `PATH`, in `PATH` order (every one, since a shim such as
 /// Scoop's `shims\git.exe` names no install), then the machine-wide installs,
-/// then the per-user one. The caller takes the first that exists.
+/// then the per-user one, then Scoop's `apps\git\current` (under `%SCOOP%`,
+/// else `%USERPROFILE%\scoop`). The caller takes the first that exists.
 fn git_bash_paths(env: &WindowsEnv, exists: impl Fn(&str) -> bool) -> Vec<String> {
     let non_empty = |value: &Option<String>| value.clone().filter(|value| !value.trim().is_empty());
     let mut paths: Vec<String> = windows_path_hits(&env.path, "git.exe", exists)
@@ -292,6 +297,16 @@ fn git_bash_paths(env: &WindowsEnv, exists: impl Fn(&str) -> bool) -> Vec<String
     }
     if let Some(dir) = non_empty(&env.local_app_data) {
         paths.push(win_join(&dir, &["Programs", "Git", "bin", "bash.exe"]));
+    }
+    let scoop_roots = [
+        non_empty(&env.scoop),
+        non_empty(&env.user_profile).map(|dir| win_join(&dir, &["scoop"])),
+    ];
+    for root in scoop_roots.into_iter().flatten() {
+        paths.push(win_join(
+            &root,
+            &["apps", "git", "current", "bin", "bash.exe"],
+        ));
     }
     paths
 }
@@ -545,6 +560,8 @@ mod windows {
             program_files: var("ProgramFiles"),
             program_files_x86: var("ProgramFiles(x86)"),
             local_app_data: var("LOCALAPPDATA"),
+            user_profile: var("USERPROFILE"),
+            scoop: var("SCOOP"),
             path: std::env::var_os("PATH")
                 .map(|path| {
                     std::env::split_paths(&path)
@@ -913,6 +930,31 @@ mod tests {
         ];
         let candidates = windows_candidates(&env, |path| installed.contains(&path), None);
         assert_eq!(candidates[0].path, r"C:\Program Files\Git\bin\bash.exe");
+    }
+
+    #[test]
+    fn windows_finds_a_scoop_only_git_bash() {
+        // Only Scoop's shim is on PATH; bash lives in Scoop's app folder.
+        let env = WindowsEnv {
+            path: vec![r"C:\Users\ada\scoop\shims".into()],
+            user_profile: Some(r"C:\Users\ada".into()),
+            ..windows_env()
+        };
+        let bash = r"C:\Users\ada\scoop\apps\git\current\bin\bash.exe";
+        let installed = [r"C:\Users\ada\scoop\shims\git.exe", bash];
+        let candidates = windows_candidates(&env, |path| installed.contains(&path), None);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].name, "Git Bash");
+        assert_eq!(candidates[0].path, bash);
+
+        // A custom %SCOOP% root is checked before the default one.
+        let env = WindowsEnv {
+            scoop: Some(r"D:\scoop".into()),
+            ..env
+        };
+        let custom = r"D:\scoop\apps\git\current\bin\bash.exe";
+        let candidates = windows_candidates(&env, |path| path == custom || path == bash, None);
+        assert_eq!(candidates[0].path, custom);
     }
 
     #[test]

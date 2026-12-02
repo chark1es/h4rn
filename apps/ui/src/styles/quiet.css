@@ -2807,13 +2807,22 @@
   display: flex;
   background: var(--bg-sunk);
 }
-/* Header and output on the left; the terminal list is a column on the right. */
+/* On a phone: header, then output. */
 .q-term-main {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-width: 0;
   min-height: 0;
+}
+/* On a desktop the terminal list is a column at the inline end, spanning the
+   header's row and the output's. In the DOM it comes between the two, so
+   keyboard focus reaches it before xterm, which keeps Tab for itself. The
+   column gives way on a narrow panel so the terminal keeps its columns. */
+.q-term-main.with-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(128px, 20%, 168px);
+  grid-template-rows: auto minmax(0, 1fr);
 }
 .q-term.hidden,
 .q-term[hidden] {
@@ -2831,11 +2840,18 @@
 .q-term-side {
   display: flex;
   flex-direction: column;
-  flex: none;
-  /* Gives way on a narrow panel so the terminal keeps its columns. */
-  width: clamp(128px, 20%, 168px);
+  min-width: 0;
   min-height: 0;
   border-inline-start: 1px solid var(--line);
+}
+.q-term-main.with-side > .q-term-head {
+  grid-area: 1 / 1;
+}
+.q-term-main.with-side > .q-term-side {
+  grid-area: 1 / 2 / 3 / 3;
+}
+.q-term-main.with-side > .q-term-out {
+  grid-area: 2 / 1;
 }
 /* Same height and hairline as the main header so the two read as one rule. */
 .q-term-side-head {
@@ -2864,7 +2880,7 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  padding-right: 4px;
+  padding-inline-end: 4px;
   border-radius: 6px;
   transition: background var(--duration-micro);
 }
@@ -5337,8 +5353,8 @@
 }
 /* New terminal: "+" opens the default shell, the chevron picks another.
    The two read as one control. Their hit areas grow away from each other so
-   neither covers the other: the "+" into the empty head on its left, the
-   16 px chevron into the head's 8 px end padding on its right (24 px wide).
+   neither covers the other: the "+" into the empty head before it, the 16 px
+   chevron into the head's 8 px end padding after it (24 px wide).
    Both keep the usual height, and on touch the 44 px one. */
 .q-term-new {
   display: inline-flex;
@@ -5346,21 +5362,24 @@
   flex: none;
 }
 .q-term-new > .q-ibtn {
-  border-radius: 6px 0 0 6px;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
 }
 .q-term-new > .q-ibtn.q-term-new-more {
   width: 16px;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
 }
 .q-term-new > .q-ibtn::after {
-  left: auto;
-  right: 0;
+  inset-inline-start: auto;
+  inset-inline-end: 0;
   width: max(100%, 2rem);
   translate: 0 -50%;
 }
 .q-term-new > .q-ibtn.q-term-new-more::after {
-  left: 0;
-  right: auto;
+  inset-inline-start: 0;
+  inset-inline-end: auto;
   /* The 8 px is .q-term-side-head's end padding. */
   width: calc(100% + 8px);
 }
