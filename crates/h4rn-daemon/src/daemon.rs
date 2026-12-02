@@ -35,6 +35,11 @@ use crate::supervisor::ProcessSupervisor;
 use crate::terminal::{FileAudit, TerminalManager};
 use crate::threads::{McpSessionProvider, ThreadManager, ThreadManagerOptions};
 
+/// How long startup waits for the first harness detection. Each probe is a
+/// CLI's `--version` and they run side by side, so a healthy machine answers
+/// well within this; a hung CLI only delays its harness's listing.
+const HARNESS_DETECTION_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// An exclusive, OS-released lock on one daemon data directory.
 ///
 /// The file itself may remain after a crash; the operating system releases the
@@ -354,6 +359,27 @@ impl DaemonBuilder {
             inventory = inventory.with_local(id, name);
         }
         let hosts = Arc::new(inventory);
+        // The host lists only installed harnesses, and none until detection
+        // answers, so wait for that first answer before serving anyone. A CLI
+        // that hangs on `--version` must not hold startup hostage: past the
+        // limit the daemon starts with an empty list, and clients are told
+        // when detection finishes.
+        {
+            let hosts = Arc::clone(&hosts);
+            let detection = tokio::task::spawn_blocking(move || {
+                hosts.detect_installed();
+            });
+            if tokio::time::timeout(HARNESS_DETECTION_WAIT, detection)
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    wait_secs = HARNESS_DETECTION_WAIT.as_secs(),
+                    "harness detection is still running; starting with no harnesses listed \
+                     until it finishes"
+                );
+            }
+        }
         let terminals = Arc::new(TerminalManager::new(
             hosts.local_id(),
             Arc::new(FileAudit::new(&self.config.data_dir)),

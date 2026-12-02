@@ -53,6 +53,8 @@
     "title": "New thread",
     "hostLocalOnly": "Not yet: new threads run on this host",
     "noHarness": "No harness detected",
+    "detectingHarnesses": "Detecting harnesses…",
+    "installHarnessFirst": "Install a harness to start a thread.",
     "harnesses": "Harnesses",
     "acpAgents": "Agents",
     "agentFixedNoChat": "Runs in its own folder, so it can't start a chat",

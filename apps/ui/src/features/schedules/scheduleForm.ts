@@ -17,7 +17,14 @@ import type {
 import { activeLocale, i18n } from "@/lib/i18n";
 
 export type ScheduleKind = ScheduleSpec["kind"];
-export type ScheduleField = "name" | "workspace" | "model" | "prompt" | "timezone" | "schedule";
+export type ScheduleField =
+  | "name"
+  | "workspace"
+  | "harness"
+  | "model"
+  | "prompt"
+  | "timezone"
+  | "schedule";
 export type ScheduleFormErrors = Partial<Record<ScheduleField, string>>;
 type CronField = "minute" | "hour" | "dayOfMonth" | "month" | "dayOfWeek";
 

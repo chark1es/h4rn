@@ -22,9 +22,19 @@ pub(super) async fn handle(
     request: ClientRequest,
 ) -> Result<ResponseBody, ProtoError> {
     match request {
-        ClientRequest::ListHarnessVersions => Ok(ResponseBody::HarnessVersions {
-            harnesses: conn.state.harness_versions.list().await,
-        }),
+        ClientRequest::ListHarnessVersions => {
+            let harnesses = conn.state.harness_versions.list().await;
+            // The listing just detected every CLI: keep the host list's
+            // harnesses in step with it (an install or uninstall since the
+            // daemon started shows up there too).
+            conn.state.hosts.set_installed(
+                harnesses
+                    .iter()
+                    .filter(|row| row.installed.is_some())
+                    .map(|row| row.harness),
+            );
+            Ok(ResponseBody::HarnessVersions { harnesses })
+        }
         ClientRequest::UpdateHarness { harness } => conn
             .state
             .harness_versions

@@ -75,6 +75,15 @@ All notable changes to h4rn are recorded here. The format follows
 
 ### Fixed
 
+- **Only installed harnesses can be picked.** New thread, Delegate and a scheduled task offered
+  harnesses whose CLI isn't installed (New thread offered all of them until install detection had
+  answered), and a configured agent whose command is missing could still be chosen. They now offer
+  only what is installed. A missing agent shows as "not installed" and can't be picked. Start,
+  Delegate and Save stay disabled, with the reason, until an installed harness is chosen. A
+  scheduled task whose harness was uninstalled later keeps it, greyed out, so you can still edit
+  the task. The host list (Hosts, Settings → Remote) also names only installed harnesses: the
+  daemon checks at startup, waiting at most 10 seconds for a slow CLI, and updates the list
+  whenever Settings → Harnesses checks again.
 - **One draft makes one thread, whatever happens while it starts.** A slow start (a worktree that
   fetches first) could become two threads and two worktrees when the app stopped waiting for the
   answer, the connection dropped, or the draft was closed and opened again before the thread

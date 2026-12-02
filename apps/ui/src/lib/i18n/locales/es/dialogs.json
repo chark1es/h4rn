@@ -54,6 +54,8 @@
     "title": "Nuevo hilo",
     "hostLocalOnly": "Todavía no: los hilos nuevos se ejecutan en este host",
     "noHarness": "No se detectó ningún harness",
+    "detectingHarnesses": "Detectando harnesses…",
+    "installHarnessFirst": "Instala un harness para iniciar un hilo.",
     "harnesses": "Harnesses",
     "acpAgents": "Agentes",
     "agentFixedNoChat": "Se ejecuta en su propia carpeta, así que no puede iniciar un chat",

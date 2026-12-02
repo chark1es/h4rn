@@ -405,6 +405,7 @@
       "nameTooLong": "El nombre debe tener menos de 120 caracteres.",
       "workspaceRequired": "Elige un espacio de trabajo.",
       "workspaceAbsolute": "Usa una ruta absoluta en este host.",
+      "harnessNotInstalled": "Instala primero este harness o elige uno instalado.",
       "modelRequired": "Elige un modelo.",
       "promptRequired": "Escribe el prompt que se enviará.",
       "timezone": "Elige una zona horaria IANA conocida.",

@@ -52,6 +52,8 @@
     "title": "新对话",
     "hostLocalOnly": "暂不支持：新对话只在这台主机上运行",
     "noHarness": "未检测到 harness",
+    "detectingHarnesses": "正在检测 harness…",
+    "installHarnessFirst": "请先安装一个 harness 再开始对话。",
     "harnesses": "Harness",
     "acpAgents": "代理",
     "agentFixedNoChat": "它在自己的文件夹中运行，因此无法开始对话",

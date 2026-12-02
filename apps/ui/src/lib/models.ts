@@ -29,16 +29,19 @@ export const HARNESS_THINKING: Record<HarnessKind, ThinkingSupport | null> = {
 /**
  * Harnesses to offer: those whose CLI was detected. `installed` is the
  * daemon's detection list (null while it is unknown); `hostHarnesses` is what
- * the host advertises. A harness must pass both when both are known.
+ * the host advertises. A harness must be detected, so nothing is offered
+ * until detection answers, and it must also be on the host's list when the
+ * host names one.
  */
 export function detectedHarnesses(
   all: HarnessKind[],
   installed: HarnessKind[] | null,
   hostHarnesses: HarnessKind[] | undefined,
 ): HarnessKind[] {
+  if (installed === null) return [];
   return all.filter(
     (harness) =>
-      (installed === null || installed.includes(harness)) &&
+      installed.includes(harness) &&
       (!hostHarnesses || hostHarnesses.length === 0 || hostHarnesses.includes(harness)),
   );
 }
