@@ -1,4 +1,5 @@
 import type {
+  AccountLimitsReport,
   HarnessModelCatalog,
   HarnessUpdateEvent,
   ImportEvent,
@@ -30,6 +31,22 @@ export function onUsageFrame(listener: UsageListener): () => void {
 
 export function emitUsageFrame(event: UsageStreamEvent): void {
   for (const listener of usageListeners) listener(event);
+}
+
+type AccountLimitsListener = (report: AccountLimitsReport) => void;
+
+const accountLimitsListeners = new Set<AccountLimitsListener>();
+
+/** A new read of every account, pushed after each background or manual read. */
+export function onAccountLimitsFrame(listener: AccountLimitsListener): () => void {
+  accountLimitsListeners.add(listener);
+  return () => {
+    accountLimitsListeners.delete(listener);
+  };
+}
+
+export function emitAccountLimitsFrame(report: AccountLimitsReport): void {
+  for (const listener of accountLimitsListeners) listener(report);
 }
 
 export function onProxyFrame(listener: ProxyListener): () => void {

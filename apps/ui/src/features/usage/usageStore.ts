@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import type {
+  AccountLimitsInterval,
   AccountLimitsReport,
+  AccountLimitsSettings,
   AutoResumePolicy,
   FailoverOptions,
   LimitStatus,
@@ -15,7 +17,7 @@ import type {
   UsageScope,
 } from "@/gen";
 import { toProtoError } from "@/lib/client/errors";
-import { onUsageFrame } from "@/lib/client/frames";
+import { onAccountLimitsFrame, onUsageFrame } from "@/lib/client/frames";
 import {
   applyLimitObservation,
   applyResumeSchedule,
@@ -67,6 +69,10 @@ export type UsageState = {
   accountLimitsError: ProtoError | null;
   /** When `accountLimits` arrived, by this client's clock. */
   accountLimitsLoadedAt: number | null;
+  /** How often the daemon reads every account in the background; `null` until loaded. */
+  accountLimitsSettings: AccountLimitsSettings | null;
+  accountLimitsSettingsSaving: boolean;
+  accountLimitsSettingsError: ProtoError | null;
   live: Record<ThreadId, LiveUsage>;
   pending: Record<ThreadId, "cancel" | "resume" | "failover" | undefined>;
   /** What each limit-hit thread could fail over to, as the daemon last said. */
@@ -119,6 +125,9 @@ function initialState(): UsageState {
     accountLimitsLoading: false,
     accountLimitsError: null,
     accountLimitsLoadedAt: null,
+    accountLimitsSettings: null,
+    accountLimitsSettingsSaving: false,
+    accountLimitsSettingsError: null,
     live: {},
     pending: {},
     failover: {},
@@ -234,6 +243,37 @@ export async function loadResets(): Promise<void> {
 }
 
 /**
+ * Whether `next` may replace `current`: a report the daemon assembled
+ * earlier than the one on screen never does, so a slow answer cannot undo a
+ * pushed frame and a late frame cannot undo a refresh.
+ */
+export function isNewerAccountLimits(
+  next: AccountLimitsReport,
+  current: AccountLimitsReport | null,
+): boolean {
+  if (!current) return true;
+  const nextAt = Date.parse(next.checked_at);
+  const currentAt = Date.parse(current.checked_at);
+  if (!Number.isFinite(nextAt) || !Number.isFinite(currentAt)) return true;
+  return nextAt >= currentAt;
+}
+
+/** Puts a report on screen unless an older one; `true` when it was taken. */
+function takeAccountLimits(report: AccountLimitsReport, extra: Partial<UsageState> = {}): boolean {
+  if (!isNewerAccountLimits(report, state.accountLimits)) {
+    if (Object.keys(extra).length > 0) patch(extra);
+    return false;
+  }
+  patch({
+    ...extra,
+    accountLimits: report,
+    accountLimitsError: null,
+    accountLimitsLoadedAt: Date.now(),
+  });
+  return true;
+}
+
+/**
  * Reads how much is left on each account. `refresh` asks the daemon to read
  * the sources again instead of answering from its cache. The report on
  * screen stays while a new one loads, and an answer to an older request
@@ -249,15 +289,54 @@ export async function loadAccountLimits(refresh = false): Promise<void> {
       patch({ accountLimitsLoading: false });
       return;
     }
-    patch({
-      accountLimits: response.report,
-      accountLimitsLoading: false,
-      accountLimitsError: null,
-      accountLimitsLoadedAt: Date.now(),
-    });
+    takeAccountLimits(response.report, { accountLimitsLoading: false });
   } catch (error) {
     if (request !== accountLimitsRequest) return;
     patch({ accountLimitsLoading: false, accountLimitsError: toProtoError(error) });
+  }
+}
+
+/** Reads how often the daemon checks every account. */
+export async function loadAccountLimitsSettings(): Promise<void> {
+  try {
+    const response = await getClient().request({ type: "get_account_limits_settings" });
+    if (response.type !== "account_limits_settings") return;
+    patch({ accountLimitsSettings: response.settings, accountLimitsSettingsError: null });
+  } catch (error) {
+    patch({ accountLimitsSettingsError: toProtoError(error) });
+  }
+}
+
+/**
+ * Changes how often the daemon checks every account. The choice shows at
+ * once and goes back to the daemon's value if it refuses (a device without
+ * admin scope, for one).
+ */
+export async function setAccountLimitsInterval(interval: AccountLimitsInterval): Promise<boolean> {
+  const previous = state.accountLimitsSettings;
+  patch({
+    accountLimitsSettings: { ...(previous ?? {}), refresh_interval: interval },
+    accountLimitsSettingsSaving: true,
+    accountLimitsSettingsError: null,
+  });
+  try {
+    const response = await getClient().request({
+      type: "set_account_limits_settings",
+      settings: { ...(previous ?? {}), refresh_interval: interval },
+    });
+    if (response.type === "account_limits_settings") {
+      patch({ accountLimitsSettings: response.settings, accountLimitsSettingsSaving: false });
+      return response.settings.refresh_interval === interval;
+    }
+    patch({ accountLimitsSettingsSaving: false });
+    return false;
+  } catch (error) {
+    patch({
+      accountLimitsSettings: previous,
+      accountLimitsSettingsSaving: false,
+      accountLimitsSettingsError: toProtoError(error),
+    });
+    return false;
   }
 }
 
@@ -419,6 +498,10 @@ let watching = false;
 export function startUsageWatch(): void {
   if (watching) return;
   watching = true;
+  // Each background read and each refresh arrives whole; an older one is dropped.
+  onAccountLimitsFrame((report) => {
+    takeAccountLimits(report);
+  });
   onUsageFrame((event) => {
     if (event.type === "usage_tick") {
       setState({

@@ -17,12 +17,19 @@ vi.mock("@/lib/store/appStore", () => ({
 }));
 
 let streaming: ((event: UsageStreamEvent) => void) | null = null;
+let pushed: ((report: AccountLimitsReport) => void) | null = null;
 
 vi.mock("@/lib/client/frames", () => ({
   onUsageFrame: (listener: (event: UsageStreamEvent) => void) => {
     streaming = listener;
     return () => {
       streaming = null;
+    };
+  },
+  onAccountLimitsFrame: (listener: (report: AccountLimitsReport) => void) => {
+    pushed = listener;
+    return () => {
+      pushed = null;
     };
   },
 }));
@@ -34,6 +41,9 @@ const {
   getUsageState,
   loadAccountLimits,
   loadAccountLimitsIfStale,
+  loadAccountLimitsSettings,
+  isNewerAccountLimits,
+  setAccountLimitsInterval,
   loadLimits,
   loadUsage,
   resetUsageStoreForTests,
@@ -380,5 +390,90 @@ describe("account limits", () => {
 
     loadAccountLimitsIfStale(Date.now() + 61_000);
     expect(request).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("live account limits", () => {
+  beforeEach(() => {
+    request.mockReset();
+    resetUsageStoreForTests();
+  });
+
+  const at = (label: string, checkedAt: string): AccountLimitsReport => ({
+    ...accountLimits(label),
+    checked_at: checkedAt,
+  });
+
+  it("orders reports by when the daemon assembled them", () => {
+    const early = at("a", "2026-12-01T10:00:00Z");
+    const late = at("b", "2026-12-01T10:05:00Z");
+    expect(isNewerAccountLimits(early, null)).toBe(true);
+    expect(isNewerAccountLimits(late, early)).toBe(true);
+    expect(isNewerAccountLimits(early, late)).toBe(false);
+    expect(isNewerAccountLimits(early, early)).toBe(true);
+  });
+
+  it("puts a pushed report on screen and drops one older than it", () => {
+    startUsageWatch();
+    pushed?.(at("background", "2026-12-01T10:05:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("background");
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+
+    pushed?.(at("late", "2026-12-01T10:00:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("background");
+
+    pushed?.(at("next", "2026-12-01T10:10:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("next");
+  });
+
+  it("keeps a pushed report over a slower answer read before it", async () => {
+    startUsageWatch();
+    let answer: (value: unknown) => void = () => undefined;
+    request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const load = loadAccountLimits();
+    pushed?.(at("pushed", "2026-12-01T10:05:00Z"));
+    answer({ type: "account_limits", report: at("cached", "2026-12-01T10:00:00Z") });
+    await load;
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("pushed");
+    expect(getUsageState().accountLimitsLoading).toBe(false);
+  });
+
+  it("reads and changes the background interval", async () => {
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+    });
+    await loadAccountLimitsSettings();
+    expect(request).toHaveBeenLastCalledWith({ type: "get_account_limits_settings" });
+    expect(getUsageState().accountLimitsSettings?.refresh_interval).toBe("five_minutes");
+
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "one_minute" },
+    });
+    expect(await setAccountLimitsInterval("one_minute")).toBe(true);
+    expect(request).toHaveBeenLastCalledWith({
+      type: "set_account_limits_settings",
+      settings: { refresh_interval: "one_minute" },
+    });
+    expect(getUsageState().accountLimitsSettings?.refresh_interval).toBe("one_minute");
+  });
+
+  it("goes back to the daemon's interval when the change is refused", async () => {
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+    });
+    await loadAccountLimitsSettings();
+    request.mockRejectedValueOnce(new Error("this device may not change settings"));
+    expect(await setAccountLimitsInterval("off")).toBe(false);
+    expect(getUsageState().accountLimitsSettings?.refresh_interval).toBe("five_minutes");
+    expect(getUsageState().accountLimitsSettingsError).not.toBeNull();
+    expect(getUsageState().accountLimitsSettingsSaving).toBe(false);
   });
 });

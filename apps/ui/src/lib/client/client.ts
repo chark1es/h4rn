@@ -16,6 +16,7 @@ import {
   H4rnRequestError,
 } from "./errors";
 import {
+  emitAccountLimitsFrame,
   emitHarnessFrame,
   emitHarnessModelsFrame,
   emitImportFrame,
@@ -1116,6 +1117,11 @@ export class H4rnClient {
 
     if (frame.kind === "proxy_event") {
       emitProxyFrame(frame.event);
+      return;
+    }
+
+    if (frame.kind === "account_limits_changed") {
+      emitAccountLimitsFrame(frame.report);
       return;
     }
 
