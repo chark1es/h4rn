@@ -3375,7 +3375,20 @@ bucket id, label = the family (Gemini, Gemini Argon/Carbon, "Claude & GPT
 (shared)"), kind `session` for `5h` and `weekly` for `weekly`, else `other`
 labelled "family · name"; an untouched bucket's rolling reset is dropped. The
 CLIProxyAPI reader now uses the same mapping, endpoints and fallback through
-`api-call`.
+`api-call`. Both hosts are asked at once on both paths, and every request ends
+by the read's own deadline (25 s locally, the profile's 25 s through the
+proxy), so one host's quota is kept however long the other takes.
+
+**Deadlines and request slots.** Any reader that makes several calls keeps
+whatever usable windows arrived before its deadline: every call ends by the
+deadline itself, and the outer timeouts (an account's in the proxy reader, the
+local read's 30 s, the daemon's 30 s per-CLI backstop) are backstops past it,
+never the thing that ends a read that already has an answer. In the proxy
+reader every management request of one profile read — the listing, quota
+reads, quota plugins, reset credits and `userinfo` — goes through one set of
+four slots, and a waiting quota request takes the next free slot before any
+enrichment request, so optional calls never starve a quota read and a gateway
+that admits four requests in flight is never sent more.
 
 **Identity.** `AccountLimit.identity` is an opaque, non-secret key that is the
 same wherever one account is seen: `<family>:email:<sha256(lowercased email)>`
@@ -3409,7 +3422,14 @@ for that email and stays unmerged when there are several (T3's rule), and two
 credentials inside one source are never folded. Folding (by credential in a
 hub, or by identity) keeps the strongest identity any reading knew — any over
 none, a Google account over its email alias, a workspace over the bare email —
-whichever reading wins. The kept entry takes the best
+whichever reading wins, the weaker form kept as an alias. Two readings of one
+hub credential with *peer* identities (two Google accounts, two workspaces, two
+emails) mean the credential file was signed in to another account in place
+(CLIProxyAPI derives the auth index from the provider and file path): the
+better reading is the account now and replaces the other whole — identity,
+label, aliases, windows and sightings — and the other account is neither shown
+under it nor aliased, so a local sign-in to the old account stays its own row.
+The kept entry takes the best
 reading (usable over failed, then the later moment it describes: a live
 read's `checked_at`, but for a reading made only of passive windows the oldest
 `observed_at`, and below any dated reading when that is missing, so yesterday's
@@ -3451,20 +3471,33 @@ redeploy before other machines appear.
 `AccountLimitsSettings.refresh_interval` (`off`, `one_minute`,
 `five_minutes` — the default, T3's balanced preset — or `fifteen_minutes`),
 persisted in `<data_dir>/account-limits-settings.json` and changed with
-`GetAccountLimitsSettings` (view) / `SetAccountLimitsSettings` (admin). The
-first read is 15 s after start; a read in which a source failed in a way a retry
-can fix (unreachable, or an account error other than an expired sign-in)
-re-reads only those sources 30 s later, once. The next read is always the last
-one plus the interval set now, so a change made while a read runs takes effect
-when it ends. Each background read and each refresh is sent to clients as
+`GetAccountLimitsSettings` (view; it also answers `editable`, whether this
+connection holds `admin`, and the page disables the picker when it does not) /
+`SetAccountLimitsSettings` (admin). The first read is 15 s after start. A
+source that failed in a way a retry can fix (unreachable, or an account error
+without a detail code) is read again on its own 30 s later, then after 60 s,
+120 s and so on up to an hour while it keeps failing, starting over once it
+reads well. A failure only the person can fix carries a `detail_code`
+(`sign_in_expired`, `cli_too_old`, `key_rejected`, `too_many_accounts` for a
+credential past the proxy's 200-credential read) and is never retried, nor is a
+rejected management key or an unsupported read. The next full read is always
+the last one plus the interval set now, so a change made while a read runs
+takes effect when it ends. Each background read and each refresh is sent to clients as
 `ServerFrame::AccountLimitsChanged { report }` (already merged) on the `usage`
 topic; a slow client skips to the newest. The existing cache, in-flight
 sharing and 10 s refresh throttle still apply, so a poll and a request never
 read one source twice at once. A proxy read belongs to the profile revision it
 started under; an edit makes it uncacheable and callers waiting on it read again.
-A report is published (returned, broadcast, pushed) only after checking, after
-its last wait, that every proxy source in it is still its profile's revision; a
-superseded one is read again, and publications that share run one at a time.
+Publication and configuration changes exclude each other: every profile edit
+and routing toggle takes the proxy's profiles gate for writing, and a
+publication holds it for reading from its check through the Connect push and
+the broadcast. Under that hold the report is checked against every proxy
+source's revision and the routing plan (which sources exist and which
+harnesses each covers); a report read under older settings is read again,
+outside the hold, and after three tries the out-of-date sources are left out.
+Nothing obsolete is ever pushed, so no corrective push exists; an edit lifts
+the 10 s push gap so the next publication shares the edited profile. An edit
+waits at most for one push (5 s). Publications that share run one at a time.
 Saving the interval, updating it in memory and telling the poller happen under
 one lock.
 
@@ -3476,10 +3509,17 @@ the page says the daemon cannot read account limits, with no retry. A cold read
 may take the 30 s source backstop plus 5 s each for Connect's push and read, so
 the page asks with a 50 s timeout, and its Try again asks for the daemon's
 cached answer instead of starting another slow read. A CLI's detection
-(`--version`) during a read has 10 s, and detection and read together stay
-within the 30 s backstop. When the page's client is replaced (a machine
-switch, sign-in or pairing), the Limits report, its freshness, capability and
-settings are forgotten, and answers or frames from the old client are dropped.
+(`--version`) is reused per harness for a minute, at most one runs per harness
+however many reads ask, and a read waits for it at most 10 s; every adapter's
+`--version` runs in its own process group with its output in anonymous files
+and is killed with its group and reaped after 8 s, so a CLI that hangs on it
+leaves no process or blocking thread behind. The read itself then has its own
+30 s backstop. When the page's client is replaced (a machine switch, sign-in
+or pairing), the Limits report, its freshness, capability and settings are
+forgotten, and answers or frames from the old client are dropped. A proxy
+`ProfilesChanged` frame forgets the report's freshness and, while the Limits
+view is on screen, reads it again. A row in a stale section shows its own
+reading's age whenever it differs from the section's by more than a minute.
 
 The Connect note shows `unreachable` and `unsupported` always (only a daemon
 signed in to Connect reports them) and `signed_out` only when the user has
