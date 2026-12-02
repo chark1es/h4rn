@@ -12,7 +12,13 @@
 //!    by credential id, and the source's harnesses are joined. When the
 //!    first read no account itself, the one that did speaks for the source,
 //!    its staleness included. Loopback
-//!    profiles have no hub and are never folded.
+//!    profiles have no hub and are never folded. Whether a credential is
+//!    still there, disabled or cooling down is the hub's latest confirmed
+//!    listing's word (the newest source of that hub that listed its
+//!    credentials): a credential that listing no longer has is dropped, one
+//!    it lists as disabled is shown disabled, and its cooldown is that
+//!    listing's. Only an enabled credential's quota may come from an older
+//!    reading.
 //! 3. Accounts with the same identity fold into the first one in that order.
 //!    An identity that is another reading's alias (the email of an
 //!    Antigravity account named by its Google account) stands for that
@@ -139,8 +145,69 @@ fn entry(mut source: AccountLimitSource, machine: AccountLimitMachine, stale: bo
     }
 }
 
+/// A hub's latest confirmed listing: when it was made and what it listed.
+struct Listing {
+    at: DateTime<Utc>,
+    /// Each listed credential's reading, by credential id.
+    accounts: HashMap<String, AccountLimit>,
+    /// Whether it may be missing credentials the hub has (a snapshot cut to
+    /// connect's account cap).
+    partial: bool,
+}
+
+/// Each hub's latest confirmed listing: the newest source of that hub
+/// whose listing succeeded (the first one on a tie).
+fn latest_listings(entries: &[Entry]) -> HashMap<String, Listing> {
+    let mut latest: HashMap<String, Listing> = HashMap::new();
+    for entry in entries {
+        let source = &entry.source;
+        let Some(hub) = &source.hub else { continue };
+        if source.state != AccountLimitSourceState::Ok {
+            continue;
+        }
+        if latest
+            .get(hub)
+            .is_some_and(|seen| seen.at >= source.checked_at)
+        {
+            continue;
+        }
+        latest.insert(
+            hub.clone(),
+            Listing {
+                at: source.checked_at,
+                accounts: source
+                    .accounts
+                    .iter()
+                    .map(|account| (account.id.clone(), account.clone()))
+                    .collect(),
+                partial: source.accounts.len() >= h4rn_protocol::ACCOUNT_LIMITS_MAX_ACCOUNTS,
+            },
+        );
+    }
+    latest
+}
+
 /// Step 2: one source per remote proxy endpoint.
 fn fold_hubs(entries: &mut [Entry]) {
+    let latest = latest_listings(entries);
+    // A credential an older listing had and the latest no longer has was
+    // removed from the hub.
+    for entry in entries.iter_mut() {
+        let Some(listing) = entry.source.hub.as_ref().and_then(|hub| latest.get(hub)) else {
+            continue;
+        };
+        if listing.partial || listing.at <= entry.source.checked_at {
+            continue;
+        }
+        entry
+            .source
+            .accounts
+            .retain(|account| listing.accounts.contains_key(&account.id));
+        if listing.accounts.is_empty() {
+            // The hub has no credentials now: the source stays, empty.
+            entry.had_accounts = false;
+        }
+    }
     let mut first: HashMap<String, usize> = HashMap::new();
     for index in 0..entries.len() {
         let Some(hub) = entries[index].source.hub.clone() else {
@@ -189,6 +256,34 @@ fn fold_hubs(entries: &mut [Entry]) {
                 None => source.accounts.push(account),
             }
         }
+    }
+    for &kept in first.values() {
+        let source = &mut entries[kept].source;
+        let Some(listing) = source.hub.as_ref().and_then(|hub| latest.get(hub)) else {
+            continue;
+        };
+        for account in &mut source.accounts {
+            if let Some(listed) = listing.accounts.get(&account.id) {
+                follow_listing(account, listed);
+            }
+        }
+    }
+}
+
+/// Gives a folded hub credential what its latest listing says about it:
+/// its cooldown and, when it is disabled, the disabled reading itself (an
+/// older usable reading's allowance is not what the hub will use).
+fn follow_listing(account: &mut AccountLimit, listed: &AccountLimit) {
+    account.cooling_until = listed.cooling_until;
+    if listed.state == AccountLimitState::Disabled && account.state != AccountLimitState::Disabled {
+        account.state = AccountLimitState::Disabled;
+        account.detail.clone_from(&listed.detail);
+        account.detail_code = listed.detail_code;
+        account.windows.clone_from(&listed.windows);
+        account.reset_credits = listed.reset_credits;
+        account.checked_at = listed.checked_at;
+        account.read_on.clone_from(&listed.read_on);
+        account.stale = listed.stale;
     }
 }
 
@@ -794,6 +889,89 @@ mod tests {
         let readable = proxy("home", Some("hub-1"), vec![account("1", None, 10.0, 0)]);
         let merged = merge(&report(vec![readable]), &this(), &[remote], None);
         assert!(!merged.sources[0].stale);
+    }
+
+    #[test]
+    fn a_hub_credentials_status_comes_from_the_latest_listing_in_either_order() {
+        let mut disabled = account("1", None, 0.0, 10);
+        disabled.state = AccountLimitState::Disabled;
+        disabled.windows.clear();
+        let mut cooling = account("2", None, 40.0, 10);
+        cooling.cooling_until = Some(at(30));
+        let mut fresh = proxy("home", Some("hub-1"), vec![disabled, cooling]);
+        fresh.checked_at = at(10);
+        // An older reading: 1 usable, 2 without a cooldown, 3 since removed.
+        let mut usable = account("1", None, 20.0, 5);
+        usable.windows[0].observed = false;
+        let mut old = proxy(
+            "office",
+            Some("hub-1"),
+            vec![
+                usable,
+                account("2", None, 10.0, 5),
+                account("3", None, 5.0, 5),
+            ],
+        );
+        old.checked_at = at(5);
+        let check = |merged: &AccountLimitsReport| {
+            assert_eq!(merged.sources.len(), 1, "{merged:?}");
+            let accounts = &merged.sources[0].accounts;
+            let mut listed: Vec<&str> = accounts.iter().map(|a| a.id.as_str()).collect();
+            listed.sort_unstable();
+            assert_eq!(listed, ["1", "2"], "3 was removed from the hub");
+            let one = accounts.iter().find(|a| a.id == "1").expect("1");
+            assert_eq!(one.state, AccountLimitState::Disabled);
+            assert!(
+                one.windows.is_empty(),
+                "no allowance under a disabled credential"
+            );
+            assert!(!one.stale);
+            let two = accounts.iter().find(|a| a.id == "2").expect("2");
+            assert_eq!(two.cooling_until, Some(at(30)));
+            assert_eq!(two.windows[0].used_percent, Some(40.0));
+        };
+        // This machine read the hub just now; orion's snapshot is older.
+        check(&merge(
+            &report(vec![fresh.clone()]),
+            &this(),
+            &[snapshot("orion", vec![old.clone()])],
+            None,
+        ));
+        // The other way round: this machine's reading is the older one.
+        check(&merge(
+            &report(vec![old]),
+            &this(),
+            &[snapshot("orion", vec![fresh])],
+            None,
+        ));
+    }
+
+    #[test]
+    fn a_hub_whose_latest_listing_is_empty_stays_listed_without_old_credentials() {
+        let mut fresh = proxy("home", Some("hub-1"), vec![]);
+        fresh.checked_at = at(10);
+        let mut old = proxy("office", Some("hub-1"), vec![account("1", None, 5.0, 5)]);
+        old.checked_at = at(5);
+        let merged = merge(
+            &report(vec![fresh]),
+            &this(),
+            &[snapshot("orion", vec![old])],
+            None,
+        );
+        assert_eq!(shape(&merged), ids(&[("this/home", &[])]));
+        // A failed listing confirms nothing: the older one still stands.
+        let mut failed = proxy("home", Some("hub-1"), vec![]);
+        failed.state = AccountLimitSourceState::Unreachable;
+        failed.checked_at = at(10);
+        let mut old = proxy("office", Some("hub-1"), vec![account("1", None, 5.0, 5)]);
+        old.checked_at = at(5);
+        let merged = merge(
+            &report(vec![failed]),
+            &this(),
+            &[snapshot("orion", vec![old])],
+            None,
+        );
+        assert_eq!(shape(&merged), ids(&[("this/home", &["1"])]));
     }
 
     #[test]
