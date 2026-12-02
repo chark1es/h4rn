@@ -3415,7 +3415,9 @@ machine), replaced on write. `GET /v1/account-limits` returns every machine's
 snapshot from the last 24 hours with its name and `received_at`, `stale` past
 15 minutes. The daemon caches that read for 60 s (5 s budget) and merges it in;
 `AccountLimitsReport.remote_state` says `ok`, `signed_out`, `unreachable`
-(the last good read is reused) or `unsupported` — an older connect answers 404,
+(the last good read, kept apart from the failed ones, is reused through any
+number of failures for up to 24 hours with every machine marked `stale`, and
+the page says other machines are shown as last seen) or `unsupported` — an older connect answers 404,
 which is remembered for 30 minutes so neither pushes nor reads are retried or
 logged meanwhile. Machine labels are connect's machine names; clients call
 their own daemon's machine "This machine". Privacy: what reaches the user's

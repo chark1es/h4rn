@@ -194,6 +194,7 @@
     "remote": {
       "signed_out": "Showing this machine only — sign in to Connect to include your other machines",
       "unreachable": "Couldn't reach Connect; showing this machine only",
+      "unreachableStale": "Couldn't reach Connect; other machines are shown as last seen",
       "unsupported": "Your Connect server doesn't share account limits yet; showing this machine only"
     },
     "signInExpired": "Sign-in expired — run a turn in {{harness}} to renew it"

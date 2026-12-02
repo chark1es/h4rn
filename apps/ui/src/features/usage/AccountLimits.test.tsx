@@ -508,6 +508,40 @@ describe("the Limits view across machines", () => {
     };
     await openLimits();
     expect(screen.getByText("Couldn't reach Connect; showing this machine only")).toBeTruthy();
+    cleanup();
+
+    // Still showing the other machines last read: the line says so.
+    resetUsageStoreForTests();
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: { ...merged, remote_state: "unreachable" },
+    };
+    await openLimits();
+    expect(screen.getByText("Couldn't reach Connect; other machines are shown as last seen")).toBeTruthy();
+    expect(screen.queryByText(/showing this machine only/i)).toBeNull();
+  });
+
+  it("dates a proxy section folded from another machine's old snapshot", async () => {
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...merged,
+        sources: [
+          merged.sources[0]!,
+          source({
+            id: "home",
+            kind: "proxy",
+            label: "home",
+            stale: true,
+            checked_at: at(-20 * MIN),
+            accounts: [account({ id: "1", label: email("hub"), machines: [orion] })],
+          }),
+        ],
+      },
+    };
+    await openLimits();
+    const aside = section("home").querySelector(".aside") as HTMLElement;
+    expect(within(aside).getByText("as of 20 minutes ago")).toBeTruthy();
   });
 });
 

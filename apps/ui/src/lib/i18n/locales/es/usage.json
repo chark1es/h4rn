@@ -200,6 +200,7 @@
     "remote": {
       "signed_out": "Solo se muestra esta máquina — inicia sesión en Connect para incluir tus otras máquinas",
       "unreachable": "No se pudo contactar con Connect; solo se muestra esta máquina",
+      "unreachableStale": "No se pudo contactar con Connect; las demás máquinas se muestran como se vieron por última vez",
       "unsupported": "Tu servidor de Connect aún no comparte los límites de cuenta; solo se muestra esta máquina"
     },
     "signInExpired": "Sesión caducada — ejecuta un turno en {{harness}} para renovarla"

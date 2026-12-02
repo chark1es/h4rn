@@ -156,8 +156,17 @@ impl Refresh {
 struct RemoteRead {
     at: Instant,
     state: AccountLimitsRemoteState,
+    /// What the report merges in: the read, or while connect cannot be
+    /// reached, the last good one marked stale.
     snapshots: Vec<AccountLimitsMachineSnapshot>,
+    /// The last snapshots connect actually returned, kept across failed
+    /// reads.
+    last_good: Vec<AccountLimitsMachineSnapshot>,
 }
+
+/// How long the last good snapshots stand in for an unreachable connect:
+/// connect itself serves nothing older.
+const LAST_GOOD_MAX_AGE: chrono::Duration = chrono::Duration::hours(24);
 
 /// How many reports a slow subscriber may fall behind; only the newest
 /// matters.
@@ -389,31 +398,38 @@ impl AccountLimitService {
             let fetched = tokio::time::timeout(REMOTE_TIMEOUT, remote.fetch())
                 .await
                 .unwrap_or_else(|_| Err(RemoteError::Failed("connect did not answer".into())));
-            let (state, snapshots) = match fetched {
-                Ok(snapshots) => (AccountLimitsRemoteState::Ok, snapshots),
-                Err(RemoteError::SignedOut) => (AccountLimitsRemoteState::SignedOut, Vec::new()),
+            let read = match fetched {
+                Ok(snapshots) => RemoteRead {
+                    at: Instant::now(),
+                    state: AccountLimitsRemoteState::Ok,
+                    last_good: snapshots.clone(),
+                    snapshots,
+                },
+                Err(RemoteError::SignedOut) => {
+                    remote_read(AccountLimitsRemoteState::SignedOut, Vec::new())
+                }
                 Err(RemoteError::Unsupported) => {
                     tracing::debug!(
                         "connect has no account-limit routes; showing this machine only"
                     );
-                    (AccountLimitsRemoteState::Unsupported, Vec::new())
+                    remote_read(AccountLimitsRemoteState::Unsupported, Vec::new())
                 }
                 Err(RemoteError::Failed(error)) => {
-                    // A failed read answers from what was last read, if any.
+                    // A failed read answers from the last good one, however
+                    // many reads have failed since, each machine marked stale.
                     tracing::debug!(%error, "could not read other machines' account limits");
-                    let previous = cached
+                    let oldest = Utc::now() - LAST_GOOD_MAX_AGE;
+                    let last_good: Vec<AccountLimitsMachineSnapshot> = cached
                         .take()
-                        .filter(|read| read.state == AccountLimitsRemoteState::Ok)
-                        .map(|read| read.snapshots)
-                        .unwrap_or_default();
-                    (AccountLimitsRemoteState::Unreachable, previous)
+                        .map(|read| read.last_good)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|snapshot| snapshot.received_at > oldest)
+                        .collect();
+                    remote_read(AccountLimitsRemoteState::Unreachable, last_good)
                 }
             };
-            *cached = Some(RemoteRead {
-                at: Instant::now(),
-                state,
-                snapshots,
-            });
+            *cached = Some(read);
         }
         let read = cached.as_ref().expect("just filled");
         let label = read
@@ -465,11 +481,10 @@ impl AccountLimitService {
             Ok(Ok(())) => {}
             Ok(Err(RemoteError::Unsupported)) => {
                 tracing::debug!("connect has no account-limit routes; not sharing this machine's");
-                *self.remote_read.lock().await = Some(RemoteRead {
-                    at: Instant::now(),
-                    state: AccountLimitsRemoteState::Unsupported,
-                    snapshots: Vec::new(),
-                });
+                *self.remote_read.lock().await = Some(remote_read(
+                    AccountLimitsRemoteState::Unsupported,
+                    Vec::new(),
+                ));
             }
             Ok(Err(error)) => {
                 tracing::debug!(?error, "could not share this machine's account limits");
@@ -744,6 +759,27 @@ fn local_failure(error: &HarnessError) -> &'static str {
     }
 }
 
+/// A connect read in `state` that keeps `last_good`, merged in marked stale.
+fn remote_read(
+    state: AccountLimitsRemoteState,
+    last_good: Vec<AccountLimitsMachineSnapshot>,
+) -> RemoteRead {
+    let snapshots = last_good
+        .iter()
+        .cloned()
+        .map(|mut snapshot| {
+            snapshot.stale = true;
+            snapshot
+        })
+        .collect();
+    RemoteRead {
+        at: Instant::now(),
+        state,
+        snapshots,
+        last_good,
+    }
+}
+
 /// Whether a source's read failed in a way a retry may fix: the source
 /// itself, or one of its accounts, errored (an expired sign-in needs the
 /// person, not a retry).
@@ -825,7 +861,7 @@ mod tests {
     /// Connect, as the service sees it.
     struct FakeRemote {
         machine_id: Option<String>,
-        fetch: Result<Vec<AccountLimitsMachineSnapshot>, RemoteError>,
+        fetch: Mutex<Result<Vec<AccountLimitsMachineSnapshot>, RemoteError>>,
         fetches: AtomicUsize,
         pushes: Mutex<Vec<AccountLimitsReport>>,
     }
@@ -837,10 +873,14 @@ mod tests {
         ) -> Arc<Self> {
             Arc::new(Self {
                 machine_id: machine_id.map(str::to_owned),
-                fetch,
+                fetch: Mutex::new(fetch),
                 fetches: AtomicUsize::new(0),
                 pushes: Mutex::new(Vec::new()),
             })
+        }
+
+        fn answer(&self, fetch: Result<Vec<AccountLimitsMachineSnapshot>, RemoteError>) {
+            *self.fetch.lock().expect("fetch") = fetch;
         }
 
         fn pushes(&self) -> Vec<AccountLimitsReport> {
@@ -856,7 +896,7 @@ mod tests {
 
         async fn push(&self, report: &AccountLimitsReport) -> Result<(), RemoteError> {
             self.pushes.lock().expect("pushes").push(report.clone());
-            match &self.fetch {
+            match &*self.fetch.lock().expect("fetch") {
                 Err(RemoteError::Unsupported) => Err(RemoteError::Unsupported),
                 _ => Ok(()),
             }
@@ -864,7 +904,7 @@ mod tests {
 
         async fn fetch(&self) -> Result<Vec<AccountLimitsMachineSnapshot>, RemoteError> {
             self.fetches.fetch_add(1, Ordering::SeqCst);
-            self.fetch.clone()
+            self.fetch.lock().expect("fetch").clone()
         }
     }
 
@@ -1020,6 +1060,52 @@ mod tests {
             Some(AccountLimitsRemoteState::Unreachable)
         );
         assert_eq!(report.sources.len(), 1, "this machine still answers");
+    }
+
+    /// Makes the cached connect read due again.
+    async fn expire_remote(service: &AccountLimitService) {
+        if let Some(read) = service.remote_read.lock().await.as_mut() {
+            read.at = Instant::now()
+                .checked_sub(REMOTE_TTL * 2)
+                .expect("uptime");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_connect_keeps_showing_the_last_good_machines_marked_stale() {
+        let mut other = orion();
+        other.report.sources[0].accounts[0].identity = None;
+        let remote = FakeRemote::new(Some("m-this"), Ok(vec![other]));
+        let (service, _dir) = service(Some(Arc::clone(&remote)));
+        let orion_source = |report: &AccountLimitsReport| {
+            report
+                .sources
+                .iter()
+                .find(|source| source.machine.as_ref().is_some_and(|m| m.id == "m-orion"))
+                .map(|source| source.stale)
+        };
+        let report = service.report(false).await;
+        assert_eq!(orion_source(&report), Some(false));
+
+        // Connect goes away; the last good read stays, marked stale, through
+        // every failed read after it.
+        remote.answer(Err(RemoteError::Failed("could not reach h4rn-connect".into())));
+        for _ in 0..3 {
+            expire_remote(&service).await;
+            let report = service.report(false).await;
+            assert_eq!(
+                report.remote_state,
+                Some(AccountLimitsRemoteState::Unreachable)
+            );
+            assert_eq!(orion_source(&report), Some(true), "{report:?}");
+        }
+        assert_eq!(remote.fetches.load(Ordering::SeqCst), 4);
+
+        // Back: fresh again.
+        remote.answer(Ok(vec![orion()]));
+        expire_remote(&service).await;
+        let report = service.report(false).await;
+        assert_eq!(report.remote_state, Some(AccountLimitsRemoteState::Ok));
     }
 
     #[tokio::test]

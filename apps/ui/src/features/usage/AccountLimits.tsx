@@ -87,9 +87,19 @@ export function AccountLimitsChecked() {
 export function AccountLimitsRemoteNote({ phone = false }: { phone?: boolean }) {
   const { t } = useTranslation("usage");
   const remote = useUsage((state) => state.accountLimits?.remote_state ?? null);
+  // While Connect cannot be reached the daemon keeps showing the other
+  // machines it last read, marked stale; the line says which it is.
+  const showsOthers = useUsage(
+    (state) =>
+      state.accountLimits?.sources.some((source) => source.machine && !source.machine.local) ??
+      false,
+  );
   const otherHosts = useApp((state) => Object.keys(state.hosts ?? {}).length > 1);
   if (!remote || remote === "ok" || !otherHosts) return null;
-  const text = t(`accountLimits.remote.${remote}`);
+  const text =
+    remote === "unreachable" && showsOthers
+      ? t("accountLimits.remote.unreachableStale")
+      : t(`accountLimits.remote.${remote}`);
   if (phone) return <p className="q-faint q-acct-remote">{text}</p>;
   return (
     <>
