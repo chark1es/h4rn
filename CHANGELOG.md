@@ -24,7 +24,8 @@ All notable changes to h4rn are recorded here. The format follows
   (`~/h4rn/chats/<name from your first message>` by default; it moves with **Cloned repositories**;
   a name Windows reserves, such as `con`, gets `-chat` added), chats sit together in a **Chats**
   group in the sidebar and the phone inbox (named in your language), and a chat has no worktree,
-  branch or Git actions. A fork of a chat is a chat too.
+  branch or Git actions. A fork of a chat is a chat too. An agent set up to always run in its own
+  folder can't start a chat; the chat draft shows it as unavailable and says why.
 - **New worktrees can start from the remote's default branch.** **From origin** in the branch
   toolbar (on by default, remembered per device) fetches the remote's default branch (`origin/main`
   or whatever it is) and starts the new worktree's branch from the fresh commit, without tracking
@@ -84,7 +85,9 @@ All notable changes to h4rn are recorded here. The format follows
   and how fast, and **Cancel clone** stops git and removes the half-cloned folder. Closing the
   dialog keeps the clone going in a notification with its own Cancel, and a dropped connection
   picks the clone up again. The fixed 15-minute limit is gone: a clone stops only when git makes
-  no progress for 5 minutes.
+  no progress for 5 minutes. A half-finished clone h4rn left behind (it was quit mid-clone) is
+  cleared by the next clone into that folder only while nothing but git's own files are in it and
+  no clone is running there, so your files are never removed.
 
 ## 1.3.0 — 2026-12-01
 
