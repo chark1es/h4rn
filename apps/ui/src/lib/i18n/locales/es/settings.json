@@ -887,6 +887,7 @@
     "startDaemon": "Inicia el daemon en un host que pueda acceder al proxy.",
     "connection": "Conexión",
     "managementKey": "Clave de administración",
+    "accessKey": "Clave de acceso",
     "accessKeyHint": "Lo que envían los harnesses",
     "storedOn": "Guardada en {{host}}",
     "noKeyStored": "No hay clave guardada",

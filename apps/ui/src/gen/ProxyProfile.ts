@@ -33,9 +33,10 @@ has_management_key: boolean,
  */
 has_api_key: boolean, 
 /**
- * Stored client access keys, in order, without their secrets.
+ * Stored client access keys, in order, without their secrets. Absent
+ * from an older daemon, which stores one key (see `has_api_key`).
  */
-access_keys: Array<ProxyAccessKey>, 
+access_keys?: Array<ProxyAccessKey>, 
 /**
  * Per-harness routing toggles.
  */

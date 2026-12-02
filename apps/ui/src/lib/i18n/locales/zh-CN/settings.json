@@ -855,6 +855,7 @@
     "startDaemon": "请在能访问该代理的主机上启动守护进程。",
     "connection": "连接",
     "managementKey": "管理密钥",
+    "accessKey": "访问密钥",
     "accessKeyHint": "harness 发送的密钥",
     "storedOn": "保存在 {{host}}",
     "noKeyStored": "未保存密钥",

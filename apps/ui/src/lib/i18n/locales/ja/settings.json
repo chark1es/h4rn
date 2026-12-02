@@ -855,6 +855,7 @@
     "startDaemon": "プロキシに接続できるホストでデーモンを起動してください。",
     "connection": "接続",
     "managementKey": "管理キー",
+    "accessKey": "アクセスキー",
     "accessKeyHint": "harness が送信するもの",
     "storedOn": "{{host}} に保存済み",
     "noKeyStored": "保存されたキーはありません",

@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type {
   HarnessKind,
   ProtoError,
+  ProxyAccessKey,
   ProxyHarnessOverride,
   ProxyLimits,
   ProxyModel,
@@ -87,9 +88,24 @@ export function proxyCatalogKey(profileId: ProxyProfileId, accessKey: string | n
   return accessKey ? `${profileId}#${accessKey}` : profileId;
 }
 
+const NO_KEYS: ProxyAccessKey[] = [];
+
+/**
+ * Whether the daemon stores several access keys per profile. A daemon from
+ * before access keys sends no `access_keys` and keeps one key (`has_api_key`).
+ */
+export function supportsAccessKeys(profile: ProxyProfile): boolean {
+  return profile.access_keys !== undefined;
+}
+
+/** A profile's access keys; none from a daemon that predates them. */
+export function accessKeysOf(profile: ProxyProfile): ProxyAccessKey[] {
+  return profile.access_keys ?? NO_KEYS;
+}
+
 /** The key a profile's catalogue is read with when none is named: its first. */
 export function firstAccessKey(profile: ProxyProfile): string | null {
-  return profile.access_keys[0]?.id ?? null;
+  return accessKeysOf(profile)[0]?.id ?? null;
 }
 
 /** The key a harness toggle uses: its choice when that key still exists, else the first. */
@@ -98,7 +114,7 @@ export function harnessAccessKey(
   override: ProxyHarnessOverride | undefined,
 ): string | null {
   const chosen = override?.access_key;
-  if (chosen && profile.access_keys.some((key) => key.id === chosen)) return chosen;
+  if (chosen && accessKeysOf(profile).some((key) => key.id === chosen)) return chosen;
   return firstAccessKey(profile);
 }
 
@@ -120,7 +136,10 @@ export function proxyPatch(values: Partial<ProxyProfilePatch> = {}): ProxyProfil
 }
 
 function storeCatalog(catalogs: ProxyState["catalogs"], catalog: ProxyModelCatalog) {
-  return { ...catalogs, [proxyCatalogKey(catalog.profile_id, catalog.access_key)]: catalog };
+  return {
+    ...catalogs,
+    [proxyCatalogKey(catalog.profile_id, catalog.access_key ?? null)]: catalog,
+  };
 }
 
 export function useProxy<T>(selector: (value: ProxyState) => T): T {
@@ -294,7 +313,7 @@ export async function testProxyProfile(profileId: ProxyProfileId): Promise<void>
     // A probe is the moment someone checks the proxy; read every key's
     // models fresh rather than showing the catalogues from before.
     const profile = state.profiles.find((candidate) => candidate.id === profileId);
-    const keys = profile?.access_keys.map((key) => key.id) ?? [];
+    const keys = profile ? accessKeysOf(profile).map((key) => key.id) : [];
     if (keys.length === 0) void loadProxyModels(profileId, { refresh: true });
     for (const accessKey of keys) void loadProxyModels(profileId, { refresh: true, accessKey });
     patch({

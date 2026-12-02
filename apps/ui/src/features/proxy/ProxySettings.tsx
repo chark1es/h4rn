@@ -34,6 +34,7 @@ import { formatList, formatNumber, formatRelativeTime, i18n } from "@/lib/i18n";
 import { useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
 import {
+  accessKeysOf,
   addProxyProfile,
   applyProxyOverrides,
   firstAccessKey,
@@ -45,6 +46,7 @@ import {
   selectProxyProfile,
   setHarnessAccessKey,
   setHarnessOverride,
+  supportsAccessKeys,
   testProxyProfile,
   updateProxyProfile,
   useProxy,
@@ -456,7 +458,9 @@ function AddProfile() {
               name: name.trim(),
               base_url: baseUrl.trim(),
               management_key: managementKey.trim() || null,
-              api_key: null,
+              // The first key also goes as `api_key`: a daemon from before
+              // access keys ignores the list and keeps that one.
+              api_key: entered[0]?.key.trim() || null,
               access_keys: entered.map((key) => ({
                 label: key.label.trim(),
                 key: key.key.trim(),
@@ -808,16 +812,31 @@ function AddAccessKey({ profile }: { profile: ProxyProfile }) {
 
 function AccessKeys({ profile }: { profile: ProxyProfile }) {
   const { t } = useTranslation(["settings", "common"]);
+  if (!supportsAccessKeys(profile)) {
+    // A daemon from before access keys stores one key per profile.
+    return (
+      <div className="q-group">
+        <h2>{t("proxy.keys.title")}</h2>
+        <SecretField
+          label={t("proxy.accessKey")}
+          sub={t("proxy.accessKeyHint")}
+          hasKey={profile.has_api_key}
+          onReplace={(value) => void updateProxyProfile(profile.id, proxyPatch({ api_key: value }))}
+          onClear={() => void updateProxyProfile(profile.id, proxyPatch({ clear_api_key: true }))}
+        />
+      </div>
+    );
+  }
   return (
     <div className="q-group">
       <h2>{t("proxy.keys.title")}</h2>
       <p className="desc">{t("proxy.keys.hint")}</p>
-      {profile.access_keys.length === 0 ? (
+      {accessKeysOf(profile).length === 0 ? (
         <p className="q-faint" style={{ fontSize: 12, margin: 0 }}>
           {t("proxy.keys.none")}
         </p>
       ) : (
-        profile.access_keys.map((accessKey) => (
+        accessKeysOf(profile).map((accessKey) => (
           <AccessKeyRow key={accessKey.id} profile={profile} accessKey={accessKey} />
         ))
       )}
@@ -835,8 +854,8 @@ function HarnessRow({ profile, harness }: { profile: ProxyProfile; harness: Harn
   // With one key there is nothing to choose; with several, the row names the
   // key and offers the others.
   const keyId = harnessAccessKey(profile, override);
-  const several = profile.access_keys.length > 1;
-  const keyLabel = profile.access_keys.find((key) => key.id === keyId)?.label;
+  const several = accessKeysOf(profile).length > 1;
+  const keyLabel = accessKeysOf(profile).find((key) => key.id === keyId)?.label;
   return (
     <>
       <div className="q-field q-harness">
@@ -863,7 +882,7 @@ function HarnessRow({ profile, harness }: { profile: ProxyProfile; harness: Harn
               label={t("proxy.harness.keyLabel", { harness: HARNESS_LABELS[harness] })}
               value={keyId ?? ""}
               disabled={saving}
-              options={profile.access_keys.map((key) => ({ value: key.id, label: key.label }))}
+              options={accessKeysOf(profile).map((key) => ({ value: key.id, label: key.label }))}
               onChange={(next) => {
                 if (next !== keyId) void setHarnessAccessKey(profile.id, harness, next);
               }}
@@ -966,7 +985,7 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
   // The catalogue shown is one key's: a proxy can list different models per key.
   const [viewKey, setViewKey] = useState<string | null>(null);
   const shownKey =
-    viewKey && profile.access_keys.some((key) => key.id === viewKey)
+    viewKey && accessKeysOf(profile).some((key) => key.id === viewKey)
       ? viewKey
       : firstAccessKey(profile);
   const catalog = useProxy((state) => state.catalogs[proxyCatalogKey(profile.id, shownKey)]);
@@ -1100,13 +1119,13 @@ function ProfileDetail({ profile }: { profile: ProxyProfile }) {
       <div className="q-group">
         <h2>
           {t("proxy.models.title")}
-          {profile.access_keys.length > 1 ? (
+          {accessKeysOf(profile).length > 1 ? (
             <ChipSelect
               size="chip"
               className="ml-2 font-normal"
               label={t("proxy.models.keyLabel")}
               value={shownKey ?? ""}
-              options={profile.access_keys.map((key) => ({ value: key.id, label: key.label }))}
+              options={accessKeysOf(profile).map((key) => ({ value: key.id, label: key.label }))}
               onChange={(next) => {
                 setViewKey(next);
                 void loadProxyModels(profile.id, { accessKey: next });

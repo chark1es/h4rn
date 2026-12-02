@@ -3657,9 +3657,12 @@ class MockDaemon {
         this.ok(frame.id, { type: "proxy_profiles", profiles: this.proxyProfiles });
         return;
       case "add_proxy_profile": {
-        const drafts = body.profile.api_key
-          ? [{ label: "Default", key: body.profile.api_key }]
-          : body.profile.access_keys;
+        const drafts =
+          body.profile.access_keys.length > 0
+            ? body.profile.access_keys
+            : body.profile.api_key
+              ? [{ label: "Default", key: body.profile.api_key }]
+              : [];
         const access_keys = drafts.map((draft, index) => ({ id: `k${index}`, label: draft.label }));
         const profile: ProxyProfile = {
           id: `prx_${this.proxyProfiles.length + 1}`,
@@ -3689,17 +3692,16 @@ class MockDaemon {
         }
         const patch: ProxyProfilePatch = body.patch;
         const removed = new Set(patch.remove_access_keys);
-        if (patch.clear_api_key && !patch.api_key && profile.access_keys[0]) {
-          removed.add(profile.access_keys[0].id);
-        }
-        let access_keys = profile.access_keys
+        const keys = profile.access_keys ?? [];
+        const first = keys[0];
+        if (patch.clear_api_key && !patch.api_key && first) removed.add(first.id);
+        let access_keys = keys
           .filter((key) => !removed.has(key.id))
           .map((key) => {
             const update = patch.update_access_keys.find((candidate) => candidate.id === key.id);
             return update?.label ? { ...key, label: update.label } : key;
           });
-        let next_key =
-          Math.max(-1, ...profile.access_keys.map((key) => Number(key.id.slice(1)))) + 1;
+        let next_key = Math.max(-1, ...keys.map((key) => Number(key.id.slice(1)))) + 1;
         const added = [
           ...(patch.api_key && access_keys.length === 0 ? [{ label: "Default" }] : []),
           ...patch.add_access_keys,
@@ -3765,8 +3767,8 @@ class MockDaemon {
       case "list_proxy_models": {
         const profile = this.proxyProfiles.find((candidate) => candidate.id === body.profile_id);
         const accessKey =
-          profile?.access_keys.find((key) => key.id === body.access_key)?.id ??
-          profile?.access_keys[0]?.id ??
+          profile?.access_keys?.find((key) => key.id === body.access_key)?.id ??
+          profile?.access_keys?.[0]?.id ??
           null;
         const id = mockCatalogKey(body.profile_id, accessKey);
         const catalog = this.proxyCatalogs.get(id) ?? mockProxyCatalog(body.profile_id, accessKey);
@@ -3780,7 +3782,10 @@ class MockDaemon {
           this.err(frame.id, "not_found", "That profile is gone.", "Reload profiles.");
           return;
         }
-        if (body.access_key && !current.access_keys.some((key) => key.id === body.access_key)) {
+        if (
+          body.access_key &&
+          !(current.access_keys ?? []).some((key) => key.id === body.access_key)
+        ) {
           this.err(
             frame.id,
             "invalid_request",
@@ -3882,7 +3887,10 @@ class MockDaemon {
           this.err(frame.id, "not_found", "That profile is gone.", "Reload profiles.");
           return;
         }
-        if (body.access_key && !profile.access_keys.some((key) => key.id === body.access_key)) {
+        if (
+          body.access_key &&
+          !(profile.access_keys ?? []).some((key) => key.id === body.access_key)
+        ) {
           this.err(
             frame.id,
             "invalid_request",
@@ -3892,7 +3900,7 @@ class MockDaemon {
           return;
         }
         // Candidates come from the catalogue of the key being failed over.
-        const accessKey = body.access_key ?? profile.access_keys[0]?.id ?? null;
+        const accessKey = body.access_key ?? (profile.access_keys ?? [])[0]?.id ?? null;
         const models =
           this.proxyCatalogs.get(mockCatalogKey(profile.id, accessKey))?.models ??
           mockProxyCatalog(profile.id, accessKey).models;

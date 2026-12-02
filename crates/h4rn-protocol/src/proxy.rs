@@ -316,8 +316,10 @@ pub struct ProxyProfileDraft {
     /// Management key. Stored in the daemon secret store, never returned.
     pub management_key: Option<String>,
     /// A single client API key, from clients that predate access keys. It is
-    /// stored as one access key labelled "Default". Sending it together with
-    /// [`Self::access_keys`] is rejected.
+    /// stored as one access key labelled "Default". A client may send it
+    /// together with [`Self::access_keys`] when it equals the first key's
+    /// value, so an older daemon (which ignores `access_keys`) keeps that key;
+    /// a different value alongside `access_keys` is rejected.
     pub api_key: Option<String>,
     /// Client access keys, in order; the first is what a harness toggle
     /// uses until it chooses another.
@@ -420,8 +422,9 @@ pub struct ProxyHarnessOverride {
     /// Whether sessions of this harness route through the proxy.
     pub enabled: bool,
     /// The access key this harness uses, by id; `None` means the profile's
-    /// first key.
+    /// first key. Absent from an older daemon.
     #[serde(default)]
+    #[ts(optional = nullable)]
     pub access_key: Option<String>,
     /// Whether the recipe has been verified in this repository.
     pub verified: bool,
@@ -461,8 +464,10 @@ pub struct ProxyProfile {
     pub has_management_key: bool,
     /// At least one client access key is stored.
     pub has_api_key: bool,
-    /// Stored client access keys, in order, without their secrets.
+    /// Stored client access keys, in order, without their secrets. Absent
+    /// from an older daemon, which stores one key (see `has_api_key`).
     #[serde(default)]
+    #[ts(as = "Option<Vec<ProxyAccessKey>>", optional)]
     pub access_keys: Vec<ProxyAccessKey>,
     /// Per-harness routing toggles.
     pub harnesses: Vec<ProxyHarnessOverride>,
@@ -476,8 +481,10 @@ pub struct ProxyModelCatalog {
     /// Profile the catalogue came from.
     pub profile_id: ProxyProfileId,
     /// The access key it was read with, by id; `None` when the profile has
-    /// no key. A proxy can list different models for different keys.
+    /// no key. A proxy can list different models for different keys. Absent
+    /// from an older daemon.
     #[serde(default)]
+    #[ts(optional = nullable)]
     pub access_key: Option<String>,
     /// Every model, sorted by id, aliases merged when management was readable.
     pub models: Vec<ProxyModel>,

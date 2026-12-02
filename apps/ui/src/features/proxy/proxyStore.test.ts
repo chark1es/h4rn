@@ -25,6 +25,8 @@ import {
   resetProxyStoreForTests,
   setHarnessAccessKey,
   setHarnessOverride,
+  supportsAccessKeys,
+  testProxyProfile,
 } from "./proxyStore";
 
 function model(id: string): ProxyModel {
@@ -309,5 +311,52 @@ describe("proxy access keys per harness", () => {
     request.mockResolvedValue({ type: "proxy_profile", profile: getProxyState().profiles[0] });
     await setHarnessOverride("proxy_a", "claude_code", false);
     expect(request.mock.calls[0]?.[0]).not.toHaveProperty("access_key");
+  });
+});
+
+describe("a daemon from before access keys", () => {
+  // What such a daemon sends: no `access_keys`, no `access_key` on a toggle
+  // or a catalogue.
+  function oldProfile(): ProxyProfile {
+    const { access_keys: _keys, ...rest } = profile({
+      id: "proxy_a",
+      harnesses: [row("codex", true)],
+    });
+    return {
+      ...rest,
+      harnesses: rest.harnesses.map(({ access_key: _key, ...toggle }) => toggle),
+    };
+  }
+
+  function oldCatalog(models: ProxyModel[]): ProxyModelCatalog {
+    const { access_key: _key, ...rest } = catalog("proxy_a", models);
+    return rest;
+  }
+
+  beforeEach(() => {
+    request.mockReset();
+    resetProxyStoreForTests({ profiles: [oldProfile()] });
+  });
+
+  it("reads a profile and catalogue without the new fields", async () => {
+    expect(supportsAccessKeys(oldProfile())).toBe(false);
+    request.mockResolvedValue({ type: "proxy_models", catalog: oldCatalog([model("old-model")]) });
+    await loadProxyModels("proxy_a");
+    expect(proxyModelsFor("codex").map((entry) => entry.id)).toEqual(["old-model"]);
+    expect(proxyOverrideFor("codex")?.profile.id).toBe("proxy_a");
+  });
+
+  it("tests the profile and reads its one catalogue", async () => {
+    request.mockImplementation(async (body: { type: string }) =>
+      body.type === "test_proxy_profile"
+        ? { type: "proxy_tested", report: { capabilities: null, latency_ms: 1n, diagnostics: [] } }
+        : { type: "proxy_models", catalog: oldCatalog([model("old-model")]) },
+    );
+    await testProxyProfile("proxy_a");
+    expect(request.mock.calls.map((call) => call[0])).toContainEqual({
+      type: "list_proxy_models",
+      profile_id: "proxy_a",
+      refresh: true,
+    });
   });
 });

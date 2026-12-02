@@ -633,19 +633,22 @@ impl ProfileStore {
         let base_url = validate_base_url(&draft.base_url)?;
         let management_key = normalise_secret(draft.management_key)?;
         let api_key = normalise_secret(draft.api_key)?;
-        if api_key.is_some() && !draft.access_keys.is_empty() {
-            return Err(ProxyError::new(
-                ProxyErrorKind::InvalidRequest,
-                "send either one API key or a list of access keys, not both",
-            ));
-        }
-        let drafts: Vec<(String, String)> = match api_key {
-            Some(key) => vec![(DEFAULT_KEY_LABEL.to_owned(), key)],
-            None => draft
-                .access_keys
-                .into_iter()
-                .map(validate_key_draft)
-                .collect::<Result<_, _>>()?,
+        let listed: Vec<(String, String)> = draft
+            .access_keys
+            .into_iter()
+            .map(validate_key_draft)
+            .collect::<Result<_, _>>()?;
+        // A client that may be talking to an older daemon sends its first key
+        // as `api_key` too; any other value beside the list is ambiguous.
+        let drafts = match (api_key, listed.is_empty()) {
+            (Some(key), true) => vec![(DEFAULT_KEY_LABEL.to_owned(), key)],
+            (Some(key), false) if listed[0].1 != key => {
+                return Err(ProxyError::new(
+                    ProxyErrorKind::InvalidRequest,
+                    "the API key differs from the first access key; send one or the other",
+                ));
+            }
+            _ => listed,
         };
 
         let mut state = self.write();
@@ -1703,6 +1706,13 @@ mod tests {
         let mut both = multi("home");
         both.api_key = Some("api".into());
         assert!(store.add(both).is_err());
+        // The first key repeated as `api_key`, for an older daemon, is fine.
+        let mut repeated = multi("home");
+        repeated.api_key = Some("secret-main".into());
+        let added = store.add(repeated).expect("add");
+        assert_eq!(added.access_keys.len(), 2);
+        assert_eq!(added.access_keys[0].label, "main");
+        store.remove(&added.id).expect("remove");
         let mut duplicate = multi("home");
         duplicate.access_keys.push(key_draft("Cheap", "secret-3"));
         assert!(store.add(duplicate).is_err());

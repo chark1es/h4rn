@@ -90,7 +90,12 @@ key file.
 Access keys:
 
 - `ProxyProfileDraft.access_keys` lists the new profile's keys. The older `api_key` still works and
-  becomes one key labelled "Default"; sending both is rejected.
+  becomes one key labelled "Default". A client may send both when `api_key` is the first key's
+  value, so a daemon from before access keys (which ignores the list) keeps that key; any other
+  `api_key` beside the list is rejected. Settings sends both.
+- The new response fields (`access_keys`, a toggle's `access_key`, a catalogue's `access_key`) are
+  optional in the TypeScript bindings: a daemon from before access keys does not send them, and
+  Settings then shows the profile's single key as before.
 - `ProxyProfilePatch` gains `add_access_keys: [{ label, key }]`, `update_access_keys: [{ id,
   label?, key? }]` and `remove_access_keys: [id]`. `api_key` replaces the first key's secret (or
   adds a "Default" key to a profile with none) and `clear_api_key` removes the first key, so an

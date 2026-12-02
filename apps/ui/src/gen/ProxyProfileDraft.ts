@@ -19,8 +19,10 @@ base_url: string,
 management_key: string | null, 
 /**
  * A single client API key, from clients that predate access keys. It is
- * stored as one access key labelled "Default". Sending it together with
- * [`Self::access_keys`] is rejected.
+ * stored as one access key labelled "Default". A client may send it
+ * together with [`Self::access_keys`] when it equals the first key's
+ * value, so an older daemon (which ignores `access_keys`) keeps that key;
+ * a different value alongside `access_keys` is rejected.
  */
 api_key: string | null, 
 /**

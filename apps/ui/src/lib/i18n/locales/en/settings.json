@@ -871,6 +871,7 @@
     "startDaemon": "Start the daemon on a host that can reach the proxy.",
     "connection": "Connection",
     "managementKey": "Management key",
+    "accessKey": "Access key",
     "accessKeyHint": "What harnesses send",
     "storedOn": "Stored on {{host}}",
     "noKeyStored": "No key stored",
