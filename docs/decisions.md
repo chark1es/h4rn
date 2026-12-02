@@ -3275,7 +3275,8 @@ daemon below `thread_lifecycle` 5 the client sends no id and never resends.
 
 ## ADR-063: The Usage page reads how much is left on each account
 
-**Status:** Accepted
+**Status:** Accepted; extended by ADR-064 (OpenCode Go, Antigravity, other
+machines, background reads)
 
 The Usage page only showed limits a turn had already hit (`GetLimits`, ADR-024).
 People also want to know how much is left before they start: on the account a
@@ -3321,3 +3322,109 @@ proxy read uses at most four accounts at once, 15 s per call and 25 s in all.
 
 Provider replies may hold tokens: only the needed fields are parsed, nothing is
 logged, and a failure is named by its HTTP status alone.
+
+## ADR-064: Account limits for OpenCode Go and Antigravity, across machines, on an interval
+
+**Status:** Accepted
+
+ADR-063 read Codex and Claude Code locally and every CLIProxyAPI credential.
+People also run OpenCode Go and Antigravity on their own sign-in, use the same
+accounts on several machines, and want the numbers kept current without
+pressing Refresh. Each part follows T3 Code's implementation.
+
+**OpenCode Go** (`h4rn_harness::account_limits::opencode_go`). OpenCode has no
+command for it, so the read takes the Go key where OpenCode keeps it and asks
+`GET https://opencode.ai/zen/go/v1/usage` (5 s). Keys, in OpenCode's order: the
+active `opencode` then `opencode-go` row of the `credential` table in
+`<data>/opencode/opencode.db` (`$OPENCODE_DB` relative to that folder;
+`:memory:` means none), opened read-only with a 100 ms busy timeout and skipped
+when `metadata.server` is not `https://opencode.ai/console`; then auth.json's
+`opencode-go` `{type:"api",key}` (`$OPENCODE_AUTH_CONTENT` replaces the file and
+hides the database); then `$OPENCODE_API_KEY`. `<data>` is `$XDG_DATA_HOME` or
+`~/.local/share`. A 401 or 403 tries the next key; 403 on the last is a Zen key
+without Go (`no_plan_limits`); no key leaves OpenCode out. Windows `go_rolling`
+(session, 5 h), `go_weekly`, `go_monthly`; the label is "OpenCode Go".
+OpenCode stays in the local source **even when a proxy toggle routes it**:
+routing adds the proxy as one more provider in the generated
+`OPENCODE_CONFIG_CONTENT`, which OpenCode merges over the user's own config, so
+the Go subscription remains selectable and spendable.
+
+**Antigravity** (`…::antigravity`). The profile is the adapter's:
+`$H4RN_AGY_APP_DATA_DIR`, else `<$H4RN_AGY_GEMINI_DIR or ~/.gemini>/antigravity-cli`.
+`antigravity-acp/acp_token.json` (an OAuth client and refresh token) is
+refreshed at Google's token endpoint and the access token cached until a
+minute before expiry. Without it, the CLI's own `antigravity-oauth-token`
+(under `antigravity-acp/` or the profile root) is used as is: it carries no
+OAuth client, so h4rn cannot renew it, and an expired one is an `error` with
+`detail_code: sign_in_expired` ("run an Antigravity turn to renew it"). The
+1.5 CLI may keep its sign-in in the OS keyring instead; h4rn does not read the
+keyring (T3 needs a native binding per platform for it), so such a host reads
+as signed out. `retrieveUserQuotaSummary` is asked on the daily and prod Cloud
+Code hosts (prod first for a business sign-in), with T3's hub user agent, and
+the buckets merged with the first host winning; without buckets,
+`fetchAvailableModels` model quotas stand in. Buckets map like T3's: id = the
+bucket id, label = the family (Gemini, Gemini Argon/Carbon, "Claude & GPT
+(shared)"), kind `session` for `5h` and `weekly` for `weekly`, else `other`
+labelled "family · name"; an untouched bucket's rolling reset is dropped. The
+CLIProxyAPI reader now uses the same mapping, endpoints and fallback through
+`api-call`.
+
+**Identity.** `AccountLimit.identity` is an opaque, non-secret key that is the
+same wherever one account is seen: `<family>:email:<sha256(lowercased email)>`
+(families fold `claude-code` into `claude` and `codex` into `openai`), plus
+`/workspace:<sha256(ChatGPT account id)>` for Codex when known (local
+`account/rateLimits/read`'s `accountId`, a proxy credential's
+`id_token.chatgpt_account_id`); `opencode-go:key:<sha256("opencode-go\0"+key)>`;
+and, for an Antigravity account without an email, `antigravity:account:` +
+`sha256("google-account\0"+userinfo id)`, which the proxy reader also asks for
+through `api-call`. Like T3's `accountKey`, an email wins over a fingerprint,
+so a local Antigravity sign-in (whose token names its email) and a proxy
+credential with an email pool without a userinfo call. Anything else has no
+identity and is never merged.
+
+**Merging** (`h4rn_daemon::account_limits::merge`, table-tested). Sources are
+ordered this machine first, then other machines in connect's order. Proxy
+profiles whose endpoint is the same non-loopback URL carry the same `hub`
+(a hash of the endpoint; loopback, `.localhost` and wildcard addresses are
+machine-local and have none) and fold into the first such source, accounts
+matched by credential id. Then accounts with one identity fold into the first
+occurrence: a Codex identity without a workspace adopts the only workspace seen
+for that email and stays unmerged when there are several (T3's rule), and two
+credentials inside one source are never folded. The kept entry takes the best
+reading (usable over failed, then freshest `checked_at`); `machines` lists
+every machine it was seen on, this one first, with when it was read there, and
+`also_in` names every other source (proxy or another machine's local CLIs). A
+source emptied by folding is dropped; one that was empty to begin with (an
+unreachable proxy) stays.
+
+**Across machines through h4rn-connect.** A signed-in daemon `PUT`s its own
+sources to `/v1/account-limits` after each background read and each refresh
+(at most every 10 s), never data merged in from elsewhere; connect validates
+the shape (256 KiB, 64 sources, 256 accounts each, 64 windows each, 512
+characters per field), clears any merge fields and keeps one row per (user,
+machine), replaced on write. `GET /v1/account-limits` returns every machine's
+snapshot from the last 24 hours with its name and `received_at`, `stale` past
+15 minutes. The daemon caches that read for 60 s (5 s budget) and merges it in;
+`AccountLimitsReport.remote_state` says `ok`, `signed_out`, `unreachable`
+(the last good read is reused) or `unsupported` — an older connect answers 404,
+which is remembered for 30 minutes so neither pushes nor reads are retried or
+logged meanwhile. Machine labels are connect's machine names; clients call
+their own daemon's machine "This machine". Privacy: what reaches the user's
+own connect is what the Usage page shows — account labels (emails, as the
+usage ledger already sends), plans, windows and hashed identities; never a key,
+token or provider body. Production connect needs the 0011 migration and a
+redeploy before other machines appear.
+
+**Polling.** Every source is read in the background on this machine's
+`AccountLimitsSettings.refresh_interval` (`off`, `one_minute`,
+`five_minutes` — the default, T3's balanced preset — or `fifteen_minutes`),
+persisted in `<data_dir>/account-limits-settings.json` and changed with
+`GetAccountLimitsSettings` (view) / `SetAccountLimitsSettings` (admin). The
+first read is 15 s after start; a read in which a source failed in a way a retry
+can fix (unreachable, or an account error other than an expired sign-in)
+re-reads only those sources 30 s later, once. A new interval re-plans from the
+last read. Each background read and each refresh is sent to clients as
+`ServerFrame::AccountLimitsChanged { report }` (already merged) on the `usage`
+topic; a slow client skips to the newest. The existing cache, in-flight
+sharing and 10 s refresh throttle still apply, so a poll and a request never
+read one source twice at once.

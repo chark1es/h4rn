@@ -282,7 +282,7 @@ reader is `h4rn_proxy::read_account_limits`, and `ProxyService::account_limits` 
 | List credentials | `GET /v0/management/auth-files`, else `GET /v8/management/credentials` | 401/403 → `management_key_rejected`; 404 on both → `unsupported` (management off or too old); unreachable or 5xx → `unreachable` |
 | Codex | `POST …/api-call` → `GET https://chatgpt.com/backend-api/wham/usage` (+ `…/wham/rate-limit-reset-credits`) | `OpenAI-Beta: codex-1`, `Originator: Codex Desktop`, `Chatgpt-Account-Id` from `id_token` |
 | Claude | `POST …/api-call` → `GET https://api.anthropic.com/api/oauth/usage` | `anthropic-beta: oauth-2025-04-20` and a `claude-code/<version>` user agent (it answers 429 without one) |
-| Antigravity | `POST …/api-call` → `POST …/v1internal:retrieveUserQuotaSummary {project}` | needs `project_id` on the credential |
+| Antigravity | `POST …/api-call` → `POST …/v1internal:retrieveUserQuotaSummary` on the daily then the prod Cloud Code host, else `…:fetchAvailableModels` | body `{project}` when the credential has a `project_id`, else `{}`; buckets merged with the daily host winning and mapped like the local Antigravity read (ADR-064); a credential without an email also asks `GET https://www.googleapis.com/oauth2/v2/userinfo` for its identity |
 | Quota plugin or probe | `POST /v0/management/quota/fetch {auth_index}`, else `POST /v8/management/plugins/{quota_plugin_id}/quota` | buckets become windows; summary metrics only when there are no buckets (a `<key>_used`/`<key>_limit` pair is one credit window); 501 → `unsupported` |
 | Fallback | `quota.signals` on the credential | Codex `X-Codex-{Primary,Secondary}-{Used-Percent,Window-Minutes,Reset-At,Reset-After-Seconds}`, `X-Codex-Plan-Type`; Claude `Anthropic-Ratelimit-Unified-{5h,7d}-{Utilization,Reset}` (0–1). Windows are `observed` with the snapshot's `observed_at` |
 
@@ -296,6 +296,12 @@ Provider replies may contain tokens: only the fields above are parsed, nothing i
 failure is described by its HTTP status. At most four accounts are read at once, each call has
 15 s and the whole profile 25 s. The daemon caches each profile's read for 60 s, shares one read
 between concurrent requests and lets `refresh` read again at most every 10 s.
+
+Each account carries an `identity` (ADR-064): its email hashed with the provider family (and the
+ChatGPT workspace for Codex), or Antigravity's Google account id, so an account also signed in
+locally, or read through another machine's profile, is listed once. A profile on a remote
+(non-loopback) endpoint gets a `hub` key, a hash of that endpoint; two machines' profiles with the
+same hub are shown as one source. Loopback, `.localhost` and wildcard endpoints are machine-local.
 
 Not verified against a live upstream build: whether upstream v8.1.x still answers v0
 `quota/fetch` and exposes `quota.signals`; the reader handles both answers.
