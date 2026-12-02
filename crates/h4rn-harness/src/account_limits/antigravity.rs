@@ -13,9 +13,12 @@
 //!   [`AccountLimitDetailCode::SignInExpired`] (any Antigravity turn renews
 //!   it). The 1.5 CLI can keep its sign-in in the OS keyring instead; h4rn
 //!   does not read the keyring and reports such a host as signed out.
-//! - `retrieveUserQuotaSummary` is asked on both Cloud Code hosts (the daily
-//!   host first for a personal sign-in, prod first for a business one) and
-//!   the buckets merged, the first host's reading of a bucket winning.
+//! - `retrieveUserQuotaSummary` is asked on both Cloud Code hosts at once
+//!   (the daily host first for a personal sign-in, prod first for a business
+//!   one) and the buckets merged, the first host's reading of a bucket
+//!   winning. Every request ends by the read's own deadline
+//!   ([`READ_BUDGET`]), so one host's quota is kept however long the other
+//!   takes.
 //!   Without summary buckets, the per-model quotas of `fetchAvailableModels`
 //!   stand in. The sign-in method is the CLI token's `auth_method`; for
 //!   `acp_token.json`, its own `auth_method` when it has one, else the CLI
@@ -54,7 +57,10 @@ pub const USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
 
 /// One request's budget.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// The whole read's budget.
+/// The read's own deadline: every request ends by it, and whatever usable
+/// quota arrived before it is kept.
+pub const READ_BUDGET: Duration = Duration::from_secs(25);
+/// A backstop over the whole read, past [`READ_BUDGET`].
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// The `userinfo` call's budget; it runs beside the quota calls.
 pub const IDENTITY_BUDGET: Duration = Duration::from_secs(5);
@@ -98,6 +104,8 @@ pub struct Endpoints {
     pub prod: String,
     /// How long `userinfo` may take.
     pub identity_budget: Duration,
+    /// The read's deadline, from its start.
+    pub read_budget: Duration,
 }
 
 impl Default for Endpoints {
@@ -108,6 +116,7 @@ impl Default for Endpoints {
             daily: DAILY_ENDPOINT.into(),
             prod: PROD_ENDPOINT.into(),
             identity_budget: IDENTITY_BUDGET,
+            read_budget: READ_BUDGET,
         }
     }
 }
@@ -320,6 +329,9 @@ async fn read_inner(
     endpoints: &Endpoints,
     now: DateTime<Utc>,
 ) -> AccountLimit {
+    // Every request ends by this, so the quota that arrived before it is
+    // never lost to a slower one.
+    let deadline = tokio::time::Instant::now() + endpoints.read_budget;
     let mut account = base(now);
     let sign_in = match saved_sign_in(profile).await {
         Ok(Some(sign_in)) => sign_in,
@@ -372,6 +384,7 @@ async fn read_inner(
             let token = match refreshed_token(
                 http,
                 endpoints,
+                deadline,
                 &client_id,
                 &client_secret,
                 &refresh_token,
@@ -403,7 +416,7 @@ async fn read_inner(
     // own: a slow `userinfo` never costs the reading.
     let identity = async {
         let request = http.get(&endpoints.userinfo).bearer_auth(&access_token);
-        tokio::time::timeout(endpoints.identity_budget, get_json(request))
+        tokio::time::timeout(endpoints.identity_budget, get_json(request, deadline))
             .await
             .ok()
             .and_then(Result::ok)
@@ -422,7 +435,7 @@ async fn read_inner(
                     .bearer_auth(&access_token)
                     .header(reqwest::header::USER_AGENT, user_agent())
                     .json(&body);
-                async move { (get_json(request).await, requested_at) }
+                async move { (get_json(request, deadline).await, requested_at) }
             });
             for (reply, requested_at) in futures::future::join_all(requests).await {
                 match reply {
@@ -492,6 +505,7 @@ async fn read_inner(
 async fn refreshed_token(
     http: &reqwest::Client,
     endpoints: &Endpoints,
+    deadline: tokio::time::Instant,
     client_id: &str,
     client_secret: &str,
     refresh_token: &str,
@@ -516,12 +530,15 @@ async fn refreshed_token(
             return Ok(cached.access_token.clone());
         }
     }
-    let reply = get_json(http.post(&endpoints.token).form(&[
-        ("client_id", client_id),
-        ("client_secret", client_secret),
-        ("refresh_token", refresh_token),
-        ("grant_type", "refresh_token"),
-    ]))
+    let reply = get_json(
+        http.post(&endpoints.token).form(&[
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("refresh_token", refresh_token),
+            ("grant_type", "refresh_token"),
+        ]),
+        deadline,
+    )
     .await
     .map_err(|detail| format!("renewing Antigravity's sign-in failed: {detail}"))?;
     let access_token = reply
@@ -545,9 +562,19 @@ async fn refreshed_token(
     Ok(access_token)
 }
 
-/// Sends `request` under [`REQUEST_TIMEOUT`] and parses a 2xx JSON body.
-/// The error names only the HTTP status.
-async fn get_json(request: reqwest::RequestBuilder) -> Result<Value, String> {
+/// Sends `request` under [`REQUEST_TIMEOUT`], ending by `deadline`, and
+/// parses a 2xx JSON body. The error names only the HTTP status.
+async fn get_json(
+    request: reqwest::RequestBuilder,
+    deadline: tokio::time::Instant,
+) -> Result<Value, String> {
+    let late = || "Antigravity's quota service did not answer in time".to_owned();
+    tokio::time::timeout_at(deadline, get_json_unbounded(request))
+        .await
+        .unwrap_or_else(|_| Err(late()))
+}
+
+async fn get_json_unbounded(request: reqwest::RequestBuilder) -> Result<Value, String> {
     let response = request
         .timeout(REQUEST_TIMEOUT)
         .send()
@@ -818,6 +845,7 @@ mod tests {
             daily: format!("{}/daily", server.uri()),
             prod: format!("{}/prod", server.uri()),
             identity_budget: IDENTITY_BUDGET,
+            read_budget: READ_BUDGET,
         }
     }
 
@@ -1110,6 +1138,64 @@ mod tests {
         assert!(!account.windows.is_empty());
         assert_eq!(account.identity, email_identity(PROVIDER, &email()));
         assert!(account.aliases.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_hosts_quota_is_kept_when_the_other_runs_past_the_deadline() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/daily/v1internal:retrieveUserQuotaSummary"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(summary()))
+            .mount(&server)
+            .await;
+        // Prod answers long after the read's deadline.
+        Mock::given(method("POST"))
+            .and(path("/prod/v1internal:retrieveUserQuotaSummary"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(8))
+                    .set_body_json(summary()),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/userinfo"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "g-42"})))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::create_dir_all(dir.path().join("antigravity-acp")).expect("dir");
+        std::fs::write(
+            dir.path()
+                .join("antigravity-acp")
+                .join("antigravity-oauth-token"),
+            cli_token(now() + chrono::Duration::hours(1), "consumer"),
+        )
+        .expect("token");
+        let endpoints = Endpoints {
+            read_budget: Duration::from_secs(1),
+            ..endpoints(&server)
+        };
+        let started = std::time::Instant::now();
+        let account = read_antigravity(
+            dir.path(),
+            false,
+            &reqwest::Client::new(),
+            &endpoints,
+            now(),
+        )
+        .await
+        .expect("account");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(account.state, AccountLimitState::Ok, "{:?}", account.detail);
+        assert!(
+            !account.windows.is_empty(),
+            "the daily host's quota is kept"
+        );
     }
 
     #[tokio::test]

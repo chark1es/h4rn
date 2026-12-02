@@ -74,7 +74,10 @@ pub const CACHE_TTL: Duration = Duration::from_secs(60);
 /// The shortest gap between two reads of one source a `refresh` may cause.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
-/// Backstop over each harness probe's own deadline, its detection included.
+/// Backstop over each harness probe's own deadline (detection has its
+/// own, [`DETECT_BUDGET`]). Every adapter's read ends by its own deadline
+/// before this, keeping what it had: Codex and Claude Code at 20 s,
+/// Antigravity at 25 s, OpenCode Go at 5 s.
 const LOCAL_BACKSTOP: Duration = Duration::from_secs(30);
 
 /// How long a CLI's detection (`--version`) may take during a read; the
@@ -874,8 +877,9 @@ impl AccountLimitService {
     /// One harness's account, or `None` when its adapter has no limit read
     /// (or it is no longer installed).
     ///
-    /// Detection and the read together answer within [`LOCAL_BACKSTOP`], so
-    /// a CLI that hangs, even on `--version`, never holds up the report or
+    /// Detection answers within [`DETECT_BUDGET`] and the read within
+    /// [`LOCAL_BACKSTOP`], so a CLI that hangs, even on `--version`, never
+    /// holds up the report or
     /// the background reads.
     async fn read_harness(self: &Arc<Self>, kind: HarnessKind) -> Option<AccountLimit> {
         let adapter = self.catalog.get(kind)?;
@@ -886,27 +890,21 @@ impl AccountLimitService {
                 LOCAL_BACKSTOP.as_secs()
             ),
         };
-        let read = async {
-            let install = match self.detect(kind, &adapter).await {
-                Ok(Some(install)) => install,
-                // Not installed (any more), or its detection panicked.
-                Ok(None) => return None,
-                Err(()) => {
-                    return Some(Err(HarnessError::Spawn {
-                        harness: kind,
-                        message: format!(
-                            "the CLI did not answer --version within {}s",
-                            DETECT_BUDGET.as_secs()
-                        ),
-                    }));
-                }
-            };
-            Some(adapter.read_account_limits(&install).await)
-        };
-        let result = match tokio::time::timeout(LOCAL_BACKSTOP, read).await {
+        let result = match self.detect(kind, &adapter).await {
+            Ok(Some(install)) => {
+                tokio::time::timeout(LOCAL_BACKSTOP, adapter.read_account_limits(&install))
+                    .await
+                    .unwrap_or_else(|_| Err(late()))
+            }
+            // Not installed (any more), or its detection panicked.
             Ok(None) => return None,
-            Ok(Some(result)) => result,
-            Err(_) => Err(late()),
+            Err(()) => Err(HarnessError::Spawn {
+                harness: kind,
+                message: format!(
+                    "the CLI did not answer --version within {}s",
+                    DETECT_BUDGET.as_secs()
+                ),
+            }),
         };
         match result {
             Ok(mut account) => {

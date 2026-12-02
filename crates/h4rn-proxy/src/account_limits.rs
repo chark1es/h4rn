@@ -31,10 +31,17 @@
 //! budget of its own that also ends before the profile's deadline, and is
 //! attached only if it answered in time.
 //!
+//! Every request of one profile read, quota or optional, goes through one
+//! set of [`CONCURRENCY`] slots, and a quota request waiting takes the next
+//! free slot before any optional one, so enrichment never starves a quota
+//! read. Each request also ends by the profile's deadline ([`READ_BUDGET`]):
+//! a reader that tries several calls (both Cloud Code hosts, a live read
+//! then a quota plugin) keeps whatever usable windows arrived before it, and
+//! a later call running out of time never discards them.
+//!
 //! Provider replies can carry tokens: only the fields below are read, and a
 //! failure is described by its HTTP status alone. A disabled credential is
-//! listed without being probed. At most [`CONCURRENCY`] accounts are read at
-//! once, each call has [`CALL_TIMEOUT`], and the whole read [`READ_BUDGET`].
+//! listed without being probed. Each call has [`CALL_TIMEOUT`].
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
@@ -98,8 +105,12 @@ fn optional_deadline(budget: Duration, deadline: tokio::time::Instant) -> tokio:
     own.min(last)
 }
 
-/// Accounts read at once per profile.
+/// Requests in flight at once per profile (and accounts read at once).
 const CONCURRENCY: usize = 4;
+
+/// How long past the deadline an account's read may run before the
+/// backstop gives up on it; every request ends by the deadline itself.
+const BACKSTOP_GRACE: Duration = Duration::from_secs(1);
 
 /// Accounts read per profile; anything past this is listed unread.
 const MAX_ACCOUNTS: usize = 200;
@@ -122,14 +133,15 @@ const ONE_MONTH: u32 = 30 * ONE_DAY;
 /// Never fails: a profile that cannot be read is a source whose `state`
 /// says why. `harnesses` is left empty for the caller to fill in.
 pub async fn read_account_limits(http: &Client, profile: &ResolvedProfile) -> AccountLimitSource {
-    read_with(http, profile, Budgets::DEFAULT).await
+    read_with(http, profile, Budgets::DEFAULT).await.0
 }
 
+/// The source, and the most requests that were in flight at once.
 async fn read_with(
     http: &Client,
     profile: &ResolvedProfile,
     budgets: Budgets,
-) -> AccountLimitSource {
+) -> (AccountLimitSource, usize) {
     let checked_at = Utc::now();
     let mut source = AccountLimitSource {
         id: profile.id.as_str().to_owned(),
@@ -150,26 +162,23 @@ async fn read_with(
         } else {
             "add a management key to this profile to read its accounts".into()
         });
-        return source;
+        return (source, 0);
     };
+    let deadline = tokio::time::Instant::now() + budgets.read;
     let management = Management {
         http,
         base: crate::overrides::root_base(&profile.base_url),
         key,
         api_call: AtomicU8::new(ROUTE_UNKNOWN),
+        deadline,
+        slots: Slots::new(CONCURRENCY),
     };
-    let deadline = tokio::time::Instant::now() + budgets.read;
-    let files = match tokio::time::timeout_at(deadline, management.credentials()).await {
-        Ok(Ok(files)) => files,
-        Ok(Err((state, detail))) => {
+    let files = match management.credentials().await {
+        Ok(files) => files,
+        Err((state, detail)) => {
             source.state = state;
             source.detail = Some(detail);
-            return source;
-        }
-        Err(_) => {
-            source.state = AccountLimitSourceState::Unreachable;
-            source.detail = Some("the proxy did not list its credentials in time".into());
-            return source;
+            return (source, management.slots.max_in_flight());
         }
     };
     let management = &management;
@@ -184,7 +193,9 @@ async fn read_with(
                 };
             }
             let read = read_account(management, &file, base.clone(), deadline, budgets);
-            match tokio::time::timeout_at(deadline, read).await {
+            // A backstop only: every request ends by the deadline, so the
+            // read keeps whatever arrived before it.
+            match tokio::time::timeout_at(deadline + BACKSTOP_GRACE, read).await {
                 Ok(account) => account,
                 Err(_) => out_of_time(&file, base, budgets.read),
             }
@@ -192,7 +203,7 @@ async fn read_with(
         .buffered(CONCURRENCY)
         .collect()
         .await;
-    source
+    (source, management.slots.max_in_flight())
 }
 
 /// An account whose live read did not finish within the profile's budget:
@@ -233,6 +244,118 @@ struct Management<'a> {
     /// Which `api-call` route answered first, so later accounts skip a
     /// 404 (`ROUTE_*`).
     api_call: AtomicU8,
+    /// Every request ends by this.
+    deadline: tokio::time::Instant,
+    /// The profile's request slots.
+    slots: Slots,
+}
+
+/// Whether a request reads quota (or lists credentials) or only enriches a
+/// reading (reset credits, `userinfo`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Priority {
+    Quota,
+    Enrichment,
+}
+
+/// A profile read's request slots: at most `free` requests in flight, and a
+/// waiting quota request is always served before a waiting enrichment one.
+struct Slots {
+    state: std::sync::Mutex<SlotState>,
+    freed: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct SlotState {
+    free: usize,
+    quota_waiting: usize,
+    in_flight: usize,
+    max_in_flight: usize,
+}
+
+impl Slots {
+    fn new(slots: usize) -> Self {
+        Self {
+            state: std::sync::Mutex::new(SlotState {
+                free: slots,
+                ..SlotState::default()
+            }),
+            freed: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SlotState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The most requests that were in flight at once.
+    fn max_in_flight(&self) -> usize {
+        self.lock().max_in_flight
+    }
+
+    /// Waits for a slot. Dropping the wait gives up its place.
+    async fn acquire(&self, priority: Priority) -> Slot<'_> {
+        let mut waiting = Waiting {
+            slots: self,
+            counted: false,
+        };
+        loop {
+            let freed = self.freed.notified();
+            tokio::pin!(freed);
+            freed.as_mut().enable();
+            {
+                let mut state = self.lock();
+                if state.free > 0 && (priority == Priority::Quota || state.quota_waiting == 0) {
+                    state.free -= 1;
+                    if std::mem::take(&mut waiting.counted) {
+                        state.quota_waiting -= 1;
+                    }
+                    state.in_flight += 1;
+                    state.max_in_flight = state.max_in_flight.max(state.in_flight);
+                    return Slot { slots: self };
+                }
+                if priority == Priority::Quota && !waiting.counted {
+                    state.quota_waiting += 1;
+                    waiting.counted = true;
+                }
+            }
+            freed.await;
+        }
+    }
+}
+
+/// A quota request's place in the queue, given up when dropped.
+struct Waiting<'a> {
+    slots: &'a Slots,
+    counted: bool,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if self.counted {
+            self.slots.lock().quota_waiting -= 1;
+            // An enrichment request may go now.
+            self.slots.freed.notify_waiters();
+        }
+    }
+}
+
+/// One request's slot, freed when dropped.
+struct Slot<'a> {
+    slots: &'a Slots,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        {
+            let mut state = self.slots.lock();
+            state.free += 1;
+            state.in_flight -= 1;
+        }
+        self.slots.freed.notify_waiters();
+    }
 }
 
 /// What one management request came back with.
@@ -275,7 +398,15 @@ impl Failure {
 }
 
 impl Management<'_> {
-    async fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Fetch {
+    /// One management request: in a slot (quota first), within
+    /// [`CALL_TIMEOUT`], and never past the profile's deadline.
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        priority: Priority,
+    ) -> Fetch {
         let mut request = self
             .http
             .request(method, format!("{}{path}", self.base))
@@ -284,27 +415,43 @@ impl Management<'_> {
         if let Some(body) = body {
             request = request.json(body);
         }
-        match request.send().await {
-            Ok(response) if response.status().is_success() => {
-                match response.json::<Value>().await {
-                    Ok(value) => Fetch::Json(value),
-                    Err(_) => Fetch::Invalid,
+        let call = async {
+            let _slot = self.slots.acquire(priority).await;
+            match request.send().await {
+                Ok(response) if response.status().is_success() => {
+                    match response.json::<Value>().await {
+                        Ok(value) => Fetch::Json(value),
+                        Err(_) => Fetch::Invalid,
+                    }
                 }
+                Ok(response) => Fetch::Status(response.status()),
+                Err(error) if error.is_timeout() => Fetch::Timeout,
+                Err(_) => Fetch::Transport,
             }
-            Ok(response) => Fetch::Status(response.status()),
-            Err(error) if error.is_timeout() => Fetch::Timeout,
-            Err(_) => Fetch::Transport,
-        }
+        };
+        tokio::time::timeout_at(self.deadline, call)
+            .await
+            .unwrap_or(Fetch::Timeout)
     }
 
     /// Every credential the proxy holds, from `auth-files` or its v8 name.
     async fn credentials(&self) -> Result<Vec<Value>, (AccountLimitSourceState, String)> {
         let mut fetch = self
-            .send(Method::GET, "/v0/management/auth-files", None)
+            .send(
+                Method::GET,
+                "/v0/management/auth-files",
+                None,
+                Priority::Quota,
+            )
             .await;
         if matches!(fetch, Fetch::Status(StatusCode::NOT_FOUND)) {
             let v8 = self
-                .send(Method::GET, "/v8/management/credentials", None)
+                .send(
+                    Method::GET,
+                    "/v8/management/credentials",
+                    None,
+                    Priority::Quota,
+                )
                 .await;
             if !matches!(v8, Fetch::Status(StatusCode::NOT_FOUND)) {
                 fetch = v8;
@@ -340,10 +487,7 @@ impl Management<'_> {
             )),
             Fetch::Timeout => Err((
                 AccountLimitSourceState::Unreachable,
-                format!(
-                    "the proxy did not answer within {}s",
-                    CALL_TIMEOUT.as_secs()
-                ),
+                "the proxy did not list its credentials in time".into(),
             )),
             Fetch::Transport => Err((
                 AccountLimitSourceState::Unreachable,
@@ -356,6 +500,7 @@ impl Management<'_> {
     /// body. Only a 2xx provider answer is returned.
     async fn api_call(
         &self,
+        priority: Priority,
         auth_index: &str,
         method: &str,
         url: &str,
@@ -379,7 +524,7 @@ impl Management<'_> {
             _ => &[(ROUTE_V0, API_CALL_V0), (ROUTE_V8, API_CALL_V8)],
         };
         for (route, path) in routes {
-            match self.send(Method::POST, path, Some(&body)).await {
+            match self.send(Method::POST, path, Some(&body), priority).await {
                 Fetch::Status(StatusCode::NOT_FOUND) => continue,
                 Fetch::Json(reply) => {
                     self.api_call.store(*route, Ordering::Relaxed);
@@ -409,7 +554,12 @@ impl Management<'_> {
     async fn quota_fetch(&self, auth_index: &str, plugin: Option<&str>) -> Result<Value, Failure> {
         let body = json!({ "auth_index": auth_index });
         let mut fetch = self
-            .send(Method::POST, "/v0/management/quota/fetch", Some(&body))
+            .send(
+                Method::POST,
+                "/v0/management/quota/fetch",
+                Some(&body),
+                Priority::Quota,
+            )
             .await;
         if matches!(fetch, Fetch::Status(StatusCode::NOT_FOUND))
             && let Some(plugin) = plugin.filter(|plugin| is_path_safe(plugin))
@@ -419,6 +569,7 @@ impl Management<'_> {
                     Method::POST,
                     &format!("/v8/management/plugins/{plugin}/quota"),
                     Some(&body),
+                    Priority::Quota,
                 )
                 .await;
         }
@@ -445,10 +596,9 @@ fn management_failure(fetch: Fetch, what: &str) -> Failure {
             status.as_u16()
         )),
         Fetch::Invalid => Failure::new(format!("the proxy's {what} reply was not valid JSON")),
-        Fetch::Timeout => Failure::new(format!(
-            "the proxy's {what} request did not answer within {}s",
-            CALL_TIMEOUT.as_secs()
-        )),
+        Fetch::Timeout => {
+            Failure::new(format!("the proxy's {what} request did not answer in time"))
+        }
         Fetch::Transport | Fetch::Json(_) => {
             Failure::new(format!("the proxy's {what} request failed"))
         }
@@ -713,13 +863,27 @@ async fn read_codex(
     // them never takes the usage past the profile's deadline.
     let until = optional_deadline(budgets.credits, deadline);
     let credits = async {
-        let call = management.api_call(auth_index, "GET", CODEX_CREDITS_URL, header.clone(), None);
+        let call = management.api_call(
+            Priority::Enrichment,
+            auth_index,
+            "GET",
+            CODEX_CREDITS_URL,
+            header.clone(),
+            None,
+        );
         match tokio::time::timeout_at(until, call).await {
             Ok(Ok(body)) => serde_json::from_str::<Value>(&body).ok(),
             _ => None,
         }
     };
-    let usage = management.api_call(auth_index, "GET", CODEX_USAGE_URL, header.clone(), None);
+    let usage = management.api_call(
+        Priority::Quota,
+        auth_index,
+        "GET",
+        CODEX_USAGE_URL,
+        header.clone(),
+        None,
+    );
     let (usage, credits) = futures::join!(usage, credits);
     let mut reading = codex_usage(&parse_body(&usage?)?);
     if let Some(credits) = credits {
@@ -794,7 +958,14 @@ async fn read_claude(management: &Management<'_>, auth_index: &str) -> Result<Re
     header.insert("anthropic-beta".into(), "oauth-2025-04-20".into());
     header.insert("User-Agent".into(), CLAUDE_USER_AGENT.into());
     let body = management
-        .api_call(auth_index, "GET", CLAUDE_USAGE_URL, header, None)
+        .api_call(
+            Priority::Quota,
+            auth_index,
+            "GET",
+            CLAUDE_USAGE_URL,
+            header,
+            None,
+        )
         .await?;
     Ok(Reading {
         windows: claude_usage(&parse_body(&body)?),
@@ -942,7 +1113,9 @@ async fn read_antigravity(
     };
     // Both Cloud Code hosts report quota groups the other may not; the daily
     // host (where the CLIProxyAPI credentials are metered) wins a bucket both
-    // report. Older accounts only answer per-model quotas.
+    // report. Both are asked at once, each ending by the profile's deadline,
+    // so one host's quota is kept however long the other takes. Older
+    // accounts only answer per-model quotas.
     let hosts = [cloud_code::DAILY_ENDPOINT, cloud_code::PROD_ENDPOINT];
     let mut windows: Vec<LimitWindow> = Vec::new();
     let mut failure = None;
@@ -950,18 +1123,26 @@ async fn read_antigravity(
         ("retrieveUserQuotaSummary", true),
         ("fetchAvailableModels", false),
     ] {
-        for host in hosts {
-            let requested_at = Utc::now();
-            let reply = management
-                .api_call(
-                    auth_index,
-                    "POST",
-                    &format!("{host}/v1internal:{operation}"),
-                    header.clone(),
-                    Some(body.clone()),
-                )
-                .await
-                .and_then(|reply| parse_body(&reply));
+        let calls = hosts.map(|host| {
+            let header = header.clone();
+            let body = body.clone();
+            async move {
+                let requested_at = Utc::now();
+                let reply = management
+                    .api_call(
+                        Priority::Quota,
+                        auth_index,
+                        "POST",
+                        &format!("{host}/v1internal:{operation}"),
+                        header,
+                        Some(body),
+                    )
+                    .await
+                    .and_then(|reply| parse_body(&reply));
+                (reply, requested_at)
+            }
+        });
+        for (reply, requested_at) in futures::future::join_all(calls).await {
             match reply {
                 Ok(reply) => {
                     let found = if summary {
@@ -1005,7 +1186,14 @@ async fn google_account(management: &Management<'_>, auth_index: &str) -> Option
     let mut header = Map::new();
     header.insert("Authorization".into(), "Bearer $TOKEN$".into());
     let reply = management
-        .api_call(auth_index, "GET", cloud_code::USERINFO_URL, header, None)
+        .api_call(
+            Priority::Enrichment,
+            auth_index,
+            "GET",
+            cloud_code::USERINFO_URL,
+            header,
+            None,
+        )
         .await
         .ok()?;
     let info = serde_json::from_str::<Value>(&reply).ok()?;
@@ -1530,6 +1718,184 @@ mod tests {
         server
     }
 
+    fn fixture_profile(server: &wiremock::MockServer) -> ResolvedProfile {
+        ResolvedProfile {
+            id: h4rn_protocol::ProxyProfileId::new("home"),
+            name: "home".into(),
+            base_url: format!("{}/v1", server.uri()),
+            default: true,
+            management_key: Some(["mgmt", "fixture"].join("-")),
+            has_management_key: true,
+            access_keys: Vec::new(),
+            harnesses: Vec::new(),
+        }
+    }
+
+    /// An `api-call` reply carrying `body` from the provider.
+    fn provider_reply(body: Value, delay: Duration) -> wiremock::ResponseTemplate {
+        wiremock::ResponseTemplate::new(200)
+            .set_delay(delay)
+            .set_body_json(json!({"status_code": 200, "body": body.to_string()}))
+    }
+
+    #[tokio::test]
+    async fn the_daily_hosts_quota_is_kept_when_prod_runs_past_the_deadline() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v0/management/auth-files"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(500))
+                    .set_body_json(json!({"files": [
+                        {"auth_index": "1", "provider": "antigravity"}
+                    ]})),
+            )
+            .mount(&server)
+            .await;
+        let summary = |host: &str| {
+            body_partial_json(json!({
+                "url": format!("{host}/v1internal:retrieveUserQuotaSummary"),
+            }))
+        };
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(summary(cloud_code::DAILY_ENDPOINT))
+            .respond_with(provider_reply(
+                json!({"groups": [{"displayName": "Gemini", "buckets": [
+                    {"bucketId": "daily", "window": "daily", "remainingFraction": 0.5}
+                ]}]}),
+                Duration::from_millis(300),
+            ))
+            .mount(&server)
+            .await;
+        // Prod holds its answer far past what is left of the profile's time.
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(summary(cloud_code::PROD_ENDPOINT))
+            .respond_with(provider_reply(json!({}), Duration::from_secs(10)))
+            .mount(&server)
+            .await;
+        let budgets = Budgets {
+            read: Duration::from_secs(2),
+            credits: Duration::from_millis(500),
+            identity: Duration::from_millis(500),
+        };
+        let started = std::time::Instant::now();
+        let (source, _) = read_with(&Client::new(), &fixture_profile(&server), budgets).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        let account = &source.accounts[0];
+        assert_eq!(account.state, AccountLimitState::Ok, "{:?}", account.detail);
+        assert!(!account.windows.is_empty(), "the daily quota is kept");
+        assert!(account.windows.iter().all(|window| !window.observed));
+    }
+
+    #[tokio::test]
+    async fn every_request_of_a_profile_shares_four_slots_and_quota_goes_first() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let files: Vec<Value> =
+            (0..6)
+                .map(|index| json!({"auth_index": index.to_string(), "provider": "codex"}))
+                .chain((6..8).map(
+                    |index| json!({"auth_index": index.to_string(), "provider": "antigravity"}),
+                ))
+                .collect();
+        Mock::given(method("GET"))
+            .and(path("/v0/management/auth-files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"files": files})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(body_partial_json(json!({"url": CODEX_USAGE_URL})))
+            .respond_with(provider_reply(
+                json!({"rate_limit": {"primary_window": {"used_percent": 10, "limit_window_seconds": 18_000}}}),
+                Duration::from_millis(200),
+            ))
+            .mount(&server)
+            .await;
+        // Enrichment is slow: it must never hold quota reads back for long.
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(body_partial_json(json!({"url": CODEX_CREDITS_URL})))
+            .respond_with(provider_reply(
+                json!({"credits": []}),
+                Duration::from_secs(5),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(body_partial_json(json!({"url": cloud_code::USERINFO_URL})))
+            .respond_with(provider_reply(json!({"id": "1"}), Duration::from_secs(5)))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(body_partial_json(json!({
+                "url": format!("{}/v1internal:retrieveUserQuotaSummary", cloud_code::DAILY_ENDPOINT),
+            })))
+            .respond_with(provider_reply(
+                json!({"groups": [{"displayName": "Gemini", "buckets": [
+                    {"bucketId": "daily", "window": "daily", "remainingFraction": 0.5}
+                ]}]}),
+                Duration::from_millis(200),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"status_code": 503, "body": ""})),
+            )
+            .mount(&server)
+            .await;
+        let budgets = Budgets {
+            read: Duration::from_secs(4),
+            credits: Duration::from_millis(600),
+            identity: Duration::from_millis(600),
+        };
+        let (source, most) = read_with(&Client::new(), &fixture_profile(&server), budgets).await;
+        assert!(most <= CONCURRENCY, "{most} requests at once");
+        assert_eq!(source.accounts.len(), 8);
+        for account in &source.accounts {
+            assert_eq!(account.state, AccountLimitState::Ok, "{account:?}");
+            assert!(!account.windows.is_empty(), "{account:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_waiting_quota_request_takes_the_next_slot_before_enrichment() {
+        let slots = Slots::new(1);
+        let held = slots.acquire(Priority::Quota).await;
+        let order = std::sync::Mutex::new(Vec::new());
+        let enrichment = async {
+            let _slot = slots.acquire(Priority::Enrichment).await;
+            order.lock().expect("order").push("enrichment");
+        };
+        let quota = async {
+            // Queued after the enrichment request.
+            tokio::task::yield_now().await;
+            let _slot = slots.acquire(Priority::Quota).await;
+            order.lock().expect("order").push("quota");
+        };
+        let release = async {
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            drop(held);
+        };
+        futures::join!(enrichment, quota, release);
+        assert_eq!(*order.lock().expect("order"), ["quota", "enrichment"]);
+        assert_eq!(slots.max_in_flight(), 1);
+    }
+
     #[tokio::test]
     async fn optional_calls_never_cost_the_reading_they_accompany_at_the_deadline() {
         let server = slow_optional_calls().await;
@@ -1551,7 +1917,7 @@ mod tests {
             identity: Duration::from_secs(1),
         };
         let started = std::time::Instant::now();
-        let source = read_with(&Client::new(), &profile, budgets).await;
+        let (source, _) = read_with(&Client::new(), &profile, budgets).await;
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "{:?}",
