@@ -34,7 +34,11 @@ All notable changes to h4rn are recorded here. The format follows
   **Advanced** picks another folder for one clone, and **Settings → Worktrees → Cloned
   repositories** moves the folder for good (projects already cloned stay where they are). When the
   folder already holds the same repository, h4rn adds it as a project instead of failing; when it
-  holds something else, the clone goes into `<repository>-<owner>`.
+  holds something else, the clone goes into `<repository>-<owner>`. A folder a clone left
+  half-done (h4rn quit or crashed) never counts as the repository, and quitting h4rn stops running
+  clones and removes their partial folders. A repository name no platform can use as a folder
+  (such as `CON`, or one ending in a dot) asks you to type a folder name, clone errors never show
+  credentials from the URL, and Cancel answers at once.
 
 ### Changed
 
