@@ -9,6 +9,7 @@ description = "CLIProxyAPI feature detection and per-harness routing (ADR-015)"
 
 [dependencies]
 chrono.workspace = true
+futures.workspace = true
 h4rn-harness.workspace = true
 h4rn-protocol.workspace = true
 hex.workspace = true

@@ -523,6 +523,18 @@ impl ProxyService {
         }
     }
 
+    /// Reads how much is left on every credential the profile holds
+    /// (ADR-063). A profile that cannot be read comes back as a source whose
+    /// `state` says why; only an unknown profile is an error. `harnesses` is
+    /// left for the caller to fill in.
+    pub async fn account_limits(
+        &self,
+        id: &ProxyProfileId,
+    ) -> Result<h4rn_protocol::AccountLimitSource, ProxyError> {
+        let profile = self.store.get(id).ok_or_else(|| not_found(id))?;
+        Ok(crate::account_limits::read_account_limits(&self.http, &profile).await)
+    }
+
     /// Picks a model the proxy can serve after a limit, from the catalogue
     /// of `access_key` (`None`: the profile's first key). A key the profile
     /// does not have is rejected rather than read as the first.

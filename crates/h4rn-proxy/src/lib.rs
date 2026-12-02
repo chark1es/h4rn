@@ -12,6 +12,7 @@
 
 #![deny(missing_docs)]
 
+mod account_limits;
 mod error;
 mod failover;
 mod limits;
@@ -24,6 +25,7 @@ mod secret;
 mod service;
 mod snapshot;
 
+pub use account_limits::read_account_limits;
 pub use error::{ProxyError, ProxyErrorKind};
 pub use failover::{eligible_failovers, pick_failover};
 pub use limits::read_limits;
