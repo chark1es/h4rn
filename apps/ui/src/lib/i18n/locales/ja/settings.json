@@ -876,7 +876,7 @@
       "rename": "名前を変更",
       "renameLabel": "{{label}} の名前を変更",
       "replaceLabel": "{{label}} のキーを置き換え",
-      "removeLabel": "{{label}} を削除",
+      "actions": "{{label}} の操作",
       "add": "キーを追加",
       "addShort": "追加",
       "newTitle": "新しいキー",

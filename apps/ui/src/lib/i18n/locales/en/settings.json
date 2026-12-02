@@ -892,7 +892,7 @@
       "rename": "Rename",
       "renameLabel": "Rename {{label}}",
       "replaceLabel": "Replace the key for {{label}}",
-      "removeLabel": "Remove {{label}}",
+      "actions": "Actions for {{label}}",
       "add": "Add key",
       "addShort": "Add",
       "newTitle": "New key",

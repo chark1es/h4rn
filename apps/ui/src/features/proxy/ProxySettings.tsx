@@ -3,8 +3,11 @@ import {
   CircleCheckIcon,
   CircleDotIcon,
   KeyRoundIcon,
+  MoreHorizontalIcon,
+  PencilIcon,
   PlusIcon,
   RefreshCwIcon,
+  Trash2Icon,
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
@@ -14,6 +17,7 @@ import { ChipSelect } from "@/components/common/ChipSelect";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Switch } from "@/components/ui/switch";
 import type {
   AgentState,
@@ -642,18 +646,6 @@ function AccessKeyRow({
               <KeyRoundIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
               {t("proxy.storedOn", { host })}
             </span>
-            <span style={{ flex: 1 }} />
-            <button
-              type="button"
-              className="q-btn ghost"
-              onClick={() => {
-                setValue(accessKey.label);
-                setMode("rename");
-              }}
-              aria-label={t("proxy.keys.renameLabel", { label: accessKey.label })}
-            >
-              {t("proxy.keys.rename")}
-            </button>
             <button
               type="button"
               className="q-btn secondary"
@@ -662,19 +654,40 @@ function AccessKeyRow({
             >
               {t("proxy.replace")}
             </button>
-            <button
-              type="button"
-              className="q-btn danger"
-              onClick={() =>
-                void updateProxyProfile(
-                  profile.id,
-                  proxyPatch({ remove_access_keys: [accessKey.id] }),
-                )
-              }
-              aria-label={t("proxy.keys.removeLabel", { label: accessKey.label })}
-            >
-              {t("common:remove")}
-            </button>
+            {/* Rename and Remove fold into a menu so the row fits the
+                settings column in every language. */}
+            <Menu>
+              <MenuTrigger
+                className="q-ibtn"
+                aria-label={t("proxy.keys.actions", { label: accessKey.label })}
+              >
+                <MoreHorizontalIcon className="q-icon" aria-hidden />
+              </MenuTrigger>
+              <MenuContent align="end" className="w-44">
+                <MenuItem
+                  icon={<PencilIcon />}
+                  onClick={() => {
+                    setValue(accessKey.label);
+                    setMode("rename");
+                  }}
+                >
+                  {t("proxy.keys.rename")}
+                </MenuItem>
+                <MenuSeparator />
+                <MenuItem
+                  icon={<Trash2Icon />}
+                  destructive
+                  onClick={() =>
+                    void updateProxyProfile(
+                      profile.id,
+                      proxyPatch({ remove_access_keys: [accessKey.id] }),
+                    )
+                  }
+                >
+                  {t("common:remove")}
+                </MenuItem>
+              </MenuContent>
+            </Menu>
           </>
         ) : (
           <form
@@ -744,6 +757,7 @@ function AddAccessKey({ profile }: { profile: ProxyProfile }) {
       </div>
       <form
         className="ctl"
+        style={{ display: "block" }}
         onSubmit={(event) => {
           event.preventDefault();
           if (!label.trim() || !key.trim()) return;
@@ -755,33 +769,38 @@ function AddAccessKey({ profile }: { profile: ProxyProfile }) {
           });
         }}
       >
-        <input
-          className="q-input"
-          style={{ maxWidth: 140 }}
-          value={label}
-          onChange={(event) => setLabel(event.target.value)}
-          placeholder={t("proxy.keys.labelPlaceholder")}
-          aria-label={t("proxy.keys.newLabelLabel")}
-          maxLength={64}
-          // biome-ignore lint/a11y/noAutofocus: the form the person just opened
-          autoFocus
-        />
-        <input
-          className="q-input q-mono"
-          type="password"
-          value={key}
-          onChange={(event) => setKey(event.target.value)}
-          placeholder={t("proxy.storedOn", { host })}
-          aria-label={t("proxy.keys.secretLabel", {
-            label: label.trim() || t("proxy.keys.labelPlaceholder"),
-          })}
-        />
-        <button type="submit" className="q-btn primary" disabled={!label.trim() || !key.trim()}>
-          {t("proxy.keys.addShort")}
-        </button>
-        <button type="button" className="q-btn ghost" onClick={close}>
-          {t("common:cancel")}
-        </button>
+        <div className="q-keydrafts">
+          <div className="row">
+            <input
+              className="q-input lbl"
+              value={label}
+              onChange={(event) => setLabel(event.target.value)}
+              placeholder={t("proxy.keys.labelPlaceholder")}
+              aria-label={t("proxy.keys.newLabelLabel")}
+              maxLength={64}
+              // biome-ignore lint/a11y/noAutofocus: the form the person just opened
+              autoFocus
+            />
+            <input
+              className="q-input q-mono"
+              type="password"
+              value={key}
+              onChange={(event) => setKey(event.target.value)}
+              placeholder={t("proxy.storedOn", { host })}
+              aria-label={t("proxy.keys.secretLabel", {
+                label: label.trim() || t("proxy.keys.labelPlaceholder"),
+              })}
+            />
+          </div>
+        </div>
+        <div className="flex gap-2 justify-end" style={{ marginTop: 8 }}>
+          <button type="button" className="q-btn ghost" onClick={close}>
+            {t("common:cancel")}
+          </button>
+          <button type="submit" className="q-btn primary" disabled={!label.trim() || !key.trim()}>
+            {t("proxy.keys.addShort")}
+          </button>
+        </div>
       </form>
     </div>
   );
@@ -838,7 +857,7 @@ function HarnessRow({ profile, harness }: { profile: ProxyProfile; harness: Harn
             disabled={saving}
             onCheckedChange={() => void setHarnessOverride(profile.id, harness, !enabled)}
           />
-          {several && override ? (
+          {several && enabled && override ? (
             <ChipSelect
               size="chip"
               label={t("proxy.harness.keyLabel", { harness: HARNESS_LABELS[harness] })}

@@ -908,7 +908,7 @@
       "rename": "Cambiar nombre",
       "renameLabel": "Cambiar el nombre de {{label}}",
       "replaceLabel": "Sustituir la clave de {{label}}",
-      "removeLabel": "Quitar {{label}}",
+      "actions": "Acciones de {{label}}",
       "add": "Añadir clave",
       "addShort": "Añadir",
       "newTitle": "Clave nueva",

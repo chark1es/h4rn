@@ -876,7 +876,7 @@
       "rename": "重命名",
       "renameLabel": "重命名 {{label}}",
       "replaceLabel": "替换 {{label}} 的密钥",
-      "removeLabel": "移除 {{label}}",
+      "actions": "{{label}} 的操作",
       "add": "添加密钥",
       "addShort": "添加",
       "newTitle": "新密钥",
