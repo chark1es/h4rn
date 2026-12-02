@@ -523,6 +523,12 @@ impl ProxyService {
         }
     }
 
+    /// The profile's revision: it moves on every edit or removal, so a read
+    /// started against older settings can tell it was superseded.
+    pub fn profile_generation(&self, id: &ProxyProfileId) -> u64 {
+        self.catalog_state().generation(id.as_str())
+    }
+
     /// Reads how much is left on every credential the profile holds
     /// (ADR-063). A profile that cannot be read comes back as a source whose
     /// `state` says why; only an unknown profile is an error. `harnesses` is

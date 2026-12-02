@@ -72,6 +72,10 @@ const PROXY_BACKSTOP: Duration = Duration::from_secs(30);
 /// The local source's id.
 const LOCAL_ID: &str = "local";
 
+/// How many times a caller reads again after profile edits superseded the
+/// read it waited on, before it leaves the source out.
+const MAX_SUPERSEDED_READS: usize = 3;
+
 /// One source's read: `None` for a local source with nothing to report, or
 /// a profile that no longer exists.
 type SourceRead = Option<AccountLimitSource>;
@@ -105,13 +109,22 @@ impl Plan {
 struct Cached {
     read: SourceRead,
     at: Instant,
+    /// The profile revision the read was made against (0 for local).
+    generation: u64,
+}
+
+/// A read running for one key; it settles with `Some(read)`.
+struct Inflight {
+    done: watch::Receiver<Option<SourceRead>>,
+    /// The profile revision it reads against (0 for local).
+    generation: u64,
 }
 
 #[derive(Default)]
 struct State {
     cache: HashMap<String, Cached>,
-    /// The read running for each key; it settles with `Some(read)`.
-    inflight: HashMap<String, watch::Receiver<Option<SourceRead>>>,
+    /// The read running for each key.
+    inflight: HashMap<String, Inflight>,
     /// The sources that failed in the last background read.
     failed: HashSet<String>,
     /// When this machine's snapshot was last pushed.
@@ -501,50 +514,112 @@ impl AccountLimitService {
 
     /// One source: from the cache when it is fresh enough, else from the
     /// read in flight for it, else from a new read.
+    ///
+    /// A proxy read belongs to the profile revision it started under. An
+    /// edit (a new URL, a removed management key) supersedes it: its answer
+    /// is never cached, a new caller starts a read of its own, and a caller
+    /// that was waiting on it reads again, so an old proxy's accounts are
+    /// never shown or pushed under the edited profile.
     async fn source(self: &Arc<Self>, plan: Plan, refresh: bool) -> SourceRead {
         let key = plan.key();
-        let mut done = {
-            let mut state = self.lock();
-            if let Some(cached) = state.cache.get(&key) {
-                let age = cached.at.elapsed();
-                let limit = if refresh { REFRESH_INTERVAL } else { CACHE_TTL };
-                if age < limit {
-                    return cached.read.clone();
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let generation = self.generation(&plan);
+            let mut done = {
+                let mut state = self.lock();
+                if let Some(cached) = state.cache.get(&key)
+                    && cached.generation == generation
+                {
+                    let age = cached.at.elapsed();
+                    let limit = if refresh { REFRESH_INTERVAL } else { CACHE_TTL };
+                    if age < limit {
+                        return cached.read.clone();
+                    }
+                }
+                match state.inflight.get(&key) {
+                    Some(inflight) if inflight.generation == generation => inflight.done.clone(),
+                    _ => self.start_read(&mut state, &plan, &key, generation),
+                }
+            };
+            let read = match done.wait_for(Option::is_some).await {
+                Ok(read) => read.clone().flatten(),
+                // The read's task ended without an answer (it panicked).
+                Err(_) => {
+                    let mut state = self.lock();
+                    if state
+                        .inflight
+                        .get(&key)
+                        .is_some_and(|inflight| inflight.generation == generation)
+                    {
+                        state.inflight.remove(&key);
+                    }
+                    return None;
+                }
+            };
+            if self.generation(&plan) == generation {
+                return read;
+            }
+            if attempts >= MAX_SUPERSEDED_READS {
+                // Never an answer about superseded settings.
+                return None;
+            }
+        }
+    }
+
+    /// Starts reading `plan` on a task of its own, under `generation`.
+    fn start_read(
+        self: &Arc<Self>,
+        state: &mut State,
+        plan: &Plan,
+        key: &str,
+        generation: u64,
+    ) -> watch::Receiver<Option<SourceRead>> {
+        let (sender, receiver) = watch::channel(None);
+        state.inflight.insert(
+            key.to_owned(),
+            Inflight {
+                done: receiver.clone(),
+                generation,
+            },
+        );
+        let service = Arc::clone(self);
+        let task_key = key.to_owned();
+        let plan = plan.clone();
+        tokio::spawn(async move {
+            let read = service.read(&plan).await;
+            {
+                let current = service.generation(&plan);
+                let mut state = service.lock();
+                if current == generation {
+                    state.cache.insert(
+                        task_key.clone(),
+                        Cached {
+                            read: read.clone(),
+                            at: Instant::now(),
+                            generation,
+                        },
+                    );
+                }
+                if state
+                    .inflight
+                    .get(&task_key)
+                    .is_some_and(|inflight| inflight.generation == generation)
+                {
+                    state.inflight.remove(&task_key);
                 }
             }
-            match state.inflight.get(&key) {
-                Some(done) => done.clone(),
-                None => {
-                    let (sender, receiver) = watch::channel(None);
-                    state.inflight.insert(key.clone(), receiver.clone());
-                    let service = Arc::clone(self);
-                    let task_key = key.clone();
-                    tokio::spawn(async move {
-                        let read = service.read(&plan).await;
-                        {
-                            let mut state = service.lock();
-                            state.cache.insert(
-                                task_key.clone(),
-                                Cached {
-                                    read: read.clone(),
-                                    at: Instant::now(),
-                                },
-                            );
-                            state.inflight.remove(&task_key);
-                        }
-                        let _ = sender.send(Some(read));
-                    });
-                    receiver
-                }
-            }
-        };
-        match done.wait_for(Option::is_some).await {
-            Ok(read) => read.clone().flatten(),
-            // The read's task ended without an answer (it panicked).
-            Err(_) => {
-                self.lock().inflight.remove(&key);
-                None
-            }
+            let _ = sender.send(Some(read));
+        });
+        receiver
+    }
+
+    /// The revision a plan's read depends on: the profile's for a proxy, 0
+    /// for the local CLIs.
+    fn generation(&self, plan: &Plan) -> u64 {
+        match plan {
+            Plan::Local(_) => 0,
+            Plan::Proxy { id, .. } => self.proxy.profile_generation(id),
         }
     }
 
@@ -1010,6 +1085,88 @@ mod tests {
         let pushed = serde_json::to_string(&remote.pushes()).expect("json");
         assert!(!pushed.contains(&secret), "{pushed}");
         assert!(!pushed.contains("upstream.example"), "{pushed}");
+    }
+
+    /// A CLIProxyAPI management API listing one credential, `auth_index`,
+    /// after `delay`.
+    async fn hub(auth_index: &str, delay: Duration) -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v0/management/auth-files"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(delay)
+                    .set_body_json(serde_json::json!({"files": [
+                        {"auth_index": auth_index, "provider": "gemini", "label": auth_index}
+                    ]})),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn a_proxy_read_superseded_by_a_profile_edit_is_never_shown_or_cached() {
+        let old = hub("old-proxy", Duration::from_millis(800)).await;
+        let new = hub("new-proxy", Duration::ZERO).await;
+        let (service, _dir) = service(None);
+        let profile = service
+            .proxy
+            .add_profile(h4rn_protocol::ProxyProfileDraft {
+                name: "home".into(),
+                base_url: format!("{}/v1", old.uri()),
+                management_key: Some(["mgmt", "fixture"].join("-")),
+                api_key: None,
+                access_keys: Vec::new(),
+                default: false,
+            })
+            .expect("profile");
+        let pending = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.report(false).await }
+        });
+        while old.received_requests().await.unwrap_or_default().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Edited while the old proxy is still answering.
+        service
+            .proxy
+            .update_profile(
+                &profile.id,
+                h4rn_protocol::ProxyProfilePatch {
+                    name: None,
+                    base_url: Some(format!("{}/v1", new.uri())),
+                    management_key: None,
+                    clear_management_key: false,
+                    api_key: None,
+                    clear_api_key: false,
+                    default: None,
+                    add_access_keys: Vec::new(),
+                    update_access_keys: Vec::new(),
+                    remove_access_keys: Vec::new(),
+                },
+            )
+            .expect("edit");
+        let accounts = |report: &AccountLimitsReport| -> Vec<String> {
+            report
+                .sources
+                .iter()
+                .filter(|source| source.kind == AccountLimitSourceKind::Proxy)
+                .flat_map(|source| source.accounts.iter().map(|a| a.id.clone()))
+                .collect()
+        };
+        let report = pending.await.expect("report");
+        assert_eq!(accounts(&report), ["new-proxy"], "{report:?}");
+        // The old read's answer did not land in the cache either.
+        let report = service.report(false).await;
+        assert_eq!(accounts(&report), ["new-proxy"]);
+        assert_eq!(
+            old.received_requests().await.unwrap_or_default().len(),
+            1,
+            "the old proxy was read once"
+        );
     }
 
     #[test]
