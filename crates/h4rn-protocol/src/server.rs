@@ -198,6 +198,15 @@ pub enum ResponseBody {
         #[serde(default = "legacy_thread_lifecycle")]
         #[ts(as = "Option<u32>", optional)]
         thread_lifecycle: u32,
+        /// Whether the daemon answers `GetAccountLimits` and its settings
+        /// requests (ADR-063/064).
+        ///
+        /// A daemon that predates them omits it (`false`): it cannot parse
+        /// those requests and answers them with an error the client cannot
+        /// match to the request, so a client checks this before asking.
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        account_limits: bool,
     },
     /// Host list.
     Hosts {
@@ -1633,12 +1642,15 @@ mod tests {
                 daemon_machine_id,
                 daemon_timezone,
                 thread_lifecycle,
+                account_limits,
                 ..
             } => {
                 assert_eq!(daemon_machine_id, None);
                 assert_eq!(daemon_timezone, "");
                 // An older daemon speaks ADR-004's three tabs.
                 assert_eq!(thread_lifecycle, 1);
+                // ... and reads no account limits.
+                assert!(!account_limits);
             }
             other => panic!("unexpected body: {other:?}"),
         }

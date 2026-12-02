@@ -676,9 +676,11 @@ async fn creates_streams_and_moves_between_active_pinned_and_settled() {
         ResponseBody::Hello {
             protocol_version,
             hosts,
+            account_limits,
             ..
         } => {
             assert_eq!(protocol_version, h4rn_protocol::PROTOCOL_VERSION);
+            assert!(account_limits, "this daemon reads account limits");
             assert!(hosts[0].online);
             assert_eq!(hosts[0].host_id, host);
             assert!(hosts[0].harnesses.contains(&HarnessKind::ClaudeCode));

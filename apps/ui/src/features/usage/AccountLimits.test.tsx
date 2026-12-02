@@ -545,6 +545,46 @@ describe("the Limits view across machines", () => {
   });
 });
 
+describe("the Limits view's failures", () => {
+  it("tries again from the daemon's cache after a failed read", async () => {
+    mock.responses = new Proxy(mock.responses, {
+      get(target, key: string) {
+        if (key === "get_account_limits") throw new Error("timed out");
+        return target[key];
+      },
+    });
+    render(<UsagePage />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Limits" }));
+    });
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    mock.requests.length = 0;
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    expect(mock.requests).toContainEqual({ type: "get_account_limits", refresh: false });
+    expect(mock.requests).not.toContainEqual({ type: "get_account_limits", refresh: true });
+  });
+
+  it("says an older daemon cannot read account limits, without a retry", async () => {
+    const { clientProto, H4rnRequestError } = await import("@/lib/client/errors");
+    mock.responses = new Proxy(mock.responses, {
+      get(target, key: string) {
+        if (key === "get_account_limits") {
+          throw new H4rnRequestError(clientProto("unsupported", "accountLimitsUnsupported"));
+        }
+        return target[key];
+      },
+    });
+    render(<UsagePage />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Limits" }));
+    });
+    expect(await screen.findByText("This daemon can't read account limits.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+});
+
 describe("the background check setting", () => {
   beforeEach(() => {
     mock.responses.get_limits = {

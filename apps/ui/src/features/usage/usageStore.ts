@@ -16,7 +16,7 @@ import type {
   UsageReport,
   UsageScope,
 } from "@/gen";
-import { toProtoError } from "@/lib/client/errors";
+import { clientSource, toProtoError } from "@/lib/client/errors";
 import { onAccountLimitsFrame, onUsageFrame } from "@/lib/client/frames";
 import {
   applyLimitObservation,
@@ -73,6 +73,8 @@ export type UsageState = {
   accountLimitsSettings: AccountLimitsSettings | null;
   accountLimitsSettingsSaving: boolean;
   accountLimitsSettingsError: ProtoError | null;
+  /** The daemon predates account limits (`hello.account_limits`); nothing is asked. */
+  accountLimitsUnsupported: boolean;
   live: Record<ThreadId, LiveUsage>;
   pending: Record<ThreadId, "cancel" | "resume" | "failover" | undefined>;
   /** What each limit-hit thread could fail over to, as the daemon last said. */
@@ -128,6 +130,7 @@ function initialState(): UsageState {
     accountLimitsSettings: null,
     accountLimitsSettingsSaving: false,
     accountLimitsSettingsError: null,
+    accountLimitsUnsupported: false,
     live: {},
     pending: {},
     failover: {},
@@ -147,6 +150,20 @@ let accountLimitsRequest = 0;
 
 /** The daemon caches a read for about a minute; asking sooner returns the same report. */
 const ACCOUNT_LIMITS_FRESH_MS = 60_000;
+
+/**
+ * How long a Limits read may take. A cold read legitimately waits up to the
+ * daemon's 30 s per-source backstop, then up to 5 s each to share it with and
+ * read other machines from Connect, so the default 10 s would give up on an
+ * answer that is on its way.
+ */
+export const ACCOUNT_LIMITS_TIMEOUT_MS = 50_000;
+
+/** Whether `error` is the client refusing a request an older daemon cannot parse. */
+function isUnsupported(error: unknown): boolean {
+  const proto = toProtoError(error);
+  return clientSource(proto)?.kind === "accountLimitsUnsupported";
+}
 
 function setState(next: UsageState): void {
   state = next;
@@ -283,15 +300,25 @@ export async function loadAccountLimits(refresh = false): Promise<void> {
   const request = ++accountLimitsRequest;
   patch({ accountLimitsLoading: true, accountLimitsError: null });
   try {
-    const response = await getClient().request({ type: "get_account_limits", refresh });
+    const response = await getClient().request(
+      { type: "get_account_limits", refresh },
+      { timeoutMs: ACCOUNT_LIMITS_TIMEOUT_MS },
+    );
     if (request !== accountLimitsRequest) return;
     if (response.type !== "account_limits") {
       patch({ accountLimitsLoading: false });
       return;
     }
-    takeAccountLimits(response.report, { accountLimitsLoading: false });
+    takeAccountLimits(response.report, {
+      accountLimitsLoading: false,
+      accountLimitsUnsupported: false,
+    });
   } catch (error) {
     if (request !== accountLimitsRequest) return;
+    if (isUnsupported(error)) {
+      patch({ accountLimitsLoading: false, accountLimitsError: null, accountLimitsUnsupported: true });
+      return;
+    }
     patch({ accountLimitsLoading: false, accountLimitsError: toProtoError(error) });
   }
 }
@@ -301,8 +328,16 @@ export async function loadAccountLimitsSettings(): Promise<void> {
   try {
     const response = await getClient().request({ type: "get_account_limits_settings" });
     if (response.type !== "account_limits_settings") return;
-    patch({ accountLimitsSettings: response.settings, accountLimitsSettingsError: null });
+    patch({
+      accountLimitsSettings: response.settings,
+      accountLimitsSettingsError: null,
+      accountLimitsUnsupported: false,
+    });
   } catch (error) {
+    if (isUnsupported(error)) {
+      patch({ accountLimitsSettingsError: null, accountLimitsUnsupported: true });
+      return;
+    }
     patch({ accountLimitsSettingsError: toProtoError(error) });
   }
 }

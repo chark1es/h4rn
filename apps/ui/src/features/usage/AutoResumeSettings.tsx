@@ -45,11 +45,15 @@ function AccountLimitsCheck() {
   const settings = useUsage((state) => state.accountLimitsSettings);
   const saving = useUsage((state) => state.accountLimitsSettingsSaving);
   const error = useUsage((state) => state.accountLimitsSettingsError);
+  const unsupported = useUsage((state) => state.accountLimitsUnsupported);
   const connection = useApp((state) => state.connection.status);
 
   useEffect(() => {
     if (connection === "online") void loadAccountLimitsSettings();
   }, [connection]);
+
+  // A daemon older than account limits has no interval to set.
+  if (unsupported) return null;
 
   return (
     <div className="q-group">

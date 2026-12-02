@@ -3433,9 +3433,25 @@ persisted in `<data_dir>/account-limits-settings.json` and changed with
 `GetAccountLimitsSettings` (view) / `SetAccountLimitsSettings` (admin). The
 first read is 15 s after start; a read in which a source failed in a way a retry
 can fix (unreachable, or an account error other than an expired sign-in)
-re-reads only those sources 30 s later, once. A new interval re-plans from the
-last read. Each background read and each refresh is sent to clients as
+re-reads only those sources 30 s later, once. The next read is always the last
+one plus the interval set now, so a change made while a read runs takes effect
+when it ends. Each background read and each refresh is sent to clients as
 `ServerFrame::AccountLimitsChanged { report }` (already merged) on the `usage`
 topic; a slow client skips to the newest. The existing cache, in-flight
 sharing and 10 s refresh throttle still apply, so a poll and a request never
-read one source twice at once.
+read one source twice at once. A proxy read belongs to the profile revision it
+started under; an edit makes it uncacheable and callers waiting on it read again.
+
+**Older daemons and slow reads.** `hello.account_limits` (absent, so `false`,
+from a daemon that predates it) says whether the daemon answers the three
+account-limit requests. An older daemon cannot parse them and replies with an
+error whose id the client cannot match, so the client refuses them itself and
+the page says the daemon cannot read account limits, with no retry. A cold read
+may take the 30 s source backstop plus 5 s each for Connect's push and read, so
+the page asks with a 50 s timeout, and its Try again asks for the daemon's
+cached answer instead of starting another slow read.
+
+**Diagnostics.** Everything an account-limits read reports, logs or shares is
+fixed words chosen by h4rn: a local CLI's error text, stderr and paths are
+never copied (stderr only spots a rejected flag), and a failed Connect call
+keeps only an HTTP status, never a refresh body or a URL.

@@ -177,7 +177,16 @@ daemon_timezone: string,
  * `5` makes `CreateThread` idempotent by its `start_id` and echoes
  * the id on the new thread's summary (ADR-062).
  */
-thread_lifecycle?: number, } | { "type": "hosts", 
+thread_lifecycle?: number, 
+/**
+ * Whether the daemon answers `GetAccountLimits` and its settings
+ * requests (ADR-063/064).
+ *
+ * A daemon that predates them omits it (`false`): it cannot parse
+ * those requests and answers them with an error the client cannot
+ * match to the request, so a client checks this before asking.
+ */
+account_limits?: boolean, } | { "type": "hosts", 
 /**
  * Reachable hosts.
  */

@@ -111,11 +111,22 @@ export function AccountLimitsRemoteNote({ phone = false }: { phone?: boolean }) 
 
 /** How much is left on every account a harness here uses, one section per source. */
 export function AccountLimits({ phone = false }: { phone?: boolean }) {
-  const { t } = useTranslation(["usage", "common"]);
+  const { t } = useTranslation(["usage", "common", "shell"]);
   const report = useUsage((state) => state.accountLimits);
   const loading = useUsage((state) => state.accountLimitsLoading);
   const error = useUsage((state) => state.accountLimitsError);
+  const unsupported = useUsage((state) => state.accountLimitsUnsupported);
   const now = useNow(30_000);
+
+  if (unsupported) {
+    const body = (
+      <div className="q-empty" style={{ padding: phone ? "20px 16px" : "28px 0" }}>
+        <h3>{t("shell:errors.accountLimitsUnsupported.message")}</h3>
+        <p>{t("shell:errors.accountLimitsUnsupported.hint")}</p>
+      </div>
+    );
+    return phone ? <div className="q-ph-group">{body}</div> : <div className="q-sec">{body}</div>;
+  }
 
   if (!report) {
     if (error && !loading) {
@@ -123,10 +134,12 @@ export function AccountLimits({ phone = false }: { phone?: boolean }) {
         <div className="q-empty" style={{ padding: phone ? "20px 16px" : "28px 0" }}>
           <p className="m-0">{error.message}</p>
           <p className="q-faint m-0">{error.hint ?? t("accountLimits.errorHint")}</p>
+          {/* The daemon may have finished the timed-out read meanwhile: ask
+              for its cached answer rather than starting another slow read. */}
           <button
             type="button"
             className="q-btn secondary"
-            onClick={() => void loadAccountLimits(true)}
+            onClick={() => void loadAccountLimits(false)}
           >
             {t("common:tryAgain")}
           </button>

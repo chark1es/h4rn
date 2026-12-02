@@ -34,7 +34,10 @@ vi.mock("@/lib/client/frames", () => ({
   },
 }));
 
+const { clientProto, H4rnRequestError } = await import("@/lib/client/errors");
+
 const {
+  ACCOUNT_LIMITS_TIMEOUT_MS,
   cancelResume,
   failOver,
   loadFailoverOptions,
@@ -334,11 +337,27 @@ describe("account limits", () => {
   it("asks for a fresh read only when refreshing", async () => {
     request.mockResolvedValue({ type: "account_limits", report: accountLimits("a") });
     await loadAccountLimits();
-    expect(request).toHaveBeenLastCalledWith({ type: "get_account_limits", refresh: false });
+    // A cold read may take the daemon's whole backstop: the request waits
+    // longer than the client's default.
+    const timeout = { timeoutMs: ACCOUNT_LIMITS_TIMEOUT_MS };
+    expect(ACCOUNT_LIMITS_TIMEOUT_MS).toBeGreaterThan(40_000);
+    expect(request).toHaveBeenLastCalledWith({ type: "get_account_limits", refresh: false }, timeout);
     await loadAccountLimits(true);
-    expect(request).toHaveBeenLastCalledWith({ type: "get_account_limits", refresh: true });
+    expect(request).toHaveBeenLastCalledWith({ type: "get_account_limits", refresh: true }, timeout);
     expect(getUsageState().accountLimits?.sources[0]?.label).toBe("a");
     expect(getUsageState().accountLimitsLoading).toBe(false);
+  });
+
+  it("marks an older daemon unsupported instead of failing", async () => {
+    request.mockRejectedValue(
+      new H4rnRequestError(clientProto("unsupported", "accountLimitsUnsupported")),
+    );
+    await loadAccountLimits();
+    expect(getUsageState().accountLimitsUnsupported).toBe(true);
+    expect(getUsageState().accountLimitsError).toBeNull();
+    expect(getUsageState().accountLimitsLoading).toBe(false);
+    await loadAccountLimitsSettings();
+    expect(getUsageState().accountLimitsSettingsError).toBeNull();
   });
 
   it("ignores an answer that arrives after a newer request's", async () => {

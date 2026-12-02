@@ -2413,6 +2413,7 @@ class MockDaemon {
           hosts: this.hosts,
           daemon_timezone: "Europe/Berlin",
           thread_lifecycle: 4,
+          account_limits: true,
         });
         return;
       case "list_hosts":

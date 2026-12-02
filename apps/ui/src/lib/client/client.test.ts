@@ -12,7 +12,7 @@ import type {
 
 import { setLocalePreference } from "@/lib/i18n";
 import { chunkText, H4rnClient } from "./client";
-import { errorWords, H4rnRequestError } from "./errors";
+import { clientSource, errorWords, H4rnRequestError } from "./errors";
 import type { EventEnvelope, ReadyInfo, Transport, TransportHandlers } from "./types";
 import { isProtocolToken } from "./ws";
 
@@ -263,6 +263,58 @@ describe("H4rnClient", () => {
     };
     expect((await readyWith(hello)).threadLifecycle).toBe(1);
     expect((await readyWith({ ...hello, thread_lifecycle: 2 })).threadLifecycle).toBe(2);
+  });
+
+  it("refuses account-limit requests at once when the daemon predates them", async () => {
+    // The default hello omits `account_limits`, like a daemon from before it.
+    const { client, transports } = harness(undefined, { requestTimeoutMs: 60_000 });
+    client.start();
+    const started = Date.now();
+    const error = await client
+      .request({ type: "get_account_limits", refresh: false })
+      .catch((caught: unknown) => caught);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(error).toBeInstanceOf(H4rnRequestError);
+    expect((error as H4rnRequestError).proto.code).toBe("unsupported");
+    expect(clientSource((error as H4rnRequestError).proto)?.kind).toBe(
+      "accountLimitsUnsupported",
+    );
+    // Nothing the older daemon would answer with an unmatched id was sent.
+    expect(transports[0]!.sent.map((frame) => frame.body.type)).not.toContain(
+      "get_account_limits",
+    );
+    await expect(client.request({ type: "get_account_limits_settings" })).rejects.toBeInstanceOf(
+      H4rnRequestError,
+    );
+    client.stop();
+
+    // A daemon that reports the capability is asked.
+    const current = harness(
+      () =>
+        new FakeTransport((frame, reply) => {
+          if (frame.body.type === "hello") {
+            reply({
+              type: "hello",
+              protocol_version: 1,
+              server_version: "test",
+              device_id: "dev_test",
+              daemon_machine_id: null,
+              local_host: "host_test",
+              hosts: [],
+              daemon_timezone: "Europe/Berlin",
+              account_limits: true,
+            });
+            return true;
+          }
+          if (frame.body.type !== "get_account_limits_settings") return false;
+          reply({ type: "account_limits_settings", settings: { refresh_interval: "off" } });
+          return true;
+        }),
+    );
+    current.client.start();
+    const answer = await current.client.request({ type: "get_account_limits_settings" });
+    expect(answer.type).toBe("account_limits_settings");
+    current.client.stop();
   });
 
   it("correlates responses by frame id regardless of arrival order", async () => {

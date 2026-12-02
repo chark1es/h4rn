@@ -1708,6 +1708,7 @@ impl Connection {
                             hosts: self.state.hosts.client_summaries(),
                             daemon_timezone: crate::schedules::daemon_timezone().1,
                             thread_lifecycle: h4rn_protocol::THREAD_LIFECYCLE,
+                            account_limits: true,
                         })
                     }
                 }

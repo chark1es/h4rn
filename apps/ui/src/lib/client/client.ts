@@ -35,6 +35,13 @@ import type {
 } from "./types";
 import { WebSocketTransport } from "./ws";
 
+/** Requests only a daemon that reports `hello.account_limits` understands. */
+const ACCOUNT_LIMIT_REQUESTS: ReadonlySet<ClientRequest["type"]> = new Set([
+  "get_account_limits",
+  "get_account_limits_settings",
+  "set_account_limits_settings",
+]);
+
 type ResponseOfRest<T extends ClientRequest["type"]> = T extends "hello" | "list_harness_models"
   ? Extract<ResponseBody, { type: T extends "hello" ? "hello" : "harness_models" }>
   : T extends "subscribe"
@@ -598,6 +605,13 @@ export class H4rnClient {
     timer: ReturnType<typeof setTimeout>;
   }>();
   private everReady = false;
+  /**
+   * Whether the daemon answers the account-limit requests (`hello.account_limits`).
+   * An older daemon cannot parse them and replies with an error the client
+   * cannot match to its request, so they are refused here instead of waiting
+   * out the timeout.
+   */
+  private accountLimitsSupported = false;
   private snapshot: ConnectionSnapshot;
   private readonly transportFactory: (context: {
     url: string;
@@ -749,6 +763,9 @@ export class H4rnClient {
     const timeoutMs = options.timeoutMs ?? this.options.requestTimeoutMs;
     const deadline = Date.now() + timeoutMs;
     await this.untilHandshaken(timeoutMs);
+    if (ACCOUNT_LIMIT_REQUESTS.has(body.type) && !this.accountLimitsSupported) {
+      throw new H4rnRequestError(clientProto("unsupported", "accountLimitsUnsupported"));
+    }
     try {
       return await this.dispatch(body, { timeoutMs: Math.max(1, deadline - Date.now()) });
     } catch (error) {
@@ -925,6 +942,7 @@ export class H4rnClient {
       if (hello.type !== "hello") {
         throw new H4rnRequestError(clientProto("internal", "helloUnexpected"));
       }
+      this.accountLimitsSupported = hello.account_limits ?? false;
 
       const reconnected = this.everReady;
       this.everReady = true;
