@@ -113,14 +113,30 @@ type SourceRead = Option<AccountLimitSource>;
 struct Versioned {
     read: SourceRead,
     generation: u64,
+    /// Whether the answer came from a read (one this caller started or
+    /// waited on), not from the cache.
+    read_now: bool,
+}
+
+/// What a publication produced.
+struct Published {
+    /// The merged report.
+    report: AccountLimitsReport,
+    /// The cache keys of the sources shown failing in a way a retry may fix.
+    failed: HashSet<String>,
+    /// The cache keys of the sources this publication actually read.
+    attempted: HashSet<String>,
 }
 
 /// This machine's sources as read, with what publishing them depends on.
 struct LocalRead {
     report: AccountLimitsReport,
     /// The cache keys of the sources whose read failed and may succeed on a
-    /// retry.
+    /// retry, whether read now or answered from the cache.
     failed: HashSet<String>,
+    /// The cache keys of the sources actually read for this report (not
+    /// answered from the cache).
+    attempted: HashSet<String>,
     /// Every source read: its plan, its id and the revision its read was
     /// made under (0 for local).
     reads: Vec<(Plan, String, u64)>,
@@ -201,16 +217,19 @@ enum Refresh {
     None,
     /// Every source (still at most once per [`REFRESH_INTERVAL`]).
     All,
-    /// Only these sources.
+    /// Only these sources (a retry); every other source keeps its last
+    /// read, however old, so the retry reads nothing it was not due to.
     Keys(HashSet<String>),
 }
 
 impl Refresh {
-    fn covers(&self, key: &str) -> bool {
+    /// How old a cached read of `key` may be and still answer.
+    fn max_age(&self, key: &str) -> Duration {
         match self {
-            Self::None => false,
-            Self::All => true,
-            Self::Keys(keys) => keys.contains(key),
+            Self::None => CACHE_TTL,
+            Self::All => REFRESH_INTERVAL,
+            Self::Keys(keys) if keys.contains(key) => REFRESH_INTERVAL,
+            Self::Keys(_) => Duration::MAX,
         }
     }
 }
@@ -320,7 +339,7 @@ impl AccountLimitService {
     /// machine's snapshot to connect.
     pub async fn report(self: &Arc<Self>, refresh: bool) -> AccountLimitsReport {
         let refresh_kind = if refresh { Refresh::All } else { Refresh::None };
-        self.publish(refresh_kind, refresh).await.0
+        self.publish(refresh_kind, refresh).await.report
     }
 
     /// Reads this machine's sources, merges other machines' in and, when
@@ -338,20 +357,18 @@ impl AccountLimitService {
     /// the sources that are still out of date are left out. So nothing
     /// uploaded or broadcast was ever read under settings that had changed
     /// by then, and no correction is ever needed.
-    async fn publish(
-        self: &Arc<Self>,
-        refresh: Refresh,
-        share: bool,
-    ) -> (AccountLimitsReport, HashSet<String>) {
+    async fn publish(self: &Arc<Self>, refresh: Refresh, share: bool) -> Published {
         let _turn = if share {
             Some(self.publishing.lock().await)
         } else {
             None
         };
         let mut attempt = 0;
+        let mut attempted = HashSet::new();
         loop {
             attempt += 1;
             let mut local = self.local_report(refresh.clone()).await;
+            attempted.extend(local.attempted.drain());
             let (this, snapshots, state) = self.remote_snapshots().await;
             // The critical section: no edit lands until the report is out.
             let _profiles = self.proxy.hold_profiles().await;
@@ -389,7 +406,11 @@ impl AccountLimitService {
             if share {
                 let _ = self.changes.send(merged.clone());
             }
-            return (merged, local.failed);
+            return Published {
+                report: merged,
+                failed: local.failed,
+                attempted,
+            };
         }
     }
 
@@ -468,7 +489,9 @@ impl AccountLimitService {
     /// Only a failure a retry may fix counts (see [`read_failed`]); each
     /// one in a row doubles that source's wait, from
     /// [`poller::RETRY_DELAY`] up to [`poller::MAX_RETRY_DELAY`], and a
-    /// source that reads well again starts over.
+    /// source that reads well again starts over. Only a source this poll
+    /// actually read moves its count: one answered from the cache (another
+    /// source's retry shows every source's last read) keeps its schedule.
     async fn poll(self: &Arc<Self>, kind: poller::Poll) -> Option<Duration> {
         let now = Instant::now();
         let due: HashSet<String> = self
@@ -483,17 +506,23 @@ impl AccountLimitService {
             poller::Poll::RetryFailed if due.is_empty() => return self.next_retry(),
             poller::Poll::RetryFailed => Refresh::Keys(due.clone()),
         };
-        let (_, failed) = self.publish(refresh.clone(), true).await;
+        let Published {
+            failed, attempted, ..
+        } = self.publish(refresh, true).await;
         {
             let now = Instant::now();
             let mut state = self.lock();
-            // What this poll read: every source, or the due ones.
-            let read = |key: &str| refresh.covers(key);
-            state
-                .failing
-                .retain(|key, _| !read(key) || failed.contains(key));
+            // A source that reads well (now, or in the read the cache holds)
+            // or is no longer configured starts over.
+            state.failing.retain(|key, _| failed.contains(key));
             for key in failed {
+                let fresh = attempted.contains(&key);
                 let (count, at) = state.failing.entry(key).or_insert((0, now));
+                // A failure answered from the cache was counted when it was
+                // read; it only gets a schedule if it has none yet.
+                if !fresh && *count > 0 {
+                    continue;
+                }
                 *count += 1;
                 let wait = poller::RETRY_DELAY
                     .saturating_mul(1 << (*count - 1).min(16))
@@ -518,10 +547,16 @@ impl AccountLimitService {
     async fn local_report(self: &Arc<Self>, refresh: Refresh) -> LocalRead {
         let plans = self.plans();
         let reads = futures::future::join_all(plans.iter().map(|plan| {
-            let refresh = refresh.covers(&plan.key());
-            self.source(plan.clone(), refresh)
+            let max_age = refresh.max_age(&plan.key());
+            self.source(plan.clone(), max_age)
         }))
         .await;
+        let attempted: HashSet<String> = plans
+            .iter()
+            .zip(&reads)
+            .filter(|(_, read)| read.read_now)
+            .map(|(plan, _)| plan.key())
+            .collect();
         let failed: HashSet<String> = plans
             .iter()
             .zip(&reads)
@@ -565,6 +600,7 @@ impl AccountLimitService {
         LocalRead {
             report,
             failed,
+            attempted,
             reads: read_plans,
         }
     }
@@ -756,8 +792,8 @@ impl AccountLimitService {
         plans
     }
 
-    /// One source: from the cache when it is fresh enough, else from the
-    /// read in flight for it, else from a new read.
+    /// One source: from the cache when its read is under `max_age` old,
+    /// else from the read in flight for it, else from a new read.
     ///
     /// A proxy read belongs to the profile revision it started under. An
     /// edit (a new URL, a removed management key) supersedes it: its answer
@@ -768,7 +804,7 @@ impl AccountLimitService {
     /// Whether the answer came from the cache or a read, it is checked
     /// against the profile's revision as it is after the answer was taken,
     /// and the caller checks it again when it publishes.
-    async fn source(self: &Arc<Self>, plan: Plan, refresh: bool) -> Versioned {
+    async fn source(self: &Arc<Self>, plan: Plan, max_age: Duration) -> Versioned {
         let key = plan.key();
         let mut attempts = 0;
         loop {
@@ -776,10 +812,9 @@ impl AccountLimitService {
             let generation = self.generation(&plan);
             let cached_or_done = {
                 let mut state = self.lock();
-                let limit = if refresh { REFRESH_INTERVAL } else { CACHE_TTL };
                 match state.cache.get(&key) {
                     Some(cached)
-                        if cached.generation == generation && cached.at.elapsed() < limit =>
+                        if cached.generation == generation && cached.at.elapsed() < max_age =>
                     {
                         Ok(cached.read.clone())
                     }
@@ -791,6 +826,7 @@ impl AccountLimitService {
                     }),
                 }
             };
+            let read_now = cached_or_done.is_err();
             let read = match cached_or_done {
                 Ok(read) => read,
                 Err(mut done) => match done.wait_for(Option::is_some).await {
@@ -808,6 +844,7 @@ impl AccountLimitService {
                         return Versioned {
                             read: None,
                             generation,
+                            read_now,
                         };
                     }
                 },
@@ -816,13 +853,18 @@ impl AccountLimitService {
             // taking the answer (from the cache before the clearing task
             // ran, or from a read in flight).
             if self.generation(&plan) == generation {
-                return Versioned { read, generation };
+                return Versioned {
+                    read,
+                    generation,
+                    read_now,
+                };
             }
             if attempts >= MAX_SUPERSEDED_READS {
                 // Never an answer about superseded settings.
                 return Versioned {
                     read: None,
                     generation: self.generation(&plan),
+                    read_now,
                 };
             }
         }
@@ -2028,6 +2070,82 @@ mod tests {
         make_due(&service);
         assert_eq!(service.poll(poller::Poll::RetryFailed).await, None);
         assert!(service.lock().failing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn retrying_one_source_leaves_another_failing_sources_schedule_alone() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+        let limits = harness.account_limits();
+        limits.fail("the CLI stopped answering");
+        let down = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v0/management/auth-files"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&down)
+            .await;
+        let (service, _dir) = service_with(harness, None);
+        let profile = service
+            .proxy
+            .add_profile(profile_draft("b", &down))
+            .await
+            .expect("profile");
+        let local = Plan::Local(vec![HarnessKind::Codex]).key();
+        let hub = format!("proxy:{}", profile.id);
+        service.poll(poller::Poll::Full).await.expect("retry");
+        let hub_reads = down.received_requests().await.unwrap_or_default().len();
+        assert_eq!(limits.reads(), 1);
+        // Local is due now; the hub has failed twice and is due in a minute,
+        // and its last read is past the cache's age.
+        let hub_due = Instant::now() + poller::RETRY_DELAY * 2;
+        {
+            let mut state = service.lock();
+            state.failing.insert(local.clone(), (1, Instant::now()));
+            state.failing.insert(hub.clone(), (2, hub_due));
+            let old = Instant::now().checked_sub(CACHE_TTL * 2).expect("uptime");
+            for cached in state.cache.values_mut() {
+                cached.at = old;
+            }
+        }
+        // Local's retry succeeds: the hub's cached error is not a new
+        // failure, and the hub is not read before it is due.
+        limits.set(AccountLimit {
+            id: "codex".into(),
+            provider: "codex".into(),
+            ..AccountLimit::default()
+        });
+        let next = service
+            .poll(poller::Poll::RetryFailed)
+            .await
+            .expect("the hub is still failing");
+        assert_eq!(limits.reads(), 2, "local was retried");
+        assert_eq!(
+            down.received_requests().await.unwrap_or_default().len(),
+            hub_reads,
+            "the hub was not read before it was due"
+        );
+        {
+            let state = service.lock();
+            assert!(!state.failing.contains_key(&local), "local starts over");
+            assert_eq!(state.failing.get(&hub), Some(&(2, hub_due)));
+        }
+        assert!(next <= poller::RETRY_DELAY * 2, "{next:?}");
+        // When the hub is due, its retry counts as its third failure.
+        service
+            .lock()
+            .failing
+            .insert(hub.clone(), (2, Instant::now()));
+        service
+            .poll(poller::Poll::RetryFailed)
+            .await
+            .expect("again");
+        assert!(down.received_requests().await.unwrap_or_default().len() > hub_reads);
+        assert_eq!(
+            service.lock().failing.get(&hub).map(|(count, _)| *count),
+            Some(3)
+        );
+        assert_eq!(limits.reads(), 2, "local was not read for the hub's retry");
     }
 
     #[test]
