@@ -2490,6 +2490,7 @@ mod tests {
     #[test]
     fn a_newer_snapshot_cut_for_size_never_hides_accounts_a_full_read_listed() {
         use h4rn_protocol::{ACCOUNT_LIMITS_MAX_ACCOUNTS, AccountLimitsMachineSnapshot};
+        const _: () = assert!(200 < ACCOUNT_LIMITS_MAX_ACCOUNTS);
         // One hub of 200 credentials, under the account cap but, with five
         // windows each, over the byte cap.
         let hub_read = |minutes: i64| {
@@ -2521,7 +2522,8 @@ mod tests {
         };
         assert!(trim_snapshot(&mut theirs) > 0);
         let kept = theirs.sources[0].accounts.len();
-        assert!(kept < 200 && kept < ACCOUNT_LIMITS_MAX_ACCOUNTS);
+        // Cut for size, not at the account cap (200 is under it).
+        assert!(kept < 200);
         assert!(theirs.sources[0].partial);
         // Through connect's storage and back.
         let stored = serde_json::to_string(&theirs).expect("json");
