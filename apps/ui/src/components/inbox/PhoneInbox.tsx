@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils";
  * thread. The desktop footer destinations live in the tab bar.
  */
 export function PhoneInbox() {
-  const { t } = useTranslation(["sidebar", "common"]);
+  const { t, i18n } = useTranslation(["sidebar", "common"]);
   const state = useApp((s) => s);
   const settings = useThreadSettings();
   // Advances the moment a snooze wakes, so the thread leaves Snoozed on time.
@@ -53,9 +53,12 @@ export function PhoneInbox() {
   useEffect(() => {
     if (localHostId) void loadProjects();
   }, [localHostId]);
+  // The Chats group's name is translated when the groups are built, so a
+  // language switch builds them again.
+  const language = i18n.language;
   const groups = useMemo(
     () =>
-      grouped
+      grouped && language
         ? sidebarProjects({
             visible: parts.active,
             all: Object.values(state.threads),
@@ -63,7 +66,7 @@ export function PhoneInbox() {
             prefs,
           })
         : [],
-    [grouped, parts.active, state.threads, projects, prefs],
+    [grouped, parts.active, state.threads, projects, prefs, language],
   );
   const showHost = useMemo(
     () => new Set(Object.values(state.threads).map((thread) => thread.host)).size > 1,
