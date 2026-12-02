@@ -6582,3 +6582,98 @@ async fn a_pull_request_opened_from_the_git_actions_dialog_is_linked_to_its_thre
 
     daemon.stop().await;
 }
+
+async fn account_limits(client: &mut Client, refresh: bool) -> h4rn_protocol::AccountLimitsReport {
+    match client
+        .request(ClientRequest::GetAccountLimits { refresh })
+        .await
+        .expect("account limits")
+    {
+        ResponseBody::AccountLimits { report } => report,
+        other => panic!("unexpected GetAccountLimits response: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn account_limits_follow_routing_between_the_local_cli_and_a_proxy_profile() {
+    use h4rn_protocol::{
+        AccountLimit, AccountLimitSourceKind, AccountLimitSourceState, LimitWindow, LimitWindowKind,
+    };
+
+    let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+    let limits = harness.account_limits();
+    limits.set(AccountLimit {
+        id: "codex".into(),
+        provider: "codex".into(),
+        plan: Some("Plus".into()),
+        windows: vec![LimitWindow {
+            id: "five_hour".into(),
+            kind: LimitWindowKind::Session,
+            used_percent: Some(20.0),
+            ..LimitWindow::default()
+        }],
+        ..AccountLimit::default()
+    });
+    let daemon = boot_inner(ThreadManagerOptions::default(), harness, true).await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+
+    let report = account_limits(&mut client, false).await;
+    assert_eq!(report.sources.len(), 1, "{report:?}");
+    let local = &report.sources[0];
+    assert_eq!(local.kind, AccountLimitSourceKind::Local);
+    assert_eq!(local.harnesses, [HarnessKind::Codex]);
+    assert_eq!(local.accounts[0].harness, Some(HarnessKind::Codex));
+    assert_eq!(local.accounts[0].plan.as_deref(), Some("Plus"));
+
+    // Served from the cache; a refresh this soon is held to the throttle.
+    account_limits(&mut client, false).await;
+    account_limits(&mut client, true).await;
+    assert_eq!(limits.reads(), 1);
+
+    let profile = match client
+        .request(ClientRequest::AddProxyProfile {
+            profile: ProxyProfileDraft {
+                name: "home".into(),
+                // Never dialled: without a management key nothing is read.
+                base_url: "http://127.0.0.1:9".into(),
+                management_key: None,
+                api_key: None,
+                access_keys: Vec::new(),
+                default: true,
+            },
+        })
+        .await
+        .expect("add proxy profile")
+    {
+        ResponseBody::ProxyProfile { profile } => profile,
+        other => panic!("unexpected AddProxyProfile response: {other:?}"),
+    };
+    let report = account_limits(&mut client, false).await;
+    assert_eq!(report.sources.len(), 2);
+    assert_eq!(report.sources[0].kind, AccountLimitSourceKind::Local);
+    assert_eq!(report.sources[1].label, "home");
+    assert!(
+        report.sources[1].harnesses.is_empty(),
+        "no harness routes here yet"
+    );
+    assert_eq!(
+        report.sources[1].state,
+        AccountLimitSourceState::ManagementKeyMissing
+    );
+
+    client
+        .request(ClientRequest::SetProxyHarnessOverride {
+            profile_id: profile.id.clone(),
+            harness: HarnessKind::Codex,
+            enabled: true,
+            access_key: None,
+        })
+        .await
+        .expect("route Codex through the profile");
+    let report = account_limits(&mut client, false).await;
+    assert_eq!(report.sources.len(), 1, "no local harness is left to read");
+    assert_eq!(report.sources[0].id, profile.id.as_str());
+    assert_eq!(report.sources[0].harnesses, [HarnessKind::Codex]);
+    assert_eq!(limits.reads(), 1, "the routed CLI is not probed");
+}

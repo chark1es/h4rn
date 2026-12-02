@@ -312,6 +312,12 @@ impl HostInventory {
         self.set_installed(installed)
     }
 
+    /// The harnesses installed on this host, as the last detection found
+    /// them; empty until the first detection answers.
+    pub fn installed_harnesses(&self) -> Vec<HarnessKind> {
+        self.local_harnesses()
+    }
+
     /// Harnesses with an adapter in this daemon, installed or not.
     pub fn available_harnesses(&self) -> Vec<HarnessKind> {
         self.catalog.available()

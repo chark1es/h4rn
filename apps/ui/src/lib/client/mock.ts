@@ -3369,6 +3369,12 @@ class MockDaemon {
       case "get_limits":
         this.ok(frame.id, { type: "limits", report: this.limitsReport() });
         return;
+      case "get_account_limits":
+        this.ok(frame.id, {
+          type: "account_limits",
+          report: { sources: [], checked_at: new Date().toISOString() },
+        });
+        return;
       case "pairing_confirmations":
         this.ok(frame.id, { type: "pairing_confirmations", confirmations: [] });
         return;

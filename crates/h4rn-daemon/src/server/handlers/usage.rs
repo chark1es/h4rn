@@ -16,6 +16,7 @@ pub(super) fn matches(request: &ClientRequest) -> bool {
         request,
         ClientRequest::GetUsage { .. }
             | ClientRequest::GetLimits
+            | ClientRequest::GetAccountLimits { .. }
             | ClientRequest::ListResets
             | ClientRequest::CancelResume { .. }
             | ClientRequest::ResumeNow { .. }
@@ -70,6 +71,9 @@ pub(super) async fn handle(
             .await
             .map(|report| ResponseBody::Limits { report })
             .map_err(crate::threads::ManagerError::into_proto),
+        ClientRequest::GetAccountLimits { refresh } => Ok(ResponseBody::AccountLimits {
+            report: conn.state.account_limits.report(refresh).await,
+        }),
         ClientRequest::ListResets => conn
             .state
             .manager
