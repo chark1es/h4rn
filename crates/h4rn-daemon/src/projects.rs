@@ -530,6 +530,23 @@ impl ProjectService {
             .ok_or_else(|| internal("the clone disappeared while it was being cancelled"))
     }
 
+    /// Stops every running clone and waits (bounded) for its partial folder
+    /// to go, so a daemon that quits never leaves a half-cloned repository
+    /// behind. A folder that was there, empty, before the clone stays, empty.
+    pub async fn shutdown(&self) {
+        let running: Vec<watch::Receiver<bool>> = lock(&self.clones)
+            .values()
+            .filter(|job| job.clone.state == CloneState::Running)
+            .map(|job| {
+                let _ = job.cancel.send(true);
+                job.ended.clone()
+            })
+            .collect();
+        for mut ended in running {
+            let _ = tokio::time::timeout(CANCEL_WAIT, ended.wait_for(|ended| *ended)).await;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn run_clone(
         &self,
@@ -839,8 +856,20 @@ async fn occupant(path: &Path, url: &str) -> Occupant {
     )
     .await
     {
-        Ok(origin) if same_repository(origin.trim(), url) => Occupant::Same,
-        _ => Occupant::Other,
+        Ok(origin) if same_repository(origin.trim(), url) => {}
+        _ => return Occupant::Other,
+    }
+    // A clone killed part-way (the daemon quit or crashed) leaves `.git` with
+    // origin set and nothing checked out; that folder is not the repository.
+    match git_output(
+        path,
+        &["rev-parse", "--verify", "-q", "HEAD^{commit}"],
+        Duration::from_secs(10),
+    )
+    .await
+    {
+        Ok(_) => Occupant::Same,
+        Err(_) => Occupant::Other,
     }
 }
 
@@ -1362,6 +1391,64 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.message.contains("holds something else"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_half_cloned_folder_is_not_reused() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let origin = home.path().join("src/acme/api");
+        if !origin_repo(&origin) {
+            eprintln!("git is not available; skipping the clone test");
+            return;
+        }
+        let url = format!("file://{}", origin.display());
+        // What a clone killed part-way leaves: `.git` with origin set and no
+        // commit.
+        let partial = home.path().join("h4rn/api");
+        std::fs::create_dir_all(&partial).unwrap();
+        for args in [
+            &["init", "--quiet"][..],
+            &["remote", "add", "origin", url.as_str()][..],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&partial)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let projects = Arc::new(service(data.path(), home.path()));
+        let mut events = projects.subscribe_clones();
+
+        let started = projects.start_clone(&url, None, None, None).await.unwrap();
+        assert!(!started.reused, "the empty repository is not registered");
+        assert_eq!(Path::new(&started.path), home.path().join("h4rn/api-acme"));
+        let done = until_ended(&mut events, &started.clone_id).await;
+        assert_eq!(done.state, CloneState::Done, "{:?}", done.error);
+        assert!(home.path().join("h4rn/api-acme/README.md").exists());
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_clones_and_removes_their_partial_folders() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        if !origin_repo(&home.path().join("probe")) {
+            eprintln!("git is not available; skipping the clone test");
+            return;
+        }
+        let (url, server) = silent_server().await;
+        let projects = Arc::new(service(data.path(), home.path()));
+        let started = projects.start_clone(&url, None, None, None).await.unwrap();
+        let target = PathBuf::from(&started.path);
+        wait_for_dir(&target).await;
+
+        projects.shutdown().await;
+        assert!(!target.exists(), "the partial folder is removed");
+        assert_eq!(projects.clones()[0].state, CloneState::Cancelled);
+        server.abort();
     }
 
     #[tokio::test]

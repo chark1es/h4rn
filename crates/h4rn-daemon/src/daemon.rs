@@ -1463,6 +1463,9 @@ impl BoundDaemon {
             task.abort();
         }
         schedules.shutdown().await;
+        // A clone killed with the process would leave a half-cloned folder
+        // that a later clone of the same repository could mistake for it.
+        state.projects.shutdown().await;
         forge.shutdown();
         pr_links.shutdown();
         mcp.shutdown().await;
