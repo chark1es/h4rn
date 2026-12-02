@@ -729,22 +729,25 @@ impl OutsideAgents {
                 let profile_models: Vec<Value> = profiles
                     .iter()
                     .map(|profile| {
-                        let models = self
-                            .proxy
-                            .cached_models(&profile.id)
-                            .map(|catalog| {
-                                catalog
-                                    .models
-                                    .into_iter()
-                                    .map(|model| model.id)
-                                    .collect::<Vec<_>>()
+                        // `models` is the first access key's catalogue; a
+                        // proxy may list other models for other keys.
+                        let access_keys: Vec<Value> = profile
+                            .access_keys
+                            .iter()
+                            .map(|key| {
+                                json!({
+                                    "id": key.id,
+                                    "label": key.label,
+                                    "models": self.proxy.model_ids(&profile.id, Some(&key.id)),
+                                })
                             })
-                            .unwrap_or_default();
+                            .collect();
                         json!({
                             "id": profile.id.as_str(),
                             "name": profile.name,
                             "default": profile.default,
-                            "models": models,
+                            "models": self.proxy.model_ids(&profile.id, None),
+                            "access_keys": access_keys,
                         })
                     })
                     .collect();

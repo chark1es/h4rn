@@ -734,6 +734,19 @@ impl Inner {
             }
         };
 
+        // A harness routed through CLIProxyAPI runs on the access key its
+        // toggle chose; name it. A child of another harness does not share
+        // the parent's key.
+        let credential = match self.threads.proxy_credential_label(harness) {
+            Some(label) => SubagentCredential {
+                label,
+                shared_with_parent: harness == parent.harness,
+            },
+            None => SubagentCredential {
+                label: "parent session credential".into(),
+                shared_with_parent: true,
+            },
+        };
         let now = Utc::now();
         let view = SubagentView {
             subagent_id: subagent_id.clone(),
@@ -752,10 +765,7 @@ impl Inner {
             progress: SubagentProgress::default(),
             budget,
             context: request.context,
-            credential: SubagentCredential {
-                label: "parent session credential".into(),
-                shared_with_parent: true,
-            },
+            credential,
             created_at: now,
             started_at: None,
             finished_at: None,

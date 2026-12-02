@@ -907,8 +907,17 @@ pub enum ClientRequest {
         /// Re-read the catalogue from the proxy instead of the cache.
         #[serde(default)]
         refresh: bool,
+        /// The access key whose catalogue to read, by id; `None` (and an
+        /// older client) reads the profile's first key.
+        #[serde(default)]
+        #[ts(optional)]
+        access_key: Option<String>,
     },
-    /// Enable or disable routing one harness through one profile.
+    /// Enable or disable routing one harness through one profile, and
+    /// optionally choose the access key it uses.
+    ///
+    /// To change only the key, send the toggle's current `enabled` with the
+    /// new `access_key`.
     SetProxyHarnessOverride {
         /// Profile whose toggle changes.
         profile_id: crate::proxy::ProxyProfileId,
@@ -916,6 +925,12 @@ pub enum ClientRequest {
         harness: HarnessKind,
         /// New state.
         enabled: bool,
+        /// The access key the harness should use, by id. `None` (and an
+        /// older client) leaves the choice as it is; an unknown id is
+        /// rejected.
+        #[serde(default)]
+        #[ts(optional)]
+        access_key: Option<String>,
     },
     /// Make the saved harness overrides take effect now.
     ///
@@ -2870,6 +2885,71 @@ mod tests {
                 agent_id: None,
             }
         );
+    }
+
+    #[test]
+    fn an_older_client_sends_no_access_key() {
+        // Clients from before access keys send neither field; the toggle
+        // keeps its key and the catalogue read is the first key's.
+        let request: ClientRequest = serde_json::from_str(
+            r#"{"type":"set_proxy_harness_override","profile_id":"proxy_0","harness":"codex","enabled":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            request,
+            ClientRequest::SetProxyHarnessOverride {
+                access_key: None,
+                ..
+            }
+        ));
+        let request: ClientRequest = serde_json::from_str(
+            r#"{"type":"list_proxy_models","profile_id":"proxy_0","refresh":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            request,
+            ClientRequest::ListProxyModels {
+                access_key: None,
+                refresh: true,
+                ..
+            }
+        ));
+        let patch: crate::proxy::ProxyProfilePatch = serde_json::from_str(
+            r#"{"name":null,"base_url":null,"management_key":null,"api_key":"x","default":null}"#,
+        )
+        .unwrap();
+        assert_eq!(patch.api_key.as_deref(), Some("x"));
+        assert!(patch.add_access_keys.is_empty());
+        assert!(patch.update_access_keys.is_empty());
+        assert!(patch.remove_access_keys.is_empty());
+    }
+
+    #[test]
+    fn proxy_requests_never_debug_print_a_secret() {
+        let secret = ["sec", "ret-value"].concat();
+        let draft = crate::proxy::ProxyProfileDraft {
+            name: "home".into(),
+            base_url: "http://127.0.0.1:8317".into(),
+            management_key: Some(secret.clone()),
+            api_key: Some(secret.clone()),
+            access_keys: vec![crate::proxy::ProxyAccessKeyDraft {
+                label: "cheap".into(),
+                key: secret.clone(),
+            }],
+            default: false,
+        };
+        let mut patch = crate::proxy::ProxyProfilePatch::empty();
+        patch.api_key = Some(secret.clone());
+        patch.management_key = Some(secret.clone());
+        patch.add_access_keys = draft.access_keys.clone();
+        patch.update_access_keys = vec![crate::proxy::ProxyAccessKeyUpdate {
+            id: "k1".into(),
+            label: None,
+            key: Some(secret.clone()),
+        }];
+        let printed = format!("{draft:?} {patch:?}");
+        assert!(!printed.contains(&secret), "{printed}");
+        assert!(printed.contains("cheap"));
     }
 
     #[test]

@@ -28,6 +28,7 @@ fn service() -> (tempfile::TempDir, ProxyService, ProxyProfileId) {
             base_url: "https://proxy.example/v1".into(),
             management_key: Some(MANAGEMENT_KEY.into()),
             api_key: Some(API_KEY.into()),
+            access_keys: Vec::new(),
             default: true,
         })
         .expect("profile");
@@ -37,7 +38,7 @@ fn service() -> (tempfile::TempDir, ProxyService, ProxyProfileId) {
 fn enable_all(service: &ProxyService, id: &ProxyProfileId) {
     for kind in harness_kinds() {
         service
-            .set_harness_override(id, kind, true)
+            .set_harness_override(id, kind, true, None)
             .expect("toggle");
     }
 }
@@ -162,7 +163,7 @@ fn a_profile_without_the_toggle_is_not_applied() {
             .is_none()
     );
     service
-        .set_harness_override(&id, HarnessKind::ClaudeCode, true)
+        .set_harness_override(&id, HarnessKind::ClaudeCode, true, None)
         .expect("toggle");
     assert!(
         service
@@ -170,7 +171,7 @@ fn a_profile_without_the_toggle_is_not_applied() {
             .is_some()
     );
     service
-        .set_harness_override(&id, HarnessKind::ClaudeCode, false)
+        .set_harness_override(&id, HarnessKind::ClaudeCode, false, None)
         .expect("untoggle");
     assert!(
         service
@@ -183,7 +184,7 @@ fn a_profile_without_the_toggle_is_not_applied() {
 fn the_thread_model_is_never_replaced() {
     let (_dir, service, id) = service();
     service
-        .set_harness_override(&id, HarnessKind::ClaudeCode, true)
+        .set_harness_override(&id, HarnessKind::ClaudeCode, true, None)
         .expect("toggle");
     let applied = service
         .override_for(HarnessKind::ClaudeCode, MODEL)
@@ -206,7 +207,7 @@ fn routed_profile_follows_the_toggle() {
     let (_dir, service, id) = service();
     assert_eq!(service.routed_profile(HarnessKind::Codex), None);
     service
-        .set_harness_override(&id, HarnessKind::Codex, true)
+        .set_harness_override(&id, HarnessKind::Codex, true, None)
         .expect("toggle");
     assert_eq!(service.routed_profile(HarnessKind::Codex), Some(id));
 }
@@ -247,6 +248,7 @@ fn the_default_profile_is_first_in_the_list() {
             base_url: "https://second.example".into(),
             management_key: None,
             api_key: None,
+            access_keys: Vec::new(),
             default: true,
         })
         .expect("second");
@@ -260,8 +262,8 @@ fn the_default_profile_is_first_in_the_list() {
 fn caches_are_invalidated_by_profile_changes() {
     let (_dir, service, id) = service();
     // No catalogue has been read yet.
-    assert!(service.cached_models(&id).is_none());
-    assert!(service.model_ids(&id).is_empty());
+    assert!(service.cached_models(&id, None).is_none());
+    assert!(service.model_ids(&id, None).is_empty());
     service.invalidate(&id);
     assert!(
         service
@@ -288,4 +290,117 @@ fn a_default_or_blank_model_routes_without_a_model() {
         let applied = service.override_for(kind, MODEL).expect("override");
         assert!(!applied.names_no_model(), "{kind:?}");
     }
+}
+
+fn two_keys() -> (
+    tempfile::TempDir,
+    ProxyService,
+    ProxyProfileId,
+    String,
+    String,
+) {
+    let main = ["main", "-access-", "key"].concat();
+    let cheap = ["cheap", "-access-", "key"].concat();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = ProxyService::open(
+        dir.path(),
+        Arc::new(MemorySecretStore::new()),
+        DEFAULT_CAPABILITY_TTL,
+    )
+    .expect("service");
+    let profile = service
+        .add_profile(ProxyProfileDraft {
+            name: "home".into(),
+            base_url: "https://proxy.example".into(),
+            management_key: None,
+            api_key: None,
+            access_keys: vec![
+                h4rn_protocol::ProxyAccessKeyDraft {
+                    label: "main".into(),
+                    key: main.clone(),
+                },
+                h4rn_protocol::ProxyAccessKeyDraft {
+                    label: "cheap".into(),
+                    key: cheap.clone(),
+                },
+            ],
+            default: true,
+        })
+        .expect("profile");
+    (dir, service, profile.id, main, cheap)
+}
+
+#[test]
+fn each_harness_session_carries_its_own_access_key() {
+    let (_dir, service, id, main, cheap) = two_keys();
+    service
+        .set_harness_override(&id, HarnessKind::ClaudeCode, true, Some("k1".into()))
+        .expect("claude");
+    service
+        .set_harness_override(&id, HarnessKind::Codex, true, None)
+        .expect("codex");
+
+    let claude = service
+        .override_for(HarnessKind::ClaudeCode, MODEL)
+        .expect("claude");
+    assert_eq!(
+        claude.env.get("ANTHROPIC_AUTH_TOKEN"),
+        Some(&cheap),
+        "Claude Code uses the key its toggle chose"
+    );
+    assert_eq!(claude.access_key.as_deref(), Some("k1"));
+    assert_eq!(claude.credential_label(), "CLIProxyAPI: home · cheap");
+
+    let codex = service
+        .override_for(HarnessKind::Codex, MODEL)
+        .expect("codex");
+    assert_eq!(codex.env.get("CLIPROXY_API_KEY"), Some(&main));
+    assert_eq!(codex.access_key.as_deref(), Some("k0"));
+
+    let route = service.routed(HarnessKind::ClaudeCode).expect("route");
+    assert_eq!(route.access_key.as_deref(), Some("k1"));
+
+    // The public profile lists the keys and the choice, never a secret.
+    let profile = service.profile(&id).expect("profile");
+    let rendered = serde_json::to_string(&profile).expect("json");
+    assert!(!rendered.contains(&main));
+    assert!(!rendered.contains(&cheap));
+    assert_eq!(
+        profile
+            .access_keys
+            .iter()
+            .map(|key| key.label.as_str())
+            .collect::<Vec<_>>(),
+        ["main", "cheap"]
+    );
+    let toggle = profile
+        .harnesses
+        .iter()
+        .find(|row| row.harness == HarnessKind::ClaudeCode)
+        .expect("toggle");
+    assert_eq!(toggle.access_key.as_deref(), Some("k1"));
+    assert!(toggle.preview.iter().all(|line| {
+        line.value
+            .as_deref()
+            .is_none_or(|value| !value.contains(&cheap))
+    }));
+
+    // An unknown key is refused.
+    assert!(
+        service
+            .set_harness_override(&id, HarnessKind::Codex, true, Some("k9".into()))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_single_key_profile_names_no_key_in_its_credential() {
+    let (_dir, service, id) = service();
+    service
+        .set_harness_override(&id, HarnessKind::ClaudeCode, true, None)
+        .expect("toggle");
+    let applied = service
+        .override_for(HarnessKind::ClaudeCode, MODEL)
+        .expect("override");
+    assert_eq!(applied.credential_label(), "CLIProxyAPI: local");
 }

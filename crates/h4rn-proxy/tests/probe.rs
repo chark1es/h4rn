@@ -359,3 +359,71 @@ async fn an_unreachable_proxy_reports_the_health_failure() {
         Some("unreachable")
     );
 }
+
+#[tokio::test]
+async fn every_access_key_is_probed_and_a_rejected_one_is_named() {
+    let good = ["good", "-client-", "key"].concat();
+    let bad = ["bad", "-client-", "key"].concat();
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/healthz"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v0/management/debug"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", format!("Bearer {good}").as_str()))
+        .and(WithoutHeader("anthropic-version"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(openai_models()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", format!("Bearer {good}").as_str()))
+        .and(header("anthropic-version", "2023-06-01"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(claude_models()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", format!("Bearer {bad}").as_str()))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta/models"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+
+    // The rejected key comes first: a later key still counts.
+    let target = ProbeTarget::new(server.uri(), None, None).with_access_keys(vec![
+        h4rn_proxy::ProbeKey {
+            label: Some("cheap".into()),
+            secret: Some(bad.clone()),
+        },
+        h4rn_proxy::ProbeKey {
+            label: Some("main".into()),
+            secret: Some(good.clone()),
+        },
+    ]);
+    assert!(!format!("{target:?}").contains(&good));
+    let report = probe_at(target).await;
+    assert!(report.capabilities.openai_models);
+    assert!(report.capabilities.claude_models);
+    let rejected: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "client_key_rejected")
+        .collect();
+    assert_eq!(rejected.len(), 1, "{:?}", report.diagnostics);
+    assert!(rejected[0].message.contains("“cheap”"));
+    let rendered = serde_json::to_string(&report).expect("json");
+    assert!(!rendered.contains(&good));
+    assert!(!rendered.contains(&bad));
+}

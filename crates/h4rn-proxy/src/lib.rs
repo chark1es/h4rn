@@ -33,10 +33,10 @@ pub use overrides::{
     openai_base, provider_id, resolve_model, root_base,
 };
 pub use performance::{PerformanceCall, read_performance};
-pub use probe::{ProbeTarget, probe};
+pub use probe::{ProbeKey, ProbeTarget, probe};
 pub use profiles::{
-    ActiveOverride, ProfileStore, ResolvedProfile, harness_kinds, recipe_note, recipe_verified,
-    validate_base_url,
+    ActiveOverride, MAX_KEY_LABEL_CHARS, ProfileStore, ProxyRoute, ResolvedKey, ResolvedProfile,
+    harness_kinds, recipe_note, recipe_verified, validate_base_url,
 };
 pub use secret::{MemorySecretStore, SecretStore, SecretValue, secret_backend_error};
 pub use service::{AppliedOverride, DEFAULT_CAPABILITY_TTL, ProxyService, proxy_only_model};

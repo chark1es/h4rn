@@ -5,7 +5,8 @@
 //! [`ProxyTestReport`] carries the human-readable diagnostics that explain a
 //! failed probe. Secret values only ever travel **into** the daemon (in
 //! [`ProxyProfileDraft`] and [`ProxyProfilePatch`]); every type that leaves the
-//! daemon reports only `has_management_key` / `has_api_key` booleans.
+//! daemon reports only `has_management_key` / `has_api_key` booleans and the
+//! ids and labels of the stored access keys.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -253,8 +254,60 @@ pub struct ProxyTestReport {
     pub diagnostics: Vec<ProxyDiagnostic>,
 }
 
-/// Fields accepted when creating a profile.
+/// One client access key stored on a profile, as clients see it.
+///
+/// The secret stays in the daemon secret store; only the id and label leave
+/// the daemon.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProxyAccessKey {
+    /// Stable id, unique within its profile (for example `k1`).
+    pub id: String,
+    /// Human label, unique within its profile.
+    pub label: String,
+}
+
+/// A new access key: its label and secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProxyAccessKeyDraft {
+    /// Human label, unique within the profile (case-insensitive).
+    pub label: String,
+    /// The key itself, one entry of `access.api-keys` or `client-keys`.
+    pub key: String,
+}
+
+impl std::fmt::Debug for ProxyAccessKeyDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyAccessKeyDraft")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A change to one stored access key. `None` leaves a field unchanged.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProxyAccessKeyUpdate {
+    /// The key to change.
+    pub id: String,
+    /// New label.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Replacement secret.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+impl std::fmt::Debug for ProxyAccessKeyUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyAccessKeyUpdate")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("replaces_key", &self.key.is_some())
+            .finish()
+    }
+}
+
+/// Fields accepted when creating a profile.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ProxyProfileDraft {
     /// Human label.
     pub name: String,
@@ -262,15 +315,37 @@ pub struct ProxyProfileDraft {
     pub base_url: String,
     /// Management key. Stored in the daemon secret store, never returned.
     pub management_key: Option<String>,
-    /// Client API key. Stored in the daemon secret store, never returned.
+    /// A single client API key, from clients that predate access keys. It is
+    /// stored as one access key labelled "Default". Sending it together with
+    /// [`Self::access_keys`] is rejected.
     pub api_key: Option<String>,
+    /// Client access keys, in order; the first is what a harness toggle
+    /// uses until it chooses another.
+    #[serde(default)]
+    pub access_keys: Vec<ProxyAccessKeyDraft>,
     /// Make this the default profile.
     #[serde(default)]
     pub default: bool,
 }
 
+impl std::fmt::Debug for ProxyProfileDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyProfileDraft")
+            .field("name", &self.name)
+            .field("base_url", &self.base_url)
+            .field("has_management_key", &self.management_key.is_some())
+            .field("has_api_key", &self.api_key.is_some())
+            .field("access_keys", &self.access_keys)
+            .field("default", &self.default)
+            .finish()
+    }
+}
+
 /// A field-wise profile update. `None` leaves a field unchanged.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+///
+/// The daemon validates the whole patch before it changes anything, so a
+/// rejected patch leaves the profile as it was.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ProxyProfilePatch {
     /// New label.
     pub name: Option<String>,
@@ -281,13 +356,60 @@ pub struct ProxyProfilePatch {
     /// Remove the stored management key.
     #[serde(default)]
     pub clear_management_key: bool,
-    /// Replacement client API key.
+    /// Replacement secret for the profile's first access key; adds a key
+    /// labelled "Default" when the profile has none. Kept for older clients.
     pub api_key: Option<String>,
-    /// Remove the stored client API key.
+    /// Remove the profile's first access key. Kept for older clients.
     #[serde(default)]
     pub clear_api_key: bool,
     /// Change the default profile.
     pub default: Option<bool>,
+    /// Access keys to add, after the existing ones.
+    #[serde(default)]
+    pub add_access_keys: Vec<ProxyAccessKeyDraft>,
+    /// Access keys to rename or give a new secret.
+    #[serde(default)]
+    pub update_access_keys: Vec<ProxyAccessKeyUpdate>,
+    /// Ids of access keys to remove. A harness toggle that used one goes
+    /// back to the profile's first key.
+    #[serde(default)]
+    pub remove_access_keys: Vec<String>,
+}
+
+impl std::fmt::Debug for ProxyProfilePatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyProfilePatch")
+            .field("name", &self.name)
+            .field("base_url", &self.base_url)
+            .field("replaces_management_key", &self.management_key.is_some())
+            .field("clear_management_key", &self.clear_management_key)
+            .field("replaces_api_key", &self.api_key.is_some())
+            .field("clear_api_key", &self.clear_api_key)
+            .field("default", &self.default)
+            .field("add_access_keys", &self.add_access_keys)
+            .field("update_access_keys", &self.update_access_keys)
+            .field("remove_access_keys", &self.remove_access_keys)
+            .finish()
+    }
+}
+
+impl ProxyProfilePatch {
+    /// A patch that changes nothing; set the fields to change.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            name: None,
+            base_url: None,
+            management_key: None,
+            clear_management_key: false,
+            api_key: None,
+            clear_api_key: false,
+            default: None,
+            add_access_keys: Vec::new(),
+            update_access_keys: Vec::new(),
+            remove_access_keys: Vec::new(),
+        }
+    }
 }
 
 /// One harness toggle on one profile.
@@ -297,6 +419,10 @@ pub struct ProxyHarnessOverride {
     pub harness: HarnessKind,
     /// Whether sessions of this harness route through the proxy.
     pub enabled: bool,
+    /// The access key this harness uses, by id; `None` means the profile's
+    /// first key.
+    #[serde(default)]
+    pub access_key: Option<String>,
     /// Whether the recipe has been verified in this repository.
     pub verified: bool,
     /// A short note, for example that Antigravity is unverified.
@@ -333,8 +459,11 @@ pub struct ProxyProfile {
     pub default: bool,
     /// A management key is stored.
     pub has_management_key: bool,
-    /// A client API key is stored.
+    /// At least one client access key is stored.
     pub has_api_key: bool,
+    /// Stored client access keys, in order, without their secrets.
+    #[serde(default)]
+    pub access_keys: Vec<ProxyAccessKey>,
     /// Per-harness routing toggles.
     pub harnesses: Vec<ProxyHarnessOverride>,
     /// Last cached capabilities, when a probe has run.
@@ -346,6 +475,10 @@ pub struct ProxyProfile {
 pub struct ProxyModelCatalog {
     /// Profile the catalogue came from.
     pub profile_id: ProxyProfileId,
+    /// The access key it was read with, by id; `None` when the profile has
+    /// no key. A proxy can list different models for different keys.
+    #[serde(default)]
+    pub access_key: Option<String>,
     /// Every model, sorted by id, aliases merged when management was readable.
     pub models: Vec<ProxyModel>,
     /// Whether management-config aliases were merged.

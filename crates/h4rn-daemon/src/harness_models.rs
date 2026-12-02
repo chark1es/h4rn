@@ -9,7 +9,8 @@
 //! each connected client updates without asking again.
 //!
 //! A harness routed through a CLIProxyAPI profile (its toggle is on) lists
-//! that profile's catalogue instead; the proxy service owns and persists it.
+//! the catalogue of the access key its toggle uses instead; the proxy
+//! service owns and persists it.
 //!
 //! Each configured ACP agent (the `acp` harness) has a list of its own, from
 //! the models its last successful probe advertised. The agent store keeps
@@ -33,9 +34,9 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use h4rn_protocol::{
     AcpAgentModel, HarnessKind, HarnessModel, HarnessModelCatalog, HarnessModelSource,
-    HarnessModelStatus, ProxyEvent, ProxyModelCatalog, ProxyProfileId,
+    HarnessModelStatus, ProxyEvent, ProxyModelCatalog,
 };
-use h4rn_proxy::SnapshotWriter;
+use h4rn_proxy::{ProxyRoute, SnapshotWriter};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
@@ -138,8 +139,9 @@ enum Key {
 enum Source {
     /// The harness CLI itself.
     Native,
-    /// The catalogue of the profile whose toggle routes the harness.
-    Proxy(ProxyProfileId),
+    /// The catalogue of the profile whose toggle routes the harness, read
+    /// with the access key that toggle uses.
+    Proxy(ProxyRoute),
     /// One configured agent, by its configuration's fingerprint.
     Agent(String),
 }
@@ -149,18 +151,18 @@ enum Source {
 type Target = (Key, Option<AgentSnapshot>);
 
 impl Source {
-    fn for_route(profile: Option<ProxyProfileId>) -> Self {
-        profile.map_or(Self::Native, Self::Proxy)
+    fn for_route(route: Option<ProxyRoute>) -> Self {
+        route.map_or(Self::Native, Self::Proxy)
     }
 }
 
 #[derive(Default)]
 struct State {
     native: HashMap<HarnessKind, NativeEntry>,
-    /// Last proxy catalogue failure per routed harness, with the profile it
-    /// was read from. An error from any other profile than the one routing
-    /// the harness now is stale and ignored.
-    proxy_errors: HashMap<HarnessKind, (ProxyProfileId, String)>,
+    /// Last proxy catalogue failure per routed harness, with the profile and
+    /// key it was read with. An error from any other route than the one
+    /// routing the harness now is stale and ignored.
+    proxy_errors: HashMap<HarnessKind, (ProxyRoute, String)>,
     /// This daemon's last probe of each agent.
     agents: HashMap<String, AgentResult>,
     /// Lists with a detection running, and the source each one reads.
@@ -471,7 +473,7 @@ impl HarnessModelService {
     /// agent that is no longer configured.
     fn source_for(&self, key: &Key, agent: Option<&AgentSnapshot>) -> Option<Source> {
         match key {
-            Key::Harness(kind) => Some(Source::for_route(self.routed_profile(*kind))),
+            Key::Harness(kind) => Some(Source::for_route(self.routed(*kind))),
             Key::Agent(_) => agent.map(|agent| Source::Agent(agent.fingerprint.clone())),
         }
     }
@@ -481,10 +483,10 @@ impl HarnessModelService {
             return false;
         }
         match key {
-            Key::Harness(kind) => match self.routed_profile(*kind) {
-                Some(profile) => {
-                    self.proxy_catalog(&profile).is_none()
-                        && proxy_error(state, *kind, &profile).is_none()
+            Key::Harness(kind) => match self.routed(*kind) {
+                Some(route) => {
+                    self.proxy_catalog(&route).is_none()
+                        && proxy_error(state, *kind, &route).is_none()
                 }
                 None => state.native.get(kind).is_none_or(|entry| {
                     entry.fetched_at.is_none() && entry.error.is_none() && entry.installed.is_none()
@@ -526,8 +528,8 @@ impl HarnessModelService {
         let service = Arc::clone(self);
         tokio::spawn(async move {
             match (&key, &source) {
-                (Key::Harness(kind), Source::Proxy(profile)) => {
-                    service.detect_proxy(*kind, profile.clone()).await;
+                (Key::Harness(kind), Source::Proxy(route)) => {
+                    service.detect_proxy(*kind, route.clone()).await;
                 }
                 (Key::Harness(kind), _) => service.detect_native(*kind).await,
                 (Key::Agent(id), Source::Agent(fingerprint)) => {
@@ -606,20 +608,20 @@ impl HarnessModelService {
         }
     }
 
-    async fn detect_proxy(&self, kind: HarnessKind, profile: ProxyProfileId) {
+    async fn detect_proxy(&self, kind: HarnessKind, route: ProxyRoute) {
         let Some(proxy) = &self.proxy else {
             return;
         };
-        let result = proxy.models(&profile).await;
+        let result = proxy
+            .models(&route.profile_id, route.access_key.as_deref())
+            .await;
         let mut state = self.lock();
         match result {
             Ok(_) => {
                 state.proxy_errors.remove(&kind);
             }
             Err(error) => {
-                state
-                    .proxy_errors
-                    .insert(kind, (profile, error.to_string()));
+                state.proxy_errors.insert(kind, (route, error.to_string()));
             }
         }
     }
@@ -670,11 +672,18 @@ impl HarnessModelService {
     fn on_proxy_event(self: &Arc<Self>, event: &ProxyEvent) {
         match event {
             ProxyEvent::ProfilesChanged { .. } => self.on_profiles_changed(),
-            ProxyEvent::ModelsChanged { profile_id, .. } => {
+            ProxyEvent::ModelsChanged {
+                profile_id,
+                catalog,
+            } => {
+                let changed = ProxyRoute {
+                    profile_id: profile_id.clone(),
+                    access_key: catalog.access_key.clone(),
+                };
                 let affected: Vec<Target> = self
                     .kinds(None)
                     .into_iter()
-                    .filter(|kind| self.routed_profile(*kind).as_ref() == Some(profile_id))
+                    .filter(|kind| self.routed(*kind).as_ref() == Some(&changed))
                     .map(|kind| (Key::Harness(kind), None))
                     .collect();
                 self.announce(affected, |state, key| {
@@ -704,9 +713,8 @@ impl HarnessModelService {
             };
             // Kept only when it came from the routed profile and that
             // profile still has a cached catalogue (it was not edited).
-            let keep = self.routed_profile(*kind).is_some_and(|profile| {
-                self.proxy_catalog(&profile).is_some()
-                    && proxy_error(state, *kind, &profile).is_some()
+            let keep = self.routed(*kind).is_some_and(|route| {
+                self.proxy_catalog(&route).is_some() && proxy_error(state, *kind, &route).is_some()
             });
             if !keep {
                 state.proxy_errors.remove(kind);
@@ -753,12 +761,14 @@ impl HarnessModelService {
         }
     }
 
-    fn routed_profile(&self, kind: HarnessKind) -> Option<ProxyProfileId> {
-        self.proxy.as_ref()?.routed_profile(kind)
+    fn routed(&self, kind: HarnessKind) -> Option<ProxyRoute> {
+        self.proxy.as_ref()?.routed(kind)
     }
 
-    fn proxy_catalog(&self, profile: &ProxyProfileId) -> Option<ProxyModelCatalog> {
-        self.proxy.as_ref()?.cached_models(profile)
+    fn proxy_catalog(&self, route: &ProxyRoute) -> Option<ProxyModelCatalog> {
+        self.proxy
+            .as_ref()?
+            .cached_models(&route.profile_id, route.access_key.as_deref())
     }
 
     fn view(
@@ -776,9 +786,10 @@ impl HarnessModelService {
     fn harness_view(&self, state: &State, kind: HarnessKind) -> HarnessModelCatalog {
         let refreshing = state.inflight.contains_key(&Key::Harness(kind));
         let revision = state.revision;
-        if let Some(profile) = self.routed_profile(kind) {
-            let error = proxy_error(state, kind, &profile).map(str::to_owned);
-            return match self.proxy_catalog(&profile) {
+        if let Some(route) = self.routed(kind) {
+            let error = proxy_error(state, kind, &route).map(str::to_owned);
+            let profile = route.profile_id.clone();
+            return match self.proxy_catalog(&route) {
                 Some(catalog) => HarnessModelCatalog {
                     harness: kind,
                     agent_id: None,
@@ -950,16 +961,12 @@ fn agent_view(state: &State, agent: &AgentSnapshot) -> HarnessModelCatalog {
     }
 }
 
-/// The last catalogue error for `kind`, if it came from `profile`.
-fn proxy_error<'a>(
-    state: &'a State,
-    kind: HarnessKind,
-    profile: &ProxyProfileId,
-) -> Option<&'a str> {
+/// The last catalogue error for `kind`, if it came from `route`.
+fn proxy_error<'a>(state: &'a State, kind: HarnessKind, route: &ProxyRoute) -> Option<&'a str> {
     state
         .proxy_errors
         .get(&kind)
-        .filter(|(from, _)| from == profile)
+        .filter(|(from, _)| from == route)
         .map(|(_, error)| error.as_str())
 }
 

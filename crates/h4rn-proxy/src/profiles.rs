@@ -1,7 +1,15 @@
 //! Profile metadata, per-harness toggles and secret references.
 //!
 //! Secrets live in the [`SecretStore`]; the JSON file written here contains
-//! only ids, labels, base URLs, the default flag and harness toggles.
+//! only ids, labels, base URLs, the default flag, access-key ids and labels,
+//! and harness toggles.
+//!
+//! A profile holds an ordered list of client access keys. Each harness toggle
+//! may name the key it uses; a toggle that names none (or a key that was
+//! removed) uses the profile's first key. Files written before access keys
+//! existed held one `api-key` secret per profile: [`ProfileStore::open`]
+//! turns it into a key labelled "Default" whose id, `k0`, keeps the old
+//! secret name, so nothing is re-encrypted and an older daemon still finds it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -9,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use h4rn_protocol::{
-    HarnessKind, ProxyCapabilities, ProxyHarnessOverride, ProxyProfile, ProxyProfileDraft,
-    ProxyProfileId, ProxyProfilePatch,
+    HarnessKind, ProxyAccessKey, ProxyAccessKeyDraft, ProxyCapabilities, ProxyHarnessOverride,
+    ProxyProfile, ProxyProfileDraft, ProxyProfileId, ProxyProfilePatch,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +28,15 @@ use crate::secret::SecretStore;
 const METADATA_FILE: &str = "proxy-profiles.json";
 const MANAGEMENT_SECRET: &str = "management-key";
 const API_SECRET: &str = "api-key";
+/// The metadata layout with access keys.
+const METADATA_VERSION: u32 = 1;
+/// The first key a profile ever gets. Its secret keeps the name the single
+/// pre-access-key secret had.
+const FIRST_KEY_ID: &str = "k0";
+/// Label of a key created from a lone `api_key` (or migrated from one).
+const DEFAULT_KEY_LABEL: &str = "Default";
+/// Longest access-key label, in characters.
+pub const MAX_KEY_LABEL_CHARS: usize = 64;
 
 /// One stored harness toggle.
 ///
@@ -30,6 +47,16 @@ const API_SECRET: &str = "api-key";
 struct StoredHarness {
     #[serde(default)]
     enabled: bool,
+    /// The access key this harness uses; `None` is the profile's first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    access_key: Option<String>,
+}
+
+/// One stored access key. The secret is in the secret store.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredKey {
+    id: String,
+    label: String,
 }
 
 /// One stored profile. No secrets.
@@ -42,14 +69,59 @@ struct StoredProfile {
     default: bool,
     #[serde(default)]
     harnesses: BTreeMap<String, StoredHarness>,
+    #[serde(default)]
+    access_keys: Vec<StoredKey>,
+    /// Numbers the next access key; ids are never reused.
+    #[serde(default)]
+    next_key: u64,
+}
+
+impl StoredProfile {
+    fn new_key_id(&mut self) -> String {
+        let id = format!("k{}", self.next_key);
+        self.next_key += 1;
+        id
+    }
+
+    /// The toggle's key if it still exists, else the first key.
+    fn effective_key(&self, requested: Option<&str>) -> Option<String> {
+        requested
+            .and_then(|id| self.access_keys.iter().find(|key| key.id == id))
+            .or_else(|| self.access_keys.first())
+            .map(|key| key.id.clone())
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct StoredState {
+    /// 0 for files written before access keys.
+    #[serde(default)]
+    version: u32,
     #[serde(default)]
     next_id: u64,
     #[serde(default)]
     profiles: Vec<StoredProfile>,
+}
+
+/// One access key with its secret resolved, used internally.
+#[derive(Clone)]
+pub struct ResolvedKey {
+    /// Key id, unique within the profile.
+    pub id: String,
+    /// Label.
+    pub label: String,
+    /// The secret, when the store has it.
+    pub secret: Option<String>,
+}
+
+impl std::fmt::Debug for ResolvedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedKey")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("has_secret", &self.secret.is_some())
+            .finish()
+    }
 }
 
 /// A profile with its secrets resolved, used internally.
@@ -65,8 +137,8 @@ pub struct ResolvedProfile {
     pub default: bool,
     /// Management key, when stored.
     pub management_key: Option<String>,
-    /// Client API key, when stored.
-    pub api_key: Option<String>,
+    /// Client access keys, in order.
+    pub access_keys: Vec<ResolvedKey>,
     /// Per-harness toggles.
     pub harnesses: Vec<ProxyHarnessOverride>,
 }
@@ -79,9 +151,65 @@ impl std::fmt::Debug for ResolvedProfile {
             .field("base_url", &self.base_url)
             .field("default", &self.default)
             .field("has_management_key", &self.management_key.is_some())
-            .field("has_api_key", &self.api_key.is_some())
+            .field("access_keys", &self.access_keys)
             .field("harnesses", &self.harnesses)
             .finish()
+    }
+}
+
+impl ResolvedProfile {
+    /// The key `id` names, or the first key when `id` is `None` or names no
+    /// key on this profile.
+    #[must_use]
+    pub fn access_key(&self, id: Option<&str>) -> Option<&ResolvedKey> {
+        id.and_then(|id| self.access_keys.iter().find(|key| key.id == id))
+            .or_else(|| self.access_keys.first())
+    }
+
+    /// The key the `kind` toggle uses.
+    #[must_use]
+    pub fn key_for(&self, kind: HarnessKind) -> Option<&ResolvedKey> {
+        let chosen = self
+            .harnesses
+            .iter()
+            .find(|entry| entry.harness == kind)
+            .and_then(|entry| entry.access_key.as_deref());
+        self.access_key(chosen)
+    }
+
+    /// The first key's secret.
+    #[must_use]
+    pub fn api_key(&self) -> Option<&str> {
+        self.access_keys.first()?.secret.as_deref()
+    }
+
+    /// Whether any access key has a stored secret.
+    #[must_use]
+    pub fn has_api_key(&self) -> bool {
+        self.access_keys.iter().any(|key| key.secret.is_some())
+    }
+
+    /// The client-facing projection, without secrets.
+    #[must_use]
+    pub fn public(&self, capabilities: Option<ProxyCapabilities>) -> ProxyProfile {
+        ProxyProfile {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            base_url: self.base_url.clone(),
+            default: self.default,
+            has_management_key: self.management_key.is_some(),
+            has_api_key: self.has_api_key(),
+            access_keys: self
+                .access_keys
+                .iter()
+                .map(|key| ProxyAccessKey {
+                    id: key.id.clone(),
+                    label: key.label.clone(),
+                })
+                .collect(),
+            harnesses: self.harnesses.clone(),
+            capabilities,
+        }
     }
 }
 
@@ -94,6 +222,23 @@ pub struct ActiveOverride {
     pub harness: ProxyHarnessOverride,
 }
 
+impl ActiveOverride {
+    /// The access key this harness uses.
+    #[must_use]
+    pub fn key(&self) -> Option<&ResolvedKey> {
+        self.profile.access_key(self.harness.access_key.as_deref())
+    }
+}
+
+/// Which profile and access key route one harness, read without secrets.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProxyRoute {
+    /// Profile whose toggle is on.
+    pub profile_id: ProxyProfileId,
+    /// The key the toggle uses, by id; `None` when the profile has no key.
+    pub access_key: Option<String>,
+}
+
 /// Persists profile metadata and resolves secrets on demand.
 #[derive(Debug)]
 pub struct ProfileStore {
@@ -104,6 +249,9 @@ pub struct ProfileStore {
 
 impl ProfileStore {
     /// Opens the metadata file, creating an empty store when absent.
+    ///
+    /// A file from before access keys is migrated in memory and written
+    /// back; a failed write is retried by the next change.
     pub fn open(dir: impl AsRef<Path>, secrets: Arc<dyn SecretStore>) -> Result<Self, ProxyError> {
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir).map_err(|_| {
@@ -121,7 +269,10 @@ impl ProfileStore {
                 )
                 .with_hint("Remove or repair proxy-profiles.json in the daemon data directory")
             })?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => StoredState::default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => StoredState {
+                version: METADATA_VERSION,
+                ..StoredState::default()
+            },
             Err(_) => {
                 return Err(ProxyError::new(
                     ProxyErrorKind::Secret,
@@ -129,11 +280,46 @@ impl ProfileStore {
                 ));
             }
         };
-        Ok(Self {
+        let store = Self {
             path,
             state: RwLock::new(state),
             secrets,
-        })
+        };
+        store.migrate();
+        Ok(store)
+    }
+
+    /// Gives every profile from before access keys its one key.
+    ///
+    /// The old secret becomes key `k0`, labelled "Default", under the same
+    /// secret name. A profile without that secret gets no key. When the
+    /// store cannot be read the key is kept: its secret may still be there,
+    /// and a key with none stored only reads as missing.
+    fn migrate(&self) {
+        let mut state = self.write();
+        if state.version >= METADATA_VERSION {
+            return;
+        }
+        for profile in &mut state.profiles {
+            let legacy = self
+                .secrets
+                .get(&secret_key(&profile.id, API_SECRET))
+                .map(|value| value.is_some())
+                .unwrap_or(true);
+            if legacy && profile.access_keys.is_empty() {
+                profile.access_keys.push(StoredKey {
+                    id: FIRST_KEY_ID.into(),
+                    label: DEFAULT_KEY_LABEL.into(),
+                });
+            }
+            profile.next_key = profile.next_key.max(1);
+        }
+        state.version = METADATA_VERSION;
+        if !state.profiles.is_empty()
+            && let Err(error) = self.persist(&state)
+        {
+            tracing::warn!(%error, "could not write the migrated proxy profiles; will retry on the next change");
+        }
     }
 
     fn read(&self) -> RwLockReadGuard<'_, StoredState> {
@@ -204,6 +390,29 @@ impl ProfileStore {
             .map(|profile| self.resolve(profile))
     }
 
+    /// Whether the profile exists. Reads no secret.
+    pub fn contains(&self, id: &ProxyProfileId) -> bool {
+        self.read()
+            .profiles
+            .iter()
+            .any(|profile| profile.id == id.as_str())
+    }
+
+    /// The id of the key `requested` names on profile `id`, or of its first
+    /// key when `requested` is `None` or unknown. `None` when the profile
+    /// does not exist; `Some(None)` when it has no key. Reads no secret.
+    pub fn effective_key(
+        &self,
+        id: &ProxyProfileId,
+        requested: Option<&str>,
+    ) -> Option<Option<String>> {
+        self.read()
+            .profiles
+            .iter()
+            .find(|profile| profile.id == id.as_str())
+            .map(|profile| profile.effective_key(requested))
+    }
+
     /// The default profile.
     pub fn default_profile(&self) -> Option<ResolvedProfile> {
         self.read()
@@ -213,6 +422,18 @@ impl ProfileStore {
             .map(|profile| self.resolve(profile))
     }
 
+    /// The profile whose toggle routes `kind`, as [`Self::active_for`] picks
+    /// it, and the key that toggle uses. Reads no secret.
+    pub fn route_for(&self, kind: HarnessKind) -> Option<ProxyRoute> {
+        let state = self.read();
+        let chosen = routed(&state, kind)?;
+        let toggle = harness(&chosen.harnesses, kind.slug());
+        Some(ProxyRoute {
+            profile_id: ProxyProfileId::new(chosen.id.clone()),
+            access_key: chosen.effective_key(toggle.access_key.as_deref()),
+        })
+    }
+
     /// The profile and toggle that should serve `kind`.
     ///
     /// The default profile wins when its toggle is on; otherwise the first
@@ -220,17 +441,7 @@ impl ProfileStore {
     /// harnesses can route through different profiles.
     pub fn active_for(&self, kind: HarnessKind) -> Option<ActiveOverride> {
         let state = self.read();
-        let key = kind.slug();
-        let default = state
-            .profiles
-            .iter()
-            .find(|profile| profile.default && harness(&profile.harnesses, key).enabled);
-        let chosen = default.or_else(|| {
-            state
-                .profiles
-                .iter()
-                .find(|profile| harness(&profile.harnesses, key).enabled)
-        })?;
+        let chosen = routed(&state, kind)?;
         let profile = self.resolve(chosen);
         let toggle = profile
             .harnesses
@@ -249,33 +460,73 @@ impl ProfileStore {
         let base_url = validate_base_url(&draft.base_url)?;
         let management_key = normalise_secret(draft.management_key)?;
         let api_key = normalise_secret(draft.api_key)?;
+        if api_key.is_some() && !draft.access_keys.is_empty() {
+            return Err(ProxyError::new(
+                ProxyErrorKind::InvalidRequest,
+                "send either one API key or a list of access keys, not both",
+            ));
+        }
+        let drafts: Vec<(String, String)> = match api_key {
+            Some(key) => vec![(DEFAULT_KEY_LABEL.to_owned(), key)],
+            None => draft
+                .access_keys
+                .into_iter()
+                .map(validate_key_draft)
+                .collect::<Result<_, _>>()?,
+        };
 
         let mut state = self.write();
         let first = state.profiles.is_empty();
         let id = format!("proxy_{}", state.next_id);
-        state.next_id += 1;
-        if draft.default || first {
-            for profile in &mut state.profiles {
-                profile.default = false;
-            }
-        }
-        let profile = StoredProfile {
-            id,
+        let mut profile = StoredProfile {
+            id: id.clone(),
             name,
             base_url,
             default: draft.default || first,
             harnesses: BTreeMap::new(),
+            access_keys: Vec::new(),
+            next_key: 0,
         };
-        state.profiles.push(profile.clone());
-        let id = profile.id.clone();
-        self.persist(&state)?;
-        drop(state);
+        let mut writes = Vec::new();
+        for (label, secret) in drafts {
+            let key_id = profile.new_key_id();
+            profile.access_keys.push(StoredKey {
+                id: key_id.clone(),
+                label,
+            });
+            writes.push((key_id, secret));
+        }
+        ensure_unique_labels(&profile.access_keys)?;
 
-        self.write_secrets(&id, management_key, api_key)?;
+        // Secrets first: a profile is never saved pointing at a key the
+        // store failed to keep.
+        if let Some(value) = &management_key {
+            self.secrets
+                .set(&secret_key(&id, MANAGEMENT_SECRET), value)?;
+        }
+        for (key_id, secret) in &writes {
+            self.secrets.set(&key_secret(&id, key_id), secret)?;
+        }
+
+        let mut next = state.clone();
+        next.version = METADATA_VERSION;
+        next.next_id += 1;
+        if profile.default {
+            for existing in &mut next.profiles {
+                existing.default = false;
+            }
+        }
+        next.profiles.push(profile);
+        self.persist(&next)?;
+        *state = next;
+        drop(state);
         Ok(self.get(&ProxyProfileId::new(id)).expect("just inserted"))
     }
 
     /// Updates one profile. Missing fields are unchanged.
+    ///
+    /// The whole patch is validated before anything is written, so a
+    /// rejected patch changes nothing.
     pub fn update(
         &self,
         id: &ProxyProfileId,
@@ -288,49 +539,56 @@ impl ProfileStore {
             .position(|profile| profile.id == id.as_str())
             .ok_or_else(|| not_found(id))?;
 
-        if let Some(name) = patch.name {
-            state.profiles[index].name = validate_name(&name)?;
+        let mut next = state.clone();
+        next.version = METADATA_VERSION;
+        let profile = &mut next.profiles[index];
+        if let Some(name) = &patch.name {
+            profile.name = validate_name(name)?;
         }
-        if let Some(base_url) = patch.base_url {
-            state.profiles[index].base_url = validate_base_url(&base_url)?;
+        if let Some(base_url) = &patch.base_url {
+            profile.base_url = validate_base_url(base_url)?;
         }
+        let management = normalise_secret(patch.management_key.clone())?;
+        let keys = plan_keys(profile, &patch)?;
+
         if patch.default == Some(true) {
-            for profile in &mut state.profiles {
+            for profile in &mut next.profiles {
                 profile.default = false;
             }
-            state.profiles[index].default = true;
+            next.profiles[index].default = true;
         } else if patch.default == Some(false) {
-            state.profiles[index].default = false;
+            next.profiles[index].default = false;
         }
-        if !state.profiles.iter().any(|profile| profile.default)
-            && let Some(first) = state.profiles.first_mut()
+        if !next.profiles.iter().any(|profile| profile.default)
+            && let Some(first) = next.profiles.first_mut()
         {
             first.default = true;
         }
-        self.persist(&state)?;
-        drop(state);
 
-        let management = normalise_secret(patch.management_key)?;
-        let api = normalise_secret(patch.api_key)?;
-        if patch.clear_management_key {
+        // New secrets before the metadata that points at them; removed
+        // secrets only once nothing points at them.
+        if let Some(value) = &management {
+            self.secrets
+                .set(&secret_key(id.as_str(), MANAGEMENT_SECRET), value)?;
+        } else if patch.clear_management_key {
             self.secrets
                 .delete(&secret_key(id.as_str(), MANAGEMENT_SECRET))?;
         }
-        if let Some(value) = management {
-            self.secrets
-                .set(&secret_key(id.as_str(), MANAGEMENT_SECRET), &value)?;
+        for (key_id, secret) in &keys.writes {
+            self.secrets.set(&key_secret(id.as_str(), key_id), secret)?;
         }
-        if patch.clear_api_key {
-            self.secrets.delete(&secret_key(id.as_str(), API_SECRET))?;
-        }
-        if let Some(value) = api {
-            self.secrets
-                .set(&secret_key(id.as_str(), API_SECRET), &value)?;
+        self.persist(&next)?;
+        *state = next;
+        drop(state);
+        for key_id in &keys.deletes {
+            if let Err(error) = self.secrets.delete(&key_secret(id.as_str(), key_id)) {
+                tracing::warn!(%error, profile = %id, key = %key_id, "could not delete a removed access key's secret");
+            }
         }
         self.get(id).ok_or_else(|| not_found(id))
     }
 
-    /// Removes a profile and both secrets.
+    /// Removes a profile and its secrets.
     pub fn remove(&self, id: &ProxyProfileId) -> Result<(), ProxyError> {
         let mut state = self.write();
         let index = state
@@ -338,9 +596,10 @@ impl ProfileStore {
             .iter()
             .position(|profile| profile.id == id.as_str())
             .ok_or_else(|| not_found(id))?;
-        let was_default = state.profiles[index].default;
-        state.profiles.remove(index);
-        if was_default && let Some(first) = state.profiles.first_mut() {
+        let removed = state.profiles.remove(index);
+        if removed.default
+            && let Some(first) = state.profiles.first_mut()
+        {
             first.default = true;
         }
         self.persist(&state)?;
@@ -348,16 +607,20 @@ impl ProfileStore {
         let _ = self
             .secrets
             .delete(&secret_key(id.as_str(), MANAGEMENT_SECRET));
-        let _ = self.secrets.delete(&secret_key(id.as_str(), API_SECRET));
+        for key in &removed.access_keys {
+            let _ = self.secrets.delete(&key_secret(id.as_str(), &key.id));
+        }
         Ok(())
     }
 
-    /// Enables or disables one harness on one profile.
+    /// Enables or disables one harness on one profile, and, when
+    /// `access_key` is given, chooses the key it uses.
     pub fn set_harness_override(
         &self,
         id: &ProxyProfileId,
         harness_kind: HarnessKind,
         enabled: bool,
+        access_key: Option<String>,
     ) -> Result<ResolvedProfile, ProxyError> {
         let mut state = self.write();
         let profile = state
@@ -365,9 +628,20 @@ impl ProfileStore {
             .iter_mut()
             .find(|profile| profile.id == id.as_str())
             .ok_or_else(|| not_found(id))?;
+        if let Some(key) = &access_key
+            && !profile.access_keys.iter().any(|stored| stored.id == *key)
+        {
+            return Err(unknown_key(key));
+        }
+        let mut entry = harness(&profile.harnesses, harness_kind.slug());
+        entry.enabled = enabled;
+        if access_key.is_some() {
+            entry.access_key = access_key;
+        }
         profile
             .harnesses
-            .insert(harness_kind.slug().to_owned(), StoredHarness { enabled });
+            .insert(harness_kind.slug().to_owned(), entry);
+        state.version = METADATA_VERSION;
         self.persist(&state)?;
         drop(state);
         self.get(id).ok_or_else(|| not_found(id))
@@ -381,19 +655,7 @@ impl ProfileStore {
         let mut profiles: Vec<ProxyProfile> = self
             .all()
             .into_iter()
-            .map(|profile| {
-                let caps = capabilities.get(profile.id.as_str()).cloned();
-                ProxyProfile {
-                    id: profile.id.clone(),
-                    name: profile.name,
-                    base_url: profile.base_url,
-                    default: profile.default,
-                    has_management_key: profile.management_key.is_some(),
-                    has_api_key: profile.api_key.is_some(),
-                    harnesses: profile.harnesses,
-                    capabilities: caps,
-                }
-            })
+            .map(|profile| profile.public(capabilities.get(profile.id.as_str()).cloned()))
             .collect();
         profiles.sort_by(|left, right| {
             right
@@ -409,20 +671,33 @@ impl ProfileStore {
         let harnesses = harness_kinds()
             .into_iter()
             .map(|kind| {
-                let stored = profile
-                    .harnesses
-                    .get(kind.slug())
-                    .cloned()
-                    .unwrap_or_default();
+                let stored = harness(&profile.harnesses, kind.slug());
                 let preview = crate::overrides::preview(kind, id.as_str(), &profile.base_url);
                 ProxyHarnessOverride {
                     harness: kind,
                     enabled: stored.enabled,
+                    // A key that was removed reads as "the first key".
+                    access_key: stored
+                        .access_key
+                        .filter(|key| profile.access_keys.iter().any(|stored| stored.id == *key)),
                     verified: recipe_verified(kind),
                     note: recipe_note(kind),
                     config_path: crate::overrides::config_path(kind).to_owned(),
                     preview,
                 }
+            })
+            .collect();
+        let access_keys = profile
+            .access_keys
+            .iter()
+            .map(|key| ResolvedKey {
+                id: key.id.clone(),
+                label: key.label.clone(),
+                secret: self
+                    .secrets
+                    .get(&key_secret(id.as_str(), &key.id))
+                    .ok()
+                    .flatten(),
             })
             .collect();
         ResolvedProfile {
@@ -435,29 +710,189 @@ impl ProfileStore {
                 .get(&secret_key(id.as_str(), MANAGEMENT_SECRET))
                 .ok()
                 .flatten(),
-            api_key: self
-                .secrets
-                .get(&secret_key(id.as_str(), API_SECRET))
-                .ok()
-                .flatten(),
+            access_keys,
             harnesses,
         }
     }
+}
 
-    fn write_secrets(
-        &self,
-        id: &str,
-        management_key: Option<String>,
-        api_key: Option<String>,
-    ) -> Result<(), ProxyError> {
-        if let Some(value) = management_key {
-            self.secrets
-                .set(&secret_key(id, MANAGEMENT_SECRET), &value)?;
+/// The profile whose toggle routes `kind`: the default one when its toggle
+/// is on, else the first in creation order.
+fn routed(state: &StoredState, kind: HarnessKind) -> Option<&StoredProfile> {
+    let key = kind.slug();
+    state
+        .profiles
+        .iter()
+        .find(|profile| profile.default && harness(&profile.harnesses, key).enabled)
+        .or_else(|| {
+            state
+                .profiles
+                .iter()
+                .find(|profile| harness(&profile.harnesses, key).enabled)
+        })
+}
+
+/// What a patch does to a profile's access keys.
+#[derive(Default)]
+struct KeyPlan {
+    /// Secrets to write, by key id.
+    writes: Vec<(String, String)>,
+    /// Keys whose secrets to delete once the metadata no longer names them.
+    deletes: Vec<String>,
+}
+
+/// Applies a patch's key changes to `profile` (a copy), returning the
+/// secret writes and deletes they need. Fails without side effects.
+fn plan_keys(
+    profile: &mut StoredProfile,
+    patch: &ProxyProfilePatch,
+) -> Result<KeyPlan, ProxyError> {
+    let mut plan = KeyPlan::default();
+    for id in &patch.remove_access_keys {
+        if !profile.access_keys.iter().any(|key| key.id == *id) {
+            return Err(unknown_key(id));
         }
-        if let Some(value) = api_key {
-            self.secrets.set(&secret_key(id, API_SECRET), &value)?;
+        if !plan.deletes.contains(id) {
+            plan.deletes.push(id.clone());
         }
-        Ok(())
+    }
+    profile
+        .access_keys
+        .retain(|key| !plan.deletes.contains(&key.id));
+
+    for update in &patch.update_access_keys {
+        if plan.deletes.contains(&update.id) {
+            return Err(ProxyError::new(
+                ProxyErrorKind::InvalidRequest,
+                "an access key cannot be changed and removed in one update",
+            ));
+        }
+        let key = profile
+            .access_keys
+            .iter_mut()
+            .find(|key| key.id == update.id)
+            .ok_or_else(|| unknown_key(&update.id))?;
+        if let Some(label) = &update.label {
+            key.label = validate_key_label(label)?;
+        }
+        if let Some(secret) = &update.key {
+            let secret = normalise_secret(Some(secret.clone()))?.ok_or_else(empty_key)?;
+            plan.writes.push((key.id.clone(), secret));
+        }
+    }
+
+    // `api_key` and `clear_api_key` act on the first key, for clients that
+    // only know one.
+    match normalise_secret(patch.api_key.clone())? {
+        Some(secret) => match profile.access_keys.first() {
+            Some(first) => plan.writes.push((first.id.clone(), secret)),
+            None => {
+                let id = profile.new_key_id();
+                profile.access_keys.push(StoredKey {
+                    id: id.clone(),
+                    label: DEFAULT_KEY_LABEL.into(),
+                });
+                plan.writes.push((id, secret));
+            }
+        },
+        None if patch.clear_api_key && !profile.access_keys.is_empty() => {
+            let first = profile.access_keys.remove(0);
+            plan.writes.retain(|(id, _)| *id != first.id);
+            plan.deletes.push(first.id);
+        }
+        None => {}
+    }
+
+    for draft in &patch.add_access_keys {
+        let (label, secret) = validate_key_draft(draft.clone())?;
+        let id = profile.new_key_id();
+        profile.access_keys.push(StoredKey {
+            id: id.clone(),
+            label,
+        });
+        plan.writes.push((id, secret));
+    }
+    ensure_unique_labels(&profile.access_keys)?;
+
+    // A toggle that used a removed key goes back to the first key.
+    for toggle in profile.harnesses.values_mut() {
+        if toggle
+            .access_key
+            .as_ref()
+            .is_some_and(|key| plan.deletes.contains(key))
+        {
+            toggle.access_key = None;
+        }
+    }
+    Ok(plan)
+}
+
+fn validate_key_draft(draft: ProxyAccessKeyDraft) -> Result<(String, String), ProxyError> {
+    let label = validate_key_label(&draft.label)?;
+    let secret = normalise_secret(Some(draft.key))?.ok_or_else(empty_key)?;
+    Ok((label, secret))
+}
+
+fn validate_key_label(label: &str) -> Result<String, ProxyError> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err(ProxyError::new(
+            ProxyErrorKind::InvalidRequest,
+            "an access key needs a label",
+        ));
+    }
+    if label.chars().count() > MAX_KEY_LABEL_CHARS {
+        return Err(ProxyError::new(
+            ProxyErrorKind::InvalidRequest,
+            format!("an access key label can be at most {MAX_KEY_LABEL_CHARS} characters"),
+        ));
+    }
+    Ok(label.to_owned())
+}
+
+fn ensure_unique_labels(keys: &[StoredKey]) -> Result<(), ProxyError> {
+    for (index, key) in keys.iter().enumerate() {
+        let folded = key.label.to_lowercase();
+        if keys[..index]
+            .iter()
+            .any(|earlier| earlier.label.to_lowercase() == folded)
+        {
+            return Err(ProxyError::new(
+                ProxyErrorKind::InvalidRequest,
+                format!(
+                    "this profile already has an access key labelled “{}”",
+                    key.label
+                ),
+            )
+            .with_hint("Give each access key its own label"));
+        }
+    }
+    Ok(())
+}
+
+fn empty_key() -> ProxyError {
+    ProxyError::new(
+        ProxyErrorKind::InvalidRequest,
+        "an access key needs a value",
+    )
+    .with_hint("Paste a key from the proxy's `access.api-keys` or `client-keys`")
+}
+
+fn unknown_key(id: &str) -> ProxyError {
+    ProxyError::new(
+        ProxyErrorKind::InvalidRequest,
+        format!("this profile has no access key `{id}`"),
+    )
+    .with_hint("Refresh the profile list, then choose an existing key")
+}
+
+/// The secret name of one access key. The first key keeps the name the
+/// profile's single key had before access keys.
+fn key_secret(profile: &str, key: &str) -> String {
+    if key == FIRST_KEY_ID {
+        secret_key(profile, API_SECRET)
+    } else {
+        format!("proxy/{profile}/{API_SECRET}/{key}")
     }
 }
 
@@ -570,7 +1005,26 @@ mod tests {
             base_url: "http://127.0.0.1:8317/".into(),
             management_key: Some("mgmt".into()),
             api_key: Some("api".into()),
+            access_keys: Vec::new(),
             default: false,
+        }
+    }
+
+    fn key_draft(label: &str, key: &str) -> ProxyAccessKeyDraft {
+        ProxyAccessKeyDraft {
+            label: label.into(),
+            key: key.into(),
+        }
+    }
+
+    fn multi(name: &str) -> ProxyProfileDraft {
+        ProxyProfileDraft {
+            api_key: None,
+            access_keys: vec![
+                key_draft("main", "secret-main"),
+                key_draft("cheap", "secret-cheap"),
+            ],
+            ..draft(name)
         }
     }
 
@@ -581,7 +1035,9 @@ mod tests {
         assert!(profile.default);
         assert_eq!(profile.base_url, "http://127.0.0.1:8317");
         assert_eq!(profile.management_key.as_deref(), Some("mgmt"));
-        assert_eq!(profile.api_key.as_deref(), Some("api"));
+        assert_eq!(profile.api_key(), Some("api"));
+        assert_eq!(profile.access_keys.len(), 1);
+        assert_eq!(profile.access_keys[0].label, "Default");
     }
 
     #[test]
@@ -610,10 +1066,10 @@ mod tests {
         let first = store.add(draft("first")).expect("first");
         let second = store.add(draft("second")).expect("second");
         store
-            .set_harness_override(&first.id, HarnessKind::ClaudeCode, true)
+            .set_harness_override(&first.id, HarnessKind::ClaudeCode, true, None)
             .expect("claude");
         store
-            .set_harness_override(&second.id, HarnessKind::Codex, true)
+            .set_harness_override(&second.id, HarnessKind::Codex, true, None)
             .expect("codex");
 
         let claude = store.active_for(HarnessKind::ClaudeCode).expect("claude");
@@ -631,10 +1087,10 @@ mod tests {
         second.default = true;
         let second = store.add(second).expect("second");
         store
-            .set_harness_override(&first.id, HarnessKind::ClaudeCode, true)
+            .set_harness_override(&first.id, HarnessKind::ClaudeCode, true, None)
             .expect("first toggle");
         store
-            .set_harness_override(&second.id, HarnessKind::ClaudeCode, true)
+            .set_harness_override(&second.id, HarnessKind::ClaudeCode, true, None)
             .expect("second toggle");
         assert_eq!(
             store
@@ -655,18 +1111,15 @@ mod tests {
                 &profile.id,
                 ProxyProfilePatch {
                     name: Some("renamed".into()),
-                    base_url: None,
-                    management_key: None,
                     clear_management_key: true,
                     api_key: Some("new".into()),
-                    clear_api_key: false,
-                    default: None,
+                    ..ProxyProfilePatch::empty()
                 },
             )
             .expect("update");
         assert_eq!(patched.name, "renamed");
         assert!(patched.management_key.is_none());
-        assert_eq!(patched.api_key.as_deref(), Some("new"));
+        assert_eq!(patched.api_key(), Some("new"));
     }
 
     #[test]
@@ -693,7 +1146,7 @@ mod tests {
         assert!(active.harness.enabled);
         // The next write forgets the old default.
         store
-            .set_harness_override(&active.profile.id, HarnessKind::Codex, true)
+            .set_harness_override(&active.profile.id, HarnessKind::Codex, true, None)
             .expect("toggle");
         let raw = std::fs::read_to_string(dir.path().join(METADATA_FILE)).expect("read");
         assert!(!raw.contains("default_model"));
@@ -718,5 +1171,309 @@ mod tests {
         let mut bad = draft("bad");
         bad.base_url = "not a url".into();
         assert!(store.add(bad).is_err());
+    }
+
+    #[test]
+    fn a_profile_from_before_access_keys_keeps_its_key() {
+        // A pre-change metadata file and its single `api-key` secret.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy = serde_json::json!({
+            "next_id": 2,
+            "profiles": [
+                {
+                    "id": "proxy_0",
+                    "name": "home",
+                    "base_url": "http://127.0.0.1:8317",
+                    "default": true,
+                    "harnesses": {"claude-code": {"enabled": true}}
+                },
+                {
+                    "id": "proxy_1",
+                    "name": "keyless",
+                    "base_url": "http://127.0.0.1:8318",
+                    "default": false,
+                    "harnesses": {}
+                }
+            ]
+        });
+        std::fs::write(
+            dir.path().join(METADATA_FILE),
+            serde_json::to_vec(&legacy).expect("json"),
+        )
+        .expect("write");
+        let secrets = Arc::new(MemorySecretStore::new());
+        let legacy_secret = ["legacy", "-client-", "key"].concat();
+        secrets
+            .set("proxy/proxy_0/api-key", &legacy_secret)
+            .expect("seed");
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+
+        let home = store.get(&ProxyProfileId::new("proxy_0")).expect("home");
+        assert_eq!(home.access_keys.len(), 1);
+        assert_eq!(home.access_keys[0].id, "k0");
+        assert_eq!(home.access_keys[0].label, "Default");
+        assert_eq!(home.api_key(), Some(legacy_secret.as_str()));
+        let keyless = store.get(&ProxyProfileId::new("proxy_1")).expect("keyless");
+        assert!(keyless.access_keys.is_empty());
+
+        // The session uses it, and the migration was written back without
+        // the secret.
+        let active = store.active_for(HarnessKind::ClaudeCode).expect("routed");
+        assert_eq!(
+            active.key().and_then(|key| key.secret.as_deref()),
+            Some(legacy_secret.as_str())
+        );
+        let raw = std::fs::read_to_string(dir.path().join(METADATA_FILE)).expect("read");
+        assert!(raw.contains("\"access_keys\""));
+        assert!(!raw.contains(&legacy_secret));
+
+        // A second key gets a fresh id and its own secret name; the first
+        // keeps the old one.
+        let patched = store
+            .update(
+                &home.id,
+                ProxyProfilePatch {
+                    add_access_keys: vec![key_draft("cheap", "secret-cheap")],
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect("add");
+        assert_eq!(
+            patched
+                .access_keys
+                .iter()
+                .map(|key| key.id.as_str())
+                .collect::<Vec<_>>(),
+            ["k0", "k1"]
+        );
+        assert_eq!(
+            secrets
+                .get("proxy/proxy_0/api-key")
+                .expect("get")
+                .as_deref(),
+            Some(legacy_secret.as_str())
+        );
+
+        // Reopening does not migrate twice.
+        drop(store);
+        let store = ProfileStore::open(dir.path(), secrets).expect("reopen");
+        assert_eq!(
+            store
+                .get(&ProxyProfileId::new("proxy_0"))
+                .expect("home")
+                .access_keys
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn each_harness_uses_the_key_its_toggle_chose() {
+        let (_dir, store) = store();
+        let profile = store.add(multi("home")).expect("add");
+        store
+            .set_harness_override(
+                &profile.id,
+                HarnessKind::ClaudeCode,
+                true,
+                Some("k1".into()),
+            )
+            .expect("claude");
+        store
+            .set_harness_override(&profile.id, HarnessKind::Codex, true, None)
+            .expect("codex");
+
+        let claude = store.active_for(HarnessKind::ClaudeCode).expect("claude");
+        assert_eq!(claude.key().map(|key| key.label.as_str()), Some("cheap"));
+        assert_eq!(
+            claude.key().and_then(|key| key.secret.as_deref()),
+            Some("secret-cheap")
+        );
+        let codex = store.active_for(HarnessKind::Codex).expect("codex");
+        assert_eq!(codex.key().map(|key| key.label.as_str()), Some("main"));
+        assert_eq!(
+            store.route_for(HarnessKind::ClaudeCode),
+            Some(ProxyRoute {
+                profile_id: profile.id.clone(),
+                access_key: Some("k1".into()),
+            })
+        );
+
+        // Flipping the toggle without a key keeps the choice.
+        store
+            .set_harness_override(&profile.id, HarnessKind::ClaudeCode, false, None)
+            .expect("off");
+        let reread = store.get(&profile.id).expect("profile");
+        let toggle = reread
+            .harnesses
+            .iter()
+            .find(|entry| entry.harness == HarnessKind::ClaudeCode)
+            .expect("toggle");
+        assert_eq!(toggle.access_key.as_deref(), Some("k1"));
+
+        // An unknown key is refused and nothing changes.
+        let error = store
+            .set_harness_override(&profile.id, HarnessKind::Codex, false, Some("k9".into()))
+            .expect_err("unknown key");
+        assert_eq!(error.kind, ProxyErrorKind::InvalidRequest);
+        assert!(store.active_for(HarnessKind::Codex).is_some());
+    }
+
+    #[test]
+    fn removing_a_key_resets_the_toggles_that_used_it() {
+        let (_dir, store) = store();
+        let profile = store.add(multi("home")).expect("add");
+        store
+            .set_harness_override(&profile.id, HarnessKind::Opencode, true, Some("k1".into()))
+            .expect("toggle");
+        let patched = store
+            .update(
+                &profile.id,
+                ProxyProfilePatch {
+                    remove_access_keys: vec!["k1".into()],
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect("remove");
+        assert_eq!(patched.access_keys.len(), 1);
+        let toggle = patched
+            .harnesses
+            .iter()
+            .find(|entry| entry.harness == HarnessKind::Opencode)
+            .expect("toggle");
+        assert!(toggle.enabled);
+        assert_eq!(toggle.access_key, None);
+        assert_eq!(
+            store
+                .active_for(HarnessKind::Opencode)
+                .and_then(|active| active.key().map(|key| key.label.clone())),
+            Some("main".into())
+        );
+        // A new key never takes the removed key's id.
+        let patched = store
+            .update(
+                &profile.id,
+                ProxyProfilePatch {
+                    add_access_keys: vec![key_draft("again", "secret-again")],
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect("add");
+        assert_eq!(patched.access_keys[1].id, "k2");
+    }
+
+    #[test]
+    fn a_rejected_patch_changes_nothing() {
+        let (dir, store) = store();
+        let profile = store.add(multi("home")).expect("add");
+        let before = std::fs::read_to_string(dir.path().join(METADATA_FILE)).expect("read");
+        for patch in [
+            // A duplicate label, case-insensitively.
+            ProxyProfilePatch {
+                name: Some("renamed".into()),
+                add_access_keys: vec![key_draft("MAIN", "secret-other")],
+                ..ProxyProfilePatch::empty()
+            },
+            // An unknown key.
+            ProxyProfilePatch {
+                api_key: Some("replaced".into()),
+                remove_access_keys: vec!["k7".into()],
+                ..ProxyProfilePatch::empty()
+            },
+            // A key with no value.
+            ProxyProfilePatch {
+                add_access_keys: vec![key_draft("blank", "  ")],
+                ..ProxyProfilePatch::empty()
+            },
+            // An over-long label.
+            ProxyProfilePatch {
+                update_access_keys: vec![h4rn_protocol::ProxyAccessKeyUpdate {
+                    id: "k0".into(),
+                    label: Some("x".repeat(MAX_KEY_LABEL_CHARS + 1)),
+                    key: None,
+                }],
+                ..ProxyProfilePatch::empty()
+            },
+            // Changing a key that is being removed.
+            ProxyProfilePatch {
+                update_access_keys: vec![h4rn_protocol::ProxyAccessKeyUpdate {
+                    id: "k1".into(),
+                    label: None,
+                    key: Some("secret-new".into()),
+                }],
+                remove_access_keys: vec!["k1".into()],
+                ..ProxyProfilePatch::empty()
+            },
+        ] {
+            assert!(store.update(&profile.id, patch).is_err());
+        }
+        let after = std::fs::read_to_string(dir.path().join(METADATA_FILE)).expect("read");
+        assert_eq!(before, after);
+        let reread = store.get(&profile.id).expect("profile");
+        assert_eq!(reread.name, "home");
+        assert_eq!(reread.api_key(), Some("secret-main"));
+        assert_eq!(
+            reread.access_keys[1].secret.as_deref(),
+            Some("secret-cheap")
+        );
+    }
+
+    #[test]
+    fn keys_are_renamed_and_replaced_by_id() {
+        let (_dir, store) = store();
+        let profile = store.add(multi("home")).expect("add");
+        let patched = store
+            .update(
+                &profile.id,
+                ProxyProfilePatch {
+                    update_access_keys: vec![h4rn_protocol::ProxyAccessKeyUpdate {
+                        id: "k1".into(),
+                        label: Some(" budget ".into()),
+                        key: Some("secret-budget".into()),
+                    }],
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect("update");
+        assert_eq!(patched.access_keys[1].label, "budget");
+        assert_eq!(
+            patched.access_keys[1].secret.as_deref(),
+            Some("secret-budget")
+        );
+        // The legacy fields act on the first key only.
+        let cleared = store
+            .update(
+                &profile.id,
+                ProxyProfilePatch {
+                    clear_api_key: true,
+                    ..ProxyProfilePatch::empty()
+                },
+            )
+            .expect("clear");
+        assert_eq!(cleared.access_keys.len(), 1);
+        assert_eq!(cleared.access_keys[0].label, "budget");
+    }
+
+    #[test]
+    fn a_draft_with_both_key_forms_is_rejected() {
+        let (_dir, store) = store();
+        let mut both = multi("home");
+        both.api_key = Some("api".into());
+        assert!(store.add(both).is_err());
+        let mut duplicate = multi("home");
+        duplicate.access_keys.push(key_draft("Cheap", "secret-3"));
+        assert!(store.add(duplicate).is_err());
+        assert!(store.all().is_empty());
+    }
+
+    #[test]
+    fn debug_output_never_carries_a_key() {
+        let (_dir, store) = store();
+        let profile = store.add(multi("home")).expect("add");
+        let printed = format!("{profile:?}");
+        assert!(!printed.contains("secret-main"));
+        assert!(!printed.contains("secret-cheap"));
+        assert!(!printed.contains("mgmt"));
+        assert!(printed.contains("cheap"));
     }
 }

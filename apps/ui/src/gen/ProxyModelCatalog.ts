@@ -11,6 +11,11 @@ export type ProxyModelCatalog = {
  */
 profile_id: ProxyProfileId, 
 /**
+ * The access key it was read with, by id; `None` when the profile has
+ * no key. A proxy can list different models for different keys.
+ */
+access_key: string | null, 
+/**
  * Every model, sorted by id, aliases merged when management was readable.
  */
 models: Array<ProxyModel>, 

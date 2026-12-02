@@ -7,7 +7,9 @@
 //!    401/403 means they exist and the response headers identify the build.
 //! 3. Authenticated route probes (`/usage-queue`, `/v8/config`,
 //!    `/v8/performance`, `/api-key-usage`, `/auth-files`, quota providers).
-//! 4. Header-selected model-shape probes (`/v1/models` twice, `/v1beta/models`).
+//! 4. Header-selected model-shape probes (`/v1/models` twice, `/v1beta/models`),
+//!    once per stored access key. A model shape counts as present when any
+//!    key reads it; a rejected key is reported by its label.
 //!
 //! A 404 only means "absent" once step 2 established that management routes
 //! are live at all; otherwise "disabled" and "absent" are indistinguishable.
@@ -26,19 +28,48 @@ use serde_json::Value;
 /// Timeout for one probe request.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 
+/// One client access key to probe the model routes with.
+#[derive(Clone)]
+pub struct ProbeKey {
+    /// The label diagnostics name it by; `None` for an unnamed key.
+    pub label: Option<String>,
+    /// The key, when stored. A key without one is probed keyless.
+    pub secret: Option<String>,
+}
+
+impl std::fmt::Debug for ProbeKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeKey")
+            .field("label", &self.label)
+            .field("has_secret", &self.secret.is_some())
+            .finish()
+    }
+}
+
 /// What to probe.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ProbeTarget {
     /// Root URL without a trailing slash.
     pub base_url: String,
     /// Management key, when stored.
     pub management_key: Option<String>,
-    /// Client API key, when stored.
-    pub api_key: Option<String>,
+    /// Client access keys, in order. With none, the client routes are
+    /// probed once without a key.
+    pub access_keys: Vec<ProbeKey>,
+}
+
+impl std::fmt::Debug for ProbeTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeTarget")
+            .field("base_url", &self.base_url)
+            .field("has_management_key", &self.management_key.is_some())
+            .field("access_keys", &self.access_keys)
+            .finish()
+    }
 }
 
 impl ProbeTarget {
-    /// Builds a target.
+    /// Builds a target with at most one unnamed client key.
     pub fn new(
         base_url: impl Into<String>,
         management_key: Option<String>,
@@ -47,8 +78,22 @@ impl ProbeTarget {
         Self {
             base_url: base_url.into(),
             management_key,
-            api_key,
+            access_keys: api_key
+                .map(|secret| {
+                    vec![ProbeKey {
+                        label: None,
+                        secret: Some(secret),
+                    }]
+                })
+                .unwrap_or_default(),
         }
+    }
+
+    /// Replaces the client keys with labelled ones.
+    #[must_use]
+    pub fn with_access_keys(mut self, keys: Vec<ProbeKey>) -> Self {
+        self.access_keys = keys;
+        self
     }
 }
 
@@ -352,8 +397,36 @@ async fn probe_models(
     capabilities: &mut ProxyCapabilities,
     diagnostics: &mut Vec<ProxyDiagnostic>,
 ) {
+    let keys = if target.access_keys.is_empty() {
+        vec![ProbeKey {
+            label: None,
+            secret: None,
+        }]
+    } else {
+        target.access_keys.clone()
+    };
+    for key in &keys {
+        if !probe_key_models(http, &target.base_url, key, capabilities, diagnostics).await {
+            // The route itself is unreachable; every other key would say so
+            // again.
+            break;
+        }
+    }
+}
+
+/// Probes the three model shapes with one key, folding what it saw into
+/// `capabilities`. Returns `false` when the model route could not be
+/// reached at all.
+async fn probe_key_models(
+    http: &Client,
+    base_url: &str,
+    key: &ProbeKey,
+    capabilities: &mut ProxyCapabilities,
+    diagnostics: &mut Vec<ProxyDiagnostic>,
+) -> bool {
+    let secret = key.secret.as_deref();
     // OpenAI shape: no identifying header at all.
-    let openai = match client_get(http, &format!("{}/v1/models", target.base_url), target).await {
+    let openai = match client_get(http, &format!("{base_url}/v1/models"), secret, None).await {
         Ok(response) => response,
         Err(_) => {
             diagnostics.push(ProxyDiagnostic::new(
@@ -362,42 +435,53 @@ async fn probe_models(
                 "the client model list could not be read",
                 Some("Check the client API key and the proxy's /v1 route".into()),
             ));
-            return;
+            return false;
         }
     };
     if openai.status().is_success() {
         let value = openai.json::<Value>().await.unwrap_or(Value::Null);
-        capabilities.openai_models = value
-            .get("data")
-            .and_then(Value::as_array)
-            .is_some_and(|data| !data.is_empty());
-        capabilities.fork_model_enrichment = value
-            .get("data")
-            .and_then(Value::as_array)
-            .is_some_and(|data| {
-                data.iter().any(|entry| {
-                    entry.get("max_output_length").is_some()
-                        || entry.get("reasoning_parameters").is_some()
-                })
-            });
+        let data = value.get("data").and_then(Value::as_array);
+        let listed = data.is_some_and(|data| !data.is_empty());
+        capabilities.openai_models |= listed;
+        capabilities.fork_model_enrichment |= data.is_some_and(|data| {
+            data.iter().any(|entry| {
+                entry.get("max_output_length").is_some()
+                    || entry.get("reasoning_parameters").is_some()
+            })
+        });
+        if !listed && let Some(label) = &key.label {
+            diagnostics.push(ProxyDiagnostic::new(
+                ProxyDiagnosticLevel::Warning,
+                "client_key_no_models",
+                format!("the access key “{label}” lists no models"),
+                Some(
+                    "If the proxy restricts this key with `client-keys[].models`, check that \
+                     the list names models the proxy serves"
+                        .into(),
+                ),
+            ));
+        }
     } else {
-        diagnostics.push(auth_diagnostic(openai.status(), "client model list"));
+        diagnostics.push(auth_diagnostic(
+            openai.status(),
+            "client model list",
+            key.label.as_deref(),
+        ));
     }
 
     // Claude shape: Anthropic-Version selects the format, not the path.
-    let claude = client_get_with_header(
+    let claude = client_get(
         http,
-        &format!("{}/v1/models", target.base_url),
-        target,
-        "anthropic-version",
-        "2023-06-01",
+        &format!("{base_url}/v1/models"),
+        secret,
+        Some(("anthropic-version", "2023-06-01")),
     )
     .await;
     if let Ok(response) = claude
         && response.status().is_success()
     {
         let value = response.json::<Value>().await.unwrap_or(Value::Null);
-        capabilities.claude_models =
+        capabilities.claude_models |=
             value
                 .get("data")
                 .and_then(Value::as_array)
@@ -411,25 +495,37 @@ async fn probe_models(
     }
 
     // Gemini shape.
-    if let Ok(response) =
-        client_get(http, &format!("{}/v1beta/models", target.base_url), target).await
+    if let Ok(response) = client_get(http, &format!("{base_url}/v1beta/models"), secret, None).await
         && response.status().is_success()
     {
         let value = response.json::<Value>().await.unwrap_or(Value::Null);
-        capabilities.gemini_models = value
+        capabilities.gemini_models |= value
             .get("models")
             .and_then(Value::as_array)
             .is_some_and(|models| !models.is_empty());
     }
+    true
 }
 
-fn auth_diagnostic(status: StatusCode, what: &str) -> ProxyDiagnostic {
+fn auth_diagnostic(status: StatusCode, what: &str, label: Option<&str>) -> ProxyDiagnostic {
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ProxyDiagnostic::new(
             ProxyDiagnosticLevel::Error,
             "client_key_rejected",
-            format!("the proxy rejected the client API key for the {what}"),
-            Some("Replace the API key on this profile with one from `access.api-keys`".into()),
+            match label {
+                Some(label) => {
+                    format!("the proxy rejected the access key “{label}” for the {what}")
+                }
+                None => format!("the proxy rejected the client API key for the {what}"),
+            },
+            Some(match label {
+                Some(_) => "Replace this access key with one from `access.api-keys` or \
+                            `client-keys`, or remove it from the profile"
+                    .into(),
+                None => {
+                    "Replace the API key on this profile with one from `access.api-keys`".into()
+                }
+            }),
         ),
         StatusCode::NOT_FOUND => ProxyDiagnostic::new(
             ProxyDiagnosticLevel::Warning,
@@ -460,27 +556,19 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-async fn client_get(http: &Client, url: &str, target: &ProbeTarget) -> reqwest::Result<Response> {
-    let request = http.get(url).timeout(PROBE_TIMEOUT);
-    let request = match target.api_key.as_deref() {
-        Some(key) => request.header(AUTHORIZATION, bearer(key)),
-        None => request,
-    };
-    request.send().await
-}
-
-async fn client_get_with_header(
+async fn client_get(
     http: &Client,
     url: &str,
-    target: &ProbeTarget,
-    name: &'static str,
-    value: &'static str,
+    secret: Option<&str>,
+    header: Option<(&'static str, &'static str)>,
 ) -> reqwest::Result<Response> {
-    let request = http.get(url).timeout(PROBE_TIMEOUT).header(name, value);
-    let request = match target.api_key.as_deref() {
-        Some(key) => request.header(AUTHORIZATION, bearer(key)),
-        None => request,
-    };
+    let mut request = http.get(url).timeout(PROBE_TIMEOUT);
+    if let Some((name, value)) = header {
+        request = request.header(name, value);
+    }
+    if let Some(key) = secret {
+        request = request.header(AUTHORIZATION, bearer(key));
+    }
     request.send().await
 }
 
