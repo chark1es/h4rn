@@ -182,29 +182,37 @@ async fn read_with(
         }
     };
     let management = &management;
-    source.accounts = futures::stream::iter(files.into_iter().enumerate())
-        .map(|(index, file)| async move {
-            let base = account_base(&file, checked_at);
-            if index >= MAX_ACCOUNTS {
-                return AccountLimit {
-                    state: AccountLimitState::Error,
-                    detail: Some(format!("only the first {MAX_ACCOUNTS} accounts are read")),
-                    // Reading again would leave it out again: never retried.
-                    detail_code: Some(AccountLimitDetailCode::TooManyAccounts),
-                    ..base
+    // Accounts finish in any order, so a slow one never keeps a finished
+    // one's place (and the next account waiting) until it ends; the
+    // listing's order is restored afterwards.
+    let mut accounts: Vec<(usize, AccountLimit)> =
+        futures::stream::iter(files.into_iter().enumerate())
+            .map(|(index, file)| async move {
+                let base = account_base(&file, checked_at);
+                if index >= MAX_ACCOUNTS {
+                    let account = AccountLimit {
+                        state: AccountLimitState::Error,
+                        detail: Some(format!("only the first {MAX_ACCOUNTS} accounts are read")),
+                        // Reading again would leave it out again: never retried.
+                        detail_code: Some(AccountLimitDetailCode::TooManyAccounts),
+                        ..base
+                    };
+                    return (index, account);
+                }
+                let read = read_account(management, &file, base.clone(), deadline, budgets);
+                // A backstop only: every request ends by the deadline, so the
+                // read keeps whatever arrived before it.
+                let account = match tokio::time::timeout_at(deadline + BACKSTOP_GRACE, read).await {
+                    Ok(account) => account,
+                    Err(_) => out_of_time(&file, base, budgets.read),
                 };
-            }
-            let read = read_account(management, &file, base.clone(), deadline, budgets);
-            // A backstop only: every request ends by the deadline, so the
-            // read keeps whatever arrived before it.
-            match tokio::time::timeout_at(deadline + BACKSTOP_GRACE, read).await {
-                Ok(account) => account,
-                Err(_) => out_of_time(&file, base, budgets.read),
-            }
-        })
-        .buffered(CONCURRENCY)
-        .collect()
-        .await;
+                (index, account)
+            })
+            .buffer_unordered(CONCURRENCY)
+            .collect()
+            .await;
+    accounts.sort_unstable_by_key(|(index, _)| *index);
+    source.accounts = accounts.into_iter().map(|(_, account)| account).collect();
     (source, management.slots.max_in_flight())
 }
 
@@ -1881,6 +1889,63 @@ mod tests {
         assert_eq!(source.accounts.len(), 8);
         for account in &source.accounts {
             assert_eq!(account.state, AccountLimitState::Ok, "{account:?}");
+            assert!(!account.windows.is_empty(), "{account:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_credential_does_not_hold_back_the_credentials_listed_after_it() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let files: Vec<Value> = (0..5)
+            .map(|index| json!({"auth_index": index.to_string(), "provider": "codex"}))
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/v0/management/auth-files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"files": files})))
+            .mount(&server)
+            .await;
+        let usage = json!({"rate_limit": {"primary_window": {"used_percent": 10, "limit_window_seconds": 18_000}}});
+        // The first credential stalls past the profile's deadline.
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(body_partial_json(
+                json!({"url": CODEX_USAGE_URL, "auth_index": "0"}),
+            ))
+            .respond_with(provider_reply(usage.clone(), Duration::from_secs(10)))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        // Each of the others needs 1.2 s: in listing order behind the
+        // stalled one, the fifth would only start once the first ended.
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .and(body_partial_json(json!({"url": CODEX_USAGE_URL})))
+            .respond_with(provider_reply(usage, Duration::from_millis(1200)))
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v0/management/api-call"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"status_code": 503, "body": ""})),
+            )
+            .with_priority(3)
+            .mount(&server)
+            .await;
+        let budgets = Budgets {
+            read: Duration::from_secs(3),
+            credits: Duration::from_millis(300),
+            identity: Duration::from_millis(300),
+        };
+        let (source, most) = read_with(&Client::new(), &fixture_profile(&server), budgets).await;
+        assert!(most <= CONCURRENCY, "{most} requests at once");
+        let ids: Vec<&str> = source.accounts.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["0", "1", "2", "3", "4"], "listing order is kept");
+        assert_eq!(source.accounts[0].state, AccountLimitState::Error);
+        for account in &source.accounts[1..] {
+            assert_eq!(account.state, AccountLimitState::Ok, "{:?}", account.detail);
             assert!(!account.windows.is_empty(), "{account:?}");
         }
     }
