@@ -554,6 +554,41 @@ describe("live account limits", () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
+  it("drops a Limits frame that predates the latest proxy edit, so it cannot restore freshness", async () => {
+    startUsageWatch();
+    const report = (
+      label: string,
+      revision: number | undefined,
+      checkedAt: string,
+    ): AccountLimitsReport => ({
+      ...accountLimits(label),
+      checked_at: checkedAt,
+      ...(revision === undefined ? {} : { config_revision: revision }),
+    });
+    pushed?.(report("before", 7, "2026-12-01T10:00:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("before");
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+
+    // The edit's frame overtakes a background read assembled before it.
+    proxied?.({ type: "profiles_changed", profiles: [], config_revision: 8 });
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    pushed?.(report("delayed", 7, "2026-12-01T10:01:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("before");
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    // So opening Limits still reads again.
+    request.mockResolvedValue({
+      type: "account_limits",
+      report: report("after", 8, "2026-12-01T10:02:00Z"),
+    });
+    loadAccountLimitsIfStale();
+    expect(request).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(getUsageState().accountLimits?.sources[0]?.label).toBe("after"));
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+    // An older daemon names no revision: its reports are taken.
+    pushed?.(report("older daemon", undefined, "2026-12-01T10:03:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("older daemon");
+  });
+
   it("goes back to the daemon's interval when the change is refused", async () => {
     request.mockResolvedValueOnce({
       type: "account_limits_settings",

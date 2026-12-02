@@ -219,6 +219,10 @@ pub struct ProxyService {
     /// account-limits publication holds it from its last check through its
     /// upload, so no edit lands in between (see [`Self::hold_profiles`]).
     profiles_gate: tokio::sync::RwLock<()>,
+    /// The configuration revision: moves on with every profile or routing
+    /// edit, under the gate. It starts at the clock's milliseconds, so it
+    /// keeps growing across restarts.
+    config_revision: AtomicU64,
 }
 
 /// While held, no profile or routing edit can land: every edit waits for it.
@@ -262,6 +266,9 @@ impl ProxyService {
             ttl,
             events,
             profiles_gate: tokio::sync::RwLock::new(()),
+            config_revision: AtomicU64::new(
+                u64::try_from(Utc::now().timestamp_millis()).unwrap_or_default(),
+            ),
         })
     }
 
@@ -275,6 +282,13 @@ impl ProxyService {
     /// Hold it briefly; edits queue behind it.
     pub async fn hold_profiles(&self) -> ProfilesHold<'_> {
         self.profiles_gate.read().await
+    }
+
+    /// The configuration revision: it moves on with every profile or
+    /// routing edit, and [`ProxyEvent::ProfilesChanged`] carries it. Read
+    /// under [`Self::hold_profiles`], it names the configuration held.
+    pub fn config_revision(&self) -> u64 {
+        self.config_revision.load(Ordering::SeqCst)
     }
 
     /// Subscribes to profile, capability and catalogue changes.
@@ -739,9 +753,13 @@ impl ProxyService {
         });
     }
 
+    /// Moves the configuration revision on and announces the new list.
+    /// Called under the profiles gate's write side.
     fn emit_profiles(&self) {
+        let config_revision = self.config_revision.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.events.send(ProxyEvent::ProfilesChanged {
             profiles: self.profiles(),
+            config_revision,
         });
     }
 

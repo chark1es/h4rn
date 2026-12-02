@@ -119,6 +119,7 @@ pub fn merge(
         checked_at: local.checked_at,
         remote_state,
         share_failed: false,
+        config_revision: local.config_revision,
     }
 }
 
@@ -598,6 +599,7 @@ mod tests {
             checked_at: at(0),
             remote_state: None,
             share_failed: false,
+            config_revision: 0,
         }
     }
 

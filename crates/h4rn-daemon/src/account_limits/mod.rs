@@ -403,6 +403,9 @@ impl AccountLimitService {
             }
             let mut merged = merge::merge(&local.report, &this, &snapshots, Some(state));
             merged.share_failed = state == AccountLimitsRemoteState::Ok && self.lock().share_failed;
+            // Under the hold: the configuration this report was checked
+            // against, so a client that saw a later edit can tell.
+            merged.config_revision = self.proxy.config_revision();
             if share {
                 let _ = self.changes.send(merged.clone());
             }
@@ -596,6 +599,8 @@ impl AccountLimitService {
             checked_at: Utc::now(),
             remote_state: None,
             share_failed: false,
+            // Set under the hold, when the report is published.
+            config_revision: 0,
         };
         LocalRead {
             report,
@@ -2146,6 +2151,33 @@ mod tests {
             Some(3)
         );
         assert_eq!(limits.reads(), 2, "local was not read for the hub's retry");
+    }
+
+    #[tokio::test]
+    async fn a_report_names_the_configuration_revision_the_last_edit_announced() {
+        let hub_a = hub("a-proxy", Duration::ZERO).await;
+        let remote = FakeRemote::new(Some("m-this"), Ok(Vec::new()));
+        let (service, _dir) = service(Some(Arc::clone(&remote)));
+        let mut events = service.proxy.subscribe();
+        let before = service.report(false).await.config_revision;
+        assert!(before > 0);
+        service
+            .proxy
+            .add_profile(profile_draft("a", &hub_a))
+            .await
+            .expect("profile");
+        let announced = match events.recv().await.expect("event") {
+            ProxyEvent::ProfilesChanged {
+                config_revision, ..
+            } => config_revision,
+            other => panic!("{other:?}"),
+        };
+        assert!(announced > before, "the revision only grows");
+        let report = service.report(true).await;
+        assert_eq!(report.config_revision, announced);
+        // What connect stores is this machine's sources, without it.
+        let pushed = serde_json::to_value(&remote.pushes()[0]).expect("json");
+        assert!(pushed.get("config_revision").is_none(), "{pushed}");
     }
 
     #[test]

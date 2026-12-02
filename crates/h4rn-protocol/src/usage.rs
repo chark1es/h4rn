@@ -417,6 +417,18 @@ pub struct AccountLimitsReport {
     /// a daemon that predates it, and in a stored snapshot.
     #[serde(default)]
     pub share_failed: bool,
+    /// The daemon's proxy configuration revision this report was checked
+    /// against (the one [`crate::ProxyEvent::ProfilesChanged`] carries): a
+    /// client that has seen a later edit knows the report predates it.
+    /// Absent (0) from a daemon that predates it, and in a stored snapshot.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(as = "Option<f64>", optional)]
+    pub config_revision: u64,
+}
+
+/// serde's `skip_serializing_if` passes a reference.
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// Whether a report includes the user's other machines.

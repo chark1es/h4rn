@@ -31,4 +31,11 @@ remote_state: AccountLimitsRemoteState | null,
  * snapshot, so other machines may not list its accounts. `false` from
  * a daemon that predates it, and in a stored snapshot.
  */
-share_failed: boolean, };
+share_failed: boolean, 
+/**
+ * The daemon's proxy configuration revision this report was checked
+ * against (the one [`crate::ProxyEvent::ProfilesChanged`] carries): a
+ * client that has seen a later edit knows the report predates it.
+ * Absent (0) from a daemon that predates it, and in a stored snapshot.
+ */
+config_revision?: number, };

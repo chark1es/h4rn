@@ -161,6 +161,12 @@ let accountLimitsRequest = 0;
  * describes another machine and is dropped.
  */
 let clientGeneration = 0;
+/**
+ * The latest proxy configuration revision a `profiles_changed` frame
+ * announced through this client. A Limits report checked against an older
+ * one (a frame queued before the edit and delivered after it) is dropped.
+ */
+let configRevision = 0;
 
 /**
  * Forgets everything the Limits view learned from the previous client: its
@@ -171,6 +177,7 @@ let clientGeneration = 0;
 function forgetAccountLimits(): void {
   clientGeneration += 1;
   accountLimitsRequest += 1;
+  configRevision = 0;
   patch({
     accountLimits: null,
     accountLimitsLoading: false,
@@ -322,9 +329,20 @@ export function isNewerAccountLimits(
   return nextAt >= currentAt;
 }
 
-/** Puts a report on screen unless an older one; `true` when it was taken. */
+/**
+ * Whether a report was checked against the latest proxy configuration this
+ * client has heard of. An older daemon does not say: its reports are taken.
+ */
+function coversLatestEdit(report: AccountLimitsReport): boolean {
+  return report.config_revision === undefined || report.config_revision >= configRevision;
+}
+
+/**
+ * Puts a report on screen unless it is older than the one shown or predates
+ * the latest proxy edit; `true` when it was taken.
+ */
 function takeAccountLimits(report: AccountLimitsReport, extra: Partial<UsageState> = {}): boolean {
-  if (!isNewerAccountLimits(report, state.accountLimits)) {
+  if (!coversLatestEdit(report) || !isNewerAccountLimits(report, state.accountLimits)) {
     if (Object.keys(extra).length > 0) patch(extra);
     return false;
   }
@@ -605,6 +623,7 @@ export function startUsageWatch(): void {
   // fresh, and the Limits view, when open, reads again.
   onProxyFrame((event) => {
     if (event.type !== "profiles_changed") return;
+    configRevision = Math.max(configRevision, event.config_revision ?? 0);
     patch({ accountLimitsLoadedAt: null });
     if (usagePagesOpen > 0 && state.query.view === "limits" && !state.accountLimitsUnsupported) {
       void loadAccountLimits(false);
@@ -656,5 +675,6 @@ export function resetUsageStoreForTests(): void {
   state = initialState();
   reportRequest += 1;
   accountLimitsRequest += 1;
+  configRevision = 0;
   for (const listener of listeners) listener();
 }
