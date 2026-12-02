@@ -475,7 +475,9 @@ async fn an_antigravity_credential_is_read_like_the_local_cli_and_named_by_googl
     Mock::given(method("GET"))
         .and(path("/v0/management/auth-files"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"files": [
-            {"id": "ag-a.json", "auth_index": "9", "name": "ag-a.json", "provider": "antigravity"}
+            {"id": "ag-a.json", "auth_index": "9", "name": "ag-a.json", "provider": "antigravity"},
+            {"id": "ag-b.json", "auth_index": "10", "name": "ag-b.json", "provider": "antigravity",
+             "email": email("ag")}
         ]})))
         .mount(&server)
         .await;
@@ -524,7 +526,7 @@ async fn an_antigravity_credential_is_read_like_the_local_cli_and_named_by_googl
             "url": "https://www.googleapis.com/oauth2/v2/userinfo",
         })))
         .respond_with(provider_reply(200, &json!({"id": "1234567890"})))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
 
@@ -542,6 +544,14 @@ async fn an_antigravity_credential_is_read_like_the_local_cli_and_named_by_googl
     assert_eq!(antigravity.windows[0].used_percent, Some(75.0));
     assert_eq!(
         antigravity.identity,
+        Some(identity::google_account_identity("1234567890"))
+    );
+    // A listed email does not win over the Google account: a local sign-in
+    // that has the email is named by the same fingerprint, so they pool.
+    let listed = account(&source, "10");
+    assert_eq!(listed.label.as_deref(), Some(email("ag").as_str()));
+    assert_eq!(
+        listed.identity,
         Some(identity::google_account_identity("1234567890"))
     );
 }

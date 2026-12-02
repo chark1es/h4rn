@@ -16,8 +16,10 @@
 //!   `/workspace:<sha256(account id)>`: two workspaces of one email are two
 //!   allowances.
 //! - OpenCode Go has no email: `opencode-go:key:<sha256("opencode-go\0"+key)>`.
-//! - A Google account without an email is
-//!   `antigravity:account:<sha256("google-account\0"+userinfo id)>`.
+//! - An Antigravity (Google) account is
+//!   `antigravity:account:<sha256("google-account\0"+userinfo id)>` on every
+//!   path, local or proxy; its email key stands in only when `userinfo`
+//!   cannot be read.
 
 use sha2::{Digest, Sha256};
 
@@ -76,7 +78,7 @@ pub fn opencode_go_identity(key: &str) -> String {
 }
 
 /// The identity of an Antigravity Google account, from the `id` Google's
-/// `userinfo` endpoint reports; used when no email is known.
+/// `userinfo` endpoint reports; it wins over the account's email.
 pub fn google_account_identity(user_id: &str) -> String {
     format!(
         "antigravity:account:{}",

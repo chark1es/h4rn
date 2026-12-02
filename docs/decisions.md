@@ -3360,7 +3360,9 @@ OAuth client, so h4rn cannot renew it, and an expired one is an `error` with
 1.5 CLI may keep its sign-in in the OS keyring instead; h4rn does not read the
 keyring (T3 needs a native binding per platform for it), so such a host reads
 as signed out. `retrieveUserQuotaSummary` is asked on the daily and prod Cloud
-Code hosts (prod first for a business sign-in), with T3's hub user agent, and
+Code hosts (prod first for a business sign-in: the CLI token's `auth_method`,
+and for `acp_token.json` its own `auth_method` when present, else the CLI
+token's beside it, else personal), with T3's hub user agent, and
 the buckets merged with the first host winning; without buckets,
 `fetchAvailableModels` model quotas stand in. Buckets map like T3's: id = the
 bucket id, label = the family (Gemini, Gemini Argon/Carbon, "Claude & GPT
@@ -3375,23 +3377,30 @@ same wherever one account is seen: `<family>:email:<sha256(lowercased email)>`
 `/workspace:<sha256(ChatGPT account id)>` for Codex when known (local
 `account/rateLimits/read`'s `accountId`, a proxy credential's
 `id_token.chatgpt_account_id`); `opencode-go:key:<sha256("opencode-go\0"+key)>`;
-and, for an Antigravity account without an email, `antigravity:account:` +
-`sha256("google-account\0"+userinfo id)`, which the proxy reader also asks for
-through `api-call`. Like T3's `accountKey`, an email wins over a fingerprint,
-so a local Antigravity sign-in (whose token names its email) and a proxy
-credential with an email pool without a userinfo call. Anything else has no
-identity and is never merged.
+and, for every Antigravity account, `antigravity:account:` +
+`sha256("google-account\0"+userinfo id)`, as T3 does. Every path asks
+Google's `userinfo` for it — the local CLI token (even when it names its
+email), the refreshable `acp_token.json`, and each proxy credential through
+`api-call` (even when the listing has an email) — so a local sign-in and a
+proxy credential of one Google account always pool. Only when `userinfo`
+cannot be read (an expired local token, a failed call) does the email key
+stand in, and such a reading pools only with another email-keyed one.
+Anything else has no identity and is never merged.
 
 **Merging** (`h4rn_daemon::account_limits::merge`, table-tested). Sources are
 ordered this machine first, then other machines in connect's order. Proxy
 profiles whose endpoint is the same non-loopback URL carry the same `hub`
 (a hash of the endpoint; loopback, `.localhost` and wildcard addresses are
 machine-local and have none) and fold into the first such source, accounts
-matched by credential id. Then accounts with one identity fold into the first
+matched by credential id; when that source read no account itself, the one
+that did speaks for it, its `stale` flag and read time included. Then accounts with one identity fold into the first
 occurrence: a Codex identity without a workspace adopts the only workspace seen
 for that email and stays unmerged when there are several (T3's rule), and two
 credentials inside one source are never folded. The kept entry takes the best
-reading (usable over failed, then freshest `checked_at`); `machines` lists
+reading (usable over failed, then the later moment it describes: a live
+read's `checked_at`, but for a reading made only of passive windows the oldest
+`observed_at`, and below any dated reading when that is missing, so yesterday's
+headers fetched a minute ago never replace a live read); `machines` lists
 every machine it was seen on, this one first, with when it was read there, and
 `also_in` names every other source (proxy or another machine's local CLIs). A
 source emptied by folding is dropped; one that was empty to begin with (an

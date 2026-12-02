@@ -17,10 +17,14 @@
 //!   host first for a personal sign-in, prod first for a business one) and
 //!   the buckets merged, the first host's reading of a bucket winning.
 //!   Without summary buckets, the per-model quotas of `fetchAvailableModels`
-//!   stand in.
-//! - The account is named by the sign-in's email; without one, Google's
-//!   `userinfo` id is fingerprinted. Neither the token nor a response body is
-//!   ever logged or returned.
+//!   stand in. The sign-in method is the CLI token's `auth_method`; for
+//!   `acp_token.json`, its own `auth_method` when it has one, else the CLI
+//!   token's beside it, else personal.
+//! - The account is named by its Google account on every path: Google's
+//!   `userinfo` id is fingerprinted (the key the CLIProxyAPI reader uses too,
+//!   so the account is listed once). Only when `userinfo` cannot be read (an
+//!   expired sign-in, a failed call) does the email name it. Neither the
+//!   token nor a response body is ever logged or returned.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -129,6 +133,8 @@ enum SavedSignIn {
         client_secret: String,
         refresh_token: String,
         project_id: Option<String>,
+        /// A business sign-in, from the token's or the CLI's `auth_method`.
+        business: bool,
     },
     /// The CLI's own token: used until it expires.
     Cli {
@@ -154,28 +160,26 @@ async fn saved_sign_in(profile: &Path) -> Result<Option<SavedSignIn>, String> {
                 .filter(|text| !text.is_empty())
                 .map(str::to_owned)
         };
-        return match (
+        let (Some(client_id), Some(client_secret), Some(refresh_token)) = (
             field("client_id"),
             field("client_secret"),
             field("refresh_token"),
-        ) {
-            (Some(client_id), Some(client_secret), Some(refresh_token)) => {
-                Ok(Some(SavedSignIn::Refreshable {
-                    client_id,
-                    client_secret,
-                    refresh_token,
-                    project_id: field("project_id"),
-                }))
-            }
-            _ => Err("Antigravity's saved sign-in is incomplete".into()),
+        ) else {
+            return Err("Antigravity's saved sign-in is incomplete".into());
         };
+        let business = match field("auth_method") {
+            Some(method) => is_business(&method),
+            None => cli_business(profile).await,
+        };
+        return Ok(Some(SavedSignIn::Refreshable {
+            client_id,
+            client_secret,
+            refresh_token,
+            project_id: field("project_id"),
+            business,
+        }));
     }
-    for cli in [
-        profile
-            .join("antigravity-acp")
-            .join("antigravity-oauth-token"),
-        profile.join("antigravity-oauth-token"),
-    ] {
+    for cli in cli_token_paths(profile) {
         if let Some(text) = read_optional(&cli).await? {
             return parse_cli_token(&text)
                 .map(Some)
@@ -183,6 +187,44 @@ async fn saved_sign_in(profile: &Path) -> Result<Option<SavedSignIn>, String> {
         }
     }
     Ok(None)
+}
+
+/// Where the CLI keeps its own token, newest layout first.
+fn cli_token_paths(profile: &Path) -> [PathBuf; 2] {
+    [
+        profile
+            .join("antigravity-acp")
+            .join("antigravity-oauth-token"),
+        profile.join("antigravity-oauth-token"),
+    ]
+}
+
+/// Whether the CLI token beside `acp_token.json` names a business sign-in;
+/// `false` (personal) when there is none or it cannot be read.
+async fn cli_business(profile: &Path) -> bool {
+    for path in cli_token_paths(profile) {
+        if let Ok(Some(text)) = read_optional(&path).await {
+            return serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("auth_method")
+                        .and_then(Value::as_str)
+                        .map(is_business)
+                })
+                .unwrap_or(false);
+        }
+    }
+    false
+}
+
+/// Whether an `auth_method` (`oauth-business`, `consumer`, …) is a
+/// business sign-in, metered on the prod host.
+fn is_business(method: &str) -> bool {
+    let method = method.to_ascii_lowercase();
+    ["business", "enterprise", "workspace"]
+        .iter()
+        .any(|word| method.contains(word))
 }
 
 async fn read_optional(path: &Path) -> Result<Option<String>, String> {
@@ -213,14 +255,10 @@ fn parse_cli_token(text: &str) -> Option<SavedSignIn> {
         .map(str::trim)
         .filter(|email| !email.is_empty())
         .map(str::to_owned);
-    let method = value
+    let business = value
         .get("auth_method")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let business = ["business", "enterprise", "workspace"]
-        .iter()
-        .any(|word| method.contains(word));
+        .is_some_and(is_business);
     Some(SavedSignIn::Cli {
         access_token,
         expiry,
@@ -300,6 +338,8 @@ async fn read_inner(
             business,
         } => {
             account.label.clone_from(&email);
+            // Until `userinfo` names the Google account; an expired token
+            // cannot ask it.
             account.identity = email
                 .as_deref()
                 .and_then(|email| email_identity(PROVIDER, email));
@@ -319,6 +359,7 @@ async fn read_inner(
             client_secret,
             refresh_token,
             project_id,
+            business,
         } => {
             let token = match refreshed_token(
                 http,
@@ -338,25 +379,36 @@ async fn read_inner(
                     return account;
                 }
             };
-            (token, project_id, false, None)
+            (token, project_id, business, None)
         }
     };
-    if email.is_none() {
-        // No email to name the account by: Google's account id stands in.
-        if let Ok(info) = get_json(http.get(&endpoints.userinfo).bearer_auth(&access_token)).await {
-            let email = info.get("email").and_then(Value::as_str).map(str::to_owned);
-            account.label.clone_from(&email);
-            account.identity = email
+    // The Google account names the account on every path, so a local
+    // sign-in and a proxy credential of one account are listed once; the
+    // email stands in only when `userinfo` cannot be read.
+    let info = get_json(http.get(&endpoints.userinfo).bearer_auth(&access_token))
+        .await
+        .ok();
+    let email = email.or_else(|| {
+        info.as_ref()
+            .and_then(|info| info.get("email"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|email| !email.is_empty())
+            .map(str::to_owned)
+    });
+    account.label.clone_from(&email);
+    account.identity = info
+        .as_ref()
+        .and_then(|info| info.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(google_account_identity)
+        .or_else(|| {
+            email
                 .as_deref()
                 .and_then(|email| email_identity(PROVIDER, email))
-                .or_else(|| {
-                    info.get("id")
-                        .and_then(Value::as_str)
-                        .filter(|id| !id.is_empty())
-                        .map(google_account_identity)
-                });
-        }
-    }
+        });
     let hosts = if business {
         [endpoints.prod.as_str(), endpoints.daily.as_str()]
     } else {
@@ -932,6 +984,12 @@ mod tests {
             ]})))
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path("/userinfo"))
+            .and(header("authorization", format!("Bearer {access}").as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "g-42"})))
+            .mount(&server)
+            .await;
         let dir = tempfile::tempdir().expect("dir");
         std::fs::create_dir_all(dir.path().join("antigravity-acp")).expect("dir");
         std::fs::write(
@@ -960,6 +1018,66 @@ mod tests {
         assert_eq!(gemini.used_percent, Some(25.0));
         assert!(account.windows.iter().any(|w| w.id == "gemini-pro-weekly"));
         assert!(!format!("{account:?}").contains(&access));
+        // Named by the Google account even though the token has an email, so
+        // the proxy's credential for the same account pools with it.
+        assert_eq!(account.identity, Some(google_account_identity("g-42")));
+        assert_eq!(account.label.as_deref(), Some(email().as_str()));
+    }
+
+    #[tokio::test]
+    async fn a_business_refreshable_sign_in_reads_prod_first() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"access_token": token("business-access"), "expires_in": 3600}),
+            ))
+            .mount(&server)
+            .await;
+        for (host, remaining) in [("daily", 0.75), ("prod", 0.0)] {
+            Mock::given(method("POST"))
+                .and(path(format!("/{host}/v1internal:retrieveUserQuotaSummary")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"buckets": [
+                    {"bucketId": "gemini-5h", "window": "5h", "remainingFraction": remaining,
+                     "description": "used"}
+                ]})))
+                .mount(&server)
+                .await;
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::create_dir_all(dir.path().join("antigravity-acp")).expect("dir");
+        std::fs::write(
+            dir.path().join("antigravity-acp").join("acp_token.json"),
+            json!({
+                "client_id": "client-business",
+                "client_secret": token("secret"),
+                "refresh_token": token("refresh-business"),
+            })
+            .to_string(),
+        )
+        .expect("token");
+        // The CLI token beside it names the sign-in method.
+        std::fs::write(
+            dir.path()
+                .join("antigravity-acp")
+                .join("antigravity-oauth-token"),
+            cli_token(now() - chrono::Duration::hours(1), "oauth-business"),
+        )
+        .expect("token");
+        let account = read_antigravity(
+            dir.path(),
+            false,
+            &reqwest::Client::new(),
+            &endpoints(&server),
+            now(),
+        )
+        .await
+        .expect("account");
+        assert_eq!(account.state, AccountLimitState::Ok, "{:?}", account.detail);
+        // Prod is metered for a business sign-in: its reading wins.
+        assert_eq!(account.windows[0].used_percent, Some(100.0));
+        // `userinfo` failed: no Google id, and no email to stand in.
+        assert_eq!(account.identity, None);
     }
 
     #[tokio::test]
@@ -1061,6 +1179,8 @@ mod tests {
             Some("Antigravity's quota service answered HTTP 401")
         );
         assert!(!format!("{account:?}").contains("leak"));
+        // `userinfo` failed: the email stands in for the Google account.
+        assert_eq!(account.identity, email_identity("antigravity", &email()));
     }
 
     /// Reads this host's real Antigravity account. Run by hand with

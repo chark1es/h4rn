@@ -548,7 +548,9 @@ async fn read_account(
         }
     }
     if let Some(reading) = reading {
-        if account.identity.is_none() {
+        // A read that learned the account (Antigravity's Google account)
+        // names it over the listing's email.
+        if reading.identity.is_some() {
             account.identity = reading.identity;
         }
         account.windows = reading.windows;
@@ -881,21 +883,23 @@ async fn read_antigravity(
     if windows.is_empty() {
         return Err(failure.unwrap_or_else(|| Failure::new("Antigravity reported no quota")));
     }
-    // Without an email the credential is named by its Google account, the
-    // same fingerprint a local Antigravity read takes.
-    let identity = if text(file, "email").is_none() {
-        let mut header = Map::new();
-        header.insert("Authorization".into(), "Bearer $TOKEN$".into());
-        management
-            .api_call(auth_index, "GET", cloud_code::USERINFO_URL, header, None)
-            .await
-            .ok()
-            .and_then(|reply| serde_json::from_str::<Value>(&reply).ok())
-            .and_then(|info| text(&info, "id"))
+    // The credential is named by its Google account, the same fingerprint
+    // a local Antigravity read takes, whether or not the listing has an
+    // email; the email stands in only when `userinfo` cannot be read.
+    let mut header = Map::new();
+    header.insert("Authorization".into(), "Bearer $TOKEN$".into());
+    let info = management
+        .api_call(auth_index, "GET", cloud_code::USERINFO_URL, header, None)
+        .await
+        .ok()
+        .and_then(|reply| serde_json::from_str::<Value>(&reply).ok());
+    let identity = info.as_ref().and_then(|info| {
+        text(info, "id")
             .map(|id| identity::google_account_identity(&id))
-    } else {
-        None
-    };
+            .or_else(|| {
+                text(info, "email").and_then(|email| identity::email_identity("antigravity", &email))
+            })
+    });
     Ok(Reading {
         windows,
         identity,

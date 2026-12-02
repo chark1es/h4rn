@@ -691,6 +691,27 @@ mod tests {
     }
 
     #[test]
+    fn a_local_antigravity_sign_in_and_its_proxy_credential_are_listed_once() {
+        use h4rn_harness::account_limits::identity::google_account_identity;
+        // Local: the CLI token has an email (the label); proxy: the listing
+        // has none. Both are named by the Google account.
+        let google = Some(google_account_identity("1234567890"));
+        let mut here = account("antigravity", google.clone(), 10.0, 0);
+        here.provider = "antigravity".into();
+        here.label = Some(address("ag"));
+        let mut proxied = account("9", google, 20.0, 1);
+        proxied.provider = "antigravity".into();
+        let merged = merge(
+            &report(vec![local(vec![here]), proxy("home", None, vec![proxied])]),
+            &this(),
+            &[],
+            None,
+        );
+        assert_eq!(shape(&merged), ids(&[("this/local", &["antigravity"])]));
+        assert_eq!(merged.sources[0].accounts[0].also_in.len(), 1);
+    }
+
+    #[test]
     fn an_old_passive_reading_never_replaces_a_newer_live_one() {
         let one = codex_identity(&address("one"), None);
         let live = account("codex", one.clone(), 10.0, 0);
