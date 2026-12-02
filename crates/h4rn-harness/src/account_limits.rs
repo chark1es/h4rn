@@ -15,7 +15,7 @@
 //! the daemon's own environment, never a session's proxy overrides, so they
 //! read the account the CLI itself is signed in to.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use h4rn_protocol::{AccountLimit, AccountLimitState, HarnessKind, LimitWindow, LimitWindowKind};
@@ -26,6 +26,17 @@ use crate::models::{
     CLAUDE_PROBE_ARGS, CLAUDE_SAFE_MODE, PROBE_TIMEOUT, ProbeChild, codex_result,
     drop_rejected_flag, protocol, spawn_error, transport, with_stderr,
 };
+
+pub mod identity;
+pub mod opencode_go;
+
+/// The daemon user's home folder (`$HOME`, else `%USERPROFILE%`).
+pub(crate) fn process_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
 
 const FIVE_HOURS: u32 = 5 * 60;
 const ONE_DAY: u32 = 24 * 60;
@@ -150,6 +161,13 @@ pub fn codex_limits(account: &Value, limits: Option<&Value>, now: DateTime<Utc>)
         limit.state = AccountLimitState::SignedOut;
         return limit;
     };
+    // The ChatGPT account id names the workspace; two workspaces of one
+    // email are two allowances.
+    let workspace = limits.and_then(|limits| text(limits, "accountId"));
+    limit.identity = limit
+        .label
+        .as_deref()
+        .and_then(|email| identity::codex_identity(email, workspace.as_deref()));
     if !codex_has_plan(account) {
         limit.state = AccountLimitState::NoPlanLimits;
         limit.detail = text(signed_in, "type").map(|kind| format!("signed in with {kind}"));
@@ -412,6 +430,10 @@ pub fn claude_limits(init: &Value, usage: &Value, now: DateTime<Utc>) -> Account
         checked_at: now,
         ..AccountLimit::default()
     };
+    limit.identity = limit
+        .label
+        .as_deref()
+        .and_then(|email| identity::email_identity("claude", email));
     if usage.is_null() {
         return limit;
     }
@@ -665,9 +687,14 @@ mod tests {
                 "codex_other": codex_snapshot("codex_other", Some("GPT-Other"), 50.0),
             },
             "rateLimitResetCredits": {"availableCount": 2, "credits": []},
+            "accountId": "workspace-1",
         });
         let limit = codex_limits(&codex_account("chatgpt"), Some(&limits), now());
         assert_eq!(limit.state, AccountLimitState::Ok);
+        assert_eq!(
+            limit.identity,
+            identity::codex_identity(&email(), Some("workspace-1"))
+        );
         assert_eq!(limit.id, "codex");
         assert_eq!(limit.harness, Some(HarnessKind::Codex));
         assert_eq!(limit.label.as_deref(), Some(email().as_str()));
@@ -732,6 +759,10 @@ mod tests {
     #[test]
     fn a_claude_subscription_reports_its_windows() {
         let init = claude_init(json!({"email": email(), "subscriptionType": "max"}));
+        assert_eq!(
+            claude_limits(&init, &Value::Null, now()).identity,
+            identity::email_identity("claude", &email())
+        );
         let usage = json!({
             "session": {},
             "subscription_type": "max",

@@ -5,9 +5,10 @@
 //! profile's credentials, so each profile is a source of its own. When some
 //! harnesses are routed and others are not, the report has both.
 //!
-//! - The local source covers the installed harnesses no profile routes. Only
-//!   adapters with a limit read answer (Codex and Claude Code today); the
-//!   source is left out when none of them can report.
+//! - The local source covers the installed harnesses no profile routes, plus
+//!   OpenCode, whose routing keeps the user's own providers. Only adapters
+//!   with a limit read answer (Codex, Claude Code, OpenCode Go and
+//!   Antigravity); the source is left out when none of them can report.
 //! - Every profile is a source. Its `harnesses` are the installed harnesses
 //!   it routes; a profile none routes is still listed, after the others.
 //!
@@ -189,7 +190,7 @@ impl AccountLimitService {
             .collect();
         let local: Vec<HarnessKind> = routes
             .iter()
-            .filter(|(_, route)| route.is_none())
+            .filter(|(kind, route)| route.is_none() || reads_own_account_when_routed(*kind))
             .map(|(kind, _)| *kind)
             .collect();
         let mut plans = Vec::new();
@@ -364,11 +365,24 @@ impl AccountLimitService {
     }
 }
 
+/// Whether `kind` keeps using its own signed-in account while a proxy
+/// toggle routes it.
+///
+/// OpenCode does: routing adds the proxy as one more provider in the
+/// generated `OPENCODE_CONFIG_CONTENT`, which OpenCode merges over the
+/// user's own config, so the OpenCode Go subscription stays selectable (and
+/// spendable) next to the proxy's models. Every other harness's routing
+/// replaces its account for h4rn's sessions.
+fn reads_own_account_when_routed(kind: HarnessKind) -> bool {
+    kind == HarnessKind::Opencode
+}
+
 /// The provider a local harness's account belongs to.
 fn provider_for(kind: HarnessKind) -> &'static str {
     match kind {
         HarnessKind::ClaudeCode => "claude",
         HarnessKind::Codex => "codex",
+        HarnessKind::Opencode => "opencode-go",
         other => other.slug(),
     }
 }

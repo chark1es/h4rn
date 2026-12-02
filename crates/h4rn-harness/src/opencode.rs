@@ -182,6 +182,30 @@ impl Harness for OpenCodeHarness {
         crate::models::probe_opencode(&install.path, SCRUBBED_ENV).await
     }
 
+    /// The OpenCode Go subscription's limits (ADR-064), read from
+    /// `opencode.ai` with the Go key OpenCode keeps; no Go key leaves
+    /// OpenCode out of the local account limits.
+    async fn read_account_limits(
+        &self,
+        _install: &HarnessInstall,
+    ) -> Result<h4rn_protocol::AccountLimit, HarnessError> {
+        use crate::account_limits::opencode_go;
+        let Some(env) = opencode_go::OpencodeGoEnv::from_process() else {
+            return Err(HarnessError::Unsupported {
+                harness: self.kind(),
+                feature: "OpenCode Go limits without a home folder".into(),
+            });
+        };
+        let http = reqwest::Client::builder()
+            .timeout(opencode_go::TIMEOUT)
+            .build()
+            .map_err(|error| HarnessError::Transport {
+                harness: self.kind(),
+                message: format!("could not build an HTTP client: {error}"),
+            })?;
+        opencode_go::read_opencode_go(&env, &http, opencode_go::USAGE_URL).await
+    }
+
     async fn start_session(
         &self,
         spec: SessionSpec,
