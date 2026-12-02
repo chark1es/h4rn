@@ -3314,5 +3314,7 @@ The terminal drawer opens a new tab from a split button on the right of its
 header: `+` opens the default, the chevron lists the shells. Picking one sends
 its `path` and `args` to `TerminalOpen`; nothing new is needed there. A tab is
 labelled with the shell's short name and OSC titles no longer replace it
-(they become the tab's tooltip). Against an older daemon the request fails,
-the menu shows only the default, and `+` opens it as before.
+(they become the tab's tooltip). An older daemon cannot parse the request
+and never answers it, so the UI gives it a 3 s timeout (not the usual 10 s)
+and keeps at most one in flight; once it fails the menu shows only the
+default, and `+` opens it as before.

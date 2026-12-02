@@ -2921,8 +2921,10 @@
   opacity: 1;
 }
 /* A touch screen has no hover to reveal it, and a hidden control must not
-   take a tap, so every row of the terminal list shows its close control. */
-@media (pointer: coarse) {
+   take a tap, so every row of the terminal list shows its close control.
+   `any-pointer` also catches touchscreen laptops and tablets with a
+   trackpad, whose primary pointer is fine. */
+@media (any-pointer: coarse), (hover: none) {
   .q-ttab-row > .q-ttab-x {
     opacity: 1;
   }

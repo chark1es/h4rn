@@ -79,6 +79,8 @@ export function TerminalPanel({
   const [dimensions, setDimensions] = useState({ cols: 0, rows: 0 });
   const nextKey = useRef(1);
   const controllers = useRef(new Map<string, TerminalController>());
+  /** Each tab's row in the right-hand list, so the active one can be shown. */
+  const rows = useRef(new Map<string, HTMLDivElement>());
   const searchRef = useRef<HTMLInputElement>(null);
   const { shells, refresh: refreshShells } = useTerminalShells(client, host);
   const defaultShell = shells?.find((shell) => shell.default);
@@ -87,6 +89,12 @@ export function TerminalPanel({
   useEffect(() => {
     if (searchOpen && !hidden) searchRef.current?.focus();
   }, [searchOpen, hidden]);
+
+  // A new or newly active terminal's row scrolls into the list's view; focus
+  // stays where it is. (jsdom and old engines lack scrollIntoView.)
+  useEffect(() => {
+    rows.current.get(activeKey)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeKey]);
 
   // A daemon that was offline when the panel opened is asked again once the
   // connection comes back (only on that transition, so an older daemon that
@@ -396,12 +404,19 @@ export function TerminalPanel({
                 return (
                   <div
                     key={tab.key}
+                    ref={(row) => {
+                      if (row) rows.current.set(tab.key, row);
+                      else rows.current.delete(tab.key);
+                    }}
                     className={cn("q-ttab-wrap q-ttab-row", tab.key === activeKey && "sel")}
                   >
                     <TabsTab
                       value={tab.key}
                       className="q-ttab-v"
-                      title={t("terminal.tabTip", { title: tab.osc ?? label, host: hostName })}
+                      title={t("terminal.tabTip", {
+                        title: tab.osc ?? (label || t("terminal.title")),
+                        host: hostName,
+                      })}
                     >
                       <TerminalIcon className="q-icon s14 q-faint" strokeWidth={1.5} aria-hidden />
                       <span className="q-ttab-label">{label || "…"}</span>

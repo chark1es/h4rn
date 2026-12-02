@@ -172,11 +172,21 @@ pub fn find_on_windows_path(
     file: &str,
     exists: impl Fn(&str) -> bool,
 ) -> Option<String> {
+    windows_path_hits(dirs, file, exists).next()
+}
+
+/// Every `dir\file` that exists along `PATH`, in order, under the same
+/// rules as [`find_on_windows_path`].
+fn windows_path_hits<'a>(
+    dirs: &'a [String],
+    file: &'a str,
+    exists: impl Fn(&str) -> bool + 'a,
+) -> impl Iterator<Item = String> + 'a {
     dirs.iter()
         .map(|dir| dir.trim().trim_matches('"'))
         .filter(|dir| is_windows_absolute(dir))
-        .map(|dir| win_join(dir, &[file]))
-        .find(|path| exists(path))
+        .map(move |dir| win_join(dir, &[file]))
+        .filter(move |path| exists(path))
 }
 
 /// Whether `path` is `X:\...` or a `\\server\share` path.
@@ -264,16 +274,16 @@ pub fn windows_candidates(
     candidates
 }
 
-/// Where Git Bash may be, most specific first: the install that owns the
-/// `git.exe` on `PATH`, then the machine-wide installs, then the per-user one.
+/// Where Git Bash may be, most specific first: the installs that own a
+/// `git.exe` on `PATH`, in `PATH` order (every one, since a shim such as
+/// Scoop's `shims\git.exe` names no install), then the machine-wide installs,
+/// then the per-user one. The caller takes the first that exists.
 fn git_bash_paths(env: &WindowsEnv, exists: impl Fn(&str) -> bool) -> Vec<String> {
     let non_empty = |value: &Option<String>| value.clone().filter(|value| !value.trim().is_empty());
-    let mut paths = Vec::new();
-    if let Some(root) =
-        find_on_windows_path(&env.path, "git.exe", exists).and_then(|git| git_root(&git))
-    {
-        paths.push(win_join(&root, &["bin", "bash.exe"]));
-    }
+    let mut paths: Vec<String> = windows_path_hits(&env.path, "git.exe", exists)
+        .filter_map(|git| git_root(&git))
+        .map(|root| win_join(&root, &["bin", "bash.exe"]))
+        .collect();
     for dir in [&env.program_files, &env.program_files_x86]
         .into_iter()
         .filter_map(non_empty)
@@ -873,6 +883,36 @@ mod tests {
         // Anywhere else, git.exe says nothing about where bash is.
         assert_eq!(git_root(r"C:\scoop\shims\git.exe"), None);
         assert_eq!(git_root(r"cmd\git.exe"), None);
+    }
+
+    #[test]
+    fn windows_looks_past_a_git_shim_on_path() {
+        // Scoop's shim comes first on PATH and names no Git install; the
+        // portable Git further along does.
+        let env = WindowsEnv {
+            path: vec![r"C:\scoop\shims".into(), r"D:\PortableGit\cmd".into()],
+            ..windows_env()
+        };
+        let installed = [
+            r"C:\scoop\shims\git.exe",
+            r"D:\PortableGit\cmd\git.exe",
+            r"D:\PortableGit\bin\bash.exe",
+            r"C:\Program Files\Git\bin\bash.exe",
+        ];
+        let candidates = windows_candidates(&env, |path| installed.contains(&path), None);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].name, "Git Bash");
+        assert_eq!(candidates[0].path, r"D:\PortableGit\bin\bash.exe");
+
+        // A git.exe whose install has no bash.exe falls through to the
+        // standard location.
+        let installed = [
+            r"C:\scoop\shims\git.exe",
+            r"D:\PortableGit\cmd\git.exe",
+            r"C:\Program Files\Git\bin\bash.exe",
+        ];
+        let candidates = windows_candidates(&env, |path| installed.contains(&path), None);
+        assert_eq!(candidates[0].path, r"C:\Program Files\Git\bin\bash.exe");
     }
 
     #[test]

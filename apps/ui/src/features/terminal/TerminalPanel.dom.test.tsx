@@ -21,6 +21,10 @@ const fakes = vi.hoisted(() => ({
   requests: [] as Array<{ type: string }>,
   /** When set, a session fails to open instead of reporting a shell. */
   failOpen: false,
+  /** When set, a session stays opening and reports nothing. */
+  silent: false,
+  /** Options each `terminal_shells` request was sent with. */
+  shellsOptions: [] as Array<{ timeoutMs?: number } | undefined>,
   /** When set, `terminal_shells` answers come from here instead. */
   shellsAnswer: null as (() => Promise<TerminalShell[]>) | null,
   /** Renders the phone layout. */
@@ -39,6 +43,7 @@ vi.mock("./TerminalView", () => ({
     // callbacks' identities do afterwards.
     // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per mount like a session open
     useEffect(() => {
+      if (fakes.silent) return;
       if (fakes.failOpen) {
         props.onPhase?.("error");
         return;
@@ -53,9 +58,10 @@ vi.mock("./TerminalView", () => ({
 vi.mock("@/lib/store/appStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store/appStore")>();
   const client = {
-    request: async (body: { type: string }) => {
+    request: async (body: { type: string }, options?: { timeoutMs?: number }) => {
       fakes.requests.push(body);
       if (body.type === "terminal_shells") {
+        fakes.shellsOptions.push(options);
         if (fakes.shellsAnswer) {
           return { type: "terminal_shells", shells: await fakes.shellsAnswer() };
         }
@@ -102,6 +108,8 @@ beforeEach(() => {
   fakes.requests.length = 0;
   fakes.shells = WINDOWS_SHELLS;
   fakes.failOpen = false;
+  fakes.silent = false;
+  fakes.shellsOptions.length = 0;
   fakes.shellsAnswer = null;
   fakes.phone = false;
 });
@@ -208,12 +216,14 @@ describe("TerminalPanel", () => {
     expect(fakes.views.at(-1)?.shell ?? null).toBeNull();
     fakes.spawned = "C:\\WINDOWS\\system32\\cmd.exe";
   });
-  it("asks for the list again each time the menu opens, keeping the old one meanwhile", async () => {
+  it("asks for the list again each time the menu opens, one request at a time", async () => {
     renderPanel();
     expect(await menuItems()).toEqual(["cmdDefault", "PowerShell 7", "Ubuntu (WSL)"]);
     await closeMenu();
     const asked = () => fakes.requests.filter((request) => request.type === "terminal_shells");
     const before = asked().length;
+    // An older daemon never answers this request, so it gets a short timeout.
+    expect(fakes.shellsOptions[0]).toEqual({ timeoutMs: 3_000 });
 
     // A slow answer: the menu keeps showing the list it has.
     let release: (shells: TerminalShell[]) => void = () => {};
@@ -223,24 +233,57 @@ describe("TerminalPanel", () => {
       });
     expect(await menuItems()).toEqual(["cmdDefault", "PowerShell 7", "Ubuntu (WSL)"]);
     expect(asked()).toHaveLength(before + 1);
-    const slow = release;
     await closeMenu();
 
-    // A newer request answers first with a newly installed shell.
-    const installed = [...WINDOWS_SHELLS, shell("Git Bash", "D:\\Git\\bin\\bash.exe")];
-    fakes.shellsAnswer = async () => installed;
+    // Opening again while it is pending sends nothing new.
+    await menuItems();
+    expect(asked()).toHaveLength(before + 1);
+
+    // Its answer, with a newly installed shell, replaces the list.
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Choose a shell" }));
+      release([...WINDOWS_SHELLS, shell("Git Bash", "D:\\Git\\bin\\bash.exe")]);
     });
     await waitFor(() =>
       expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toContain("Git Bash"),
     );
+    await closeMenu();
 
-    // The older answer arriving late is ignored.
-    await act(async () => {
-      slow(WINDOWS_SHELLS);
-    });
-    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toContain("Git Bash");
+    // Once it has answered, the next open asks again.
+    fakes.shellsAnswer = null;
+    await menuItems();
+    expect(asked()).toHaveLength(before + 2);
+  });
+
+  it("scrolls a new terminal's row into view without taking focus", async () => {
+    const scrolled: Array<{ row: Element; options: unknown }> = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, options?: unknown) {
+      scrolled.push({ row: this, options });
+    } as typeof Element.prototype.scrollIntoView;
+    try {
+      renderPanel();
+      await screen.findByRole("tab", { name: /cmd/ });
+      const plus = screen.getByRole("button", { name: "New terminal" });
+      plus.focus();
+      scrolled.length = 0;
+      fireEvent.click(plus);
+
+      const tabs = screen.getAllByRole("tab");
+      const row = tabs[1]?.closest(".q-ttab-row");
+      await waitFor(() => expect(scrolled.at(-1)?.row).toBe(row));
+      expect(scrolled.at(-1)?.options).toEqual({ block: "nearest", inline: "nearest" });
+      expect(document.activeElement).toBe(plus);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("gives a tab that is still opening a readable tooltip", async () => {
+    fakes.shells = null;
+    fakes.silent = true;
+    renderPanel();
+    const tab = await screen.findByRole("tab");
+    expect(tab.getAttribute("title")).toMatch(/^Terminal/);
   });
 
   it("names a tab that failed to open instead of leaving it as …", async () => {
@@ -269,12 +312,26 @@ describe("TerminalPanel", () => {
     await waitFor(() => expect(asked()).toHaveLength(1));
 
     // Only the default: + opens it directly, and asks for the list again.
-    fakes.shells = [shell("zsh", "/bin/zsh", [], true), shell("fish", "/usr/bin/fish")];
+    let release: (shells: TerminalShell[]) => void = () => {};
+    fakes.shellsAnswer = () =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
     });
     expect(fakes.views.at(-1)?.shell ?? null).toBeNull();
     expect(asked()).toHaveLength(2);
+    expect(fakes.shellsOptions.at(-1)).toEqual({ timeoutMs: 3_000 });
+
+    // A press while that request is pending opens a tab but sends no request.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    });
+    expect(asked()).toHaveLength(2);
+    await act(async () => {
+      release([shell("zsh", "/bin/zsh", [], true), shell("fish", "/usr/bin/fish")]);
+    });
 
     // Now there is a choice: the same control opens the shell menu.
     const chooser = await screen.findByRole("button", { name: "Choose a shell" });
