@@ -1209,10 +1209,9 @@ async fn create_thread_for_client(
         start_id,
     } = request
     else {
-        return Err(ProtoError::new(
+        return Err(ProtoError::plain(
             ProtoErrorCode::Internal,
             "not a create_thread request",
-            "",
         ));
     };
     let request = crate::threads::NewThread {
