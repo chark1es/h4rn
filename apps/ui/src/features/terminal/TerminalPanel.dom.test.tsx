@@ -9,6 +9,7 @@ import { installPopupStubs } from "@/test/popups";
 type ViewProps = {
   shell?: { path: string; args: string[] } | null;
   onShell?: (shell: string) => void;
+  onPhase?: (phase: string) => void;
   onTitle?: (title: string) => void;
 };
 
@@ -18,6 +19,10 @@ const fakes = vi.hoisted(() => ({
   spawned: "C:\\WINDOWS\\system32\\cmd.exe",
   shells: null as TerminalShell[] | null,
   requests: [] as Array<{ type: string }>,
+  /** When set, a session fails to open instead of reporting a shell. */
+  failOpen: false,
+  /** When set, `terminal_shells` answers come from here instead. */
+  shellsAnswer: null as (() => Promise<TerminalShell[]>) | null,
 }));
 
 vi.mock("./TerminalView", () => ({
@@ -27,6 +32,10 @@ vi.mock("./TerminalView", () => ({
     // callbacks' identities do afterwards.
     // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per mount like a session open
     useEffect(() => {
+      if (fakes.failOpen) {
+        props.onPhase?.("error");
+        return;
+      }
       props.onShell?.(props.shell?.path ?? fakes.spawned);
       props.onTitle?.("Administrator: C:\\WINDOWS\\system32\\cmd.exe");
     }, []);
@@ -40,6 +49,9 @@ vi.mock("@/lib/store/appStore", async (importOriginal) => {
     request: async (body: { type: string }) => {
       fakes.requests.push(body);
       if (body.type === "terminal_shells") {
+        if (fakes.shellsAnswer) {
+          return { type: "terminal_shells", shells: await fakes.shellsAnswer() };
+        }
         if (!fakes.shells) throw new Error("unknown request");
         return { type: "terminal_shells", shells: fakes.shells };
       }
@@ -82,7 +94,24 @@ beforeEach(() => {
   fakes.views.length = 0;
   fakes.requests.length = 0;
   fakes.shells = WINDOWS_SHELLS;
+  fakes.failOpen = false;
+  fakes.shellsAnswer = null;
 });
+
+async function menuItems(): Promise<Array<string | null>> {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Choose a shell" }));
+  });
+  const items = await screen.findAllByRole("menuitem");
+  return items.map((item) => item.textContent);
+}
+
+async function closeMenu() {
+  await act(async () => {
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  });
+  await waitFor(() => expect(screen.queryAllByRole("menuitem")).toHaveLength(0));
+}
 
 afterEach(cleanup);
 
@@ -165,9 +194,63 @@ describe("TerminalPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Choose a shell" }));
     });
     const items = await screen.findAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual(["Default shellDefault"]);
+    // No "Default" hint beside a generic "Default shell".
+    expect(items.map((item) => item.textContent)).toEqual(["Default shell"]);
     fireEvent.click(items[0] as HTMLElement);
     expect(fakes.views.at(-1)?.shell ?? null).toBeNull();
     fakes.spawned = "C:\\WINDOWS\\system32\\cmd.exe";
+  });
+  it("asks for the list again each time the menu opens, keeping the old one meanwhile", async () => {
+    renderPanel();
+    expect(await menuItems()).toEqual(["cmdDefault", "PowerShell 7", "Ubuntu (WSL)"]);
+    await closeMenu();
+    const asked = () => fakes.requests.filter((request) => request.type === "terminal_shells");
+    const before = asked().length;
+
+    // A slow answer: the menu keeps showing the list it has.
+    let release: (shells: TerminalShell[]) => void = () => {};
+    fakes.shellsAnswer = () =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
+    expect(await menuItems()).toEqual(["cmdDefault", "PowerShell 7", "Ubuntu (WSL)"]);
+    expect(asked()).toHaveLength(before + 1);
+    const slow = release;
+    await closeMenu();
+
+    // A newer request answers first with a newly installed shell.
+    const installed = [...WINDOWS_SHELLS, shell("Git Bash", "D:\\Git\\bin\\bash.exe")];
+    fakes.shellsAnswer = async () => installed;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Choose a shell" }));
+    });
+    await waitFor(() =>
+      expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toContain("Git Bash"),
+    );
+
+    // The older answer arriving late is ignored.
+    await act(async () => {
+      slow(WINDOWS_SHELLS);
+    });
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toContain("Git Bash");
+  });
+
+  it("names a tab that failed to open instead of leaving it as …", async () => {
+    fakes.shells = null;
+    fakes.failOpen = true;
+    renderPanel();
+    const tab = await screen.findByRole("tab", { name: /Terminal/ });
+    expect(tab.textContent).not.toContain("…");
+
+    // A picked shell that fails keeps its own name.
+    fakes.shells = WINDOWS_SHELLS;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Choose a shell" }));
+    });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Ubuntu (WSL)" }));
+    });
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.at(-1)?.textContent).toContain("Ubuntu (WSL)");
   });
 });

@@ -128,8 +128,15 @@ pub struct WindowsEnv {
     pub system_root: Option<String>,
     /// `%ProgramFiles%`.
     pub program_files: Option<String>,
+    /// `%ProgramFiles(x86)%`.
+    pub program_files_x86: Option<String>,
+    /// `%LOCALAPPDATA%`, where Git's per-user installer puts `Programs\Git`.
+    pub local_app_data: Option<String>,
     /// `pwsh.exe` as found on `PATH`.
     pub pwsh_on_path: Option<String>,
+    /// `git.exe` as found on `PATH`, which locates a Git for Windows install
+    /// in any folder.
+    pub git_on_path: Option<String>,
 }
 
 /// Where `wsl.exe` lives for `env`, when `%SystemRoot%` is known.
@@ -184,11 +191,11 @@ pub fn windows_candidates(
         candidates.push(Candidate::new("PowerShell 7", pwsh));
     }
 
-    if let Some(dir) = program_files.as_deref() {
-        let bash = win_join(dir, &["Git", "bin", "bash.exe"]);
-        if exists(&bash) {
-            candidates.push(Candidate::new("Git Bash", bash).with_args(&["--login", "-i"]));
-        }
+    if let Some(bash) = git_bash_paths(env)
+        .into_iter()
+        .find(|path| !is_wsl_bash(path) && exists(path))
+    {
+        candidates.push(Candidate::new("Git Bash", bash).with_args(&["--login", "-i"]));
     }
 
     if let Some(wsl) = wsl_path(env).filter(|path| exists(path)) {
@@ -205,6 +212,55 @@ pub fn windows_candidates(
         }
     }
     candidates
+}
+
+/// Where Git Bash may be, most specific first: the install that owns the
+/// `git.exe` on `PATH`, then the machine-wide installs, then the per-user one.
+fn git_bash_paths(env: &WindowsEnv) -> Vec<String> {
+    let non_empty = |value: &Option<String>| value.clone().filter(|value| !value.trim().is_empty());
+    let mut paths = Vec::new();
+    if let Some(root) = non_empty(&env.git_on_path).and_then(|git| git_root(&git)) {
+        paths.push(win_join(&root, &["bin", "bash.exe"]));
+    }
+    for dir in [&env.program_files, &env.program_files_x86]
+        .into_iter()
+        .filter_map(non_empty)
+    {
+        paths.push(win_join(&dir, &["Git", "bin", "bash.exe"]));
+    }
+    if let Some(dir) = non_empty(&env.local_app_data) {
+        paths.push(win_join(&dir, &["Programs", "Git", "bin", "bash.exe"]));
+    }
+    paths
+}
+
+/// The Git for Windows root that holds `git`, when it sits where that
+/// installer puts it: `<root>\cmd\git.exe`, `<root>\bin\git.exe` or
+/// `<root>\mingw64\bin\git.exe`.
+fn git_root(git: &str) -> Option<String> {
+    let normalized = git.trim().replace('/', "\\");
+    let mut parts: Vec<&str> = normalized.split('\\').collect();
+    if !parts.pop()?.eq_ignore_ascii_case("git.exe") {
+        return None;
+    }
+    let dir = parts.pop()?;
+    if dir.eq_ignore_ascii_case("bin")
+        && parts
+            .last()
+            .is_some_and(|parent| parent.eq_ignore_ascii_case("mingw64"))
+    {
+        parts.pop();
+    } else if !dir.eq_ignore_ascii_case("cmd") && !dir.eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    let root = parts.join("\\");
+    (!root.is_empty()).then_some(root)
+}
+
+/// Whether `path` is `System32\bash.exe`, the WSL launcher rather than Git
+/// Bash.
+fn is_wsl_bash(path: &str) -> bool {
+    windows_path_key(path).ends_with("\\system32\\bash.exe")
 }
 
 /// Distro names from `wsl.exe -l -q` output.
@@ -253,21 +309,33 @@ pub fn windows_path_key(path: &str) -> String {
 ///
 /// The default entry keeps `default_path` (what `TerminalOpen` spawns with no
 /// `shell`) and no arguments. When an argument-less candidate is the same
-/// executable (by `canonical` path, or by name when the default is a bare
-/// command like `pwsh`) the default borrows its display name. Later entries
-/// are dropped when their executable and arguments, or their name, were
-/// already offered.
+/// invocation (by `canonical` path and its own file name, or by file name
+/// alone when the default is a bare command like `pwsh`) the default borrows
+/// its display name.
+///
+/// A later entry is a duplicate when it runs the same file under the same
+/// name with the same arguments as one already offered, or when its display
+/// name was already offered. The file name is part of the key because shells
+/// change behaviour by `argv[0]`: `/bin/sh` and `/usr/bin/dash` can be one
+/// file yet both are listed, while `/bin/bash` and `/usr/bin/bash` collapse.
 pub fn finish(
     default_path: &str,
     candidates: Vec<Candidate>,
     canonical: impl Fn(&str) -> String,
 ) -> Vec<TerminalShell> {
-    let default_key = canonical(default_path);
+    let invocation = |path: &str, args: &[String]| {
+        (
+            canonical(path),
+            shell_name(path).to_lowercase(),
+            args.to_vec(),
+        )
+    };
+    let default_key = invocation(default_path, &[]);
     let bare = !default_path.contains(['/', '\\']);
     let default_name = shell_name(default_path);
     let matched = candidates.iter().find(|candidate| {
         candidate.args.is_empty()
-            && (canonical(&candidate.path) == default_key
+            && (invocation(&candidate.path, &[]) == default_key
                 || (bare && shell_name(&candidate.path).eq_ignore_ascii_case(&default_name)))
     });
     let mut ordered = vec![Candidate {
@@ -275,20 +343,18 @@ pub fn finish(
         path: default_path.to_owned(),
         args: Vec::new(),
     }];
-    let matched_key = matched.map(|candidate| canonical(&candidate.path));
+    let matched_key = matched.map(|candidate| invocation(&candidate.path, &candidate.args));
     ordered.extend(candidates);
 
-    let mut seen_targets = HashSet::new();
+    let mut seen_invocations = HashSet::new();
     let mut seen_names = HashSet::new();
     let mut seen_ids = HashSet::new();
     let mut shells = Vec::new();
     for (index, candidate) in ordered.into_iter().enumerate() {
-        let key = canonical(&candidate.path);
-        let target = (key.clone(), candidate.args.clone());
+        let key = invocation(&candidate.path, &candidate.args);
         let name_key = candidate.name.to_lowercase();
-        let is_default_twin =
-            index > 0 && candidate.args.is_empty() && matched_key.as_deref() == Some(key.as_str());
-        if is_default_twin || !seen_targets.insert(target) || !seen_names.insert(name_key) {
+        let is_default_twin = index > 0 && matched_key.as_ref() == Some(&key);
+        if is_default_twin || !seen_invocations.insert(key) || !seen_names.insert(name_key) {
             continue;
         }
         let base = slug(&candidate.name);
@@ -378,7 +444,11 @@ mod windows {
             comspec: var("ComSpec"),
             system_root: var("SystemRoot"),
             program_files: var("ProgramFiles"),
+            program_files_x86: var("ProgramFiles(x86)"),
+            local_app_data: var("LOCALAPPDATA"),
             pwsh_on_path: crate::doctor::find_in_path("pwsh")
+                .map(|path| path.to_string_lossy().into_owned()),
+            git_on_path: crate::doctor::find_in_path("git")
                 .map(|path| path.to_string_lossy().into_owned()),
         }
     }
@@ -488,6 +558,32 @@ mod tests {
     }
 
     #[test]
+    fn one_file_under_two_names_is_listed_twice() {
+        // Debian: /bin/sh is a link to dash, and sh and dash behave
+        // differently by argv[0], so both are offered.
+        let contents = "/bin/sh\n/usr/bin/dash\n/bin/bash\n/usr/bin/bash\n";
+        let candidates = unix_candidates(contents, |_| true, |_| None);
+        let canonical = |path: &str| match path {
+            "/bin/sh" | "/usr/bin/dash" => "/usr/bin/dash".to_owned(),
+            "/bin/bash" | "/usr/bin/bash" => "/usr/bin/bash".to_owned(),
+            other => other.to_owned(),
+        };
+        let shells = finish("/bin/sh", candidates, canonical);
+        // The default is shown as sh, not borrowed from dash.
+        assert_eq!(names(&shells), vec!["sh", "dash", "bash"]);
+        assert!(shells[0].default);
+        assert_eq!(shells[0].path, "/bin/sh");
+        assert_eq!(shells[1].path, "/usr/bin/dash");
+        // bash under two directories is one shell.
+        assert_eq!(shells[2].path, "/bin/bash");
+
+        // A default of dash borrows dash's name and leaves sh listed.
+        let candidates = unix_candidates(contents, |_| true, |_| None);
+        let shells = finish("/usr/bin/dash", candidates, canonical);
+        assert_eq!(names(&shells), vec!["dash", "sh", "bash"]);
+    }
+
+    #[test]
     fn default_not_in_candidates_is_still_offered() {
         let shells = finish(
             "/opt/shells/elvish",
@@ -504,7 +600,7 @@ mod tests {
             comspec: Some(r"C:\WINDOWS\system32\cmd.exe".into()),
             system_root: Some(r"C:\WINDOWS".into()),
             program_files: Some(r"C:\Program Files".into()),
-            pwsh_on_path: None,
+            ..WindowsEnv::default()
         }
     }
 
@@ -566,6 +662,7 @@ mod tests {
             system_root: None,
             program_files: Some(r"C:\Program Files".into()),
             pwsh_on_path: Some(r"C:\Tools\pwsh.exe".into()),
+            ..WindowsEnv::default()
         };
         let candidates = windows_candidates(&env, |_| true, None);
         // The daemon's fallback default is the bare command `pwsh`.
@@ -573,6 +670,77 @@ mod tests {
         assert_eq!(names(&shells), vec!["PowerShell 7", "Git Bash"]);
         assert_eq!(shells[0].path, "pwsh");
         assert!(shells[0].default);
+    }
+
+    #[test]
+    fn windows_finds_git_bash_from_git_on_path() {
+        let env = WindowsEnv {
+            git_on_path: Some(r"D:\Tools\Git\cmd\git.exe".into()),
+            ..windows_env()
+        };
+        let installed = [r"C:\WINDOWS\system32\cmd.exe", r"D:\Tools\Git\bin\bash.exe"];
+        let candidates = windows_candidates(&env, |path| installed.contains(&path), None);
+        let shells = finish(r"C:\WINDOWS\system32\cmd.exe", candidates, windows_path_key);
+        assert_eq!(names(&shells), vec!["cmd", "Git Bash"]);
+        assert_eq!(shells[1].path, r"D:\Tools\Git\bin\bash.exe");
+        assert_eq!(shells[1].args, vec!["--login", "-i"]);
+
+        // git.exe under bin\ or mingw64\bin\ names the same root.
+        assert_eq!(
+            git_root(r"D:\Tools\Git\bin\git.exe").as_deref(),
+            Some(r"D:\Tools\Git")
+        );
+        assert_eq!(
+            git_root(r"D:\Tools\Git\mingw64\bin\git.exe").as_deref(),
+            Some(r"D:\Tools\Git")
+        );
+        assert_eq!(
+            git_root("D:/Tools/Git/cmd/git.exe").as_deref(),
+            Some(r"D:\Tools\Git")
+        );
+        // Anywhere else, git.exe says nothing about where bash is.
+        assert_eq!(git_root(r"C:\scoop\shims\git.exe"), None);
+        assert_eq!(git_root(r"cmd\git.exe"), None);
+    }
+
+    #[test]
+    fn windows_finds_a_per_user_or_x86_git_bash() {
+        let per_user = WindowsEnv {
+            local_app_data: Some(r"C:\Users\ada\AppData\Local".into()),
+            ..windows_env()
+        };
+        let bash = r"C:\Users\ada\AppData\Local\Programs\Git\bin\bash.exe";
+        let candidates = windows_candidates(&per_user, |path| path == bash, None);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].name, "Git Bash");
+        assert_eq!(candidates[0].path, bash);
+        assert_eq!(candidates[0].args, vec!["--login", "-i"]);
+
+        let x86 = WindowsEnv {
+            program_files_x86: Some(r"C:\Program Files (x86)".into()),
+            ..windows_env()
+        };
+        let bash = r"C:\Program Files (x86)\Git\bin\bash.exe";
+        let candidates = windows_candidates(&x86, |path| path == bash, None);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].path, bash);
+    }
+
+    #[test]
+    fn windows_never_offers_the_wsl_bash_launcher_as_git_bash() {
+        // Only System32's bash.exe (the WSL launcher) exists, and git.exe on
+        // PATH is a shim: no Git Bash entry.
+        let env = WindowsEnv {
+            git_on_path: Some(r"C:\scoop\shims\git.exe".into()),
+            program_files_x86: Some(r"C:\Program Files (x86)".into()),
+            local_app_data: Some(r"C:\Users\ada\AppData\Local".into()),
+            ..windows_env()
+        };
+        let launcher = r"C:\WINDOWS\System32\bash.exe";
+        assert!(windows_candidates(&env, |path| path == launcher, None).is_empty());
+        assert!(git_bash_paths(&env).iter().all(|path| !is_wsl_bash(path)));
+        assert!(is_wsl_bash(r"c:/windows/system32/BASH.EXE"));
+        assert!(!is_wsl_bash(r"C:\Program Files\Git\bin\bash.exe"));
     }
 
     #[test]

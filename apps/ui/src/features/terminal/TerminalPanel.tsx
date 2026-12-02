@@ -34,17 +34,21 @@ type Tab = {
   spawned: string | null;
   /** The program's own title (OSC), shown only as the tab's tooltip. */
   osc: string | null;
+  /** Opening failed, so no executable will ever be reported. */
+  failed: boolean;
 };
 
 /**
  * A tab's label is a shell's short name, never a path or the program's
  * title: the picked shell's name, else the host default's, else the
- * spawned executable's file name.
+ * spawned executable's file name. A tab that failed to open with none of
+ * those known reads `generic` ("Terminal"); one still opening reads "".
  */
-function tabLabel(tab: Tab, fallback: TerminalShell | undefined): string {
+function tabLabel(tab: Tab, fallback: TerminalShell | undefined, generic: string): string {
   if (tab.name) return tab.name;
   if (fallback) return fallback.name;
-  return tab.spawned ? shellName(tab.spawned) : "";
+  if (tab.spawned) return shellName(tab.spawned);
+  return tab.failed ? generic : "";
 }
 
 export function TerminalPanel({
@@ -67,7 +71,7 @@ export function TerminalPanel({
   const online = useApp((state) => state.connection.status === "online");
   const hostName = useApp((state) => state.hosts[host]?.name ?? host);
   const [tabs, setTabs] = useState<Tab[]>(() => [
-    { key: "tab-1", name: null, shell: null, spawned: null, osc: null },
+    { key: "tab-1", name: null, shell: null, spawned: null, osc: null, failed: false },
   ]);
   const [activeKey, setActiveKey] = useState<string>("tab-1");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -76,7 +80,7 @@ export function TerminalPanel({
   const nextKey = useRef(1);
   const controllers = useRef(new Map<string, TerminalController>());
   const searchRef = useRef<HTMLInputElement>(null);
-  const { shells, retry: retryShells } = useTerminalShells(client, host);
+  const { shells, refresh: refreshShells } = useTerminalShells(client, host);
   const defaultShell = shells?.find((shell) => shell.default);
   const others = shells?.filter((shell) => !shell.default) ?? [];
 
@@ -89,9 +93,9 @@ export function TerminalPanel({
   // refuses the request is not asked in a loop).
   const wasOnline = useRef(online);
   useEffect(() => {
-    if (online && !wasOnline.current) retryShells();
+    if (online && !wasOnline.current) refreshShells();
     wasOnline.current = online;
-  }, [online, retryShells]);
+  }, [online, refreshShells]);
 
   /** Opens a tab in `shell`, or in the host default when it is `null`. */
   const addTab = (shell: TerminalShell | null = null) => {
@@ -105,8 +109,9 @@ export function TerminalPanel({
             shell: { path: shell.path, args: shell.args },
             spawned: null,
             osc: null,
+            failed: false,
           }
-        : { key, name: null, shell: null, spawned: null, osc: null };
+        : { key, name: null, shell: null, spawned: null, osc: null, failed: false };
     setTabs((current) => [...current, tab]);
     setActiveKey(key);
   };
@@ -114,10 +119,16 @@ export function TerminalPanel({
   const updateTab = (key: string, patch: Partial<Tab>) =>
     setTabs((current) => current.map((tab) => (tab.key === key ? { ...tab, ...patch } : tab)));
 
-  /** The shell list, default first; just the default until the daemon answers. */
+  /**
+   * The shell list, default first; just a generic "Default shell" until the
+   * daemon answers (it carries no "Default" hint, which would repeat it).
+   */
   const shellItems = (
     <>
-      <MenuItem onSelect={() => addTab(null)} trailing={<span>{t("terminal.defaultHint")}</span>}>
+      <MenuItem
+        onSelect={() => addTab(null)}
+        trailing={defaultShell ? <span>{t("terminal.defaultHint")}</span> : undefined}
+      >
         {defaultShell?.name ?? t("terminal.defaultShell")}
       </MenuItem>
       {others.map((shell) => (
@@ -163,7 +174,7 @@ export function TerminalPanel({
       </button>
       <Menu
         onOpenChange={(open) => {
-          if (open) retryShells();
+          if (open) refreshShells();
         }}
       >
         <MenuTrigger className="q-ibtn q-term-new-more" aria-label={t("terminal.chooseShell")}>
@@ -197,7 +208,7 @@ export function TerminalPanel({
               {others.length > 0 ? (
                 <Menu
                   onOpenChange={(open) => {
-                    if (open) retryShells();
+                    if (open) refreshShells();
                   }}
                 >
                   <MenuTrigger className="navbtn" aria-label={t("terminal.new")}>
@@ -348,6 +359,7 @@ export function TerminalPanel({
                       if (active) setDimensions(next);
                     }}
                     onShell={(spawned) => updateTab(tab.key, { spawned })}
+                    onPhase={(phase) => updateTab(tab.key, { failed: phase === "error" })}
                     onTitle={(osc) => updateTab(tab.key, { osc })}
                     onController={(controller) => {
                       if (controller) controllers.current.set(tab.key, controller);
@@ -374,7 +386,7 @@ export function TerminalPanel({
           >
             <TabsList variant="bare" aria-label={t("terminal.tabs")} className="q-ttabs-v">
               {tabs.map((tab) => {
-                const label = tabLabel(tab, defaultShell);
+                const label = tabLabel(tab, defaultShell, t("terminal.title"));
                 return (
                   <div
                     key={tab.key}

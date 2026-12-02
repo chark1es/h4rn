@@ -18,8 +18,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::Utc;
+use futures::future::BoxFuture;
 use h4rn_protocol::{
     DeviceInfo, HostId, ProtoError, ProtoErrorCode, TerminalId, TerminalInfo, TerminalShell,
     ThreadId,
@@ -27,6 +29,7 @@ use h4rn_protocol::{
 use h4rn_vt::{MAX_COLUMNS, MAX_ROWS, MIN_COLUMNS, MIN_ROWS};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use tokio::sync::broadcast;
+use tokio::time::Instant;
 
 pub use audit::{AuditEntry, AuditSink, FileAudit, TracingAudit};
 pub use session::{
@@ -115,6 +118,15 @@ impl TerminalError {
     }
 }
 
+/// Finds the shells installed on the host; [`shells::detect`] unless a test
+/// or embedder supplies its own.
+pub type ShellDetector = Arc<dyn Fn() -> BoxFuture<'static, Vec<TerminalShell>> + Send + Sync>;
+
+/// How long a detected shell list is reused. Detection reads `/etc/shells`
+/// and `PATH`, and on Windows forks `wsl.exe`, so it is not redone for every
+/// menu open; a shell installed meanwhile shows up within this time.
+pub const SHELLS_TTL: Duration = Duration::from_secs(30);
+
 /// Owns every PTY on this daemon.
 pub struct TerminalManager {
     host: HostId,
@@ -123,6 +135,11 @@ pub struct TerminalManager {
     stream_ids: Mutex<HashMap<u32, TerminalId>>,
     next_stream: AtomicU64,
     next_viewer: AtomicU64,
+    detect_shells: ShellDetector,
+    /// The last detected shell list and when it was taken. The lock is held
+    /// across a detection, so concurrent callers wait for that one run
+    /// instead of starting their own.
+    shells: tokio::sync::Mutex<Option<(Instant, Vec<TerminalShell>)>>,
 }
 
 impl std::fmt::Debug for TerminalManager {
@@ -144,7 +161,16 @@ impl TerminalManager {
             stream_ids: Mutex::new(HashMap::new()),
             next_stream: AtomicU64::new(0),
             next_viewer: AtomicU64::new(0),
+            detect_shells: Arc::new(|| Box::pin(shells::detect())),
+            shells: tokio::sync::Mutex::new(None),
         }
+    }
+
+    /// Replaces how installed shells are found (tests and embedders).
+    #[must_use]
+    pub fn with_shell_detector(mut self, detector: ShellDetector) -> Self {
+        self.detect_shells = detector;
+        self
     }
 
     /// Host every terminal belongs to.
@@ -163,9 +189,21 @@ impl TerminalManager {
     }
 
     /// Shells installed on `host`, default first (ADR-063).
+    ///
+    /// A list detected within [`SHELLS_TTL`] is reused, and callers that
+    /// arrive while a detection runs share its result. Detection can take
+    /// seconds on Windows, so the server answers this from its own task.
     pub async fn shells(&self, host: &HostId) -> Result<Vec<TerminalShell>, TerminalError> {
         self.require_host(host)?;
-        Ok(shells::detect().await)
+        let mut cached = self.shells.lock().await;
+        if let Some((taken, shells)) = cached.as_ref()
+            && taken.elapsed() < SHELLS_TTL
+        {
+            return Ok(shells.clone());
+        }
+        let shells = (self.detect_shells)().await;
+        *cached = Some((Instant::now(), shells.clone()));
+        Ok(shells)
     }
 
     fn require_host(&self, host: &HostId) -> Result<(), TerminalError> {

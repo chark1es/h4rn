@@ -5327,8 +5327,10 @@
   box-shadow: 0 0 0 2px var(--bg);
 }
 /* New terminal: "+" opens the default shell, the chevron picks another.
-   The two read as one control; each keeps its own hit area so the chevron's
-   doesn't cover the "+". */
+   The two read as one control. Their hit areas grow away from each other so
+   neither covers the other: the "+" into the empty head on its left, the
+   16 px chevron into the head's 8 px end padding on its right (24 px wide).
+   Both keep the usual height, and on touch the 44 px one. */
 .q-term-new {
   display: inline-flex;
   align-items: center;
@@ -5342,7 +5344,25 @@
   border-radius: 0 6px 6px 0;
 }
 .q-term-new > .q-ibtn::after {
-  width: 100%;
+  left: auto;
+  right: 0;
+  width: max(100%, 2rem);
+  translate: 0 -50%;
+}
+.q-term-new > .q-ibtn.q-term-new-more::after {
+  left: 0;
+  right: auto;
+  /* The 8 px is .q-term-side-head's end padding. */
+  width: calc(100% + 8px);
+}
+@media (pointer: coarse), (max-width: 639px) {
+  .q-term-new > .q-ibtn::after {
+    width: max(100%, 2.75rem);
+    height: max(100%, 2.75rem);
+  }
+  .q-term-new > .q-ibtn.q-term-new-more::after {
+    width: calc(100% + 8px);
+  }
 }
 .q-term-new-more[aria-expanded="true"] {
   background: var(--fill);

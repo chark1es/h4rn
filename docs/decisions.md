@@ -3289,11 +3289,18 @@ short `name`, `path`, `args`), the host default first with `default` set.
 On Unix the candidates are the executable entries of `/etc/shells` (without
 `nologin` and `false`) plus `fish`, `nu`, `pwsh` and `xonsh` on `PATH`. On
 Windows they are Command Prompt, Windows PowerShell, PowerShell 7, Git Bash
+(found from the `git.exe` on `PATH`, `%ProgramFiles%`, `%ProgramFiles(x86)%`
+or the per-user `%LOCALAPPDATA%\Programs\Git`, never `System32\bash.exe`)
 and one entry per WSL distro from `wsl.exe -l -q` (with a 2 s limit; a plain
-`WSL` entry when listing fails). Entries are deduplicated by real executable
-and arguments and by name, and the default keeps the exact path
-`TerminalOpen` spawns without a `shell`. Detection runs off the async runtime
-in pure, input-driven functions so the Windows rules are tested on Linux.
+`WSL` entry when listing fails). Entries are deduplicated by real executable,
+file name and arguments (shells act on `argv[0]`, so `sh` and `dash` stay two
+entries even when they are one file) and by name, and the default keeps the
+exact path `TerminalOpen` spawns without a `shell`. Detection runs off the
+async runtime in pure, input-driven functions so the Windows rules are tested
+on Linux. The daemon answers the request from its own task, so a slow
+`wsl.exe` never holds up other frames on the socket, and reuses a detected
+list for 30 s (concurrent requests share one detection); the UI asks again
+each time the shell menu opens.
 
 The terminal drawer opens a new tab from a split button on the right of its
 header: `+` opens the default, the chevron lists the shells. Picking one sends

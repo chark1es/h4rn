@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 
 import {
   TerminalController,
+  type TerminalPhase,
   type TerminalShellChoice,
   type TerminalStatus,
 } from "./terminal-controller";
@@ -45,6 +46,7 @@ export function TerminalView({
   shell = null,
   active,
   onShell,
+  onPhase,
   onTitle,
   onController,
   onDimensions,
@@ -58,6 +60,8 @@ export function TerminalView({
   active: boolean;
   /** The executable the daemon spawned. */
   onShell?: (shell: string) => void;
+  /** The session's phase each time it changes (opening, attached, error…). */
+  onPhase?: (phase: TerminalPhase) => void;
   /** A title the program set (OSC 0/2). */
   onTitle?: (title: string) => void;
   onController?: (controller: TerminalController | null) => void;
@@ -69,6 +73,8 @@ export function TerminalView({
   shellRef.current = shell;
   const shellCallbackRef = useRef(onShell);
   shellCallbackRef.current = onShell;
+  const phaseRef = useRef(onPhase);
+  phaseRef.current = onPhase;
   const titleRef = useRef(onTitle);
   titleRef.current = onTitle;
   const controllerCallbackRef = useRef(onController);
@@ -116,6 +122,10 @@ export function TerminalView({
       controllerRef.current = null;
     };
   }, [client, threadId, host, cwd, attempt]);
+
+  useEffect(() => {
+    phaseRef.current?.(status.phase);
+  }, [status.phase]);
 
   useEffect(() => {
     if (!active) return;

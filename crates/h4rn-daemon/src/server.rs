@@ -1179,6 +1179,22 @@ impl Connection {
             let _ = tx.send(Outbound::Text(frame)).await;
         });
     }
+
+    /// Answers `TerminalShells` from its own task (see `handle_frame`).
+    fn spawn_terminal_shells(&self, id: u64, host: h4rn_protocol::HostId) {
+        let terminals = Arc::clone(&self.state.terminals);
+        let tx = self.tx.clone();
+        let frame_limit = self.frame_limit();
+        tokio::spawn(async move {
+            let frame = match terminals.shells(&host).await {
+                Ok(shells) => {
+                    response_frame(id, ResponseBody::TerminalShells { shells }, frame_limit)
+                }
+                Err(error) => error_frame(id, error.into_proto()),
+            };
+            let _ = tx.send(Outbound::Text(frame)).await;
+        });
+    }
 }
 
 /// Creates a thread for a client's `create_thread`.
@@ -1608,6 +1624,14 @@ impl Connection {
         // reply when it finishes.
         if matches!(&body, ClientRequest::TestTextGenerator { .. }) {
             self.spawn_text_generator_test(id, body);
+            return None;
+        }
+
+        // Shell detection can wait seconds on `wsl.exe` (Windows). Answer it
+        // from its own task so keystrokes and attaches on this socket do not
+        // queue behind it.
+        if let ClientRequest::TerminalShells { host } = body {
+            self.spawn_terminal_shells(id, host);
             return None;
         }
 
@@ -2221,13 +2245,6 @@ impl Connection {
                             start_seq,
                         }
                     })
-                    .map_err(crate::terminal::TerminalError::into_proto),
-                ClientRequest::TerminalShells { host } => self
-                    .state
-                    .terminals
-                    .shells(&host)
-                    .await
-                    .map(|shells| ResponseBody::TerminalShells { shells })
                     .map_err(crate::terminal::TerminalError::into_proto),
                 ClientRequest::TerminalList { thread_id } => Ok(ResponseBody::Terminals {
                     terminals: self.state.terminals.list(thread_id.as_ref()),
