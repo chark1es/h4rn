@@ -303,6 +303,7 @@ async fn cancelled(cancel: &mut watch::Receiver<bool>) {
 }
 
 /// git's own reason: its last `fatal:` or `error:` line, else its last line.
+/// git echoes the URL, so credentials in it are redacted first.
 fn git_error(tail: &VecDeque<String>) -> ProtoError {
     let message = tail
         .iter()
@@ -313,8 +314,8 @@ fn git_error(tail: &VecDeque<String>) -> ProtoError {
         })
         .or_else(|| tail.back().map(String::as_str))
         .unwrap_or("git clone failed")
-        .trim()
-        .to_owned();
+        .trim();
+    let message = crate::git_actions::redact_url_credentials(message);
     ProtoError::new(
         ProtoErrorCode::InvalidRequest,
         message,
@@ -435,6 +436,26 @@ mod tests {
             "repository 'https://example.invalid/x/' not found"
         );
         assert_eq!(git_error(&VecDeque::new()).message, "git clone failed");
+    }
+
+    #[test]
+    fn git_error_redacts_credentials_in_the_url() {
+        // Built at run time: a credential-shaped literal would trip secret
+        // scanners even as a fake.
+        let secret = ["not", "a", "real", "token"].join("-");
+        let url = format!("https://{}:{secret}@example.invalid/acme/x.git/", "someone");
+        let tail: VecDeque<String> = [format!(
+            "fatal: unable to access '{url}': The requested URL returned error: 403"
+        )]
+        .into_iter()
+        .collect();
+        let error = git_error(&tail);
+        assert!(!error.message.contains(&secret), "{}", error.message);
+        assert!(
+            error.message.contains("example.invalid"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
