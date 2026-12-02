@@ -69,7 +69,11 @@ may have changed in between:
   in the list and under a label that does not clash, when the secret is there but the key is not.
   A `k0` removed in h4rn is marked retired in the key file until its secret is really deleted, so
   a keychain that refused the delete cannot bring the key back; each start retries the delete;
-- a harness choice that names a key that no longer exists reads as the first key.
+- a harness choice that names a key that no longer exists reads as the first key;
+- a missing `proxy-profiles.json` (deleted to reset, or not yet restored from a backup) proves
+  nothing was removed: no secret is deleted, the key-file entries are kept aside as `detached`,
+  new profiles get ids past them, and a profile file that names one of them again (a restored
+  backup) gets its keys back.
 
 Profile ids come from `next_id`, which every daemon version only increments, so a removed
 profile's entry can never be mistaken for a new profile with the same id. A profile file from an

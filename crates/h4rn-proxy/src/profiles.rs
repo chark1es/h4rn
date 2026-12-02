@@ -125,6 +125,9 @@ struct StoredState {
     next_id: u64,
     #[serde(default)]
     profiles: Vec<StoredProfile>,
+    /// See `KeyFile::detached`.
+    #[serde(skip)]
+    detached: BTreeMap<String, KeyEntry>,
 }
 
 /// One access key with its secret resolved, used internally.
@@ -302,6 +305,12 @@ struct MainHarness {
 struct KeyFile {
     #[serde(default)]
     profiles: BTreeMap<String, KeyEntry>,
+    /// Entries kept while `proxy-profiles.json` was missing (deleted, or
+    /// not yet restored from a backup): nothing proves their profiles were
+    /// removed, so their secrets stay. A profile with the same id in a later
+    /// profile file takes its entry back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    detached: BTreeMap<String, KeyEntry>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -349,7 +358,9 @@ impl ProfileStore {
         })?;
         let path = dir.join(METADATA_FILE);
         let keys_path = dir.join(KEYS_FILE);
-        let state: StoredState = read_json(&path, METADATA_FILE)?.unwrap_or_default();
+        let read: Option<StoredState> = read_json(&path, METADATA_FILE)?;
+        let profiles_read = read.is_some();
+        let state = read.unwrap_or_default();
         let keys: Option<KeyFile> = read_json(&keys_path, KEYS_FILE)?;
         let store = Self {
             path,
@@ -357,7 +368,7 @@ impl ProfileStore {
             state: RwLock::new(state),
             secrets,
         };
-        store.reconcile(keys);
+        store.reconcile(keys, profiles_read);
         Ok(store)
     }
 
@@ -379,14 +390,25 @@ impl ProfileStore {
     /// Profile ids come from `next_id`, which every daemon version only ever
     /// increments, so an entry left by a removed profile cannot be taken for
     /// a new profile with the same id.
-    fn reconcile(&self, keys: Option<KeyFile>) {
+    ///
+    /// Only a profile file that was read says a profile is gone. When it is
+    /// missing (`profiles_read` is false), no secret is deleted: the entries
+    /// are kept aside as detached, and `next_id` moves past them so a new
+    /// profile cannot take one of their ids.
+    fn reconcile(&self, keys: Option<KeyFile>, profiles_read: bool) {
         let mut state = self.write();
         let had_key_file = keys.is_some();
-        let mut entries = keys.unwrap_or_default().profiles;
+        let key_file = keys.unwrap_or_default();
+        let mut entries = key_file.profiles;
+        let mut detached = key_file.detached;
         let in_file = state.version >= METADATA_VERSION;
         let mut changed = !had_key_file && !state.profiles.is_empty();
         for profile in &mut state.profiles {
-            match entries.remove(&profile.id) {
+            let entry = match entries.remove(&profile.id) {
+                Some(entry) => Some(entry),
+                None => detached.remove(&profile.id).inspect(|_| changed = true),
+            };
+            match entry {
                 Some(entry) => {
                     profile.access_keys = entry.keys;
                     profile.next_key = entry.next_key;
@@ -435,12 +457,25 @@ impl ProfileStore {
         }
         for (profile, entry) in entries {
             changed = true;
+            if !profiles_read {
+                detached.insert(profile, entry);
+                continue;
+            }
             for key in entry.keys.iter().filter(|key| key.id != FIRST_KEY_ID) {
                 if let Err(error) = self.secrets.delete(&key_secret(&profile, &key.id)) {
                     tracing::warn!(%error, %profile, key = %key.id, "could not delete a removed profile's access key");
                 }
             }
         }
+        // A new profile must not take a detached entry's id (or its secrets).
+        let past_detached = detached
+            .keys()
+            .filter_map(|id| id.strip_prefix("proxy_")?.parse::<u64>().ok())
+            .map(|n| n + 1)
+            .max()
+            .unwrap_or(0);
+        state.next_id = state.next_id.max(past_detached);
+        state.detached = detached;
         state.version = METADATA_VERSION;
         if changed && let Err(error) = self.persist(&state, WriteOrder::KeysFirst) {
             tracing::warn!(%error, "could not write the reconciled proxy profiles; will retry on the next change");
@@ -610,6 +645,7 @@ impl ProfileStore {
                     )
                 })
                 .collect(),
+            detached: state.detached.clone(),
         };
         match order {
             WriteOrder::KeysFirst => {
@@ -2456,5 +2492,54 @@ mod tests {
             )
             .expect("second");
         assert_eq!(patched.access_keys[1].id, "k1");
+    }
+
+    #[test]
+    fn a_missing_profile_file_never_deletes_a_secret() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = Arc::new(MemorySecretStore::new());
+        let id = {
+            let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+            store.add(multi("home")).expect("add").id
+        };
+        let backup = std::fs::read(dir.path().join(METADATA_FILE)).expect("backup");
+        std::fs::remove_file(dir.path().join(METADATA_FILE)).expect("reset");
+
+        // With no profile file nothing is known to be removed.
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
+        assert!(store.all().is_empty());
+        assert_eq!(
+            secrets
+                .get(&key_secret(id.as_str(), "k1"))
+                .expect("get")
+                .as_deref(),
+            Some("secret-cheap")
+        );
+        // A new profile does not take the detached entry's id.
+        let other = store.add(draft("other")).expect("add").id;
+        assert_ne!(other, id);
+        drop(store);
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
+        assert_eq!(
+            secrets
+                .get(&key_secret(id.as_str(), "k1"))
+                .expect("get")
+                .as_deref(),
+            Some("secret-cheap"),
+            "still kept once a profile file exists again"
+        );
+        drop(store);
+
+        // The backup comes back: the profile has its keys again.
+        std::fs::write(dir.path().join(METADATA_FILE), backup).expect("restore");
+        let store = ProfileStore::open(dir.path(), secrets).expect("reopen");
+        let restored = store.get(&id).expect("profile");
+        assert_eq!(
+            keys_of(&restored),
+            [
+                ("k0".into(), "main".into(), Some("secret-main".into())),
+                ("k1".into(), "cheap".into(), Some("secret-cheap".into())),
+            ]
+        );
     }
 }
