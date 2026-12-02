@@ -18,14 +18,7 @@ import { hostEnabled } from "@/lib/host-switch";
 import { closeNewThreadChooser, openAddProject, openNewThread, useApp } from "@/lib/store/appStore";
 import { defaultThreadHostId } from "@/lib/thread-hosts";
 import { type ChooserRow, chooserProjects, chooserRows } from "./chooser";
-import {
-  addedProject,
-  beginAddThenThread,
-  CLOSE_GRACE_MS,
-  clearPendingAdd,
-  expired,
-  pendingAdd,
-} from "./continueAfterAdd";
+import { beginAddThenThread, clearPendingAdd, pendingAdd } from "./continueAfterAdd";
 
 /**
  * "New thread in…": the first step of a new thread, like T3 Code's command
@@ -82,28 +75,19 @@ export function ProjectChooser() {
   });
 
   // "Add project…" (here or on the inbox start screen) continues into a new
-  // thread once the project is added while the dialog is still open, or just
-  // as it closes. A clone sent to the background ends the wait: its
-  // completion toast offers "Start a thread" instead of opening a draft
-  // minutes later.
+  // thread when the Add project dialog closes, in the project that add named
+  // (`markAdded`). Closed without one, or sent to the background, the wait
+  // ends: a background clone's toast offers "Start a thread" instead of
+  // opening a draft minutes later.
   useEffect(() => {
+    if (addProjectOpen) return;
     const waiting = pendingAdd();
     if (!waiting) return;
-    if (expired(waiting, Date.now())) {
-      clearPendingAdd(waiting);
-      return;
+    clearPendingAdd(waiting);
+    if (waiting.added) {
+      openNewThread({ host: waiting.added.host, workspace: waiting.added.path });
     }
-    const added = addedProject(waiting, projects);
-    if (added) {
-      clearPendingAdd(waiting);
-      openNewThread({ host: added.host, workspace: added.path });
-      return;
-    }
-    if (addProjectOpen) return;
-    waiting.closedAt ??= Date.now();
-    const timer = window.setTimeout(() => clearPendingAdd(waiting), CLOSE_GRACE_MS);
-    return () => window.clearTimeout(timer);
-  }, [projects, addProjectOpen]);
+  }, [addProjectOpen]);
 
   const choose = (row: ChooserRow) => {
     switch (row.kind) {
@@ -115,7 +99,7 @@ export function ProjectChooser() {
         openNewThread({ host: startHost, chat: true });
         return;
       case "add":
-        beginAddThenThread(projects);
+        beginAddThenThread();
         closeNewThreadChooser();
         openAddProject();
         return;

@@ -120,7 +120,7 @@ describe("inbox start screen", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Add project…/ }));
     expect(mock.openAddProject).toHaveBeenCalled();
     // The chooser (always mounted) finishes the wait once a project is added.
-    expect(pendingAdd()?.before).toBe(mock.projects);
+    expect(pendingAdd()).toEqual({ added: null });
   });
 
   it("offers nothing to start and says how to pair when no host is online", () => {

@@ -93,13 +93,17 @@ vi.mock("@/lib/store/appStore", () => ({
   getClient: vi.fn(),
 }));
 
+const projectsStore = vi.hoisted(() => ({
+  addProject: vi.fn(async (_source: unknown) => ({ error: "nope" }) as unknown),
+}));
+
 vi.mock("./store", () => ({
   shortPath: (path: string) => path,
   useProjects: (selector: (state: { home: string | null }) => unknown) =>
     selector({ home: "/home/me" }),
   getProjectsState: () => ({ home: "/home/me" }),
   rememberProject: vi.fn(),
-  addProject: vi.fn(),
+  addProject: projectsStore.addProject,
   browseDirectories: vi.fn(async () => ({
     listing: {
       path: "/code",
@@ -120,9 +124,17 @@ vi.mock("./ImportPanel", () => ({
   submitImport: vi.fn(),
 }));
 
+import {
+  beginAddThenThread,
+  clearPendingAdd,
+  pendingAdd,
+} from "@/features/newThread/continueAfterAdd";
 import { AddProjectDialog, joinPath } from "./AddProjectDialog";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearPendingAdd();
+});
 
 beforeEach(() => {
   cloneState.clones = {};
@@ -217,6 +229,35 @@ describe("AddProjectDialog clone", () => {
     expect(screen.getByRole("alert").textContent).toContain("repository not found");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(clones.forgetClone).toHaveBeenCalledWith("cln_1");
+  });
+});
+
+describe("AddProjectDialog for a new thread", () => {
+  it("names the folder the daemon returned as the project to continue in", async () => {
+    const project = {
+      id: "prj_api",
+      host: "host_box",
+      path: "/code",
+      name: "code",
+      created_at: "2026-12-01T00:00:00Z",
+      git: false,
+    };
+    projectsStore.addProject.mockResolvedValueOnce({ project });
+    beginAddThenThread();
+    render(<AddProjectDialog />);
+    const add = await screen.findByRole("button", { name: /^Add/ });
+    await waitFor(() => expect((add as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(add);
+    await waitFor(() => expect(pendingAdd()?.added).toEqual(project));
+  });
+
+  it("gives up the new thread when a clone goes to the background", () => {
+    cloneState.clones = { cln_1: running() };
+    cloneState.watching = "cln_1";
+    beginAddThenThread();
+    render(<AddProjectDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Continue in background" }));
+    expect(pendingAdd()).toBeNull();
   });
 });
 

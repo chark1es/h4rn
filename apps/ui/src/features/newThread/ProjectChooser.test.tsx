@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostSummary, Project, ThreadSummary } from "@/gen";
 
@@ -34,7 +34,7 @@ vi.mock("@/features/projects/store", async (importOriginal) => ({
     selector({ projects: mock.projects, home: "/home/me" }),
 }));
 
-import { clearPendingAdd } from "./continueAfterAdd";
+import { clearPendingAdd, markAdded, pendingAdd } from "./continueAfterAdd";
 import { ProjectChooser } from "./ProjectChooser";
 
 function host(hostId: string, name: string): HostSummary {
@@ -143,33 +143,30 @@ describe("new thread chooser", () => {
     view.rerender(<ProjectChooser />);
     expect(mock.openNewThread).not.toHaveBeenCalled();
 
+    // The add names its project (the clone it finished, or the folder the
+    // daemon returned), and the dialog closes.
     const added = project("p_new", "/home/me/h4rn/widget");
-    mock.projects = [...mock.projects, added];
+    markAdded(added);
+    mock.state.ui.addProjectOpen = false;
     view.rerender(<ProjectChooser />);
     expect(mock.openNewThread).toHaveBeenCalledWith({
       host: "host_local",
       workspace: "/home/me/h4rn/widget",
     });
+    expect(pendingAdd()).toBeNull();
   });
 
-  it("does not continue when Add project closes without adding", () => {
-    vi.useFakeTimers();
-    try {
-      const view = render(<ProjectChooser />);
-      fireEvent.click(screen.getByText("Add project…"));
-      mock.state.ui.addProjectOpen = true;
-      view.rerender(<ProjectChooser />);
-      mock.state.ui.addProjectOpen = false;
-      view.rerender(<ProjectChooser />);
-      act(() => {
-        vi.advanceTimersByTime(5_000);
-      });
-      // A project added much later is not this chooser's.
-      mock.projects = [...mock.projects, project("p_late", "/home/me/late")];
-      view.rerender(<ProjectChooser />);
-      expect(mock.openNewThread).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
+  it("never opens a project another device added while Add project was open", () => {
+    const view = render(<ProjectChooser />);
+    fireEvent.click(screen.getByText("Add project…"));
+    mock.state.ui.addProjectOpen = true;
+    view.rerender(<ProjectChooser />);
+    // Another device adds a project; the list gains it, last.
+    mock.projects = [...mock.projects, project("p_other", "/home/me/elsewhere")];
+    view.rerender(<ProjectChooser />);
+    mock.state.ui.addProjectOpen = false;
+    view.rerender(<ProjectChooser />);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
+    expect(pendingAdd()).toBeNull();
   });
 });

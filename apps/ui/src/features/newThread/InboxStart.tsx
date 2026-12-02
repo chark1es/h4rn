@@ -102,7 +102,7 @@ export function InboxStart() {
               label={t("dialogs:newThread.chooser.addProject")}
               detail={t("dialogs:newThread.chooser.addProjectHint")}
               onClick={() => {
-                beginAddThenThread(projects);
+                beginAddThenThread();
                 openAddProject();
               }}
             />

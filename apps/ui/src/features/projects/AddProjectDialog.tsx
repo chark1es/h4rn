@@ -24,6 +24,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tip } from "@/components/ui/tooltip";
+import { clearPendingAdd, markAdded } from "@/features/newThread/continueAfterAdd";
 import type { DirectoryListing, ProjectSource } from "@/gen";
 import { closeAddProject, pushToast, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
@@ -345,6 +346,9 @@ export function AddProjectDialog() {
       return;
     }
     const project = result.project;
+    // A new thread waiting on this add continues in the project the daemon
+    // returned, never in whatever the list shows last.
+    markAdded(project);
     closeAddProject();
     pushToast({
       title: t("addProject.added", { name: project.name }),
@@ -541,7 +545,15 @@ export function AddProjectDialog() {
         <DialogFooter>
           {showingClone && watched?.state === "running" ? (
             <>
-              <Button variant="ghost" onClick={closeAddProject}>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  // The clone's toast offers "Start a thread" when it ends;
+                  // no draft opens by itself minutes later.
+                  clearPendingAdd();
+                  closeAddProject();
+                }}
+              >
                 {t("addProject.clone.background")}
               </Button>
               <Button variant="destructive" onClick={() => void cancelClone(watched.clone_id)}>

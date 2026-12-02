@@ -29,12 +29,7 @@ vi.mock("./store", () => ({
     home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path,
 }));
 
-import {
-  addedProject,
-  beginAddThenThread,
-  clearPendingAdd,
-  pendingAdd,
-} from "../newThread/continueAfterAdd";
+import { beginAddThenThread, clearPendingAdd, pendingAdd } from "../newThread/continueAfterAdd";
 import {
   applyClone,
   cancelClone,
@@ -207,7 +202,7 @@ describe("background clones", () => {
   it("offers Start a thread when a clone for a new thread finishes in the background", async () => {
     // "Add project…" from the new-thread chooser, then the clone is sent to
     // the background: the draft must not open by itself minutes later.
-    beginAddThenThread([]);
+    beginAddThenThread();
     appState.ui.addProjectOpen = true;
     request.mockResolvedValueOnce({ type: "project_clone", clone: clone() });
     await startClone({ url: "acme/api", parent: null, folder: null });
@@ -223,7 +218,7 @@ describe("background clones", () => {
 
   it("offers nothing extra when the dialog still shows the finished clone", async () => {
     // The chooser continues into the draft itself; the toast only says where it went.
-    beginAddThenThread([]);
+    beginAddThenThread();
     appState.ui.addProjectOpen = true;
     request.mockResolvedValueOnce({ type: "project_clone", clone: clone() });
     await startClone({ url: "acme/api", parent: null, folder: null });
@@ -234,16 +229,14 @@ describe("background clones", () => {
   it("continues into the most recent project when the clone only reopened it", async () => {
     // The project is already listed last, so the list itself does not change
     // in a way that names it; the finished clone does.
-    const before = [{ ...project, id: "prj_0", path: "/home/me/h4rn/web" }, project];
-    beginAddThenThread(before);
+    beginAddThenThread();
     appState.ui.addProjectOpen = true;
     request.mockResolvedValueOnce({
       type: "project_clone",
       clone: clone({ state: "done", percent: 100, project, reused: true }),
     });
     await startClone({ url: "acme/api", parent: null, folder: null });
-    const waiting = pendingAdd();
-    expect(waiting && addedProject(waiting, [...before])).toEqual(project);
+    expect(pendingAdd()?.added).toEqual(project);
   });
 
   it("offers nothing extra for an ordinary clone", async () => {

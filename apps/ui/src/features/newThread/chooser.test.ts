@@ -1,11 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { threadProject } from "@/components/inbox/ThreadSections";
 import { sidebarProjects } from "@/features/projects/store";
 import type { Project, ThreadSummary } from "@/gen";
 import { isChatsKey, projectKey } from "@/lib/grouping";
 
 import { ADD_VALUE, CHAT_VALUE, chooserProjects, chooserRows } from "./chooser";
-import { addedProject, CLOSE_GRACE_MS, expired } from "./continueAfterAdd";
+import { beginAddThenThread, clearPendingAdd, markAdded, pendingAdd } from "./continueAfterAdd";
 
 function thread(
   overrides: Partial<ThreadSummary> & Pick<ThreadSummary, "thread_id" | "workspace_path">,
@@ -139,32 +139,25 @@ describe("new thread chooser", () => {
 });
 
 describe("continuing after Add project", () => {
-  const before = [project("a", "/code/a"), project("b", "/code/b")];
+  afterEach(() => clearPendingAdd());
 
-  it("continues into the project the store just added", () => {
+  it("continues only into the project the add itself named", () => {
     const added = project("c", "/code/c");
-    expect(addedProject({ before, closedAt: null }, [...before, added])).toBe(added);
+    markAdded(added);
+    expect(pendingAdd()).toBeNull();
+
+    beginAddThenThread();
+    expect(pendingAdd()).toEqual({ added: null });
+    markAdded(added);
+    expect(pendingAdd()?.added).toBe(added);
   });
 
-  it("continues into a project added again, which the store moves last", () => {
-    const again = before[0] as Project;
-    expect(addedProject({ before, closedAt: null }, [before[1] as Project, again])).toBe(again);
-  });
-
-  it("ignores an unchanged list and a refresh", () => {
-    expect(addedProject({ before, closedAt: null }, before)).toBeNull();
-    expect(
-      addedProject(
-        { before, closedAt: null },
-        before.map((entry) => ({ ...entry })),
-      ),
-    ).toBe(null);
-  });
-
-  it("gives up shortly after the dialog closes without an add", () => {
-    expect(expired({ before, closedAt: null }, Date.now())).toBe(false);
-    expect(expired({ before, closedAt: 1_000 }, 1_000 + CLOSE_GRACE_MS)).toBe(false);
-    expect(expired({ before, closedAt: 1_000 }, 1_001 + CLOSE_GRACE_MS)).toBe(true);
+  it("forgets an older wait when a newer one is current", () => {
+    beginAddThenThread();
+    const older = pendingAdd();
+    beginAddThenThread();
+    if (older) clearPendingAdd(older);
+    expect(pendingAdd()).not.toBeNull();
   });
 });
 
