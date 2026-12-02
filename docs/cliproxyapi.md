@@ -65,7 +65,9 @@ may have changed in between:
   access keys;
 - `k0` follows the `api-key` secret: it is dropped only when the secret store says the secret is
   gone (a store that cannot be read, such as a locked keychain, keeps it), and it comes back, first
-  in the list and under a label that does not clash, when the secret is there but the key is not;
+  in the list and under a label that does not clash, when the secret is there but the key is not.
+  A `k0` removed in h4rn is marked retired in the key file until its secret is really deleted, so
+  a keychain that refused the delete cannot bring the key back; each start retries the delete;
 - a harness choice that names a key that no longer exists reads as the first key.
 
 Profile ids come from `next_id`, which every daemon version only increments, so a removed

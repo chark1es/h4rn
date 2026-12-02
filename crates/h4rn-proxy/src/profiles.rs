@@ -79,6 +79,12 @@ struct StoredProfile {
     /// Numbers the next access key; ids are never reused.
     #[serde(default)]
     next_key: u64,
+    /// Key `k0` was removed here but its `api-key` secret may outlive it (a
+    /// keychain that refused the delete). Until the secret is gone, its
+    /// presence is not read as an older daemon setting a key. Kept in the
+    /// key file.
+    #[serde(skip)]
+    first_key_retired: bool,
 }
 
 impl StoredProfile {
@@ -297,6 +303,9 @@ struct KeyEntry {
     /// Harness slug → the id of the key it chose.
     #[serde(default)]
     harnesses: BTreeMap<String, String>,
+    /// See `StoredProfile::first_key_retired`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    first_key_retired: bool,
 }
 
 /// Which file a write lands first.
@@ -370,6 +379,7 @@ impl ProfileStore {
                 Some(entry) => {
                     profile.access_keys = entry.keys;
                     profile.next_key = entry.next_key;
+                    profile.first_key_retired = entry.first_key_retired;
                     for (slug, toggle) in &mut profile.harnesses {
                         toggle.access_key = entry.harnesses.get(slug).cloned();
                     }
@@ -427,11 +437,31 @@ impl ProfileStore {
     }
 
     /// Keeps key `k0` in step with the `api-key` secret it names. Returns
-    /// whether the key list changed.
+    /// whether the key list (or the retired mark) changed.
+    ///
+    /// A `k0` this daemon removed is retired: while its secret is still there
+    /// (the delete failed), the delete is retried and the key stays gone.
     fn follow_first_key(&self, profile: &mut StoredProfile) -> bool {
-        let stored = self.secrets.get(&secret_key(&profile.id, API_SECRET));
+        let name = secret_key(&profile.id, API_SECRET);
+        let stored = self.secrets.get(&name);
         let listed = profile.access_keys.iter().any(|key| key.id == FIRST_KEY_ID);
         match stored {
+            Ok(None) if profile.first_key_retired => {
+                profile.first_key_retired = false;
+                true
+            }
+            Ok(Some(_)) if profile.first_key_retired && !listed => {
+                match self.secrets.delete(&name) {
+                    Ok(()) => {
+                        profile.first_key_retired = false;
+                        true
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, profile = %profile.id, "could not delete a removed access key's secret; will retry");
+                        false
+                    }
+                }
+            }
             Ok(None) if listed => {
                 profile.access_keys.retain(|key| key.id != FIRST_KEY_ID);
                 true
@@ -499,6 +529,7 @@ impl ProfileStore {
                         profile.id.clone(),
                         KeyEntry {
                             next_key: profile.next_key,
+                            first_key_retired: profile.first_key_retired,
                             keys: profile.access_keys.clone(),
                             harnesses: profile
                                 .harnesses
@@ -662,6 +693,7 @@ impl ProfileStore {
             harnesses: BTreeMap::new(),
             access_keys: Vec::new(),
             next_key: 0,
+            first_key_retired: false,
         };
         let mut writes = Vec::new();
         for (label, secret) in drafts {
@@ -753,12 +785,29 @@ impl ProfileStore {
         }
         self.persist(&next, WriteOrder::KeysFirst)?;
         *state = next;
-        drop(state);
         for key_id in &keys.deletes {
-            if let Err(error) = self.secrets.delete(&key_secret(id.as_str(), key_id)) {
-                tracing::warn!(%error, profile = %id, key = %key_id, "could not delete a removed access key's secret");
+            match self.secrets.delete(&key_secret(id.as_str(), key_id)) {
+                // `k0` was marked retired before the write; with its secret
+                // gone the mark has done its job.
+                Ok(()) if key_id == FIRST_KEY_ID => {
+                    if let Some(profile) = state
+                        .profiles
+                        .iter_mut()
+                        .find(|profile| profile.id == id.as_str())
+                    {
+                        profile.first_key_retired = false;
+                    }
+                    if let Err(error) = self.persist(&state, WriteOrder::KeysFirst) {
+                        tracing::warn!(%error, "could not clear a retired access key; the next start does");
+                    }
+                }
+                Ok(()) => {}
+                Err(error) => {
+                    tracing::warn!(%error, profile = %id, key = %key_id, "could not delete a removed access key's secret");
+                }
             }
         }
+        drop(state);
         self.get(id).ok_or_else(|| not_found(id))
     }
 
@@ -986,6 +1035,12 @@ fn plan_keys(
         plan.writes.push((id, secret));
     }
     ensure_unique_labels(&profile.access_keys)?;
+
+    // Until its secret is deleted, a removed `k0` must not read as a key an
+    // older daemon set (see `ProfileStore::follow_first_key`).
+    if plan.deletes.iter().any(|id| id == FIRST_KEY_ID) {
+        profile.first_key_retired = true;
+    }
 
     // A toggle that used a removed key goes back to the first key.
     for toggle in profile.harnesses.values_mut() {
@@ -2020,5 +2075,104 @@ mod tests {
             choice(&profile, HarnessKind::ClaudeCode).as_deref(),
             Some("k1")
         );
+    }
+
+    /// A store whose deletes can be refused, as a keychain may refuse them.
+    #[derive(Debug, Default)]
+    struct StubbornStore {
+        inner: MemorySecretStore,
+        refuse: std::sync::atomic::AtomicBool,
+    }
+
+    impl SecretStore for StubbornStore {
+        fn get(&self, key: &str) -> Result<Option<String>, ProxyError> {
+            self.inner.get(key)
+        }
+        fn set(&self, key: &str, value: &str) -> Result<(), ProxyError> {
+            self.inner.set(key, value)
+        }
+        fn delete(&self, key: &str) -> Result<(), ProxyError> {
+            if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(ProxyError::new(ProxyErrorKind::Secret, "refused"));
+            }
+            self.inner.delete(key)
+        }
+    }
+
+    #[test]
+    fn a_removed_first_key_whose_secret_could_not_be_deleted_stays_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = Arc::new(StubbornStore::default());
+        let id = {
+            let store = ProfileStore::open(dir.path(), secrets.clone()).expect("open");
+            let profile = store.add(multi("home")).expect("add");
+            store
+                .set_harness_override(&profile.id, HarnessKind::Codex, true, None)
+                .expect("codex on the first key");
+            secrets
+                .refuse
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let patched = store
+                .update(
+                    &profile.id,
+                    ProxyProfilePatch {
+                        remove_access_keys: vec![FIRST_KEY_ID.into()],
+                        ..ProxyProfilePatch::empty()
+                    },
+                )
+                .expect("the removal itself succeeds");
+            assert_eq!(patched.access_keys.len(), 1);
+            profile.id
+        };
+        // The secret outlived the key.
+        assert!(
+            secrets
+                .get(&secret_key(id.as_str(), API_SECRET))
+                .expect("get")
+                .is_some()
+        );
+
+        // A restart does not bring "main" back, and Codex stays on "cheap".
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
+        let profile = store.get(&id).expect("profile");
+        assert_eq!(
+            profile
+                .access_keys
+                .iter()
+                .map(|key| key.id.as_str())
+                .collect::<Vec<_>>(),
+            ["k1"]
+        );
+        assert_eq!(
+            store
+                .active_for(HarnessKind::Codex)
+                .and_then(|active| active.key().map(|key| key.label.clone())),
+            Some("cheap".into())
+        );
+
+        // Once the store lets go, the next start deletes the secret and
+        // forgets the mark...
+        drop(store);
+        secrets
+            .refuse
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let store = ProfileStore::open(dir.path(), secrets.clone()).expect("reopen");
+        assert!(
+            secrets
+                .get(&secret_key(id.as_str(), API_SECRET))
+                .expect("get")
+                .is_none()
+        );
+        assert_eq!(store.get(&id).expect("profile").access_keys.len(), 1);
+        let keys = std::fs::read_to_string(dir.path().join(KEYS_FILE)).expect("key file");
+        assert!(!keys.contains("first_key_retired"));
+
+        // ...so an older daemon setting the key again is followed as before.
+        drop(store);
+        secrets
+            .set(&secret_key(id.as_str(), API_SECRET), "secret-again")
+            .expect("set");
+        let store = ProfileStore::open(dir.path(), secrets).expect("reopen");
+        assert_eq!(store.get(&id).expect("profile").access_keys[0].id, "k0");
     }
 }

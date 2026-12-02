@@ -112,13 +112,21 @@ impl SecretStore for DaemonSecretStore {
     }
 
     fn delete(&self, key: &str) -> Result<(), ProxyError> {
-        if self.keyring
-            && let Ok(entry) = self.entry(key)
-        {
-            let _ = entry.delete_credential();
+        // The file goes either way; a keychain that refused the delete may
+        // still hold the secret, so that is reported rather than ignored.
+        let mut refused = false;
+        if self.keyring {
+            match self.entry(key).map(|entry| entry.delete_credential()) {
+                Ok(Ok(())) | Ok(Err(keyring::Error::NoEntry)) => {}
+                Ok(Err(_)) | Err(_) => refused = true,
+            }
         }
         h4rn_transport::remove_secret_file(&self.path(key))
-            .map_err(|_| secret_backend_error("remove"))
+            .map_err(|_| secret_backend_error("remove"))?;
+        if refused {
+            return Err(secret_backend_error("remove"));
+        }
+        Ok(())
     }
 }
 
