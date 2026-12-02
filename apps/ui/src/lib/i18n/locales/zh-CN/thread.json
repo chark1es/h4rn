@@ -352,6 +352,7 @@
     "controlsHint": "按 {{shortcut}} 可从终端将焦点移到这里",
     "reachControls": "按 <kbd/> 前往终端控件",
     "reachControlsText": "按 {{shortcut}} 前往终端控件",
+    "setControls": "请在设置 → 快捷键中为“{{command}}”设置快捷键",
     "defaultShell": "默认 shell",
     "defaultHint": "默认",
     "tabTip": "{{host}} 上的 {{title}}",

@@ -2960,15 +2960,18 @@
 /* The way out of xterm (ADR-063): quiet, and the first thing to give way on a
    narrow panel. */
 .q-term-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: block;
+  flex: 0 1 auto;
   min-width: 0;
   margin-inline-end: 6px;
   overflow: hidden;
   font-size: 12px;
+  line-height: 18px;
   white-space: nowrap;
-  flex: 0 1 auto;
+  text-overflow: ellipsis;
+}
+.q-term-hint > kbd {
+  vertical-align: top;
 }
 
 .q-term-body {

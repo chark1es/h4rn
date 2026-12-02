@@ -380,6 +380,7 @@
     "controlsHint": "{{shortcut}} mueve el foco aquí desde la terminal",
     "reachControls": "<kbd/> para ir a los controles de la terminal",
     "reachControlsText": "{{shortcut}} para ir a los controles de la terminal",
+    "setControls": "Asigna un atajo a {{command}} en Ajustes → Atajos",
     "defaultShell": "Shell predeterminada",
     "defaultHint": "Predeterminada",
     "tabTip": "{{title}} en {{host}}",

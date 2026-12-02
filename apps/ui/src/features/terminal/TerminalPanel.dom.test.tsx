@@ -435,10 +435,9 @@ describe("TerminalPanel", () => {
     const tabs = screen.getAllByRole("tab");
     expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
 
-    // The header says how to leave the terminal, with the bound chord.
-    expect(document.querySelector(".q-term-head .q-term-hint")?.textContent).toBe(
-      "Ctrl+Shift+F6 to reach terminal controls",
-    );
+    // The header says how to leave the terminal only while it has focus.
+    const hint = () => document.querySelector(".q-term-head .q-term-hint")?.textContent ?? null;
+    expect(hint()).toBeNull();
     // The list says how to get back to it.
     const list = screen.getByRole("tablist", { name: "Terminals" });
     expect(list.getAttribute("aria-keyshortcuts")).toMatch(/^(Control|Meta)\+Shift\+F6$/);
@@ -447,7 +446,8 @@ describe("TerminalPanel", () => {
     // Focus in the active terminal's input: Tab is not the app's.
     // Only the active terminal's view is shown.
     const input = screen.getByRole("textbox", { name: "Terminal input" });
-    input.focus();
+    act(() => input.focus());
+    expect(hint()).toBe("Ctrl+Shift+F6 to reach terminal controls");
     const tab = fireEvent.keyDown(input, { key: "Tab", code: "Tab" });
     expect(tab).toBe(true);
     expect(document.activeElement).toBe(input);
@@ -461,9 +461,12 @@ describe("TerminalPanel", () => {
     expect(document.activeElement).toBe(input);
     dialog.remove();
 
-    // The chord lands on the active terminal's row.
-    fireEvent.keyDown(input, { key: "F6", code: "F6", ctrlKey: true, shiftKey: true });
+    // The chord lands on the active terminal's row, and the hint goes.
+    act(() => {
+      fireEvent.keyDown(input, { key: "F6", code: "F6", ctrlKey: true, shiftKey: true });
+    });
     expect(document.activeElement).toBe(tabs[1]);
+    expect(hint()).toBeNull();
   });
 
   it("moves focus to + when no terminal is open", async () => {

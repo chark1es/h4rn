@@ -44,6 +44,22 @@ describe("focusTerminalControls", () => {
     expect(focusTerminalControls()).toBe(false);
   });
 
+  it("leaves focus alone while an alert dialog is open", () => {
+    const calls: string[] = [];
+    panel(() => {
+      calls.push("focus");
+      return true;
+    });
+    // ConfirmDialog renders an alertdialog.
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "alertdialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    cleanups.push(() => dialog.remove());
+    expect(focusTerminalControls()).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
   it("leaves focus alone while a modal dialog is open", () => {
     const calls: string[] = [];
     panel(() => {

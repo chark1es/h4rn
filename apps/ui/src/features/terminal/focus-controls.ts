@@ -1,4 +1,11 @@
-import { bindingFor, chordFromEvent, chordText, matchCommand } from "@/lib/keybindings";
+import { i18n } from "@/lib/i18n";
+import {
+  bindingFor,
+  chordFromEvent,
+  chordText,
+  commandName,
+  matchCommand,
+} from "@/lib/keybindings";
 
 /**
  * "Focus terminal controls" (ADR-063): xterm keeps Tab and Shift+Tab for the
@@ -33,8 +40,9 @@ export function registerTerminalControls(controls: Controls): () => void {
  */
 export function focusTerminalControls(): boolean {
   if (typeof document === "undefined") return false;
-  // Focus must not leave a modal (command palette, shortcuts, any dialog).
-  if (document.querySelector('[role="dialog"][aria-modal="true"]')) return false;
+  // Focus must not leave a modal: the command palette, the shortcuts dialog,
+  // any dialog or alert dialog.
+  if (document.querySelector('[aria-modal="true"]')) return false;
   const active = document.activeElement;
   const all = [...panels];
   const target =
@@ -45,6 +53,22 @@ export function focusTerminalControls(): boolean {
 /** The focus-controls chord as text ("Ctrl+Shift+F6"), or `""` when unbound. */
 export function focusControlsText(): string {
   return chordText(bindingFor("terminal.focusControls"));
+}
+
+/**
+ * The way out of the terminal, for its input's description and its hint:
+ * the chord, or where to set one when every default is taken.
+ */
+export function focusControlsHint(): { shortcut: string; text: string } {
+  const shortcut = focusControlsText();
+  return shortcut
+    ? { shortcut, text: i18n.t("thread:terminal.reachControlsText", { shortcut }) }
+    : {
+        shortcut: "",
+        text: i18n.t("thread:terminal.setControls", {
+          command: commandName("terminal.focusControls"),
+        }),
+      };
 }
 
 /** Whether a key event is the "focus terminal controls" chord (any phase). */

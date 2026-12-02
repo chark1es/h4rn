@@ -21,7 +21,7 @@ import { machineSeed } from "@/lib/entities";
 import { ariaKeyShortcut, bindingFor, chordText, useKeybindingsVersion } from "@/lib/keybindings";
 import { getClient, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
-import { registerTerminalControls } from "./focus-controls";
+import { focusControlsHint, registerTerminalControls } from "./focus-controls";
 import { shellName, shortPath } from "./names";
 import { TerminalView } from "./TerminalView";
 import type { TerminalController, TerminalShellChoice } from "./terminal-controller";
@@ -85,6 +85,10 @@ export function TerminalPanel({
   const sectionRef = useRef<HTMLElement>(null);
   useKeybindingsVersion();
   const controlsBinding = bindingFor("terminal.focusControls");
+  /** Focus is in a terminal's output (xterm); the header hint shows then. */
+  const [outputFocused, setOutputFocused] = useState(false);
+  const outputRef = useRef<HTMLDivElement>(null);
+  const hasTabs = tabs.length > 0;
   /** Each tab's row in the right-hand list, so the active one can be shown. */
   const rows = useRef(new Map<string, HTMLDivElement>());
   const searchRef = useRef<HTMLInputElement>(null);
@@ -105,6 +109,24 @@ export function TerminalPanel({
     rows.current.get(activeKey)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeKey, isPhone, hidden]);
 
+  // Tracks focus entering and leaving the output, which exists while any
+  // terminal is open.
+  useEffect(() => {
+    const output = outputRef.current;
+    if (!hasTabs || !output) return;
+    const onIn = () => setOutputFocused(true);
+    const onOut = (event: FocusEvent) => {
+      if (!output.contains(event.relatedTarget as Node | null)) setOutputFocused(false);
+    };
+    output.addEventListener("focusin", onIn);
+    output.addEventListener("focusout", onOut);
+    return () => {
+      output.removeEventListener("focusin", onIn);
+      output.removeEventListener("focusout", onOut);
+      setOutputFocused(false);
+    };
+  }, [hasTabs]);
+
   // "Focus terminal controls" leaves xterm (which keeps Tab for the shell)
   // for the active terminal's row, or for "+" when the list is empty or on
   // a phone, where there is no list.
@@ -119,7 +141,8 @@ export function TerminalPanel({
           root.querySelector<HTMLElement>("[data-term-new]");
         if (!target) return false;
         target.focus();
-        return true;
+        // True only when focus really moved there.
+        return document.activeElement === target;
       },
     });
   }, [hidden]);
@@ -312,15 +335,20 @@ export function TerminalPanel({
               {online ? t("terminal.live") : t("terminal.offline")}
             </span>
             <span className="grow" />
-            {/* How to get from xterm (which keeps Tab) to the list; the
-                phone's note row under the output is hidden on desktops. */}
-            {controlsBinding ? (
+            {/* While xterm (which keeps Tab) has focus: how to get to the
+                list. The phone's note row under the output is hidden on
+                desktops; screen readers get this from xterm's input. */}
+            {outputFocused ? (
               <span className="q-term-hint q-faint" aria-hidden>
-                <Trans
-                  t={t}
-                  i18nKey="terminal.reachControls"
-                  components={{ kbd: <Kbd>{chordText(controlsBinding)}</Kbd> }}
-                />
+                {controlsBinding ? (
+                  <Trans
+                    t={t}
+                    i18nKey="terminal.reachControls"
+                    components={{ kbd: <Kbd>{chordText(controlsBinding)}</Kbd> }}
+                  />
+                ) : (
+                  focusControlsHint().text
+                )}
               </span>
             ) : null}
 
@@ -459,6 +487,7 @@ export function TerminalPanel({
           </div>
         ) : (
           <div
+            ref={outputRef}
             className="q-term-out"
             style={{
               position: "relative",

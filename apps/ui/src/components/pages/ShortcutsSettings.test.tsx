@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest";
 
 import { setLocalePreference } from "@/lib/i18n";
-import { rebind, resetAllBindings } from "@/lib/keybindings";
+import { rebind, resetAllBindings, resetBinding } from "@/lib/keybindings";
 
 import { SettingsPage } from "./SettingsPage";
 
@@ -47,5 +47,35 @@ describe("Settings → Shortcuts in another language", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Cambiar el atajo de Nuevo hilo,/ }));
     expect(screen.getByRole("button", { name: "Grabando un atajo para Nuevo hilo" })).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
+  });
+});
+
+describe("Settings → Shortcuts when a default chord is taken", () => {
+  it("says which command holds it instead of showing a blank keycap", () => {
+    // Free F6 by moving the command, give it away, then reset the command.
+    rebind("terminal.focusControls", "mod+shift+f9");
+    rebind("sidebar.toggle", "mod+shift+f6");
+    resetBinding("terminal.focusControls");
+    render(<SettingsPage section="shortcuts" />);
+    expect(screen.getByText("Ctrl+Shift+F6 is used by Toggle sidebar")).toBeTruthy();
+    // It runs on its fallback meanwhile.
+    expect(
+      screen.getByRole("button", {
+        name: /^Change shortcut for Focus terminal controls, now Ctrl\+Shift\+F7$/,
+      }),
+    ).toBeTruthy();
+  });
+
+  it("says Not set when every default chord is taken", () => {
+    rebind("terminal.focusControls", "mod+shift+f9");
+    rebind("sidebar.toggle", "mod+shift+f6");
+    rebind("panel.toggle", "mod+shift+f7");
+    rebind("view.toggle", "mod+shift+f8");
+    resetBinding("terminal.focusControls");
+    render(<SettingsPage section="shortcuts" />);
+    const button = screen.getByRole("button", {
+      name: "Change shortcut for Focus terminal controls, now Not set",
+    });
+    expect(button.textContent).toBe("Not set");
   });
 });

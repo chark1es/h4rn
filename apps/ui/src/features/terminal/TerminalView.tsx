@@ -14,7 +14,7 @@ import { useTranslation } from "react-i18next";
 import type { H4rnClient } from "@/lib/client/client";
 import { useKeybindingsVersion } from "@/lib/keybindings";
 import { cn } from "@/lib/utils";
-import { focusControlsText } from "./focus-controls";
+import { focusControlsHint } from "./focus-controls";
 
 import {
   TerminalController,
@@ -95,7 +95,7 @@ export function TerminalView({
   // controls; empty when that command is unbound.
   const hintId = useId();
   useKeybindingsVersion();
-  const controlsShortcut = focusControlsText();
+  const controlsHint = focusControlsHint();
 
   // `attempt` is a retry counter: bumping it tears the controller down and
   // starts a fresh xterm/session, which is the only reason it is a dependency.
@@ -185,7 +185,7 @@ export function TerminalView({
           aria-label={t("terminal.session")}
         />
         <span id={hintId} className="sr-only">
-          {controlsShortcut ? t("terminal.reachControlsText", { shortcut: controlsShortcut }) : ""}
+          {controlsHint.text}
         </span>
 
         {showOpening ? (

@@ -3320,12 +3320,17 @@ focus back to the active terminal's row, or to `+` when none is open; the
 terminal controller lets that chord past xterm, and Tab and Shift+Tab still
 go to the shell. The chord is announced where it is needed: xterm's input is
 `aria-describedby` a hidden "Ctrl+Shift+F6 to reach terminal controls", the
-desktop header shows the same hint in faint text, and the list carries
-`aria-keyshortcuts` and a tooltip. A saved binding wins over another
-command's default, so if a binding saved earlier already uses the chord,
-this command is unbound: no hint, and xterm keeps the key. The command does
-nothing while a modal dialog (the command palette, the shortcuts dialog) is
-open. Picking one sends
+desktop header shows the same hint in faint text while the output has
+focus, and the list carries `aria-keyshortcuts` and a tooltip. A saved
+binding wins over another command's default; because this is the only
+keyboard way out of xterm, its default falls back to Ctrl+Shift+F7, then
+Ctrl+Shift+F8, when a binding saved on another command holds the previous
+one (not Ctrl+Alt+F-keys, which switch consoles on Linux). The one
+effective binding feeds the hint, `aria-keyshortcuts`, matching and xterm's
+pass-through alike. Only if all three are taken is it unbound, and the hint
+then says to set one in Settings → Shortcuts, where the row names the
+command holding its default. The command does nothing while any
+`aria-modal` dialog is open, and reports success only when focus moved. Picking one sends
 its `path` and `args` to `TerminalOpen`; nothing new is needed there. A tab is
 labelled with the shell's short name and OSC titles no longer replace it
 (they become the tab's tooltip). An older daemon cannot parse the request

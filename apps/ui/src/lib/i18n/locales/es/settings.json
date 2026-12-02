@@ -179,6 +179,8 @@
     "holdCtrl": "Mantén pulsado Ctrl con la tecla.",
     "needsModifier": "Los atajos necesitan Cmd o Ctrl más una tecla.",
     "alreadyUsed": "Ya lo usa «{{command}}».",
+    "defaultTaken": "{{shortcut}} lo usa {{command}}",
+    "notSet": "Sin asignar",
     "pressNew": "Pulsa el nuevo atajo. Esc cancela.",
     "resetLabel": "Restablecer {{command}} a {{shortcut}}",
     "resetTitle": "Restablecer a {{shortcut}}",
