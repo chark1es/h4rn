@@ -1011,49 +1011,108 @@
 .q-row-status.danger {
   color: var(--danger);
 }
-/* A pull request's line 2 is a row of columns: the branch takes what is
-   left and ellipsizes, and state, checks and review keep the same x on every
-   row (a cell only grows past its column for a longer translation). */
+/* A pull request row. Line 1: title, then the number flush right (it stays
+   put on hover: PR rows have no hover tools). Line 2: state and branch on the
+   left, checks and review flush right, so each sits at the same x on every
+   row whatever the others say. The branch gives way first. */
+.q-pr-st.open {
+  color: var(--ok);
+}
+.q-pr-st.draft {
+  color: var(--fg-3);
+}
+.q-pr-st.merged {
+  color: var(--fg-2);
+}
+.q-pr-st.closed {
+  color: var(--danger);
+}
+.q-pr-num {
+  flex: none;
+  font-size: 12px;
+  color: var(--fg-3);
+}
 .q-pr-rows .q-row-l2 {
-  display: grid;
-  grid-template-columns:
-    minmax(0, 1fr) minmax(max-content, 5rem) minmax(max-content, 9rem)
-    minmax(max-content, 9rem);
-  column-gap: 16px;
+  gap: 6px;
+  color: var(--fg-3);
 }
-.q-pr-rows .q-row-meta {
-  grid-column: 1;
-  max-width: none;
+.q-pr-state {
+  flex: none;
+  color: var(--fg-2);
+  font-weight: 500;
 }
-.q-pr-rows .q-row-status {
-  margin-left: 0;
+.q-pr-state::after {
+  content: "·";
+  margin-left: 6px;
+  color: var(--fg-3);
+  font-weight: 400;
+}
+.q-pr-branch {
+  display: flex;
+  flex: 0 100 auto;
+  min-width: 0;
+  white-space: nowrap;
+  color: var(--fg-3);
+}
+.q-pr-head-ref {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.q-pr-arrow {
+  flex: none;
+  padding: 0 4px;
+}
+.q-pr-base-ref {
+  flex: none;
+}
+.q-pr-signals {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 14px;
+  margin-left: auto;
+  padding-left: 16px;
   white-space: nowrap;
 }
-.q-pr-rows .q-pr-state {
-  grid-column: 2;
+.q-pr-signals > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.q-pr-rows .q-pr-checks {
-  grid-column: 3;
+.q-pr-checks.failing {
+  color: var(--danger);
 }
-.q-pr-rows .q-pr-review {
-  grid-column: 4;
-  justify-self: end;
+.q-pr-checks.pending {
+  color: var(--warn);
 }
-/* A narrow pane (a phone) has no room for columns: the chips pack after the
-   branch on one line, the branch gives way first and then the chips
-   ellipsize. */
-@container (max-width: 720px) {
+.q-pr-review.you {
+  color: var(--accent-tx);
+  font-weight: 500;
+}
+.q-pr-review.warn {
+  color: var(--warn);
+}
+.q-pr-review.ok {
+  color: var(--ok);
+}
+/* A narrow pane (a phone) has no room for both: checks and review drop to
+   their own line under the branch instead of squeezing it to a few letters. */
+@container (max-width: 560px) {
   .q-pr-rows .q-row-l2 {
-    grid-template-columns: minmax(0, 1fr) repeat(3, minmax(0, max-content));
-    column-gap: 8px;
+    flex-wrap: wrap;
+    row-gap: 2px;
   }
-  .q-pr-rows .q-row-status {
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .q-pr-signals {
+    flex-basis: 100%;
+    margin-left: 0;
+    padding-left: 0;
   }
 }
 .q-ph-pg .q-row-meta,
-.q-ph-pg .q-row-status {
+.q-ph-pg .q-row-status,
+.q-ph-pg .q-pr-rows .q-row-l2,
+.q-ph-pg .q-pr-num {
   font-size: 14px;
   line-height: 20px;
 }
@@ -2385,6 +2444,19 @@
 .q-comp-f .grow {
   flex: 1;
 }
+/* The PR comment box: a note under the text's left edge, the action right. */
+.q-pr-comp-f {
+  gap: 12px;
+  margin: 6px 0 0;
+}
+.q-pr-comp-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fg-3);
+}
 /* The composer's model control: the compact Select size, borderless. */
 .q-model {
   display: inline-flex;
@@ -3207,7 +3279,7 @@
   width: min(680px, 100%);
   min-width: 0;
 }
-.q-cmt p {
+.q-cmt > p {
   margin: 0 0 10px;
   font-size: 14px;
   line-height: 21px;

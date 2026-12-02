@@ -123,6 +123,7 @@
     "commentOn": "#{{number}} にコメント",
     "posting": "投稿中…",
     "comment": "コメント",
+    "postsTo": "Markdown 対応 · {{forge}} に投稿",
     "you": "自分"
   },
   "commits": {

@@ -1,7 +1,9 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { type Components, type Options } from "react-markdown";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 
 import { previewLinkOpens, previewPathFromLink } from "@/features/preview/htmlPreview";
@@ -126,22 +128,101 @@ const baseComponents: Components = {
   pre: ({ children }) => <>{children}</>,
 };
 
+type HastNode = {
+  type: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+};
+
+/** A web image the app does not fetch: the shell's CSP blocks remote images,
+ * and loading them would tell a third party who read the PR. */
+function isRemoteImage(src: unknown): src is string {
+  return typeof src === "string" && /^(https?:)?\/\//i.test(src);
+}
+
+/**
+ * Remote images render as their alt text (see `forgeComponents.img`). One that
+ * is not already inside a link is wrapped in a link to the image, so the
+ * reader can still open it.
+ */
+function linkRemoteImages() {
+  const walk = (node: HastNode, inLink: boolean) => {
+    const children = node.children;
+    if (!children) return;
+    for (let index = 0; index < children.length; index += 1) {
+      const child = children[index];
+      if (!child) continue;
+      const isLink = child.tagName === "a";
+      if (child.tagName === "img" && !inLink && isRemoteImage(child.properties?.src)) {
+        children[index] = {
+          type: "element",
+          tagName: "a",
+          properties: { href: child.properties?.src },
+          children: [child],
+        };
+        continue;
+      }
+      walk(child, inLink || isLink);
+    }
+  };
+  return (tree: HastNode) => walk(tree, false);
+}
+
+/**
+ * GitHub's own allow-list (`defaultSchema`), so a forge body renders the
+ * `<details>`, headings, lists and links its author wrote and nothing that
+ * could run script or restyle the app.
+ */
+const FORGE_REHYPE: NonNullable<Options["rehypePlugins"]> = [
+  rehypeRaw,
+  [rehypeSanitize, defaultSchema],
+  linkRemoteImages,
+];
+
+function forgeComponents(base: Components): Components {
+  return {
+    ...base,
+    img: ({ src, alt }) => {
+      if (isRemoteImage(src)) {
+        const name = alt?.trim() || src.split(/[?#]/)[0]?.split("/").pop() || src;
+        return <span className="md-img-alt">{name}</span>;
+      }
+      return <img src={src} alt={alt ?? ""} />;
+    },
+  };
+}
+
 /** Markdown for one message. Highlighting loads only when code appears. */
 export function Markdown({
   text,
   className,
   interceptHtmlLinks = false,
+  forgeHtml = false,
 }: {
   text: string;
   className?: string;
   /** Thread messages open relative `.html` links in the Preview tab. */
   interceptHtmlLinks?: boolean;
+  /**
+   * PR and issue bodies from a forge: render the HTML a forge allows in
+   * Markdown (`<details>`, `<sub>`, `<br>`…), sanitized with GitHub's schema.
+   * Agent output keeps raw HTML as text.
+   */
+  forgeHtml?: boolean;
 }) {
   const memo = useMemo(() => text, [text]);
-  const components = useMemo(() => markdownComponents(interceptHtmlLinks), [interceptHtmlLinks]);
+  const components = useMemo(() => {
+    const base = markdownComponents(interceptHtmlLinks);
+    return forgeHtml ? forgeComponents(base) : base;
+  }, [interceptHtmlLinks, forgeHtml]);
   return (
-    <div className={cn("stream-prose", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+    <div className={cn("stream-prose", forgeHtml && "md-forge", className)}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={forgeHtml ? FORGE_REHYPE : undefined}
+        components={components}
+      >
         {memo}
       </ReactMarkdown>
     </div>

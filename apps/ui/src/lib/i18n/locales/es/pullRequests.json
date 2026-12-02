@@ -127,6 +127,7 @@
     "commentOn": "Comentar en #{{number}}",
     "posting": "Publicando…",
     "comment": "Comentar",
+    "postsTo": "Markdown · se publica en {{forge}}",
     "you": "tú"
   },
   "commits": {

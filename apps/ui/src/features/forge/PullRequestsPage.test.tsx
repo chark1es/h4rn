@@ -196,6 +196,37 @@ function requestsOfType(type: string): number {
   return mock.client.request.mock.calls.filter(([request]) => request.type === type).length;
 }
 
+describe("PR list and links", () => {
+  it("keeps the number on line 1 and the review signal on line 2", async () => {
+    render(<PullRequestsPage />);
+    const row = await screen.findByRole("button", { name: /Fix the widget/ });
+    expect(row.querySelector(".q-row-l1 .q-pr-num")?.textContent).toBe("#7");
+    expect(row.querySelector(".q-row-l2 .q-pr-state")?.textContent).toBe("Open");
+    expect(row.querySelector(".q-pr-signals .q-pr-review")?.textContent).toBe("Review requested");
+  });
+
+  it("makes View log in the Checks tab a real link the desktop shell can open", async () => {
+    mock.client.request.mockImplementation(async (request: ClientRequest) => {
+      if (request.type === "forge_list_checks") {
+        const checks = mock.checksPayload(request.repo);
+        checks.checks = checks.checks.map((check) => ({
+          ...check,
+          details_url: "https://github.com/acme/widget/actions/runs/1",
+        }));
+        return { type: "forge_checks", checks };
+      }
+      return mock.defaultRequest(request);
+    });
+    await openPr();
+    fireEvent.click(screen.getByRole("tab", { name: /Checks/ }));
+    const logs = await screen.findAllByRole("link", { name: "View log" });
+    expect(logs[0]?.getAttribute("href")).toBe("https://github.com/acme/widget/actions/runs/1");
+    expect(logs[0]?.getAttribute("target")).toBe("_blank");
+    const openOn = screen.getByRole("link", { name: /Open on GitHub/ });
+    expect(openOn.getAttribute("href")).toBe("https://github.com/acme/widget/pull/7");
+  });
+});
+
 describe("PR detail tabs", () => {
   it("keeps the header and checks when the diff fails, and names the error in Files", async () => {
     await openPr();

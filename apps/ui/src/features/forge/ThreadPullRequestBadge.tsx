@@ -17,6 +17,7 @@ import { IssueApi, issueStateLabel } from "@/features/issues/store";
 import { notifyThreadIssueLinks, useThreadIssues } from "@/features/issues/threadLinks";
 import type { ThreadIssue, ThreadPullRequest } from "@/gen";
 import { i18n } from "@/lib/i18n";
+import { openExternalUrl } from "@/lib/platform/openExternal";
 import { getClient, pushToast } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
 import { ForgeApi, linkedPullLabel, linkedPullTone, prWebUrl, stateLabel } from "./store";
@@ -27,7 +28,8 @@ const resolveIssueApi = () => new IssueApi((request) => getClient().request(requ
 
 /** Opens a pull request or issue in the browser from a menu row. */
 function openPull(url: string): void {
-  window.open(url, "_blank", "noopener,noreferrer");
+  // The desktop shell drops `window.open`; this goes through its opener.
+  void openExternalUrl(url);
 }
 
 /** The scope that tells two same-numbered issues apart. */
