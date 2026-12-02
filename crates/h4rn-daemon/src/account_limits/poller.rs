@@ -2,10 +2,13 @@
 //!
 //! Like T3 Code's provider-status refresh: the first read comes shortly
 //! after start, then one every [`AccountLimitsInterval`] (default five
-//! minutes, or never). A read in which a source failed is followed by one
-//! re-read of just the failed sources [`RETRY_DELAY`] later. The next read
-//! is always the last one plus the interval set *now*: a change re-plans it
-//! at once, or as soon as a read that was running when it came finishes, so
+//! minutes, or never). A read answers when, if ever, the sources that failed
+//! in a way a retry may fix should be read again; the loop re-reads just
+//! those then, as long as that comes before the next full read. The service
+//! backs each failing source off (from [`RETRY_DELAY`], doubling), and never
+//! asks again for a failure only the person can fix. The next full read is
+//! always the last one plus the interval set *now*: a change re-plans it at
+//! once, or as soon as a read that was running when it came finishes, so
 //! shortening it can read at once while lengthening it never reads early.
 
 use std::future::Future;
@@ -19,8 +22,12 @@ use tokio::time::Instant;
 /// (and a daemon test that never asks) does not spawn CLIs.
 pub const FIRST_POLL_DELAY: Duration = Duration::from_secs(15);
 
-/// When a read with a failed source is retried, once.
+/// When a source that failed for the first time is read again; each
+/// further failure in a row doubles it, up to [`MAX_RETRY_DELAY`].
 pub const RETRY_DELAY: Duration = Duration::from_secs(30);
+
+/// The longest a failing source waits for its next retry.
+pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(60 * 60);
 
 /// Which read the loop asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,15 +40,15 @@ pub enum Poll {
 
 /// Runs the background reads until `interval`'s sender is dropped.
 ///
-/// `poll` performs one read and answers whether any source failed.
+/// `poll` performs one read and answers how long until the failed sources
+/// are due for a retry, or `None` when nothing is to be retried.
 pub async fn run<F, Fut>(
     mut interval: watch::Receiver<AccountLimitsInterval>,
     first_delay: Duration,
-    retry_delay: Duration,
     mut poll: F,
 ) where
     F: FnMut(Poll) -> Fut,
-    Fut: Future<Output = bool>,
+    Fut: Future<Output = Option<Duration>>,
 {
     let mut next = Instant::now() + first_delay;
     let mut retry_at: Option<Instant> = None;
@@ -65,15 +72,12 @@ pub async fn run<F, Fut>(
         };
         tokio::select! {
             () = tokio::time::sleep_until(due) => {
-                let failed = poll(kind).await;
+                let retry = poll(kind).await;
                 let now = Instant::now();
-                match kind {
-                    Poll::Full => {
-                        last_poll = Some(now);
-                        retry_at = failed.then_some(now + retry_delay);
-                    }
-                    Poll::RetryFailed => retry_at = None,
+                if kind == Poll::Full {
+                    last_poll = Some(now);
                 }
+                retry_at = retry.map(|after| now + after);
             }
             changed = interval.changed() => {
                 if changed.is_err() {
@@ -96,13 +100,13 @@ mod tests {
     /// Starts the loop with `failing` deciding each read's outcome; returns
     /// the interval sender and the log of `(seconds since start, kind)`.
     fn start(
-        failing: impl Fn(usize) -> bool + Send + 'static,
+        failing: impl Fn(usize) -> Option<Duration> + Send + 'static,
     ) -> (watch::Sender<AccountLimitsInterval>, Log) {
         let (sender, receiver) = watch::channel(AccountLimitsInterval::FiveMinutes);
         let log = Arc::new(Mutex::new(Vec::new()));
         let started = Instant::now();
         let record = Arc::clone(&log);
-        tokio::spawn(run(receiver, FIRST_POLL_DELAY, RETRY_DELAY, move |kind| {
+        tokio::spawn(run(receiver, FIRST_POLL_DELAY, move |kind| {
             let mut log = record.lock().expect("log");
             let index = log.len();
             log.push((started.elapsed().as_secs(), kind));
@@ -122,7 +126,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn reads_shortly_after_start_then_every_interval() {
-        let (_sender, log) = start(|_| false);
+        let (_sender, log) = start(|_| None);
         wait(14).await;
         assert!(taken(&log).is_empty());
         wait(2 + 600).await;
@@ -133,19 +137,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_failed_read_is_retried_once_after_thirty_seconds() {
-        // The first full read and its retry fail; the retry is not retried.
-        let (_sender, log) = start(|index| index < 2);
+    async fn failed_sources_are_retried_when_the_service_asks() {
+        // The first full read fails (retry in 30 s), its retry fails again
+        // (backed off to 60 s), the second retry fails with a retry due only
+        // after the next full read, which then comes first.
+        let delays = [Some(30), Some(60), Some(400), None];
+        let (_sender, log) = start(move |index| {
+            delays
+                .get(index)
+                .copied()
+                .flatten()
+                .map(Duration::from_secs)
+        });
         wait(15 + 300 + 1).await;
         assert_eq!(
             taken(&log),
-            [(15, Poll::Full), (45, Poll::RetryFailed), (315, Poll::Full)]
+            [
+                (15, Poll::Full),
+                (45, Poll::RetryFailed),
+                (105, Poll::RetryFailed),
+                (315, Poll::Full)
+            ]
         );
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_failure_only_the_person_can_fix_is_not_retried() {
+        let (_sender, log) = start(|_| None);
+        wait(15 + 300 + 1).await;
+        assert_eq!(taken(&log), [(15, Poll::Full), (315, Poll::Full)]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn off_stops_reading_and_a_new_interval_replans_from_the_last_read() {
-        let (sender, log) = start(|_| false);
+        let (sender, log) = start(|_| None);
         wait(16).await;
         sender.send(AccountLimitsInterval::Off).expect("send");
         wait(3600).await;
@@ -179,14 +204,14 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let started = Instant::now();
         let record = Arc::clone(&log);
-        tokio::spawn(run(receiver, FIRST_POLL_DELAY, RETRY_DELAY, move |kind| {
+        tokio::spawn(run(receiver, FIRST_POLL_DELAY, move |kind| {
             record
                 .lock()
                 .expect("log")
                 .push((started.elapsed().as_secs(), kind));
             async move {
                 tokio::time::sleep(hold).await;
-                false
+                None
             }
         }));
         (sender, log)
@@ -217,7 +242,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_loop_ends_with_its_service() {
-        let (sender, log) = start(|_| false);
+        let (sender, log) = start(|_| None);
         drop(sender);
         wait(3600).await;
         assert!(taken(&log).is_empty());

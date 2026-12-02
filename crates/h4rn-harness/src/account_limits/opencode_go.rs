@@ -290,6 +290,10 @@ async fn read_inner(
         if !status.is_success() {
             account.state = AccountLimitState::Error;
             account.detail = Some(format!("OpenCode Go answered HTTP {}", status.as_u16()));
+            if rejected {
+                // A new key fixes it, not a retry.
+                account.detail_code = Some(h4rn_protocol::AccountLimitDetailCode::KeyRejected);
+            }
             last = Some(account);
             break;
         }

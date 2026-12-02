@@ -476,6 +476,10 @@ pub struct AccountLimitSighting {
 /// A stable reason behind an account's state, for clients to word
 /// themselves; [`AccountLimit::detail`] stays the English diagnostic.
 ///
+/// Every code names a failure that reading again cannot fix (it needs the
+/// person: a sign-in, an upgrade, a new key), so the daemon's background
+/// reads never retry an account that carries one.
+///
 /// A code added later reads as [`Self::Unknown`] on an older peer instead of
 /// failing the whole report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
@@ -484,6 +488,13 @@ pub enum AccountLimitDetailCode {
     /// The CLI's saved sign-in has expired and h4rn cannot renew it; using
     /// the harness once renews it (Antigravity).
     SignInExpired,
+    /// The CLI is too old to report its limits; upgrading it does.
+    CliTooOld,
+    /// The provider or the proxy rejected the key the read used.
+    KeyRejected,
+    /// The proxy holds more credentials than one read covers; this one was
+    /// listed but not read.
+    TooManyAccounts,
     /// A code this client does not know yet.
     Unknown,
 }
@@ -493,6 +504,9 @@ impl<'de> Deserialize<'de> for AccountLimitDetailCode {
         let code = String::deserialize(deserializer)?;
         Ok(match code.as_str() {
             "sign_in_expired" => Self::SignInExpired,
+            "cli_too_old" => Self::CliTooOld,
+            "key_rejected" => Self::KeyRejected,
+            "too_many_accounts" => Self::TooManyAccounts,
             _ => Self::Unknown,
         })
     }

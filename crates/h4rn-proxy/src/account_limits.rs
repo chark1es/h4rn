@@ -49,8 +49,8 @@ use std::time::Duration;
 use chrono::{DateTime, TimeZone, Utc};
 use futures::StreamExt;
 use h4rn_protocol::{
-    AccountLimit, AccountLimitSource, AccountLimitSourceKind, AccountLimitSourceState,
-    AccountLimitState, HarnessKind, LimitWindow, LimitWindowKind,
+    AccountLimit, AccountLimitDetailCode, AccountLimitSource, AccountLimitSourceKind,
+    AccountLimitSourceState, AccountLimitState, HarnessKind, LimitWindow, LimitWindowKind,
 };
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Method, StatusCode};
@@ -189,6 +189,8 @@ async fn read_with(
                 return AccountLimit {
                     state: AccountLimitState::Error,
                     detail: Some(format!("only the first {MAX_ACCOUNTS} accounts are read")),
+                    // Reading again would leave it out again: never retried.
+                    detail_code: Some(AccountLimitDetailCode::TooManyAccounts),
                     ..base
                 };
             }
@@ -379,6 +381,8 @@ struct Failure {
     /// The proxy cannot do this kind of read at all (as opposed to this one
     /// read failing).
     unsupported: bool,
+    /// Why, when reading again cannot fix it.
+    code: Option<AccountLimitDetailCode>,
 }
 
 impl Failure {
@@ -386,6 +390,7 @@ impl Failure {
         Self {
             detail: detail.into(),
             unsupported: false,
+            code: None,
         }
     }
 
@@ -393,6 +398,14 @@ impl Failure {
         Self {
             detail: detail.into(),
             unsupported: true,
+            code: None,
+        }
+    }
+
+    fn rejected(detail: impl Into<String>) -> Self {
+        Self {
+            code: Some(AccountLimitDetailCode::KeyRejected),
+            ..Self::new(detail)
         }
     }
 }
@@ -589,7 +602,7 @@ impl Management<'_> {
 fn management_failure(fetch: Fetch, what: &str) -> Failure {
     match fetch {
         Fetch::Status(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
-            Failure::new("the proxy rejected the management key")
+            Failure::rejected("the proxy rejected the management key")
         }
         Fetch::Status(status) => Failure::new(format!(
             "the proxy's {what} request answered HTTP {}",
@@ -827,6 +840,7 @@ fn settle(
                 AccountLimitState::Error
             };
             account.detail = Some(failure.detail);
+            account.detail_code = failure.code;
         }
         None => {
             account.state = AccountLimitState::Unsupported;

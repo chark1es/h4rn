@@ -183,8 +183,9 @@ struct State {
     detections: HashMap<HarnessKind, Detection>,
     /// The read running for each key.
     inflight: HashMap<String, Inflight>,
-    /// The sources that failed in the last background read.
-    failed: HashSet<String>,
+    /// Each source whose reads keep failing in a way a retry may fix: how
+    /// many times in a row, and when it is due for its next retry.
+    failing: HashMap<String, (u32, Instant)>,
     /// When this machine's snapshot was last pushed.
     pushed_at: Option<Instant>,
     /// Whether connect refused or missed the last push.
@@ -448,30 +449,69 @@ impl AccountLimitService {
         tokio::spawn(poller::run(
             self.interval.subscribe(),
             poller::FIRST_POLL_DELAY,
-            poller::RETRY_DELAY,
             move |kind| {
                 let weak = weak.clone();
                 async move {
                     match weak.upgrade() {
                         Some(service) => service.poll(kind).await,
-                        None => false,
+                        None => None,
                     }
                 }
             },
         ))
     }
 
-    /// One background read: every source, or only the ones that failed.
-    /// Answers whether any source failed.
-    async fn poll(self: &Arc<Self>, kind: poller::Poll) -> bool {
+    /// One background read: every source, or only the failing ones that
+    /// are due. Answers how long until the next failing source is due for a
+    /// retry, or `None` when none is.
+    ///
+    /// Only a failure a retry may fix counts (see [`read_failed`]); each
+    /// one in a row doubles that source's wait, from
+    /// [`poller::RETRY_DELAY`] up to [`poller::MAX_RETRY_DELAY`], and a
+    /// source that reads well again starts over.
+    async fn poll(self: &Arc<Self>, kind: poller::Poll) -> Option<Duration> {
+        let now = Instant::now();
+        let due: HashSet<String> = self
+            .lock()
+            .failing
+            .iter()
+            .filter(|(_, (_, at))| *at <= now)
+            .map(|(key, _)| key.clone())
+            .collect();
         let refresh = match kind {
             poller::Poll::Full => Refresh::All,
-            poller::Poll::RetryFailed => Refresh::Keys(self.lock().failed.clone()),
+            poller::Poll::RetryFailed if due.is_empty() => return self.next_retry(),
+            poller::Poll::RetryFailed => Refresh::Keys(due.clone()),
         };
-        let (_, failed) = self.publish(refresh, true).await;
-        let any_failed = !failed.is_empty();
-        self.lock().failed = failed;
-        any_failed
+        let (_, failed) = self.publish(refresh.clone(), true).await;
+        {
+            let now = Instant::now();
+            let mut state = self.lock();
+            // What this poll read: every source, or the due ones.
+            let read = |key: &str| refresh.covers(key);
+            state
+                .failing
+                .retain(|key, _| !read(key) || failed.contains(key));
+            for key in failed {
+                let (count, at) = state.failing.entry(key).or_insert((0, now));
+                *count += 1;
+                let wait = poller::RETRY_DELAY
+                    .saturating_mul(1 << (*count - 1).min(16))
+                    .min(poller::MAX_RETRY_DELAY);
+                *at = now + wait;
+            }
+        }
+        self.next_retry()
+    }
+
+    /// How long until the next failing source is due for a retry.
+    fn next_retry(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.lock()
+            .failing
+            .values()
+            .map(|(_, at)| at.saturating_duration_since(now))
+            .min()
     }
 
     /// This machine's own sources.
@@ -1050,9 +1090,11 @@ fn remote_read(
     }
 }
 
-/// Whether a source's read failed in a way a retry may fix: the source
-/// itself, or one of its accounts, errored (an expired sign-in needs the
-/// person, not a retry).
+/// Whether a source's read failed in a way a retry may fix: the source was
+/// unreachable, or one of its accounts errored without a detail code. A
+/// coded failure (an expired sign-in, a CLI too old, a rejected key, an
+/// account past the proxy's read cap), a rejected management key or an
+/// unsupported read needs the person, not a retry.
 fn read_failed(source: &AccountLimitSource) -> bool {
     source.state == AccountLimitSourceState::Unreachable
         || source.accounts.iter().any(|account| {
@@ -1500,7 +1542,11 @@ mod tests {
     async fn a_background_read_is_broadcast_and_the_interval_is_saved() {
         let (service, _dir) = service(None);
         let mut changes = service.subscribe();
-        assert!(!service.poll(poller::Poll::Full).await, "nothing failed");
+        assert_eq!(
+            service.poll(poller::Poll::Full).await,
+            None,
+            "nothing failed"
+        );
         let report = changes.recv().await.expect("frame");
         assert_eq!(report.sources[0].accounts[0].id, "codex");
         let mut interval = service.interval.subscribe();
@@ -1917,6 +1963,73 @@ mod tests {
         assert_eq!(limits.reads(), 1);
     }
 
+    #[tokio::test]
+    async fn a_failure_only_the_person_can_fix_is_never_retried() {
+        let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+        let limits = harness.account_limits();
+        limits.set(AccountLimit {
+            id: "claude_code".into(),
+            provider: "claude".into(),
+            state: AccountLimitState::Error,
+            detail_code: Some(h4rn_protocol::AccountLimitDetailCode::CliTooOld),
+            ..AccountLimit::default()
+        });
+        let (service, _dir) = service_with(harness, None);
+        assert_eq!(service.poll(poller::Poll::Full).await, None);
+        assert!(service.lock().failing.is_empty());
+        // Nothing is due, so a retry poll reads nothing.
+        assert_eq!(service.poll(poller::Poll::RetryFailed).await, None);
+        assert_eq!(limits.reads(), 1, "no second read");
+    }
+
+    #[tokio::test]
+    async fn a_source_that_keeps_failing_is_retried_less_and_less_often() {
+        let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+        let limits = harness.account_limits();
+        limits.fail("the CLI stopped answering");
+        let (service, _dir) = service_with(harness, None);
+        let make_due = |service: &AccountLimitService| {
+            let mut state = service.lock();
+            state.cache.clear();
+            for (_, at) in state.failing.values_mut() {
+                *at = Instant::now();
+            }
+        };
+        let first = service.poll(poller::Poll::Full).await.expect("retry");
+        assert!(
+            first <= poller::RETRY_DELAY && first > poller::RETRY_DELAY - Duration::from_secs(1)
+        );
+        // Not due yet: a retry poll reads nothing and says how long is left.
+        let left = service
+            .poll(poller::Poll::RetryFailed)
+            .await
+            .expect("due later");
+        assert!(left > poller::RETRY_DELAY - Duration::from_secs(1));
+        assert_eq!(limits.reads(), 1);
+        make_due(&service);
+        let next = service
+            .poll(poller::Poll::RetryFailed)
+            .await
+            .expect("again");
+        assert_eq!(limits.reads(), 2);
+        assert!(next > poller::RETRY_DELAY, "backed off: {next:?}");
+        make_due(&service);
+        let next = service
+            .poll(poller::Poll::RetryFailed)
+            .await
+            .expect("again");
+        assert!(next > poller::RETRY_DELAY * 3, "backed off: {next:?}");
+        // Reads well again: the source starts over and nothing is retried.
+        limits.set(AccountLimit {
+            id: "codex".into(),
+            provider: "codex".into(),
+            ..AccountLimit::default()
+        });
+        make_due(&service);
+        assert_eq!(service.poll(poller::Poll::RetryFailed).await, None);
+        assert!(service.lock().failing.is_empty());
+    }
+
     #[test]
     fn concurrent_interval_saves_leave_the_poller_on_the_saved_interval() {
         let dir = tempfile::tempdir().expect("dir");
@@ -2108,6 +2221,14 @@ mod tests {
         assert!(read_failed(&source));
         source.accounts[0].detail_code = Some(h4rn_protocol::AccountLimitDetailCode::SignInExpired);
         assert!(!read_failed(&source), "an expired sign-in needs the person");
+        for code in [
+            h4rn_protocol::AccountLimitDetailCode::CliTooOld,
+            h4rn_protocol::AccountLimitDetailCode::KeyRejected,
+            h4rn_protocol::AccountLimitDetailCode::TooManyAccounts,
+        ] {
+            source.accounts[0].detail_code = Some(code);
+            assert!(!read_failed(&source), "{code:?} needs the person");
+        }
         source.accounts.clear();
         source.state = AccountLimitSourceState::Unreachable;
         assert!(read_failed(&source));

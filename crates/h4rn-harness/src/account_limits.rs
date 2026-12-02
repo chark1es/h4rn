@@ -24,7 +24,10 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use h4rn_protocol::{AccountLimit, AccountLimitState, HarnessKind, LimitWindow, LimitWindowKind};
+use h4rn_protocol::{
+    AccountLimit, AccountLimitDetailCode, AccountLimitState, HarnessKind, LimitWindow,
+    LimitWindowKind,
+};
 use serde_json::{Value, json};
 
 use crate::HarnessError;
@@ -410,6 +413,10 @@ async fn claude_exchange(child: &mut ProbeChild) -> Result<AccountLimit, Option<
                         let mut limit = claude_limits(&init, &Value::Null, Utc::now());
                         limit.state = AccountLimitState::Error;
                         limit.detail = Some(claude_usage_failure(&message).into());
+                        if claude_too_old(&message) {
+                            // Only an upgrade fixes it: never retried.
+                            limit.detail_code = Some(AccountLimitDetailCode::CliTooOld);
+                        }
                         limit
                     }
                 });
@@ -423,12 +430,18 @@ async fn claude_exchange(child: &mut ProbeChild) -> Result<AccountLimit, Option<
 /// subtype as unknown; anything else may quote a provider reply, so it is
 /// never shown.
 fn claude_usage_failure(message: &str) -> &'static str {
-    let message = message.to_ascii_lowercase();
-    if message.contains("unknown") && message.contains("subtype") {
+    if claude_too_old(message) {
         "this Claude Code is too old to report its limits"
     } else {
         "Claude Code could not read the plan's usage"
     }
+}
+
+/// Whether a refused `get_usage` names the subtype as unknown: the CLI
+/// predates it.
+fn claude_too_old(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("unknown") && message.contains("subtype")
 }
 
 /// Whether `text` is a short identifier (`apiKey`, `ANTHROPIC_API_KEY`,
