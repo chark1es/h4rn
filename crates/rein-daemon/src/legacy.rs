@@ -132,9 +132,18 @@ pub fn launchd_installer_dirs(home: &Path) -> (PathBuf, PathBuf) {
 /// Uses `new`, moving `legacy` there first when that is safe (see
 /// [`migrate_data_dir`]), and logs what happened.
 pub fn resolve_moved_dir(legacy: &Path, new: &Path) -> PathBuf {
+    resolve_moved_dir_with(legacy, new, &link_moved_dir)
+}
+
+/// [`resolve_moved_dir`] with the link step supplied (see [`migrate_data_dir_with`]).
+fn resolve_moved_dir_with(
+    legacy: &Path,
+    new: &Path,
+    link: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> PathBuf {
     let new = new.to_path_buf();
     let legacy = legacy.to_path_buf();
-    match migrate_data_dir(&legacy, &new) {
+    match migrate_data_dir_with(&legacy, &new, link) {
         DirMigration::Nothing => new,
         DirMigration::BothExist => {
             notice(format!(
@@ -177,8 +186,19 @@ pub fn is_legacy_default_data_dir(path: &Path, base: &Path) -> bool {
 ///
 /// After a move, `legacy` becomes a link to `new` ([`link_moved_dir`]). That
 /// link is never a second data directory: it is not moved again, and with it
-/// in place `new` is the only folder.
+/// in place `new` is the only folder. When the link cannot be made, the move
+/// is undone and `legacy` stays in use, so a 1.x rollback never starts on an
+/// empty folder.
 pub fn migrate_data_dir(legacy: &Path, new: &Path) -> DirMigration {
+    migrate_data_dir_with(legacy, new, &link_moved_dir)
+}
+
+/// [`migrate_data_dir`] with the link step supplied, so a test can make it fail.
+fn migrate_data_dir_with(
+    legacy: &Path,
+    new: &Path,
+    link: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> DirMigration {
     if is_rollback_link(legacy, new) {
         return DirMigration::Nothing;
     }
@@ -201,17 +221,30 @@ pub fn migrate_data_dir(legacy: &Path, new: &Path) -> DirMigration {
         }
     }
     let outcome = migrate_dir(legacy, new);
-    if outcome == DirMigration::Moved
-        && let Err(error) = link_moved_dir(legacy, new)
-    {
-        notice(format!(
-            "could not leave a link from {} to {} ({error}); an h4rn 1.x daemon started \
-             again would not find its data",
-            legacy.display(),
-            new.display()
-        ));
+    if outcome != DirMigration::Moved {
+        return outcome;
     }
-    outcome
+    let Err(error) = link(legacy, new) else {
+        return outcome;
+    };
+    // Without the link a daemon rolled back to 1.x would start empty, so put
+    // the folder back. A junction needs local paths, for example, so a
+    // redirected or network folder can rename but not link.
+    match std::fs::rename(new, legacy) {
+        Ok(()) => DirMigration::KeptLegacy(format!(
+            "it could not be left as a link to {} ({error}), so it was not moved",
+            new.display()
+        )),
+        Err(undo) => {
+            notice(format!(
+                "could not leave a link from {} to {} ({error}) nor move the folder back \
+                 ({undo}); an h4rn 1.x daemon started again would not find its data",
+                legacy.display(),
+                new.display()
+            ));
+            outcome
+        }
+    }
 }
 
 /// Leaves `legacy` as a link to `new` after the move: a symlink on Unix, a
@@ -495,6 +528,34 @@ mod tests {
         assert_eq!(migrate_data_dir(&legacy, &new), DirMigration::Nothing);
         assert!(legacy.is_symlink(), "the link itself is left alone");
         assert!(!new.exists(), "nothing is moved through the link");
+    }
+
+    #[test]
+    fn a_move_whose_rollback_link_fails_is_undone() {
+        let base = tempfile::tempdir().unwrap();
+        let legacy = base.path().join("h4rn");
+        let new = base.path().join("rein");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("access_token"), "token").unwrap();
+
+        let refuse = |_: &Path, _: &Path| -> std::io::Result<()> {
+            Err(std::io::Error::other("a junction needs a local path"))
+        };
+        let outcome = migrate_data_dir_with(&legacy, &new, &refuse);
+        assert!(
+            matches!(&outcome, DirMigration::KeptLegacy(reason) if reason.contains("not moved")),
+            "{outcome:?}"
+        );
+        // The data is back where 1.x looks, and nothing is at the new name.
+        assert_eq!(
+            std::fs::read_to_string(legacy.join("access_token")).unwrap(),
+            "token"
+        );
+        assert!(std::fs::symlink_metadata(&new).is_err());
+        // The daemon then runs on the 1.x folder, and tries again next start.
+        assert_eq!(resolve_moved_dir_with(&legacy, &new, &refuse), legacy);
+        assert_eq!(resolve_moved_dir_with(&legacy, &new, &link_moved_dir), new);
+        assert!(is_rollback_link(&legacy, &new));
     }
 
     #[cfg(unix)]
