@@ -24,11 +24,17 @@ NEW=(REIN_PG_PASSWORD=newpw REIN_CONNECT_KEK=newkek REIN_CONNECT_SIGNING_KEY=new
   REIN_CONNECT_PUBLIC_BASE_URL=https://rein.example)
 
 # Renders one file as JSON with only the given variables in the environment.
+# Leading `--profile NAME` pairs enable optional services.
 render() {
   local file=$1
   shift
+  local profiles=()
+  while [[ "${1:-}" == --profile ]]; do
+    profiles+=("$1" "$2")
+    shift 2
+  done
   env -i PATH="$PATH" HOME="${HOME:-/tmp}" "$@" \
-    docker compose -f "$file" config --format json
+    docker compose -f "$file" ${profiles[@]+"${profiles[@]}"} config --format json
 }
 
 # The value at a path of keys (`services connect environment X`), or "".
@@ -95,6 +101,34 @@ for file in deploy/coolify.compose.yml deploy/docker-compose.yml; do
     fail "$file: rendering with no variables must stop at the required ones"
   fi
 done
+
+# The optional OrbitID development profiles read 1.x's image and port names too.
+published() {
+  local json=$1 service=$2
+  python3 -c '
+import json, sys
+ports = json.loads(sys.stdin.read())["services"][sys.argv[1]]["ports"]
+print(",".join(str(p["published"]) for p in ports))
+' "$service" <<<"$json"
+}
+orbitid() {
+  render deploy/docker-compose.yml --profile orbitid --profile orbitid-alt "$@"
+}
+json=$(orbitid "${OLD[@]}" H4RN_ORBITID_IMAGE=registry.example/orbitid:1 \
+  H4RN_ORBITID_PORT=4400 H4RN_ORBITID_ALT_PORT=4401)
+expect "orbitid old: image" "$(value "$json" services orbitid image)" registry.example/orbitid:1
+expect "orbitid-alt old: image" "$(value "$json" services orbitid-alt image)" registry.example/orbitid:1
+expect "orbitid old: port" "$(published "$json" orbitid)" 4400
+expect "orbitid-alt old: port" "$(published "$json" orbitid-alt)" 4401
+json=$(orbitid "${OLD[@]}" H4RN_ORBITID_IMAGE=old:1 H4RN_ORBITID_PORT=4400 \
+  REIN_ORBITID_IMAGE=new:2 REIN_ORBITID_PORT=4500 REIN_ORBITID_ALT_PORT=4501)
+expect "orbitid both: image" "$(value "$json" services orbitid image)" new:2
+expect "orbitid both: port" "$(published "$json" orbitid)" 4500
+expect "orbitid-alt both: port" "$(published "$json" orbitid-alt)" 4501
+json=$(orbitid "${NEW[@]}")
+expect "orbitid default: image" "$(value "$json" services orbitid image)" orbitid:local
+expect "orbitid default: port" "$(published "$json" orbitid)" 4000
+expect "orbitid-alt default: port" "$(published "$json" orbitid-alt)" 4001
 
 # The standalone file keeps the 1.x project name, so its volume stays attached.
 json=$(render deploy/docker-compose.yml "${OLD[@]}")

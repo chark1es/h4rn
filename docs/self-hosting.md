@@ -71,7 +71,9 @@ column or migration changed. The compose files carry an h4rn deployment over wit
 variables as they are:
 
 - Every `REIN_*` variable in `deploy/docker-compose.yml` and `deploy/coolify.compose.yml`
-  falls back to its `H4RN_*` name (`H4RN_PG_PASSWORD`, `H4RN_CONNECT_KEK`, and so on). The
+  falls back to its `H4RN_*` name (`H4RN_PG_PASSWORD`, `H4RN_CONNECT_KEK`, and so on, and
+  the optional OrbitID profiles' `H4RN_ORBITID_IMAGE`, `H4RN_ORBITID_PORT` and
+  `H4RN_ORBITID_ALT_PORT`). The
   only exception is `H4RN_CONNECT_IMAGE`: it names a 1.x image, which reads only `H4RN_*`.
 - While `H4RN_PG_PASSWORD` is set, the Postgres role and database default to `h4rn`; without
   it they default to `rein`. `REIN_PG_USER`/`REIN_PG_DATABASE` (or 1.x's

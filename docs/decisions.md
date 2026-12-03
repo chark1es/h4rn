@@ -3755,7 +3755,8 @@ occurrences are deliberate as well:
 
 Compose volume keys and the database are unchanged; SQL migrations are byte-identical.
 An h4rn deployment's variables keep working as they are. Every `REIN_*` variable in both
-compose files falls back to its `H4RN_*` name at interpolation (except `H4RN_CONNECT_IMAGE`,
+compose files (the OrbitID development profiles' image and ports included) falls back to its
+`H4RN_*` name at interpolation (except `H4RN_CONNECT_IMAGE`,
 which names a 1.x image). While `H4RN_PG_PASSWORD` is set, the role and database default
 to `h4rn`, otherwise `rein`; `REIN_PG_USER`/`REIN_PG_DATABASE` always win. Compose
 interpolation cannot choose between two defaults (it has no "if unset, this constant,

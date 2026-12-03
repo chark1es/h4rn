@@ -105,12 +105,12 @@ services:
 
   orbitid:
     profiles: ["orbitid"]
-    image: ${REIN_ORBITID_IMAGE:-orbitid:local}
+    image: ${REIN_ORBITID_IMAGE:-${H4RN_ORBITID_IMAGE:-orbitid:local}}
     depends_on:
       orbitid-postgres:
         condition: service_healthy
     ports:
-      - "${REIN_ORBITID_PORT:-4000}:4000"
+      - "${REIN_ORBITID_PORT:-${H4RN_ORBITID_PORT:-4000}}:4000"
     environment:
       NODE_ENV: development
       ORBITID_PORT: 4000
@@ -124,12 +124,12 @@ services:
   # base URL). It is not part of a normal deployment.
   orbitid-alt:
     profiles: ["orbitid-alt"]
-    image: ${REIN_ORBITID_IMAGE:-orbitid:local}
+    image: ${REIN_ORBITID_IMAGE:-${H4RN_ORBITID_IMAGE:-orbitid:local}}
     depends_on:
       orbitid-postgres:
         condition: service_healthy
     ports:
-      - "${REIN_ORBITID_ALT_PORT:-4001}:4000"
+      - "${REIN_ORBITID_ALT_PORT:-${H4RN_ORBITID_ALT_PORT:-4001}}:4000"
     environment:
       NODE_ENV: development
       ORBITID_PORT: 4000
