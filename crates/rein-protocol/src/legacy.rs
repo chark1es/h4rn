@@ -48,8 +48,15 @@ pub fn env_var(name: &str) -> Option<String> {
 /// Pairs of (legacy, rein) names for every `H4RN_*` variable that is set
 /// while its `REIN_*` counterpart is not.
 pub fn legacy_env_to_promote() -> Vec<(OsString, OsString)> {
+    legacy_env_to_promote_in(&std::env::vars_os().collect::<Vec<_>>())
+}
+
+/// [`legacy_env_to_promote`] over a given environment. A service that sets
+/// both names (rein's units and launch agents do, for a 1.3 rollback) yields
+/// nothing, so it logs no deprecation warning.
+pub fn legacy_env_to_promote_in(vars: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
     let mut pairs = Vec::new();
-    for (key, _) in std::env::vars_os() {
+    for (key, _) in vars {
         let Some(name) = key.to_str() else {
             continue;
         };
@@ -60,7 +67,7 @@ pub fn legacy_env_to_promote() -> Vec<(OsString, OsString)> {
             continue;
         }
         let new = OsString::from(format!("{ENV_PREFIX}{rest}"));
-        if std::env::var_os(&new).is_none() {
+        if !vars.iter().any(|(key, _)| *key == new) {
             pairs.push((key.clone(), new));
         }
     }
@@ -328,6 +335,37 @@ mod tests {
         assert_eq!(legacy_env_name("PATH"), None);
         let message = env_deprecation_message("H4RN_BIND");
         assert!(message.contains("H4RN_BIND") && message.contains("REIN_BIND"));
+    }
+
+    #[test]
+    fn a_service_that_sets_both_names_promotes_nothing() {
+        let env = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+                .collect::<Vec<_>>()
+        };
+        // rein's units and launch agents set both, for a 1.3 rollback.
+        let both = env(&[
+            ("REIN_DATA_DIR", "/home/a/.local/share/rein"),
+            ("H4RN_DATA_DIR", "/home/a/.local/share/rein"),
+            ("REIN_BIND", "127.0.0.1:47800"),
+            ("H4RN_BIND", "127.0.0.1:47800"),
+        ]);
+        assert!(legacy_env_to_promote_in(&both).is_empty());
+        // A 1.x unit with only the old names is promoted (and warned about).
+        let old = env(&[
+            ("H4RN_DATA_DIR", "/srv/d"),
+            ("H4RN_", "x"),
+            ("PATH", "/bin"),
+        ]);
+        assert_eq!(
+            legacy_env_to_promote_in(&old),
+            vec![(
+                OsString::from("H4RN_DATA_DIR"),
+                OsString::from("REIN_DATA_DIR")
+            )]
+        );
     }
 
     #[test]

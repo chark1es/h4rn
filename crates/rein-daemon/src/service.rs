@@ -1553,8 +1553,13 @@ pub fn render_systemd_unit(binary: &Path, data_dir: &Path) -> String {
             rendered.push_str(&systemd_quote(&binary.to_string_lossy(), false));
             rendered.push(' ');
             rendered.push_str(&systemd_escape_exec("serve"));
-        } else if line.starts_with("Environment=REIN_DATA_DIR=") {
-            rendered.push_str("Environment=\"REIN_DATA_DIR=");
+        } else if let Some(name) = ["REIN_DATA_DIR", "H4RN_DATA_DIR"]
+            .into_iter()
+            .find(|name| line.starts_with(&format!("Environment={name}=")))
+        {
+            // Both names: a 1.3 daemon rolled back under this unit reads only
+            // `H4RN_DATA_DIR` (ADR-066).
+            rendered.push_str(&format!("Environment=\"{name}="));
             rendered.push_str(&systemd_escape_env(&data_dir.to_string_lossy()));
             rendered.push('"');
         } else {
@@ -3121,6 +3126,40 @@ mod tests {
             render_systemd_unit(Path::new("/bin/reind"), Path::new("/data\nInjected=yes"));
         assert!(rendered.contains("REIN_DATA_DIR=/data\\nInjected=yes"));
         assert!(!rendered.contains("\nInjected=yes"));
+    }
+
+    #[test]
+    fn rendered_services_name_the_data_dir_and_bind_for_a_1x_rollback_too() {
+        // A daemon `reind update --rollback` returns to 1.3 is restarted by
+        // this unit or agent and reads only the H4RN_* names (ADR-066).
+        let home = Path::new("/home/a");
+        let data = Path::new("/home/a/.local/share/rein");
+        let unit = SystemdUnitText {
+            fragment: render_systemd_unit(Path::new("/bin/reind"), data),
+            dropins: Vec::new(),
+        };
+        let launchd =
+            launchd_environment(&render_launchd_plist(Path::new("/bin/reind"), data, home));
+        for environment in [unit.environment(home), launchd] {
+            let value = |name: &str| {
+                environment
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.clone())
+            };
+            assert_eq!(
+                value("REIN_DATA_DIR").as_deref(),
+                Some("/home/a/.local/share/rein")
+            );
+            assert_eq!(value("H4RN_DATA_DIR"), value("REIN_DATA_DIR"));
+            assert_eq!(value("REIN_BIND").as_deref(), Some("127.0.0.1:47800"));
+            assert_eq!(value("H4RN_BIND"), value("REIN_BIND"));
+            let both: Vec<_> = environment
+                .iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect();
+            assert!(rein_protocol::legacy::legacy_env_to_promote_in(&both).is_empty());
+        }
     }
 
     #[cfg(unix)]

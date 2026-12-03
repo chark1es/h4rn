@@ -221,8 +221,17 @@ archive does not bind the version or the target, so it is refused.
 Going back to h4rn 1.3 after 2.0 moved the data folder (`--rollback` from a
 2.0 binary that replaced 1.3, or `--version 1.3.0`) keeps the daemon's data:
 2.0 leaves `<data>/h4rn` as a link to `<data>/rein` (a symlink, or a directory
-junction on Windows), so the 1.3 daemon opens the same folder. Its lock file has
-the same name, so a 1.3 and a 2.0 daemon never run on that folder at once.
+junction on Windows), so a 1.3 daemon on its default folder opens the same one.
+A 1.3 daemon restarted by rein's service reads that service's settings, and 1.3
+only knows the `H4RN_*` names. So the systemd unit and the launch agent
+`reind service install` writes set `H4RN_DATA_DIR` and `H4RN_BIND` to the same
+values as `REIN_DATA_DIR` and `REIN_BIND`; 2.0 reads the `H4RN_*` names only
+while the `REIN_*` ones are unset, so this logs no warning. The macOS launch
+agent's folder (`~/.local/share/rein`) and any custom folder therefore reach 1.3
+too. The Windows task passes the folder as `--data-dir`, which 1.3 reads as well.
+A unit or agent written by an earlier 2.0 build gets the old names on the next
+`reind service install`. Its lock file has the same name, so a 1.3 and a 2.0
+daemon never run on that folder at once.
 
 Replacement is serialized per installation by a lock file beside the binary. A
 second invocation (`update`, `--rollback` or startup recovery) exits with an

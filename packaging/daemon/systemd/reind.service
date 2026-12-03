@@ -13,6 +13,11 @@ Type=simple
 ExecStart=%h/.local/bin/reind serve
 Environment=REIN_DATA_DIR=%h/.local/share/rein
 Environment=REIN_BIND=127.0.0.1:47800
+# The same values under h4rn 1.x's names, so a daemon rolled back to 1.3
+# (`reind update --rollback`, `--version 1.3.0`) runs on the same folder and
+# port. rein reads them only while the REIN_* ones are unset (ADR-066).
+Environment=H4RN_DATA_DIR=%h/.local/share/rein
+Environment=H4RN_BIND=127.0.0.1:47800
 Restart=on-failure
 RestartSec=2
 # Agent process groups are killed by the daemon's own supervisor; give it time.

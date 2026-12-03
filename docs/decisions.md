@@ -3685,7 +3685,8 @@ occurrences are deliberate as well:
 - the SQL migrations, which must stay byte-identical (sqlx checksums them and prod has them
   applied), so their comments still say h4rn;
 - deploy and packaging files whose job is the carry-over: the compose fallbacks, the Helm guard,
-  `windows/hooks.nsh`, the launchd `install.sh`, the Windows task scripts, the AUR and deb
+  `windows/hooks.nsh`, the systemd unit and launch agent templates (their `H4RN_*` rollback
+  variables), the launchd `install.sh`, the Windows task scripts, the AUR and deb
   `conflicts`/`replaces`, the release workflow's legacy archives and secret fallback, and their
   tests (`packaging/scripts/test-*.sh`);
 - comments that say why a 1.x name is read, and tests of each carry-over;
@@ -3732,7 +3733,7 @@ occurrences are deliberate as well:
 | winget `H4rn.h4rn` | Accepted | `Rein.rein` is a new identifier, so `winget upgrade` does not move to it; installing it replaces the h4rn MSI install in place (the pinned upgrade code). `docs/release.md` and the CHANGELOG say so. |
 | `h4rnd` binary | Accepted | 2.0 runs under that name. `reind update` keeps the running file's name. The desktop shell falls back to `h4rnd` on `PATH` and in WSL. |
 | Release assets `h4rnd-v<ver>-<target>.{tar.gz,zip}` with `h4rnd` inside | Sent | Every 2.x release also publishes the same binaries under these names, covered by the signed `SHA256SUMS`, so a 1.x `h4rnd update` (which follows GitHub's redirect from `chark1es/h4rn`) installs 2.0. `reind update --version 1.3.0` installs a pre-rename archive. |
-| `h4rnd.service`, `dev.h4rn.h4rnd`, tasks `h4rn-<user>` and `h4rn` | Accepted | `reind service` manages a legacy-only unit by name; `reind service install` stops and removes the legacy unit, agent or task before starting rein's, so two daemons never share a port. The data folder the legacy service passed (`REIN_DATA_DIR`/`H4RN_DATA_DIR` in a unit or plist, `--data-dir` or `$d = '…'` in a task's action) is kept unless `--data-dir` (or `REIN_DATA_DIR`) names a folder, even the default one, which always wins; a 1.x task whose action cannot be read is left in place and nothing is installed. |
+| `h4rnd.service`, `dev.h4rn.h4rnd`, tasks `h4rn-<user>` and `h4rn` | Accepted | `reind service` manages a legacy-only unit by name; `reind service install` stops and removes the legacy unit, agent or task before starting rein's, so two daemons never share a port. The data folder the legacy service passed (`REIN_DATA_DIR`/`H4RN_DATA_DIR` in a unit or plist, `--data-dir` or `$d = '…'` in a task's action) is kept unless `--data-dir` (or `REIN_DATA_DIR`) names a folder, even the default one, which always wins; a 1.x task whose action cannot be read is left in place and nothing is installed. rein's unit and launch agent (and their templates) also set `H4RN_DATA_DIR` and `H4RN_BIND` to the `REIN_*` values (Sent), so a daemon rolled back to 1.3 and restarted by them runs on the same folder and port; the Windows task passes `--data-dir`, which 1.3 reads. Both names set means nothing is promoted and nothing is logged. |
 | `~/h4rn` managed folder, `~/h4rn/chats` | Accepted | Clones there stay ordinary projects; `~/h4rn/chats` is still refused as a project. New clones and chats go to `~/rein`. |
 | `.h4rn-managed`, `.h4rn-tmp-*` skill markers | Accepted | Recognised as rein's own; the marker is renamed on the next write. |
 | `h4rn/` branches, `h4rn-owner` worktree marker | Accepted | Listed, managed and deletable as before. |
