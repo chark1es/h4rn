@@ -700,6 +700,29 @@ describe("switching machines", () => {
     expect(getUsageState().accountLimitsUnsupported).toBe(false);
   });
 
+  it("reads an open Limits view again after a reconnect, even when its report still looked fresh", async () => {
+    switchClient("b");
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("before") });
+    setView("limits");
+    await vi.waitFor(() => expect(getUsageState().accountLimits).not.toBeNull());
+    const reads = request.mock.calls.filter(([body]) => body?.type === "get_account_limits").length;
+
+    // Not on screen: the reconnect only forgets the freshness.
+    clients.ready?.({ reconnected: true });
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    expect(request.mock.calls.filter(([body]) => body?.type === "get_account_limits").length).toBe(
+      reads,
+    );
+
+    // On screen: the page's online handler may already have skipped its
+    // read, so the reconnect itself reads again.
+    const closed = usagePageOpened();
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("after") });
+    clients.ready?.({ reconnected: true });
+    await vi.waitFor(() => expect(getUsageState().accountLimits?.sources[0]?.label).toBe("after"));
+    closed();
+  });
+
   it("takes a restarted daemon's reports after a reconnect, though its revision and clock are behind", () => {
     const client = switchClient("b");
     const report = (label: string, revision: number, checkedAt: string): AccountLimitsReport => ({

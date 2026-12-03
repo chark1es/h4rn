@@ -631,7 +631,17 @@ function followReconnects(client: ReturnType<typeof getClient>): void {
     configRevision = 0;
     reconnectedSinceReport = true;
     patch({ accountLimitsLoadedAt: null });
+    // The page's own online handler may have run first and skipped the read
+    // while the old report still counted as fresh; read again here.
+    rereadOpenLimits();
   });
+}
+
+/** Reads account limits again when the Limits view is on screen. */
+function rereadOpenLimits(): void {
+  if (usagePagesOpen > 0 && state.query.view === "limits" && !state.accountLimitsUnsupported) {
+    void loadAccountLimits(false);
+  }
 }
 
 /** Subscribes once for the life of the app; ticks arrive outside the journal. */
@@ -658,9 +668,7 @@ export function startUsageWatch(): void {
     if (event.type !== "profiles_changed") return;
     configRevision = Math.max(configRevision, event.config_revision ?? 0);
     patch({ accountLimitsLoadedAt: null });
-    if (usagePagesOpen > 0 && state.query.view === "limits" && !state.accountLimitsUnsupported) {
-      void loadAccountLimits(false);
-    }
+    rereadOpenLimits();
   });
   onUsageFrame((event) => {
     if (event.type === "usage_tick") {
