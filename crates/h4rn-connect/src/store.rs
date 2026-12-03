@@ -2242,6 +2242,60 @@ impl Store {
         Ok(id)
     }
 
+    /// Replaces one machine's account-limits snapshot (ADR-065) and drops
+    /// the user's snapshots older than a day.
+    pub async fn put_account_limits(
+        &self,
+        user_id: Uuid,
+        machine_id: Uuid,
+        report: &str,
+    ) -> Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO account_limit_snapshots (user_id, machine_id, report, received_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (user_id, machine_id)
+             DO UPDATE SET report = EXCLUDED.report, received_at = EXCLUDED.received_at",
+        )
+        .bind(user_id)
+        .bind(machine_id)
+        .bind(report)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
+            "DELETE FROM account_limit_snapshots
+             WHERE user_id = $1 AND received_at < now() - interval '24 hours'",
+        )
+        .bind(user_id)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Every machine's account-limits snapshot received after `since`, as
+    /// `(machine id, machine name, received at, report)`, oldest machine
+    /// first.
+    pub async fn account_limits(
+        &self,
+        user_id: Uuid,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<(Uuid, String, DateTime<Utc>, String)>> {
+        let rows = sqlx::query_as::<_, (Uuid, String, DateTime<Utc>, String)>(
+            "SELECT snapshots.machine_id, machines.name, snapshots.received_at, snapshots.report
+             FROM account_limit_snapshots snapshots
+             JOIN machines ON machines.id = snapshots.machine_id
+             WHERE snapshots.user_id = $1 AND machines.user_id = $1
+               AND snapshots.received_at > $2
+             ORDER BY machines.created_at ASC, machines.id ASC",
+        )
+        .bind(user_id)
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
     /// Stores a ledger batch idempotently by `(user_id, row_id)`.
     pub async fn sync_usage(
         &self,

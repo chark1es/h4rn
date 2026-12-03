@@ -166,6 +166,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/pairings/{id}", delete(revoke_pairing))
         .route("/v1/audit", get(audit).post(ingest_audit))
         .route("/v1/usage", post(ingest_usage))
+        .route(
+            "/v1/account-limits",
+            get(account_limits).put(put_account_limits),
+        )
         .route("/v1/usage/aggregate", get(usage_aggregate))
         .merge(
             Router::new()
@@ -2162,6 +2166,54 @@ async fn ingest_usage(
         .sync_usage(authed.user.id, authed.device.machine_id, &request.rows)
         .await?;
     Ok(Json(response))
+}
+
+/// Stores the calling machine's account-limits snapshot (ADR-065).
+///
+/// Only a machine's own daemon may write it; the body is checked and
+/// normalised by [`crate::account_limits::normalize_snapshot`].
+async fn put_account_limits(
+    State(state): State<AppState>,
+    authed: Authed,
+    body: axum::body::Bytes,
+) -> Result<StatusCode> {
+    let Some(machine_id) = authed.device.machine_id else {
+        return Err(AppError::forbidden(
+            "account_limits_forbidden",
+            "only a machine's daemon may share its account limits",
+        ));
+    };
+    let report = crate::account_limits::normalize_snapshot(&body)?;
+    state
+        .store
+        .put_account_limits(authed.user.id, machine_id, &report)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Every machine's latest account-limits snapshot from the last day.
+async fn account_limits(
+    State(state): State<AppState>,
+    authed: Authed,
+) -> Result<Json<h4rn_protocol::AccountLimitsSnapshots>> {
+    let now = Utc::now();
+    let rows = state
+        .store
+        .account_limits(authed.user.id, now - crate::account_limits::retention())
+        .await?;
+    let machines = rows
+        .into_iter()
+        .filter_map(|(machine_id, name, received_at, report)| {
+            crate::account_limits::snapshot_view(
+                machine_id.to_string(),
+                name,
+                received_at,
+                &report,
+                now,
+            )
+        })
+        .collect();
+    Ok(Json(h4rn_protocol::AccountLimitsSnapshots { machines }))
 }
 
 #[derive(Debug, serde::Deserialize)]

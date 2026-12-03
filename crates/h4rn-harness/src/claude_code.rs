@@ -177,6 +177,13 @@ impl Harness for ClaudeCodeHarness {
         self.install.clone().or_else(detect_claude)
     }
 
+    fn detect_install(&self) -> crate::Detection {
+        match &self.install {
+            Some(install) => crate::Detection::Installed(install.clone()),
+            None => detect_claude_install(),
+        }
+    }
+
     fn native_fork_scope(&self) -> Option<crate::NativeFork> {
         // Claude Code copies the session it resumes in full. A turn that is no
         // longer the session's tip cannot be forked natively: the copy would
@@ -194,6 +201,13 @@ impl Harness for ClaudeCodeHarness {
         install: &HarnessInstall,
     ) -> Result<Vec<h4rn_protocol::HarnessModel>, HarnessError> {
         crate::models::probe_claude(&install.path, SCRUBBED_ENV).await
+    }
+
+    async fn read_account_limits(
+        &self,
+        install: &HarnessInstall,
+    ) -> Result<h4rn_protocol::AccountLimit, HarnessError> {
+        crate::account_limits::probe_claude_limits(&install.path, SCRUBBED_ENV).await
     }
 
     async fn start_session(
@@ -1173,18 +1187,18 @@ fn write_mcp_config(
 /// answers `claude --version` wins; a binary that cannot report a version is
 /// treated as broken rather than usable.
 pub fn detect_claude() -> Option<HarnessInstall> {
-    for directory in candidate_dirs() {
-        for name in candidate_names() {
-            let path = directory.join(name);
-            if !path.is_file() {
-                continue;
-            }
-            if let Some(version) = probe_version(&path) {
-                return Some(HarnessInstall { path, version });
-            }
-        }
-    }
-    None
+    detect_claude_install().install()
+}
+
+/// Like [`detect_claude`], telling a CLI that did not answer `--version` in time
+/// from one that is not there.
+pub fn detect_claude_install() -> crate::Detection {
+    let candidates = candidate_dirs().into_iter().flat_map(|directory| {
+        candidate_names()
+            .into_iter()
+            .map(move |name| directory.join(name))
+    });
+    crate::versions::detect_first(candidates, probe_version)
 }
 
 fn candidate_dirs() -> Vec<PathBuf> {
@@ -1205,16 +1219,17 @@ fn candidate_names() -> Vec<&'static str> {
     }
 }
 
-fn probe_version(path: &Path) -> Option<String> {
-    let output = cli_command(path).arg("--version").output().ok()?;
+fn probe_version(path: &Path) -> Result<Option<String>, crate::versions::VersionError> {
+    let output = {
+        let mut command = cli_command(path);
+        command.arg("--version");
+        crate::versions::run_version(command, crate::versions::VERSION_TIMEOUT)?
+    };
     if !output.status.success() {
-        return None;
+        return Ok(None);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    if let Some(version) = parse_version(&stdout) {
-        return Some(version);
-    }
-    parse_version(&String::from_utf8_lossy(&output.stderr))
+    Ok(parse_version(&stdout).or_else(|| parse_version(&String::from_utf8_lossy(&output.stderr))))
 }
 
 fn cli_command(path: &Path) -> std::process::Command {
@@ -1279,7 +1294,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("claude");
         crate::test_scripts::write_script(&path, "#!/bin/sh\necho '2.1.323 (Claude Code)'\n");
-        assert_eq!(probe_version(&path).as_deref(), Some("2.1.323"));
+        assert_eq!(probe_version(&path), Ok(Some("2.1.323".to_owned())));
     }
 
     #[test]

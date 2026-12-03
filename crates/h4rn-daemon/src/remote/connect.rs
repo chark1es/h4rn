@@ -17,11 +17,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Utc;
 use h4rn_protocol::{
-    AuditIngestRequest, ConnectDeviceKind, ConnectMeResponse, ConnectSessionTokens,
-    DeviceGrantPollRequest, DeviceGrantPollResponse, DeviceGrantStartRequest,
-    DeviceGrantStartResponse, DeviceGrantStatus, DeviceRegistration, MachineAddressesUpdate,
-    MachineHostInput, MachineHostsUpdate, PairingClaimRequest, PairingClaimResponse,
-    PairingCreateRequest, PairingCreateResponse, UsageSyncRequest, UsageSyncResponse,
+    AccountLimitsMachineSnapshot, AccountLimitsReport, AccountLimitsSnapshots, AuditIngestRequest,
+    ConnectDeviceKind, ConnectMeResponse, ConnectSessionTokens, DeviceGrantPollRequest,
+    DeviceGrantPollResponse, DeviceGrantStartRequest, DeviceGrantStartResponse, DeviceGrantStatus,
+    DeviceRegistration, MachineAddressesUpdate, MachineHostInput, MachineHostsUpdate,
+    PairingClaimRequest, PairingClaimResponse, PairingCreateRequest, PairingCreateResponse,
+    UsageSyncRequest, UsageSyncResponse,
 };
 use h4rn_transport::keys::{DeviceIdentity, FileKeyStore, KeyStore as _};
 use reqwest::Method;
@@ -29,6 +30,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::credentials::Credentials;
+use crate::account_limits::remote::{RemoteError, RemoteLimits};
 use crate::hosts;
 
 /// How early a token is refreshed before it expires.
@@ -789,6 +791,23 @@ impl ConnectClient {
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<reqwest::Response> {
+        let response = self.authorized_any(method, path, body).await?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            bail!("h4rn-connect returned status {status}: {text}");
+        }
+        Ok(response)
+    }
+
+    /// Sends a proof-authenticated request, refreshing the token once on a
+    /// 401, and returns whatever connect answered.
+    async fn authorized_any(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<reqwest::Response> {
         let mut refreshed = false;
         loop {
             let token = self.fresh_access_token().await?;
@@ -800,13 +819,36 @@ impl ConnectClient {
                 self.refresh().await?;
                 continue;
             }
-            if !response.status().is_success() {
-                let status = response.status();
-                let text = response.text().await.unwrap_or_default();
-                bail!("h4rn-connect returned status {status}: {text}");
-            }
             return Ok(response);
         }
+    }
+
+    /// An account-limits call (ADR-065): 404 from a connect that predates
+    /// the routes is [`RemoteError::Unsupported`]; nothing from the body is
+    /// kept but the parsed reply.
+    async fn account_limits_call(
+        &self,
+        method: Method,
+        body: Option<Vec<u8>>,
+    ) -> std::result::Result<reqwest::Response, RemoteError> {
+        if !self.is_logged_in() {
+            return Err(RemoteError::SignedOut);
+        }
+        let response = self
+            .authorized_any(method, ACCOUNT_LIMITS_PATH, body)
+            .await
+            .map_err(|error| account_limits_failure(&error))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(RemoteError::Unsupported);
+        }
+        if !status.is_success() {
+            return Err(RemoteError::Failed(format!(
+                "h4rn-connect answered HTTP {}",
+                status.as_u16()
+            )));
+        }
+        Ok(response)
     }
 
     async fn authorized_json<T: DeserializeOwned>(
@@ -838,6 +880,66 @@ impl ConnectClient {
             .context("serialise request body")?;
         self.authorized(method, path, bytes).await?;
         Ok(())
+    }
+}
+
+/// Connect's account-limits route (ADR-065).
+const ACCOUNT_LIMITS_PATH: &str = "/v1/account-limits";
+
+/// Fixed words for a failed account-limits call, which the service logs.
+///
+/// Only a status number survives: a refresh's error body, a transport error
+/// (which names the URL) or any other text from connect is dropped, so a
+/// gateway that echoes a token or a credential-bearing URL never reaches the
+/// log.
+fn account_limits_failure(error: &anyhow::Error) -> RemoteError {
+    if let Some(status) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<ConnectStatusError>())
+    {
+        return RemoteError::Failed(format!(
+            "h4rn-connect answered HTTP {} to a session refresh",
+            status.status().as_u16()
+        ));
+    }
+    if let Some(cause) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+    {
+        return RemoteError::Failed(
+            if cause.is_timeout() {
+                "h4rn-connect did not answer in time"
+            } else if cause.is_decode() {
+                "h4rn-connect sent an unreadable reply"
+            } else {
+                "could not reach h4rn-connect"
+            }
+            .into(),
+        );
+    }
+    RemoteError::Failed("the h4rn-connect session could not be used".into())
+}
+
+#[async_trait::async_trait]
+impl RemoteLimits for ConnectClient {
+    fn machine_id(&self) -> Option<String> {
+        ConnectClient::machine_id(self)
+    }
+
+    async fn push(&self, report: &AccountLimitsReport) -> std::result::Result<(), RemoteError> {
+        let body = serde_json::to_vec(report)
+            .map_err(|_| RemoteError::Failed("could not encode this machine's limits".into()))?;
+        self.account_limits_call(Method::PUT, Some(body)).await?;
+        Ok(())
+    }
+
+    async fn fetch(&self) -> std::result::Result<Vec<AccountLimitsMachineSnapshot>, RemoteError> {
+        let response = self.account_limits_call(Method::GET, None).await?;
+        let snapshots: AccountLimitsSnapshots = response
+            .json()
+            .await
+            .map_err(|_| RemoteError::Failed("h4rn-connect sent an unreadable reply".into()))?;
+        Ok(snapshots.machines)
     }
 }
 
@@ -1063,5 +1165,143 @@ mod tests {
         let noise = Some(URL_SAFE_NO_PAD.encode(transport.public().noise_public));
         assert_eq!(seen[0].noise_static_public_key, noise);
         assert_eq!(seen[1].noise_static_public_key, noise);
+    }
+
+    /// A client signed in to `server` as machine `m-1`.
+    fn signed_in_client(dir: &Path, server: &str) -> ConnectClient {
+        Credentials {
+            connect_url: server.to_owned(),
+            user_id: "u-1".into(),
+            device_id: "d-1".into(),
+            machine_id: "m-1".into(),
+            access_token: ["access", "fixture"].join("-"),
+            refresh_token: ["refresh", "fixture"].join("-"),
+            expires_at: Utc::now().timestamp() + 3600,
+            token_type: "Bearer".into(),
+        }
+        .save(dir)
+        .expect("save credentials");
+        let transport_path = dir.join("transport-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+        ConnectClient::new(
+            dir,
+            transport,
+            ProofKey::load(dir.join("connect-identity"), &transport_path).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn account_limits_degrade_cleanly_against_an_older_or_failing_connect() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let report = AccountLimitsReport::default();
+
+        // Signed out: connect is never called.
+        let dir = tempfile::tempdir().unwrap();
+        let transport_path = dir.path().join("transport-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+        let signed_out = ConnectClient::new(
+            dir.path(),
+            transport,
+            ProofKey::load(dir.path().join("connect-identity"), &transport_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(RemoteLimits::machine_id(&signed_out), None);
+        assert_eq!(
+            RemoteLimits::fetch(&signed_out).await,
+            Err(RemoteError::SignedOut)
+        );
+
+        // An older connect without the routes answers 404.
+        let older = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &older.uri());
+        assert_eq!(RemoteLimits::machine_id(&client), Some("m-1".into()));
+        assert_eq!(
+            RemoteLimits::push(&client, &report).await,
+            Err(RemoteError::Unsupported)
+        );
+        assert_eq!(
+            RemoteLimits::fetch(&client).await,
+            Err(RemoteError::Unsupported)
+        );
+
+        // A failing connect names only the status.
+        let failing = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(502).set_body_string("upstream detail"))
+            .mount(&failing)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &failing.uri());
+        assert_eq!(
+            RemoteLimits::fetch(&client).await,
+            Err(RemoteError::Failed("h4rn-connect answered HTTP 502".into()))
+        );
+
+        // A rejected session whose refresh fails with a body echoing a
+        // secret: only the status survives, never the body.
+        let sentinel = ["refresh", "SENTINEL", "0123456789"].join("-");
+        let rejecting = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&rejecting)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/auth/refresh"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(format!(
+                "{{\"code\":\"invalid_grant\",\"message\":\"bad token {sentinel} at https://upstream.example/\"}}"
+            )))
+            .mount(&rejecting)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &rejecting.uri());
+        let error = RemoteLimits::fetch(&client).await.expect_err("refused");
+        let RemoteError::Failed(text) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(text, "h4rn-connect answered HTTP 401 to a session refresh");
+        assert!(!format!("{error:?}").contains(&sentinel));
+
+        // An unreachable connect names no URL.
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), "http://127.0.0.1:9");
+        assert_eq!(
+            RemoteLimits::fetch(&client).await,
+            Err(RemoteError::Failed("could not reach h4rn-connect".into()))
+        );
+
+        // A current connect stores the push and lists every machine.
+        let current = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&current)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "machines": [{"machine_id": "m-2", "machine_name": "orion",
+                              "received_at": "2026-12-02T12:00:00Z", "stale": false,
+                              "report": {"sources": []}}]
+            })))
+            .mount(&current)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &current.uri());
+        RemoteLimits::push(&client, &report).await.expect("push");
+        let machines = RemoteLimits::fetch(&client).await.expect("fetch");
+        assert_eq!(machines.len(), 1);
+        assert_eq!(machines[0].machine_name, "orion");
+        let pushed = current.received_requests().await.unwrap();
+        assert!(pushed.iter().any(|request| {
+            request.headers.contains_key("x-h4rn-proof")
+                && request.method == wiremock::http::Method::PUT
+        }));
     }
 }

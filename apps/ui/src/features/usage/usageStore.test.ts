@@ -1,13 +1,35 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { UsageReport, UsageStreamEvent } from "@/gen";
+import type { AccountLimitsReport, ProxyEvent, UsageReport, UsageStreamEvent } from "@/gen";
 
 const request = vi.fn();
 const applyResumeSchedule = vi.fn();
 const applyLimitObservation = vi.fn();
 
+/** The client in use; a machine switch replaces it and tells the listener. */
+const clients = vi.hoisted(() => ({
+  current: null as unknown,
+  changed: null as ((client: unknown) => void) | null,
+  /** The bound client's ready listener: a reconnect calls it. */
+  ready: null as ((info: { reconnected: boolean }) => void) | null,
+  onReady(listener: (info: { reconnected: boolean }) => void) {
+    clients.ready = listener;
+    return () => {
+      if (clients.ready === listener) clients.ready = null;
+    };
+  },
+}));
+
+const defaultClient = { request, onReady: clients.onReady };
+
 vi.mock("@/lib/store/appStore", () => ({
-  getClient: () => ({ request }),
+  getClient: () => clients.current ?? defaultClient,
+  onClientChange: (listener: (client: unknown) => void) => {
+    clients.changed = listener;
+    return () => {
+      clients.changed = null;
+    };
+  },
   getState: () => ({
     ui: { selectedThreadId: null, route: { kind: "usage" } },
     threads: {},
@@ -17,6 +39,8 @@ vi.mock("@/lib/store/appStore", () => ({
 }));
 
 let streaming: ((event: UsageStreamEvent) => void) | null = null;
+let pushed: ((report: AccountLimitsReport, source?: unknown) => void) | null = null;
+let proxied: ((event: ProxyEvent) => void) | null = null;
 
 vi.mock("@/lib/client/frames", () => ({
   onUsageFrame: (listener: (event: UsageStreamEvent) => void) => {
@@ -25,19 +49,41 @@ vi.mock("@/lib/client/frames", () => ({
       streaming = null;
     };
   },
+  onAccountLimitsFrame: (listener: (report: AccountLimitsReport, source?: unknown) => void) => {
+    pushed = listener;
+    return () => {
+      pushed = null;
+    };
+  },
+  onProxyFrame: (listener: (event: ProxyEvent) => void) => {
+    proxied = listener;
+    return () => {
+      proxied = null;
+    };
+  },
 }));
 
+const { clientProto, H4rnRequestError } = await import("@/lib/client/errors");
+
 const {
+  ACCOUNT_LIMITS_TIMEOUT_MS,
   cancelResume,
   failOver,
   loadFailoverOptions,
   getUsageState,
+  loadAccountLimits,
+  loadAccountLimitsIfStale,
+  loadAccountLimitsSettings,
+  isNewerAccountLimits,
+  setAccountLimitsInterval,
   loadLimits,
   loadUsage,
   resetUsageStoreForTests,
   resumeNow,
   setAutoResumePolicy,
+  setView,
   startUsageWatch,
+  usagePageOpened,
 } = await import("./usageStore");
 
 function report(overrides: Partial<UsageReport> = {}): UsageReport {
@@ -287,5 +333,425 @@ describe("auto-resume actions", () => {
     request.mockRejectedValueOnce(new Error("invalid policy"));
     expect(await setAutoResumePolicy(policy)).toBe(false);
     expect(getUsageState().policyError?.message).toContain("invalid policy");
+  });
+});
+
+function accountLimits(label: string): AccountLimitsReport {
+  return {
+    checked_at: "2026-11-13T15:30:00Z",
+    remote_state: null,
+    share_failed: false,
+    sources: [
+      {
+        id: "local",
+        kind: "local",
+        label,
+        harnesses: ["codex"],
+        state: "ok",
+        detail: null,
+        accounts: [],
+        checked_at: "2026-11-13T15:30:00Z",
+        machine: null,
+        hub: null,
+        stale: false,
+      },
+    ],
+  };
+}
+
+describe("account limits", () => {
+  beforeEach(() => {
+    request.mockReset();
+    resetUsageStoreForTests();
+  });
+
+  it("asks for a fresh read only when refreshing", async () => {
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("a") });
+    await loadAccountLimits();
+    // A cold read may take the daemon's whole backstop: the request waits
+    // longer than the client's default.
+    const timeout = { timeoutMs: ACCOUNT_LIMITS_TIMEOUT_MS };
+    expect(ACCOUNT_LIMITS_TIMEOUT_MS).toBeGreaterThan(40_000);
+    expect(request).toHaveBeenLastCalledWith(
+      { type: "get_account_limits", refresh: false },
+      timeout,
+    );
+    await loadAccountLimits(true);
+    expect(request).toHaveBeenLastCalledWith(
+      { type: "get_account_limits", refresh: true },
+      timeout,
+    );
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("a");
+    expect(getUsageState().accountLimitsLoading).toBe(false);
+  });
+
+  it("marks an older daemon unsupported instead of failing", async () => {
+    request.mockRejectedValue(
+      new H4rnRequestError(clientProto("unsupported", "accountLimitsUnsupported")),
+    );
+    await loadAccountLimits();
+    expect(getUsageState().accountLimitsUnsupported).toBe(true);
+    expect(getUsageState().accountLimitsError).toBeNull();
+    expect(getUsageState().accountLimitsLoading).toBe(false);
+    await loadAccountLimitsSettings();
+    expect(getUsageState().accountLimitsSettingsError).toBeNull();
+  });
+
+  it("ignores an answer that arrives after a newer request's", async () => {
+    let answerFirst: (value: unknown) => void = () => undefined;
+    request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+    );
+    request.mockResolvedValueOnce({ type: "account_limits", report: accountLimits("newer") });
+    const first = loadAccountLimits();
+    await loadAccountLimits(true);
+    answerFirst({ type: "account_limits", report: accountLimits("older") });
+    await first;
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("newer");
+    expect(getUsageState().accountLimitsLoading).toBe(false);
+  });
+
+  it("drops a stale failure and keeps the report on screen after a newer one", async () => {
+    request.mockResolvedValueOnce({ type: "account_limits", report: accountLimits("kept") });
+    await loadAccountLimits();
+    let failFirst: (error: Error) => void = () => undefined;
+    request.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          failFirst = reject;
+        }),
+    );
+    request.mockResolvedValueOnce({ type: "account_limits", report: accountLimits("kept") });
+    const stale = loadAccountLimits(true);
+    await loadAccountLimits(true);
+    failFirst(new Error("proxy timed out"));
+    await stale;
+    expect(getUsageState().accountLimitsError).toBeNull();
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("kept");
+  });
+
+  it("loads on the first switch to Limits and not again while fresh", async () => {
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("a") });
+    setView("limits");
+    expect(getUsageState().query.view).toBe("limits");
+    await vi.waitFor(() => expect(getUsageState().accountLimits).not.toBeNull());
+    expect(request).toHaveBeenCalledTimes(1);
+
+    setView("activity");
+    setView("limits");
+    expect(request).toHaveBeenCalledTimes(1);
+
+    loadAccountLimitsIfStale(Date.now() + 61_000);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("live account limits", () => {
+  beforeEach(() => {
+    request.mockReset();
+    resetUsageStoreForTests();
+  });
+
+  const at = (label: string, checkedAt: string): AccountLimitsReport => ({
+    ...accountLimits(label),
+    checked_at: checkedAt,
+  });
+
+  it("orders reports by when the daemon assembled them", () => {
+    const early = at("a", "2026-12-01T10:00:00Z");
+    const late = at("b", "2026-12-01T10:05:00Z");
+    expect(isNewerAccountLimits(early, null)).toBe(true);
+    expect(isNewerAccountLimits(late, early)).toBe(true);
+    expect(isNewerAccountLimits(early, late)).toBe(false);
+    expect(isNewerAccountLimits(early, early)).toBe(true);
+  });
+
+  it("puts a pushed report on screen and drops one older than it", () => {
+    startUsageWatch();
+    pushed?.(at("background", "2026-12-01T10:05:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("background");
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+
+    pushed?.(at("late", "2026-12-01T10:00:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("background");
+
+    pushed?.(at("next", "2026-12-01T10:10:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("next");
+  });
+
+  it("keeps a pushed report over a slower answer read before it", async () => {
+    startUsageWatch();
+    let answer: (value: unknown) => void = () => undefined;
+    request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const load = loadAccountLimits();
+    pushed?.(at("pushed", "2026-12-01T10:05:00Z"));
+    answer({ type: "account_limits", report: at("cached", "2026-12-01T10:00:00Z") });
+    await load;
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("pushed");
+    expect(getUsageState().accountLimitsLoading).toBe(false);
+  });
+
+  it("reads and changes the background interval", async () => {
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+    });
+    await loadAccountLimitsSettings();
+    expect(request).toHaveBeenLastCalledWith({ type: "get_account_limits_settings" });
+    expect(getUsageState().accountLimitsSettings?.refresh_interval).toBe("five_minutes");
+
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "one_minute" },
+    });
+    expect(await setAccountLimitsInterval("one_minute")).toBe(true);
+    expect(request).toHaveBeenLastCalledWith({
+      type: "set_account_limits_settings",
+      settings: { refresh_interval: "one_minute" },
+    });
+    expect(getUsageState().accountLimitsSettings?.refresh_interval).toBe("one_minute");
+  });
+
+  it("keeps whether this connection may change the interval", async () => {
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+      editable: false,
+    });
+    await loadAccountLimitsSettings();
+    expect(getUsageState().accountLimitsSettingsEditable).toBe(false);
+    // An older daemon does not say: the picker stays on offer.
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+    });
+    await loadAccountLimitsSettings();
+    expect(getUsageState().accountLimitsSettingsEditable).toBe(true);
+  });
+
+  it("forgets the report's freshness when a proxy profile changes, and reads again while the view is open", async () => {
+    startUsageWatch();
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("before") });
+    setView("limits");
+    await vi.waitFor(() => expect(getUsageState().accountLimits).not.toBeNull());
+    expect(request).toHaveBeenCalledTimes(1);
+
+    // Not on screen: only the freshness goes, so the next visit asks.
+    proxied?.({ type: "profiles_changed", profiles: [] });
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+    loadAccountLimitsIfStale();
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(getUsageState().accountLimitsLoading).toBe(false));
+
+    // On screen: it reads again at once.
+    const closed = usagePageOpened();
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("after") });
+    proxied?.({ type: "profiles_changed", profiles: [] });
+    expect(request).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(getUsageState().accountLimits?.sources[0]?.label).toBe("after"));
+    closed();
+    // Other proxy news leaves the report alone.
+    proxied?.({ type: "models_changed", catalog: { profile_id: "p", models: [] } } as never);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops a Limits frame that predates the latest proxy edit, so it cannot restore freshness", async () => {
+    startUsageWatch();
+    const report = (
+      label: string,
+      revision: number | undefined,
+      checkedAt: string,
+    ): AccountLimitsReport => ({
+      ...accountLimits(label),
+      checked_at: checkedAt,
+      ...(revision === undefined ? {} : { config_revision: revision }),
+    });
+    pushed?.(report("before", 7, "2026-12-01T10:00:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("before");
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+
+    // The edit's frame overtakes a background read assembled before it.
+    proxied?.({ type: "profiles_changed", profiles: [], config_revision: 8 });
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    pushed?.(report("delayed", 7, "2026-12-01T10:01:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("before");
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    // So opening Limits still reads again.
+    request.mockResolvedValue({
+      type: "account_limits",
+      report: report("after", 8, "2026-12-01T10:02:00Z"),
+    });
+    loadAccountLimitsIfStale();
+    expect(request).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(getUsageState().accountLimits?.sources[0]?.label).toBe("after"));
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+    // An older daemon names no revision: its reports are taken.
+    pushed?.(report("older daemon", undefined, "2026-12-01T10:03:00Z"));
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("older daemon");
+  });
+
+  it("goes back to the daemon's interval when the change is refused", async () => {
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+    });
+    await loadAccountLimitsSettings();
+    request.mockRejectedValueOnce(new Error("this device may not change settings"));
+    expect(await setAccountLimitsInterval("off")).toBe(false);
+    expect(getUsageState().accountLimitsSettings?.refresh_interval).toBe("five_minutes");
+    expect(getUsageState().accountLimitsSettingsError).not.toBeNull();
+    expect(getUsageState().accountLimitsSettingsSaving).toBe(false);
+  });
+});
+
+describe("switching machines", () => {
+  beforeEach(() => {
+    request.mockReset();
+    resetUsageStoreForTests();
+    clients.current = { request, name: "a", onReady: clients.onReady };
+    startUsageWatch();
+  });
+
+  function switchClient(name: string): unknown {
+    const next = { request, name, onReady: clients.onReady };
+    clients.current = next;
+    clients.changed?.(next);
+    return next;
+  }
+
+  function stamped(label: string, checkedAt: string): AccountLimitsReport {
+    return { ...accountLimits(label), checked_at: checkedAt };
+  }
+
+  it("forgets the old machine's report, freshness, capability and settings", async () => {
+    request.mockResolvedValueOnce({
+      type: "account_limits",
+      report: stamped("a", "2026-12-01T10:05:00Z"),
+    });
+    await loadAccountLimits();
+    request.mockResolvedValueOnce({
+      type: "account_limits_settings",
+      settings: { refresh_interval: "one_minute" },
+    });
+    await loadAccountLimitsSettings();
+    expect(getUsageState().accountLimitsSettings).not.toBeNull();
+
+    switchClient("b");
+    expect(getUsageState().accountLimits).toBeNull();
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    expect(getUsageState().accountLimitsSettings).toBeNull();
+
+    // Within the minute a fresh view would skip: B is asked anyway, and its
+    // report stands even though B's clock is behind A's.
+    request.mockResolvedValueOnce({
+      type: "account_limits",
+      report: stamped("b", "2026-12-01T09:00:00Z"),
+    });
+    loadAccountLimitsIfStale();
+    await vi.waitFor(() => expect(getUsageState().accountLimits?.sources[0]?.label).toBe("b"));
+  });
+
+  it("drops answers and frames that the replaced client receives", async () => {
+    const old = clients.current;
+    let answerOld: (value: unknown) => void = () => undefined;
+    request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerOld = resolve;
+        }),
+    );
+    const pending = loadAccountLimits();
+    switchClient("b");
+    answerOld({ type: "account_limits", report: stamped("a", "2026-12-01T10:05:00Z") });
+    await pending;
+    expect(getUsageState().accountLimits).toBeNull();
+
+    pushed?.(stamped("a", "2026-12-01T10:06:00Z"), old);
+    expect(getUsageState().accountLimits).toBeNull();
+    pushed?.(stamped("b", "2026-12-01T09:00:00Z"), clients.current);
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("b");
+  });
+
+  it("shows an older daemon as unsupported after a switch, with nothing of the old one", async () => {
+    request.mockResolvedValueOnce({
+      type: "account_limits",
+      report: stamped("a", "2026-12-01T10:05:00Z"),
+    });
+    await loadAccountLimits();
+    switchClient("b");
+    request.mockRejectedValueOnce(
+      new H4rnRequestError(clientProto("unsupported", "accountLimitsUnsupported")),
+    );
+    loadAccountLimitsIfStale();
+    await vi.waitFor(() => expect(getUsageState().accountLimitsUnsupported).toBe(true));
+    expect(getUsageState().accountLimits).toBeNull();
+
+    // And back: the capability is asked afresh, not remembered.
+    switchClient("a");
+    expect(getUsageState().accountLimitsUnsupported).toBe(false);
+  });
+
+  it("reads an open Limits view again after a reconnect, even when its report still looked fresh", async () => {
+    switchClient("b");
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("before") });
+    setView("limits");
+    await vi.waitFor(() => expect(getUsageState().accountLimits).not.toBeNull());
+    const reads = request.mock.calls.filter(([body]) => body?.type === "get_account_limits").length;
+
+    // Not on screen: the reconnect only forgets the freshness.
+    clients.ready?.({ reconnected: true });
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    expect(request.mock.calls.filter(([body]) => body?.type === "get_account_limits").length).toBe(
+      reads,
+    );
+
+    // On screen: the page's online handler may already have skipped its
+    // read, so the reconnect itself reads again.
+    const closed = usagePageOpened();
+    request.mockResolvedValue({ type: "account_limits", report: accountLimits("after") });
+    clients.ready?.({ reconnected: true });
+    await vi.waitFor(() => expect(getUsageState().accountLimits?.sources[0]?.label).toBe("after"));
+    closed();
+  });
+
+  it("takes a restarted daemon's reports after a reconnect, though its revision and clock are behind", () => {
+    const client = switchClient("b");
+    const report = (label: string, revision: number, checkedAt: string): AccountLimitsReport => ({
+      ...stamped(label, checkedAt),
+      config_revision: revision,
+    });
+    // The old daemon's clock ran an hour fast; an edit raised its revision.
+    pushed?.(report("old daemon", 1_000, "2026-12-01T10:00:00Z"), client);
+    proxied?.({ type: "profiles_changed", profiles: [], config_revision: 1_001 });
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    pushed?.(report("old daemon, refreshed", 1_001, "2026-12-01T10:01:00Z"), client);
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+
+    // A first ready is not a reconnect: nothing changes.
+    clients.ready?.({ reconnected: false });
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+
+    // The clock is corrected and the daemon restarts: the transport
+    // reconnects, and the new daemon's revision and times are both lower.
+    clients.ready?.({ reconnected: true });
+    expect(getUsageState().accountLimitsLoadedAt).toBeNull();
+    pushed?.(report("restarted", 900, "2026-12-01T09:05:00Z"), client);
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("restarted");
+    expect(getUsageState().accountLimitsLoadedAt).not.toBeNull();
+    // From then on the usual order holds again.
+    pushed?.(report("delayed", 900, "2026-12-01T09:04:00Z"), client);
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("restarted");
+    proxied?.({ type: "profiles_changed", profiles: [], config_revision: 901 });
+    pushed?.(report("pre-edit", 900, "2026-12-01T09:06:00Z"), client);
+    expect(getUsageState().accountLimits?.sources[0]?.label).toBe("restarted");
   });
 });

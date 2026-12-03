@@ -12,7 +12,13 @@ export type ProxyEvent = { "type": "profiles_changed",
 /**
  * The new list, without secrets.
  */
-profiles: Array<ProxyProfile>, } | { "type": "profile_tested", 
+profiles: Array<ProxyProfile>, 
+/**
+ * The daemon's proxy configuration revision after this change; it
+ * only grows, across restarts too. An account-limits report carries
+ * the revision it was checked against. Absent from an older daemon.
+ */
+config_revision?: number, } | { "type": "profile_tested", 
 /**
  * Profile that was tested.
  */

@@ -723,6 +723,7 @@
     "checkAgain": "再確認",
     "status": {
       "notInstalled": "未インストール",
+      "versionUnavailable": "インストール済み · バージョンの応答がありませんでした",
       "updateAvailable": "アップデートあり",
       "latestUnknown": "最新バージョン不明",
       "upToDate": "最新"
@@ -1114,7 +1115,17 @@
     "observed_other": "上限を {{count}} 件検出",
     "failoverOn": "フェイルオーバー オン",
     "failoverOff": "フェイルオーバー オフ",
-    "savePolicy": "ポリシーを保存"
+    "savePolicy": "ポリシーを保存",
+    "accountLimits": "アカウントの上限",
+    "checkLimits": "アカウントの上限を確認",
+    "checkLimitsHint": "h4rn がバックグラウンドで各アカウントを読み取る間隔",
+    "checkLimitsAdminOnly": "これを変更できるのは管理者権限を持つデバイスだけです",
+    "interval": {
+      "off": "オフ",
+      "one_minute": "1 分ごと",
+      "five_minutes": "5 分ごと",
+      "fifteen_minutes": "15 分ごと"
+    }
   },
   "forges": {
     "title": "Forge",

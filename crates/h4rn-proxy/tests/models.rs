@@ -297,6 +297,7 @@ mod cached {
                 access_keys: Vec::new(),
                 default: true,
             })
+            .await
             .expect("profile")
             .id;
         let started = std::time::Instant::now();
@@ -331,6 +332,7 @@ mod cached {
                     access_keys: Vec::new(),
                     default: true,
                 })
+                .await
                 .expect("profile")
                 .id;
             service.models(&id, None).await.expect("models");
@@ -371,6 +373,7 @@ mod cached {
                     ..h4rn_protocol::ProxyProfilePatch::empty()
                 },
             )
+            .await
             .expect("update");
         assert!(service.cached_models(&id, None).is_none());
         service.catalogs_persisted().await;
@@ -414,6 +417,7 @@ mod cached {
         let service = open(dir.path());
         let id = service
             .add_profile(draft(server.uri()))
+            .await
             .expect("profile")
             .id;
         let mut events = service.subscribe();
@@ -453,7 +457,11 @@ mod cached {
         serving(&new, "new-model", Duration::ZERO).await;
         let dir = tempfile::tempdir().expect("tempdir");
         let service = Arc::new(open(dir.path()));
-        let id = service.add_profile(draft(old.uri())).expect("profile").id;
+        let id = service
+            .add_profile(draft(old.uri()))
+            .await
+            .expect("profile")
+            .id;
         let mut events = service.subscribe();
 
         let read = tokio::spawn({
@@ -472,6 +480,7 @@ mod cached {
                     ..h4rn_protocol::ProxyProfilePatch::empty()
                 },
             )
+            .await
             .expect("update");
 
         let catalog = read.await.expect("join").expect("models");
@@ -499,7 +508,11 @@ mod cached {
         serving(&new, "new-model", Duration::ZERO).await;
         let dir = tempfile::tempdir().expect("tempdir");
         let service = Arc::new(open(dir.path()));
-        let id = service.add_profile(draft(old.uri())).expect("profile").id;
+        let id = service
+            .add_profile(draft(old.uri()))
+            .await
+            .expect("profile")
+            .id;
 
         let read = tokio::spawn({
             let service = Arc::clone(&service);
@@ -516,6 +529,7 @@ mod cached {
                     ..h4rn_protocol::ProxyProfilePatch::empty()
                 },
             )
+            .await
             .expect("update");
 
         let catalog = read
@@ -577,6 +591,7 @@ mod cached {
             let service = open(dir.path());
             let id = service
                 .add_profile(two_key_draft(server.uri(), &main, &cheap))
+                .await
                 .expect("profile")
                 .id;
             let first = service.models(&id, None).await.expect("first key");
@@ -616,6 +631,7 @@ mod cached {
                     ..h4rn_protocol::ProxyProfilePatch::empty()
                 },
             )
+            .await
             .expect("remove key");
         assert!(service.cached_models(&id, Some("k1")).is_none());
     }
@@ -650,6 +666,7 @@ mod cached {
         let service = open(dir.path());
         let id = service
             .add_profile(two_key_draft(server.uri(), &main, &cheap))
+            .await
             .expect("profile")
             .id;
         let policy = h4rn_protocol::ProxyFailoverPolicy::default();
@@ -679,6 +696,7 @@ mod cached {
             let service = open(dir.path());
             service
                 .add_profile(draft("https://proxy.example".into()))
+                .await
                 .expect("profile")
                 .id
         };
@@ -745,6 +763,7 @@ mod cached {
                 api_key: Some(restricted.clone()),
                 ..draft(server.uri())
             })
+            .await
             .expect("profile")
             .id;
         let catalog = service.models(&id, None).await.expect("models");

@@ -1,9 +1,11 @@
-import type { UsageBucketPoint } from "@/gen";
+import type { AccountLimit, AccountLimitMachine, LimitWindow, UsageBucketPoint } from "@/gen";
 import {
   activeLocale,
   formatClock,
   formatClockUnit,
+  formatCountdown,
   formatDateTime,
+  formatList,
   formatNumber,
   i18n,
 } from "@/lib/i18n";
@@ -112,4 +114,215 @@ export function countdownPrecise(iso: string | null, now = Date.now()): string {
   const delta = then - now;
   if (delta <= 0) return i18n.t("usage:time.now");
   return formatClock(Math.ceil(delta / 1000));
+}
+
+/**
+ * How much of a window is used, 0–100: the provider's percentage, else the
+ * share of a credit metric's allowance. `null` when neither is reported.
+ */
+export function windowUsedPercent(window: LimitWindow): number | null {
+  if (window.used_percent !== null && Number.isFinite(window.used_percent)) {
+    return Math.max(0, Math.min(100, window.used_percent));
+  }
+  if (window.used !== null && window.limit !== null && window.limit > 0) {
+    return Math.max(0, Math.min(100, (window.used / window.limit) * 100));
+  }
+  return null;
+}
+
+/**
+ * How much of a window is left, as a whole percent. A sliver left never
+ * rounds to 0 % and a sliver used never rounds to 100 %, so the figure only
+ * says "empty" or "untouched" when it is.
+ */
+export function windowRemainingPercent(window: LimitWindow): number | null {
+  const used = windowUsedPercent(window);
+  if (used === null) return null;
+  const left = 100 - used;
+  if (left <= 0) return 0;
+  if (left >= 100) return 100;
+  return Math.max(1, Math.min(99, Math.round(left)));
+}
+
+/** Amber when a quarter or less is left, red when nothing is. */
+export function limitTone(remaining: number | null): "" | "warn" | "danger" {
+  if (remaining === null) return "";
+  if (remaining <= 0) return "danger";
+  if (remaining <= 25) return "warn";
+  return "";
+}
+
+/** A window's length as a name: "5-hour", "Daily", "Weekly", "3-day", "Monthly". */
+export function windowSpanName(minutes: number): string {
+  const t = i18n.t.bind(i18n);
+  if (minutes === 1440) return t("usage:accountLimits.window.daily");
+  if (minutes === 10_080) return t("usage:accountLimits.window.weekly");
+  if (minutes >= 40_320 && minutes <= 44_640) return t("usage:accountLimits.window.monthly");
+  if (minutes % 1440 === 0) {
+    return t("usage:accountLimits.window.days", { count: minutes / 1440 });
+  }
+  if (minutes % 60 === 0) return t("usage:accountLimits.window.hours", { count: minutes / 60 });
+  return t("usage:accountLimits.window.minutes", { count: minutes });
+}
+
+/** Words Antigravity's quota buckets use after the family, worded here. */
+const ANTIGRAVITY_PARTS: Record<
+  string,
+  "daily" | "weekly" | "monthly" | "quota" | "reportedQuota"
+> = {
+  daily: "daily",
+  weekly: "weekly",
+  monthly: "monthly",
+  quota: "quota",
+  "reported quota": "reportedQuota",
+};
+
+/**
+ * An Antigravity window: the model family first, then the span ("Gemini ·
+ * 5-hour", "Claude & GPT · Weekly"). The family keeps the provider's name;
+ * the "(shared)" the daemon adds to the Claude and GPT bucket is dropped,
+ * since one meter for both already says so.
+ */
+function antigravityWindowName(window: LimitWindow, label: string): string {
+  const t = i18n.t.bind(i18n);
+  const family = (raw: string) => raw.replace(/\s*\(shared\)\s*$/i, "").trim();
+  const known = window.kind === "session" || window.kind === "weekly" || window.kind === "daily";
+  if (known && window.window_minutes) {
+    return t("usage:accountLimits.window.family", {
+      family: family(label),
+      window: windowSpanName(window.window_minutes),
+    });
+  }
+  const split = label.lastIndexOf(" · ");
+  if (split < 0) return family(label);
+  const part = label.slice(split + 3).trim();
+  const key = ANTIGRAVITY_PARTS[part.toLowerCase()];
+  return t("usage:accountLimits.window.family", {
+    family: family(label.slice(0, split)),
+    window: key ? t(`usage:accountLimits.window.${key}`) : part,
+  });
+}
+
+/**
+ * What a window is called. Known ids and lengths are worded here; anything
+ * else keeps the provider's own label (a model, a plugin metric). `provider`
+ * picks a provider's own naming, Antigravity's family-first one.
+ */
+export function windowName(window: LimitWindow, provider?: string): string {
+  const t = i18n.t.bind(i18n);
+  const { id, label } = window;
+  if (provider === "antigravity" && label) return antigravityWindowName(window, label);
+  if (id === "five_hour") return windowSpanName(300);
+  if (id === "seven_day") return windowSpanName(10_080);
+  if (id.startsWith("seven_day:")) {
+    return t("usage:accountLimits.window.scoped", {
+      window: windowSpanName(10_080),
+      scope: label ?? id.slice("seven_day:".length),
+    });
+  }
+  if (id === "extra_usage") return t("usage:accountLimits.window.extraUsage");
+  if (window.kind === "credits") return label ?? t("usage:accountLimits.window.credits");
+  const span = window.window_minutes ? windowSpanName(window.window_minutes) : null;
+  if (label) {
+    // An extra Codex limit names itself and keeps one id per window length.
+    const part = id.slice(id.lastIndexOf(":") + 1);
+    const perWindow = id.includes(":") && (part === "primary" || part === "secondary");
+    return perWindow && span
+      ? t("usage:accountLimits.window.scoped", { window: span, scope: label })
+      : label;
+  }
+  return span ?? t(`usage:accountLimits.window.${window.kind}`);
+}
+
+/** A currency code reads as money; any other unit is written after the number. */
+function isCurrency(unit: string | null): unit is string {
+  if (!unit || !/^[A-Z]{3}$/.test(unit)) return false;
+  try {
+    new Intl.NumberFormat("en", { style: "currency", currency: unit });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function amount(value: number, unit: string | null): string {
+  const fraction = Number.isInteger(value) ? 0 : 2;
+  if (isCurrency(unit)) {
+    return formatNumber(value, {
+      style: "currency",
+      currency: unit,
+      currencyDisplay: "narrowSymbol",
+      minimumFractionDigits: fraction,
+      maximumFractionDigits: fraction,
+    });
+  }
+  return formatNumber(value, { maximumFractionDigits: 2 });
+}
+
+/**
+ * What is left of a credit metric ("$12.40 of $20 left", "300 of 500 requests
+ * left"), or `null` for a window that only reports a percentage.
+ */
+export function windowAmountLeft(window: LimitWindow): string | null {
+  if (window.used === null || window.limit === null || window.limit <= 0) return null;
+  const left = Math.max(0, window.limit - window.used);
+  const values = { left: amount(left, window.unit), limit: amount(window.limit, window.unit) };
+  if (window.unit && !isCurrency(window.unit)) {
+    return i18n.t("usage:accountLimits.amountLeftUnit", { ...values, unit: window.unit });
+  }
+  return i18n.t("usage:accountLimits.amountLeft", values);
+}
+
+/** How long until a window resets: "14m", "2h 14m", "4d 6h"; `null` once due or unknown. */
+export function resetCountdown(iso: string | null, now = Date.now()): string | null {
+  if (!iso) return null;
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then) || then <= now) return null;
+  return formatCountdown((then - now) / 1000);
+}
+
+/**
+ * A machine as the Limits view names it: the answering daemon's own one is
+ * "this machine" whatever connect calls it; one without a name is "another
+ * machine".
+ */
+export function machineName(machine: AccountLimitMachine, start = false): string {
+  const t = i18n.t.bind(i18n);
+  if (machine.local) {
+    return start
+      ? t("usage:accountLimits.thisMachine")
+      : t("usage:accountLimits.thisMachineInline");
+  }
+  if (machine.label) return machine.label;
+  return start
+    ? t("usage:accountLimits.otherMachine")
+    : t("usage:accountLimits.otherMachineInline");
+}
+
+/**
+ * Where else an account was found, as one short phrase: "Also on orion",
+ * "Also on orion, atlas", "Also via home", "Also on orion, via home". A
+ * machine's own CLIs read as the machine; a proxy profile reads as the
+ * profile. `null` when the account was found only where it is listed.
+ */
+export function alsoOnText(account: AccountLimit): string | null {
+  const machines: string[] = [];
+  const proxies: string[] = [];
+  for (const sighting of account.also_in) {
+    if (sighting.kind === "proxy") {
+      const name = sighting.label || sighting.source_id;
+      if (name && !proxies.includes(name)) proxies.push(name);
+    } else {
+      const name = machineName(sighting.machine);
+      if (!machines.includes(name)) machines.push(name);
+    }
+  }
+  const t = i18n.t.bind(i18n);
+  const list = (names: string[]) => formatList(names, "conjunction", "narrow");
+  if (machines.length > 0 && proxies.length > 0) {
+    return t("usage:accountLimits.alsoOnVia", { machines: list(machines), proxies: list(proxies) });
+  }
+  if (machines.length > 0) return t("usage:accountLimits.alsoOn", { machines: list(machines) });
+  if (proxies.length > 0) return t("usage:accountLimits.alsoVia", { proxies: list(proxies) });
+  return null;
 }

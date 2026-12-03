@@ -22,6 +22,7 @@
 
 #![deny(missing_docs)]
 
+pub mod account_limits;
 pub mod acp_agents;
 pub mod alerts;
 pub mod auth;

@@ -63,6 +63,8 @@ use crate::{
 mod limit;
 mod protocol;
 
+pub(crate) use limit::parse_reset_time as parse_codex_reset;
+
 pub use protocol::{ApprovalRequest, CodexParser, approval_from_request, approval_response};
 
 /// Environment key for the MCP hub bearer token.
@@ -135,6 +137,13 @@ impl Harness for CodexHarness {
         self.install.clone().or_else(detect_codex)
     }
 
+    fn detect_install(&self) -> crate::Detection {
+        match &self.install {
+            Some(install) => crate::Detection::Installed(install.clone()),
+            None => detect_codex_install(),
+        }
+    }
+
     fn native_fork_scope(&self) -> Option<crate::NativeFork> {
         // `thread/fork` takes `lastTurnId`, so Codex copies the conversation
         // through the named turn and leaves later turns out.
@@ -150,6 +159,13 @@ impl Harness for CodexHarness {
         install: &HarnessInstall,
     ) -> Result<Vec<h4rn_protocol::HarnessModel>, HarnessError> {
         crate::models::probe_codex(&install.path, SCRUBBED_ENV).await
+    }
+
+    async fn read_account_limits(
+        &self,
+        install: &HarnessInstall,
+    ) -> Result<h4rn_protocol::AccountLimit, HarnessError> {
+        crate::account_limits::probe_codex_limits(&install.path, SCRUBBED_ENV).await
     }
 
     async fn start_session(
@@ -1625,18 +1641,18 @@ pub fn build_turn_input(text: &str, attachments: &[AttachmentRef]) -> Vec<Value>
 /// locations (`~/.local/bin`, `~/.bun/bin`, `~/.npm-global/bin`, and on Windows
 /// `%APPDATA%\npm`). The first candidate that answers `codex --version` wins.
 pub fn detect_codex() -> Option<HarnessInstall> {
-    for directory in candidate_dirs() {
-        for name in candidate_names() {
-            let path = directory.join(name);
-            if !path.is_file() {
-                continue;
-            }
-            if let Some(version) = probe_version(&path) {
-                return Some(HarnessInstall { path, version });
-            }
-        }
-    }
-    None
+    detect_codex_install().install()
+}
+
+/// Like [`detect_codex`], telling a CLI that did not answer `--version` in time
+/// from one that is not there.
+pub fn detect_codex_install() -> crate::Detection {
+    let candidates = candidate_dirs().into_iter().flat_map(|directory| {
+        candidate_names()
+            .into_iter()
+            .map(move |name| directory.join(name))
+    });
+    crate::versions::detect_first(candidates, probe_version)
 }
 
 fn candidate_dirs() -> Vec<PathBuf> {
@@ -1651,16 +1667,17 @@ fn candidate_names() -> Vec<&'static str> {
     }
 }
 
-fn probe_version(path: &Path) -> Option<String> {
-    let output = cli_command(path).arg("--version").output().ok()?;
+fn probe_version(path: &Path) -> Result<Option<String>, crate::versions::VersionError> {
+    let output = {
+        let mut command = cli_command(path);
+        command.arg("--version");
+        crate::versions::run_version(command, crate::versions::VERSION_TIMEOUT)?
+    };
     if !output.status.success() {
-        return None;
+        return Ok(None);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    if let Some(version) = parse_version(&stdout) {
-        return Some(version);
-    }
-    parse_version(&String::from_utf8_lossy(&output.stderr))
+    Ok(parse_version(&stdout).or_else(|| parse_version(&String::from_utf8_lossy(&output.stderr))))
 }
 
 fn cli_command(path: &Path) -> std::process::Command {
@@ -1779,7 +1796,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("codex");
         crate::test_scripts::write_script(&path, "#!/bin/sh\necho 'codex-cli 0.168.0'\n");
-        assert_eq!(probe_version(&path).as_deref(), Some("0.168.0"));
+        assert_eq!(probe_version(&path), Ok(Some("0.168.0".to_owned())));
     }
 
     #[test]

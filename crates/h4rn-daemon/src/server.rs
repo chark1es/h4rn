@@ -116,6 +116,8 @@ pub struct AppState {
     pub harness_versions: Arc<crate::harness_versions::HarnessVersionService>,
     /// Cached harness model lists and their detection.
     pub harness_models: Arc<crate::harness_models::HarnessModelService>,
+    /// Account limits for the Usage page (ADR-064).
+    pub account_limits: Arc<crate::account_limits::AccountLimitService>,
     /// User-configured local ACP agents.
     pub acp_agents: Arc<crate::acp_agents::AcpAgentService>,
     /// Registered sidebar projects.
@@ -1682,6 +1684,23 @@ impl Connection {
         let result: Result<ResponseBody, ProtoError> = match handlers::Service::of(&body) {
             // A probe starts a process and can take seconds. It answers from its
             // own task, so this socket keeps serving frames meanwhile.
+            // A Limits read can wait on CLIs, proxies and connect for tens
+            // of seconds; it answers from its own task too, so a prompt or a
+            // usage read sent meanwhile on this socket is not held behind it.
+            Some(_) if handlers::account_limits::defers_reply(&body) => {
+                let state = self.state.clone();
+                let tx = self.tx.clone();
+                let frame_limit = self.frame_limit();
+                tokio::spawn(async move {
+                    let frame = match handlers::account_limits::handle_deferred(&state, body).await
+                    {
+                        Ok(body) => response_frame(id, body, frame_limit),
+                        Err(error) => error_frame(id, error),
+                    };
+                    let _ = tx.send(Outbound::Text(frame)).await;
+                });
+                return None;
+            }
             Some(_) if handlers::acp_agents::defers_reply(&body) => {
                 let state = self.state.clone();
                 let tx = self.tx.clone();
@@ -1730,6 +1749,7 @@ impl Connection {
                             hosts: self.state.hosts.client_summaries(),
                             daemon_timezone: crate::schedules::daemon_timezone().1,
                             thread_lifecycle: h4rn_protocol::THREAD_LIFECYCLE,
+                            account_limits: true,
                         })
                     }
                 }
@@ -3499,5 +3519,241 @@ mod tests {
             }
             other => panic!("unexpected frame: {other:?}"),
         }
+    }
+
+    /// A Noise session's send side behind the writer: every message the
+    /// writer sends is admitted (or refused) exactly as the paired transport
+    /// would, and its size is kept.
+    struct PairedSink {
+        session: Arc<std::sync::Mutex<h4rn_transport::SessionLayer>>,
+        admitted: Arc<std::sync::Mutex<Vec<Result<String, String>>>>,
+    }
+
+    impl Sink<Message> for PairedSink {
+        type Error = std::io::Error;
+
+        fn poll_ready(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: std::pin::Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            if let Message::Text(text) = item {
+                let admitted = self
+                    .session
+                    .lock()
+                    .expect("session")
+                    .enqueue(h4rn_transport::AppFrame::text(text.as_str()), 0)
+                    .map(|()| text.as_str().to_owned())
+                    .map_err(|error| error.to_string());
+                self.admitted.lock().expect("admitted").push(admitted);
+            }
+            Ok(())
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    impl futures::Stream for PairedSink {
+        type Item = Result<Message, std::io::Error>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::task::Poll::Ready(None)
+        }
+    }
+
+    /// One machine's snapshot at connect's caps: a 160-credential proxy pool
+    /// with four windows each (the round-six review's reproduction).
+    fn pool_report(pool: u32) -> h4rn_protocol::AccountLimitsReport {
+        use h4rn_protocol::{
+            AccountLimit, AccountLimitSource, AccountLimitSourceKind, AccountLimitsReport,
+            HarnessKind, LimitWindow, LimitWindowKind,
+        };
+        let at: chrono::DateTime<chrono::Utc> = "2026-12-02T18:30:00Z".parse().expect("time");
+        let windows = [
+            ("five_hour", LimitWindowKind::Session, None, 300),
+            ("seven_day", LimitWindowKind::Weekly, None, 10080),
+            (
+                "seven_day:sonnet",
+                LimitWindowKind::Weekly,
+                Some("Sonnet"),
+                10080,
+            ),
+            (
+                "seven_day:opus",
+                LimitWindowKind::Weekly,
+                Some("Opus"),
+                10080,
+            ),
+        ];
+        AccountLimitsReport {
+            checked_at: at,
+            sources: vec![AccountLimitSource {
+                id: format!("proxy_profile_{pool}"),
+                label: format!("Team Claude pool {pool}"),
+                kind: AccountLimitSourceKind::Proxy,
+                hub: Some(format!("{pool:064x}")),
+                harnesses: vec![HarnessKind::ClaudeCode],
+                checked_at: at,
+                accounts: (0..160)
+                    .map(|i| AccountLimit {
+                        id: format!("{i:016x}"),
+                        identity: Some(format!("claude:email:{:064x}", pool * 1000 + i)),
+                        provider: "claude".into(),
+                        harness: Some(HarnessKind::ClaudeCode),
+                        label: Some(format!("developer-{pool}-{i}@example.test")),
+                        plan: Some("Max".into()),
+                        checked_at: at,
+                        windows: windows
+                            .iter()
+                            .map(|(id, kind, label, minutes)| LimitWindow {
+                                id: (*id).into(),
+                                kind: *kind,
+                                label: label.map(str::to_owned),
+                                window_minutes: Some(*minutes),
+                                used_percent: Some(12.5),
+                                resets_at: Some("2026-12-03T05:30:00Z".parse().expect("time")),
+                                ..Default::default()
+                            })
+                            .collect(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_limits_report_over_one_paired_frame_is_sent_in_chunks_that_each_fit() {
+        use crate::account_limits::merge::{ThisMachine, merge};
+        use h4rn_protocol::{AccountLimitsMachineSnapshot, AccountLimitsRemoteState};
+
+        // Three machines, each with its own 160-credential pool at connect's
+        // caps: the merged report is far over one 512 KiB transport frame.
+        let local = pool_report(1);
+        let peers: Vec<_> = (2..=3)
+            .map(|pool| AccountLimitsMachineSnapshot {
+                machine_id: format!("bad0a00a-8900-4000-8000-{pool:012}"),
+                machine_name: format!("Team host {pool}"),
+                received_at: local.checked_at,
+                stale: false,
+                report: pool_report(pool),
+            })
+            .collect();
+        for snapshot in std::iter::once(&local).chain(peers.iter().map(|peer| &peer.report)) {
+            let size = serde_json::to_vec(snapshot).expect("snapshot").len();
+            assert!(size < h4rn_protocol::ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES);
+        }
+        let merged = merge(
+            &local,
+            &ThisMachine {
+                id: "bad0a00a-8900-4000-8000-000000000001".into(),
+                label: "Team host 1".into(),
+            },
+            &peers,
+            Some(AccountLimitsRemoteState::Ok),
+        );
+
+        // Both outbound paths, serialized exactly as the server does: the
+        // `GetAccountLimits` reply and the forwarder's live frame. Then an
+        // unrelated small reply, which a closed session would never carry.
+        let reply = response_frame(
+            42,
+            ResponseBody::AccountLimits {
+                report: merged.clone(),
+            },
+            Some(MAX_RESPONSE_BYTES),
+        );
+        let pushed = serde_json::to_string(&ServerFrame::AccountLimitsChanged {
+            report: merged.clone(),
+        })
+        .expect("live frame");
+        let after = response_frame(43, ResponseBody::Hosts { hosts: Vec::new() }, None);
+        for frame in [&reply, &pushed] {
+            assert!(
+                frame.len() > h4rn_transport::DEFAULT_MAX_FRAME_BYTES,
+                "the report is meant to exceed one paired frame ({} bytes)",
+                frame.len()
+            );
+        }
+
+        // The paired connection's real writer, sending into a real session.
+        let session = Arc::new(std::sync::Mutex::new(h4rn_transport::SessionLayer::new()));
+        let admitted = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (sink, _stream) = futures::StreamExt::split(PairedSink {
+            session: Arc::clone(&session),
+            admitted: Arc::clone(&admitted),
+        });
+        let (tx, rx) = mpsc::channel(8);
+        let writer = tokio::spawn(writer_loop(
+            sink,
+            rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Notify::new()),
+            Arc::new(AtomicU64::new(0)),
+            true,
+        ));
+        for frame in [&reply, &pushed, &after] {
+            tx.send(Outbound::Text(frame.clone())).await.expect("queue");
+        }
+        drop(tx);
+        writer.await.expect("writer");
+
+        // Every message the session was handed fit one frame, so none was
+        // refused (a refusal closes the whole paired session).
+        let admitted = admitted.lock().expect("admitted").clone();
+        let mut sent = Vec::new();
+        for result in admitted {
+            match result {
+                Ok(text) => sent.push(text),
+                Err(error) => panic!("the paired session refused a frame: {error}"),
+            }
+        }
+        assert!(sent.len() > 3, "the report went out in chunks");
+        for text in &sent {
+            assert!(
+                text.len() <= MAX_RESPONSE_BYTES,
+                "{} bytes is over one paired frame",
+                text.len()
+            );
+        }
+
+        // Joined the way the client joins them, the frames are the reply,
+        // the live frame and the unrelated reply, each whole.
+        let mut frames = Vec::new();
+        let mut joining: Option<String> = None;
+        for text in sent {
+            let value: serde_json::Value = serde_json::from_str(&text).expect("frame JSON");
+            if value["kind"] != "chunk" {
+                frames.push(text);
+                continue;
+            }
+            let data = value["data"].as_str().expect("chunk data");
+            let buffer = joining.get_or_insert_with(String::new);
+            buffer.push_str(data);
+            if value["last"] == true {
+                frames.extend(joining.take());
+            }
+        }
+        assert_eq!(frames, [reply, pushed, after]);
     }
 }

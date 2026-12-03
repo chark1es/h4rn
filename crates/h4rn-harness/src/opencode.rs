@@ -175,11 +175,42 @@ impl Harness for OpenCodeHarness {
         self.install.clone().or_else(detect_opencode)
     }
 
+    fn detect_install(&self) -> crate::Detection {
+        match &self.install {
+            Some(install) => crate::Detection::Installed(install.clone()),
+            None => detect_opencode_install(),
+        }
+    }
+
     async fn list_models(
         &self,
         install: &HarnessInstall,
     ) -> Result<Vec<h4rn_protocol::HarnessModel>, HarnessError> {
         crate::models::probe_opencode(&install.path, SCRUBBED_ENV).await
+    }
+
+    /// The OpenCode Go subscription's limits (ADR-065), read from
+    /// `opencode.ai` with the Go key OpenCode keeps; no Go key leaves
+    /// OpenCode out of the local account limits.
+    async fn read_account_limits(
+        &self,
+        _install: &HarnessInstall,
+    ) -> Result<h4rn_protocol::AccountLimit, HarnessError> {
+        use crate::account_limits::opencode_go;
+        let Some(env) = opencode_go::OpencodeGoEnv::from_process() else {
+            return Err(HarnessError::Unsupported {
+                harness: self.kind(),
+                feature: "OpenCode Go limits without a home folder".into(),
+            });
+        };
+        let http = reqwest::Client::builder()
+            .timeout(opencode_go::TIMEOUT)
+            .build()
+            .map_err(|_| HarnessError::Transport {
+                harness: self.kind(),
+                message: "could not build an HTTP client".into(),
+            })?;
+        opencode_go::read_opencode_go(&env, &http, opencode_go::USAGE_URL).await
     }
 
     async fn start_session(
@@ -800,18 +831,18 @@ pub fn mcp_payload(spec: &SessionSpec) -> Option<Value> {
 
 /// Detects an `opencode` installation on this host.
 pub fn detect_opencode() -> Option<HarnessInstall> {
-    for directory in candidate_dirs() {
-        for name in candidate_names() {
-            let path = directory.join(name);
-            if !path.is_file() {
-                continue;
-            }
-            if let Some(version) = probe_version(&path) {
-                return Some(HarnessInstall { path, version });
-            }
-        }
-    }
-    None
+    detect_opencode_install().install()
+}
+
+/// Like [`detect_opencode`], telling a CLI that did not answer `--version` in time
+/// from one that is not there.
+pub fn detect_opencode_install() -> crate::Detection {
+    let candidates = candidate_dirs().into_iter().flat_map(|directory| {
+        candidate_names()
+            .into_iter()
+            .map(move |name| directory.join(name))
+    });
+    crate::versions::detect_first(candidates, probe_version)
 }
 
 async fn handshake(
@@ -1323,16 +1354,17 @@ fn candidate_names() -> Vec<&'static str> {
     }
 }
 
-fn probe_version(path: &Path) -> Option<String> {
-    let output = cli_command(path).arg("--version").output().ok()?;
+fn probe_version(path: &Path) -> Result<Option<String>, crate::versions::VersionError> {
+    let output = {
+        let mut command = cli_command(path);
+        command.arg("--version");
+        crate::versions::run_version(command, crate::versions::VERSION_TIMEOUT)?
+    };
     if !output.status.success() {
-        return None;
+        return Ok(None);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    if let Some(version) = parse_version(&stdout) {
-        return Some(version);
-    }
-    parse_version(&String::from_utf8_lossy(&output.stderr))
+    Ok(parse_version(&stdout).or_else(|| parse_version(&String::from_utf8_lossy(&output.stderr))))
 }
 
 fn cli_command(path: &Path) -> std::process::Command {

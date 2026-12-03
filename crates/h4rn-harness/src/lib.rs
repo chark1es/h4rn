@@ -26,6 +26,7 @@ use h4rn_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+pub mod account_limits;
 pub mod acp;
 mod acp_agent;
 mod antigravity;
@@ -70,9 +71,9 @@ pub use codex::{
     detect_codex,
 };
 pub use fake::{
-    EventInjector, FakeHarness, FakeModels, FakeSession, Gate, InterruptCount, McpInjection,
-    RewindSpecs, SendCount, SentPrompts, SessionCount, SessionEfforts, SessionMcp, SessionModels,
-    SessionSettings, SessionStarts, SettingChange, StartSpec, SteerCount, test_spec,
+    EventInjector, FakeAccountLimits, FakeHarness, FakeModels, FakeSession, Gate, InterruptCount,
+    McpInjection, RewindSpecs, SendCount, SentPrompts, SessionCount, SessionEfforts, SessionMcp,
+    SessionModels, SessionSettings, SessionStarts, SettingChange, StartSpec, SteerCount, test_spec,
 };
 pub use homes::{HomeError, harness_home, home_variable, resolve_home};
 pub use opencode::{
@@ -858,6 +859,29 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
     }
 }
 
+/// What looking for a harness's CLI found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Detection {
+    /// Installed; it reported its version.
+    Installed(HarnessInstall),
+    /// Not on this host, or no copy of it could report a version.
+    Missing,
+    /// A copy is on disk but did not answer `--version` in time
+    /// ([`versions::VERSION_TIMEOUT`]): it may only be slow, so this is not
+    /// "not installed".
+    TimedOut,
+}
+
+impl Detection {
+    /// The install, when one answered.
+    pub fn install(self) -> Option<HarnessInstall> {
+        match self {
+            Self::Installed(install) => Some(install),
+            Self::Missing | Self::TimedOut => None,
+        }
+    }
+}
+
 /// A harness adapter.
 #[async_trait]
 pub trait Harness: Send + Sync {
@@ -866,6 +890,14 @@ pub trait Harness: Send + Sync {
 
     /// Detects an installation on this host.
     fn detect(&self) -> Option<HarnessInstall>;
+
+    /// Like [`Self::detect`], telling a CLI that did not answer
+    /// `--version` in time from one that is not there. Adapters whose
+    /// detection cannot time out keep this default.
+    fn detect_install(&self) -> Detection {
+        self.detect()
+            .map_or(Detection::Missing, Detection::Installed)
+    }
 
     /// Lists the models this harness can run on this host, asking the CLI.
     ///
@@ -881,6 +913,22 @@ pub trait Harness: Send + Sync {
         Err(HarnessError::Unsupported {
             harness: self.kind(),
             feature: "model listing".into(),
+        })
+    }
+
+    /// Reads how much is left on the account this harness's CLI is signed
+    /// in to (ADR-064), asking the CLI without a prompt.
+    ///
+    /// `install` is what [`Self::detect`] just returned. Adapters whose CLI
+    /// has no such read keep this default; the daemon leaves them out of the
+    /// local account limits.
+    async fn read_account_limits(
+        &self,
+        _install: &HarnessInstall,
+    ) -> Result<h4rn_protocol::AccountLimit, HarnessError> {
+        Err(HarnessError::Unsupported {
+            harness: self.kind(),
+            feature: "account limits".into(),
         })
     }
 

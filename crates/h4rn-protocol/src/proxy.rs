@@ -629,6 +629,12 @@ pub enum ProxyEvent {
     ProfilesChanged {
         /// The new list, without secrets.
         profiles: Vec<ProxyProfile>,
+        /// The daemon's proxy configuration revision after this change; it
+        /// only grows, across restarts too. An account-limits report carries
+        /// the revision it was checked against. Absent from an older daemon.
+        #[serde(default)]
+        #[ts(as = "Option<f64>", optional)]
+        config_revision: u64,
     },
     /// A profile test finished.
     ProfileTested {

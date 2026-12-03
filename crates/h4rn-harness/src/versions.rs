@@ -45,6 +45,115 @@ pub const REGISTRY_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// the listing reports "unknown" rather than holding the daemon's request loop.
 pub const REGISTRY_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// How long a CLI's `--version` may take before it is killed.
+///
+/// Detection runs on a blocking thread; a CLI that hangs (a wrapper waiting
+/// on a network home, a binary mid-update) must not keep that thread or its
+/// own process alive, so the child is killed with its process group and
+/// reaped when this runs out.
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Why a CLI's `--version` gave no output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionError {
+    /// The CLI could not be started.
+    NotStarted,
+    /// It did not exit in time; it was killed. A slow CLI (a wrapper on a
+    /// first run, a home folder on a slow share) is still installed.
+    TimedOut,
+}
+
+/// The first of `candidates` on disk that reports a version through
+/// `probe` (which answers `Ok(None)` for a CLI that ran but reported none).
+/// When none does and one of them timed out, the answer is
+/// [`crate::Detection::TimedOut`], not [`crate::Detection::Missing`].
+pub fn detect_first(
+    candidates: impl IntoIterator<Item = PathBuf>,
+    probe: impl Fn(&Path) -> Result<Option<String>, VersionError>,
+) -> crate::Detection {
+    let mut timed_out = false;
+    for path in candidates {
+        if !path.is_file() {
+            continue;
+        }
+        match probe(&path) {
+            Ok(Some(version)) => {
+                return crate::Detection::Installed(crate::HarnessInstall { path, version });
+            }
+            Err(VersionError::TimedOut) => timed_out = true,
+            Ok(None) | Err(VersionError::NotStarted) => {}
+        }
+    }
+    if timed_out {
+        crate::Detection::TimedOut
+    } else {
+        crate::Detection::Missing
+    }
+}
+
+/// Runs `command` (already carrying its `--version` argument) and answers
+/// its output, or why there is none: it could not be started, or did not
+/// exit within `timeout`.
+///
+/// The child runs in its own process group with its output going to
+/// anonymous files, so nothing is left reading a pipe: on timeout the whole
+/// group is killed and the child reaped before this returns. Blocking; call
+/// it off the async runtime.
+pub fn run_version(
+    mut command: std::process::Command,
+    timeout: Duration,
+) -> Result<std::process::Output, VersionError> {
+    use std::io::{Read, Seek};
+    let not_started = |_| VersionError::NotStarted;
+    let mut stdout = tempfile::tempfile().map_err(not_started)?;
+    let mut stderr = tempfile::tempfile().map_err(not_started)?;
+    command
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone().map_err(not_started)?)
+        .stderr(stderr.try_clone().map_err(not_started)?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(not_started)?;
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => break None,
+        }
+    };
+    let Some(status) = status else {
+        crate::models::kill_tree(child.id());
+        let _ = child.kill();
+        // Reaped here, so no zombie outlives the detection.
+        let _ = child.wait();
+        return Err(VersionError::TimedOut);
+    };
+    let read = |file: &mut std::fs::File| {
+        let mut bytes = Vec::new();
+        let _ = file.rewind();
+        let _ = file.read_to_end(&mut bytes);
+        bytes
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: read(&mut stdout),
+        stderr: read(&mut stderr),
+    })
+}
+
 /// The npm package that ships one harness CLI, when one exists.
 ///
 /// Antigravity has no registry source; callers report its latest version as
@@ -658,6 +767,99 @@ impl UpdateRunner for ProcessUpdateRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_probe_answers_its_output() {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "echo 'codex-cli 1.2.3'"]);
+        let output = run_version(command, Duration::from_secs(5)).expect("output");
+        assert!(output.status.success());
+        assert_eq!(
+            parse_version(&String::from_utf8_lossy(&output.stdout)),
+            Some("1.2.3".into())
+        );
+    }
+
+    /// Whether process `pid` still exists (a zombie counts).
+    #[cfg(unix)]
+    fn alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_version_probe_is_killed_and_reaped_with_its_children() {
+        let dir = tempfile::tempdir().expect("dir");
+        let pids = dir.path().join("pids");
+        // A wrapper that starts a child of its own and waits on it: both
+        // must be gone once the probe gives up.
+        let script = format!("sleep 30 & echo $$ $! > '{}'; wait", pids.display());
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", &script]);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            run_version(command, Duration::from_millis(300)).err(),
+            Some(VersionError::TimedOut)
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let text = std::fs::read_to_string(&pids).expect("pids");
+        let ids: Vec<i32> = text
+            .split_whitespace()
+            .map(|pid| pid.parse().expect("pid"))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        // The wrapper was reaped by the probe; its child, killed with the
+        // group, is reaped by init shortly after.
+        assert!(!alive(ids[0]), "the wrapper was not reaped");
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while alive(ids[1]) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(ids[1]), "the wrapper's child outlived the probe");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_too_slow_to_answer_is_not_reported_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            path
+        };
+        let slow = script("slow", "sleep 5; echo 'codex-cli 1.0.0'");
+        let good = script("good", "echo 'codex-cli 1.2.3'");
+        let broken = script("broken", "exit 1");
+        let absent = dir.path().join("absent");
+        let probe = |path: &Path| {
+            let output = run_version(std::process::Command::new(path), Duration::from_millis(300))?;
+            Ok(output
+                .status
+                .success()
+                .then(|| parse_version(&String::from_utf8_lossy(&output.stdout)))
+                .flatten())
+        };
+        assert_eq!(
+            detect_first([absent.clone(), slow.clone()], probe),
+            crate::Detection::TimedOut
+        );
+        // Another copy that answers wins over the slow one.
+        assert_eq!(
+            detect_first([slow, good.clone()], probe),
+            crate::Detection::Installed(crate::HarnessInstall {
+                path: good,
+                version: "1.2.3".into(),
+            })
+        );
+        // Not there, or there and broken: missing.
+        assert_eq!(
+            detect_first([absent, broken], probe),
+            crate::Detection::Missing
+        );
+    }
 
     /// The real `--version` output of each CLI on a development machine.
     #[test]

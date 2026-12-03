@@ -195,6 +195,39 @@ impl Harness for AntigravityHarness {
         .await
     }
 
+    /// The signed-in Google account's quota (ADR-065), read from Cloud Code
+    /// with the sign-in `agy` saved in the profile the adapter uses.
+    async fn read_account_limits(
+        &self,
+        _install: &HarnessInstall,
+    ) -> Result<h4rn_protocol::AccountLimit, HarnessError> {
+        use crate::account_limits::antigravity as limits;
+        let lookup = |name: &str| std::env::var(name).ok();
+        let Some(profile) = limits::profile_dir(lookup, crate::account_limits::process_home())
+        else {
+            return Err(HarnessError::Unsupported {
+                harness: self.kind(),
+                feature: "Antigravity limits without a home folder".into(),
+            });
+        };
+        let api_key = std::env::var(ENV_GEMINI_API_KEY).is_ok_and(|key| !key.trim().is_empty());
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| HarnessError::Transport {
+                harness: self.kind(),
+                message: "could not build an HTTP client".into(),
+            })?;
+        limits::read_antigravity(
+            &profile,
+            api_key,
+            &http,
+            &limits::Endpoints::default(),
+            chrono::Utc::now(),
+        )
+        .await
+    }
+
     async fn start_session(
         &self,
         spec: SessionSpec,
@@ -297,7 +330,11 @@ fn find_executable(name: &str) -> Option<PathBuf> {
 }
 
 fn version_of(path: &Path) -> Option<String> {
-    let output = Command::new(path).arg("--version").output().ok()?;
+    let output = {
+        let mut command = Command::new(path);
+        command.arg("--version");
+        crate::versions::run_version(command, crate::versions::VERSION_TIMEOUT).ok()?
+    };
     let bytes = if output.stdout.is_empty() {
         output.stderr
     } else {

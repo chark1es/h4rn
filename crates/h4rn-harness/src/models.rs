@@ -119,7 +119,7 @@ impl ProbeChild {
     }
 
     /// The stderr read so far, after a short wait for the rest of it.
-    async fn stderr(&mut self) -> String {
+    pub(crate) async fn stderr(&mut self) -> String {
         if let Some(reader) = self.stderr_reader.as_mut() {
             if tokio::time::timeout(STDERR_GRACE, reader).await.is_ok() {
                 self.stderr_reader = None;
@@ -132,19 +132,19 @@ impl ProbeChild {
     }
 
     /// `error`, with a short redacted tail of the CLI's stderr appended.
-    async fn describe(&mut self, error: HarnessError) -> HarnessError {
+    pub(crate) async fn describe(&mut self, error: HarnessError) -> HarnessError {
         let stderr = self.stderr().await;
         with_stderr(error, &stderr)
     }
 
-    fn take_stdout(&mut self) -> Option<Lines<BufReader<ChildStdout>>> {
+    pub(crate) fn take_stdout(&mut self) -> Option<Lines<BufReader<ChildStdout>>> {
         self.child
             .stdout
             .take()
             .map(|stdout| BufReader::new(stdout).lines())
     }
 
-    async fn write_line(&mut self, value: &Value) -> std::io::Result<()> {
+    pub(crate) async fn write_line(&mut self, value: &Value) -> std::io::Result<()> {
         let stdin = self
             .child
             .stdin
@@ -297,7 +297,7 @@ fn redact(line: &str) -> String {
 
 /// Kills the probe's whole process group.
 #[cfg(unix)]
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     signal_group(pid, GroupSignal::Kill);
 }
 
@@ -307,7 +307,7 @@ fn kill_tree(pid: u32) {
 /// for (dropping a `std::process::Child` neither kills nor blocks on it), and
 /// with `CREATE_NO_WINDOW` so no console flashes up on every model refresh.
 #[cfg(windows)]
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = std::process::Command::new("taskkill")
@@ -320,7 +320,7 @@ fn kill_tree(pid: u32) {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn kill_tree(_pid: u32) {}
+pub(crate) fn kill_tree(_pid: u32) {}
 
 /// The command that runs `program`, going through `cmd /C` for a Windows
 /// `.cmd`/`.bat` shim (npm installs CLIs that way).
@@ -371,21 +371,25 @@ where
     }
 }
 
-fn spawn_error(harness: HarnessKind, program: &Path, error: std::io::Error) -> HarnessError {
+pub(crate) fn spawn_error(
+    harness: HarnessKind,
+    program: &Path,
+    error: std::io::Error,
+) -> HarnessError {
     HarnessError::Spawn {
         harness,
         message: format!("failed to run {}: {error}", program.display()),
     }
 }
 
-fn transport(harness: HarnessKind, message: impl Into<String>) -> HarnessError {
+pub(crate) fn transport(harness: HarnessKind, message: impl Into<String>) -> HarnessError {
     HarnessError::Transport {
         harness,
         message: message.into(),
     }
 }
 
-fn protocol(harness: HarnessKind, message: impl Into<String>) -> HarnessError {
+pub(crate) fn protocol(harness: HarnessKind, message: impl Into<String>) -> HarnessError {
     HarnessError::Protocol {
         harness,
         message: message.into(),
@@ -420,7 +424,7 @@ async fn next_json(
 const CLAUDE_REQUEST_ID: &str = "h4rn-models";
 
 /// `claude -p` flags shared by every model probe.
-const CLAUDE_PROBE_ARGS: &[&str] = &[
+pub(crate) const CLAUDE_PROBE_ARGS: &[&str] = &[
     "-p",
     "--input-format",
     "stream-json",
@@ -441,7 +445,7 @@ const CLAUDE_PROBE_ARGS: &[&str] = &[
 /// hooks, but it never reads OAuth or the keychain, so a signed-in account
 /// would list nothing. `--no-session-persistence` keeps the throwaway
 /// session out of `claude --resume`.
-const CLAUDE_SAFE_MODE: &str = "--safe-mode";
+pub(crate) const CLAUDE_SAFE_MODE: &str = "--safe-mode";
 
 /// Flags an older Claude Code may not know; the probe drops one only when
 /// the CLI names it in an unknown-option error.
@@ -464,20 +468,12 @@ pub(crate) async fn probe_claude(
         loop {
             match claude_initialize(program, scrubbed, &args).await {
                 Err(ProbeFailure::ExitedEarly { stderr }) => {
-                    let rejected = rejected_option(&stderr).and_then(|flag| {
-                        CLAUDE_OPTIONAL_FLAGS
-                            .iter()
-                            .copied()
-                            .find(|known| *known == flag && args.contains(known))
-                    });
-                    let Some(flag) = rejected else {
+                    if !drop_rejected_flag(&mut args, &stderr) {
                         return Err(with_stderr(
                             transport(harness, "the CLI exited before it listed its models"),
                             &stderr,
                         ));
-                    };
-                    tracing::debug!(flag, "claude rejected a probe flag; probing without it");
-                    args.retain(|arg| *arg != flag);
+                    }
                 }
                 Err(ProbeFailure::Failed(error)) => return Err(error),
                 Ok(models) => return Ok(models),
@@ -485,6 +481,25 @@ pub(crate) async fn probe_claude(
         }
     })
     .await
+}
+
+/// Drops the optional probe flag an older Claude Code rejected, from its
+/// unknown-option error. `false` when the exit was about anything else, which
+/// is never retried: a retry without `--safe-mode` would run the person's
+/// hooks.
+pub(crate) fn drop_rejected_flag(args: &mut Vec<&str>, stderr: &str) -> bool {
+    let rejected = rejected_option(stderr).and_then(|flag| {
+        CLAUDE_OPTIONAL_FLAGS
+            .iter()
+            .copied()
+            .find(|known| *known == flag && args.contains(known))
+    });
+    let Some(flag) = rejected else {
+        return false;
+    };
+    tracing::debug!(flag, "claude rejected a probe flag; probing without it");
+    args.retain(|arg| *arg != flag);
+    true
 }
 
 /// The option a CLI rejected, from an `unknown option '--flag'` error
@@ -754,7 +769,7 @@ async fn codex_exchange(child: &mut ProbeChild) -> Result<Vec<HarnessModel>, Har
 const CODEX_CONFIG_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Waits for the JSON-RPC response with `id`, skipping notifications.
-async fn codex_result(
+pub(crate) async fn codex_result(
     harness: HarnessKind,
     lines: &mut Lines<BufReader<ChildStdout>>,
     id: u64,

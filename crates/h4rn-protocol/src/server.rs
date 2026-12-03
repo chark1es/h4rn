@@ -20,6 +20,12 @@ fn legacy_thread_lifecycle() -> u32 {
     1
 }
 
+/// An older daemon does not say whether the connection may edit a setting;
+/// the client offers it and goes back if the daemon refuses.
+fn editable_by_default() -> bool {
+    true
+}
+
 /// One frame sent by the daemon.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -69,6 +75,17 @@ pub enum ServerFrame {
     UsageEvent {
         /// The tick, limit status or schedule change.
         event: crate::usage::UsageStreamEvent,
+    },
+    /// A fresh account-limits report, outside the durable log (ADR-065).
+    ///
+    /// Sent on the `usage` topic after each background read and each
+    /// refresh, already merged across machines like
+    /// [`ResponseBody::AccountLimits`]. A reconnecting client asks again
+    /// with [`crate::ClientRequest::GetAccountLimits`]; frames are not
+    /// replayed.
+    AccountLimitsChanged {
+        /// The whole report.
+        report: crate::usage::AccountLimitsReport,
     },
     /// Stepped output of a running harness update, outside the durable log.
     ///
@@ -187,6 +204,15 @@ pub enum ResponseBody {
         #[serde(default = "legacy_thread_lifecycle")]
         #[ts(as = "Option<u32>", optional)]
         thread_lifecycle: u32,
+        /// Whether the daemon answers `GetAccountLimits` and its settings
+        /// requests (ADR-064/064).
+        ///
+        /// A daemon that predates them omits it (`false`): it cannot parse
+        /// those requests and answers them with an error the client cannot
+        /// match to the request, so a client checks this before asking.
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        account_limits: bool,
     },
     /// Host list.
     Hosts {
@@ -783,6 +809,21 @@ pub enum ResponseBody {
     Limits {
         /// Limits and policy.
         report: crate::usage::LimitsReport,
+    },
+    /// How much is left on every account this host's harnesses use.
+    AccountLimits {
+        /// Sources and their accounts.
+        report: crate::usage::AccountLimitsReport,
+    },
+    /// This machine's account-limit settings.
+    AccountLimitsSettings {
+        /// Current settings.
+        settings: crate::usage::AccountLimitsSettings,
+        /// Whether this connection may change them (it holds `admin`
+        /// scope). An older daemon omits it.
+        #[serde(default = "editable_by_default")]
+        #[ts(as = "Option<bool>", optional)]
+        editable: bool,
     },
     /// Persisted schedules and limit history.
     Resets {
@@ -1617,12 +1658,15 @@ mod tests {
                 daemon_machine_id,
                 daemon_timezone,
                 thread_lifecycle,
+                account_limits,
                 ..
             } => {
                 assert_eq!(daemon_machine_id, None);
                 assert_eq!(daemon_timezone, "");
                 // An older daemon speaks ADR-004's three tabs.
                 assert_eq!(thread_lifecycle, 1);
+                // ... and reads no account limits.
+                assert!(!account_limits);
             }
             other => panic!("unexpected body: {other:?}"),
         }

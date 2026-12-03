@@ -213,7 +213,20 @@ pub struct ProxyService {
     read_tokens: AtomicU64,
     ttl: Duration,
     events: broadcast::Sender<ProxyEvent>,
+    /// Held for writing across every profile or routing edit (the store
+    /// change, the revision bump and the announcement), and for reading by
+    /// whoever must act on one consistent set of profiles across a wait: an
+    /// account-limits publication holds it from its last check through its
+    /// upload, so no edit lands in between (see [`Self::hold_profiles`]).
+    profiles_gate: tokio::sync::RwLock<()>,
+    /// The configuration revision: moves on with every profile or routing
+    /// edit, under the gate. It starts at the clock's milliseconds, so it
+    /// keeps growing across restarts.
+    config_revision: AtomicU64,
 }
+
+/// While held, no profile or routing edit can land: every edit waits for it.
+pub type ProfilesHold<'a> = tokio::sync::RwLockReadGuard<'a, ()>;
 
 impl std::fmt::Debug for ProxyService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -252,7 +265,30 @@ impl ProxyService {
             read_tokens: AtomicU64::new(0),
             ttl,
             events,
+            profiles_gate: tokio::sync::RwLock::new(()),
+            config_revision: AtomicU64::new(
+                u64::try_from(Utc::now().timestamp_millis()).unwrap_or_default(),
+            ),
         })
+    }
+
+    /// Holds the profiles as they are: until the hold is dropped, every
+    /// edit ([`Self::add_profile`], [`Self::update_profile`],
+    /// [`Self::remove_profile`], [`Self::set_harness_override`]) waits.
+    ///
+    /// For work that checks the profiles and then acts on them across an
+    /// `await` (an upload of what was read under them): with the hold taken
+    /// before the check, nothing it checked can change until it is done.
+    /// Hold it briefly; edits queue behind it.
+    pub async fn hold_profiles(&self) -> ProfilesHold<'_> {
+        self.profiles_gate.read().await
+    }
+
+    /// The configuration revision: it moves on with every profile or
+    /// routing edit, and [`ProxyEvent::ProfilesChanged`] carries it. Read
+    /// under [`Self::hold_profiles`], it names the configuration held.
+    pub fn config_revision(&self) -> u64 {
+        self.config_revision.load(Ordering::SeqCst)
     }
 
     /// Subscribes to profile, capability and catalogue changes.
@@ -271,8 +307,10 @@ impl ProxyService {
         self.store.public(id, caps).ok_or_else(|| not_found(id))
     }
 
-    /// Adds a profile and announces the new list.
-    pub fn add_profile(&self, draft: ProxyProfileDraft) -> Result<ProxyProfile, ProxyError> {
+    /// Adds a profile and announces the new list. Waits for any
+    /// [`Self::hold_profiles`] to be released.
+    pub async fn add_profile(&self, draft: ProxyProfileDraft) -> Result<ProxyProfile, ProxyError> {
+        let _edit = self.profiles_gate.write().await;
         let profile = self.store.add(draft)?;
         let public = self.profile(&profile.id)?;
         self.emit_profiles();
@@ -282,12 +320,14 @@ impl ProxyService {
     /// Updates a profile and invalidates its caches.
     ///
     /// Invalidated after the edit lands, so a catalogue read that started
-    /// against the old settings is discarded rather than cached.
-    pub fn update_profile(
+    /// against the old settings is discarded rather than cached. Waits for
+    /// any [`Self::hold_profiles`] to be released.
+    pub async fn update_profile(
         &self,
         id: &ProxyProfileId,
         patch: ProxyProfilePatch,
     ) -> Result<ProxyProfile, ProxyError> {
+        let _edit = self.profiles_gate.write().await;
         let profile = self.store.update(id, patch)?;
         self.invalidate(id);
         let public = self.profile(&profile.id)?;
@@ -295,8 +335,10 @@ impl ProxyService {
         Ok(public)
     }
 
-    /// Removes a profile and its secrets.
-    pub fn remove_profile(&self, id: &ProxyProfileId) -> Result<(), ProxyError> {
+    /// Removes a profile and its secrets. Waits for any
+    /// [`Self::hold_profiles`] to be released.
+    pub async fn remove_profile(&self, id: &ProxyProfileId) -> Result<(), ProxyError> {
+        let _edit = self.profiles_gate.write().await;
         self.store.remove(id)?;
         self.invalidate(id);
         self.emit_profiles();
@@ -304,14 +346,15 @@ impl ProxyService {
     }
 
     /// Sets one harness toggle and, when `access_key` is given, the key it
-    /// uses.
-    pub fn set_harness_override(
+    /// uses. Waits for any [`Self::hold_profiles`] to be released.
+    pub async fn set_harness_override(
         &self,
         id: &ProxyProfileId,
         harness: HarnessKind,
         enabled: bool,
         access_key: Option<String>,
     ) -> Result<ProxyProfile, ProxyError> {
+        let _edit = self.profiles_gate.write().await;
         let profile = self
             .store
             .set_harness_override(id, harness, enabled, access_key)?;
@@ -523,6 +566,24 @@ impl ProxyService {
         }
     }
 
+    /// The profile's revision: it moves on every edit or removal, so a read
+    /// started against older settings can tell it was superseded.
+    pub fn profile_generation(&self, id: &ProxyProfileId) -> u64 {
+        self.catalog_state().generation(id.as_str())
+    }
+
+    /// Reads how much is left on every credential the profile holds
+    /// (ADR-064). A profile that cannot be read comes back as a source whose
+    /// `state` says why; only an unknown profile is an error. `harnesses` is
+    /// left for the caller to fill in.
+    pub async fn account_limits(
+        &self,
+        id: &ProxyProfileId,
+    ) -> Result<h4rn_protocol::AccountLimitSource, ProxyError> {
+        let profile = self.store.get(id).ok_or_else(|| not_found(id))?;
+        Ok(crate::account_limits::read_account_limits(&self.http, &profile).await)
+    }
+
     /// Picks a model the proxy can serve after a limit, from the catalogue
     /// of `access_key` (`None`: the profile's first key). A key the profile
     /// does not have is rejected rather than read as the first.
@@ -692,9 +753,13 @@ impl ProxyService {
         });
     }
 
+    /// Moves the configuration revision on and announces the new list.
+    /// Called under the profiles gate's write side.
     fn emit_profiles(&self) {
+        let config_revision = self.config_revision.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.events.send(ProxyEvent::ProfilesChanged {
             profiles: self.profiles(),
+            config_revision,
         });
     }
 

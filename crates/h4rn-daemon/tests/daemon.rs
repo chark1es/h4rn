@@ -408,6 +408,7 @@ impl Client {
                 | ServerFrame::TerminalEvent { .. }
                 | ServerFrame::ProxyEvent { .. }
                 | ServerFrame::UsageEvent { .. }
+                | ServerFrame::AccountLimitsChanged { .. }
                 | ServerFrame::HarnessEvent { .. }
                 | ServerFrame::HarnessModelsEvent { .. }
                 | ServerFrame::ScheduleEvent { .. }
@@ -675,14 +676,17 @@ async fn creates_streams_and_moves_between_active_pinned_and_settled() {
         ResponseBody::Hello {
             protocol_version,
             hosts,
+            account_limits,
             ..
         } => {
             assert_eq!(protocol_version, h4rn_protocol::PROTOCOL_VERSION);
+            assert!(account_limits, "this daemon reads account limits");
             assert!(hosts[0].online);
             assert_eq!(hosts[0].host_id, host);
+            // The fake harness stands in for Claude Code. The host lists only
+            // CLIs actually installed (#139), so Codex or Antigravity appear
+            // only on a machine that has them; a CI runner does not.
             assert!(hosts[0].harnesses.contains(&HarnessKind::ClaudeCode));
-            assert!(hosts[0].harnesses.contains(&HarnessKind::Codex));
-            assert!(hosts[0].harnesses.contains(&HarnessKind::Antigravity));
         }
         other => panic!("unexpected hello: {other:?}"),
     }
@@ -6581,4 +6585,225 @@ async fn a_pull_request_opened_from_the_git_actions_dialog_is_linked_to_its_thre
     }
 
     daemon.stop().await;
+}
+
+async fn account_limits(client: &mut Client, refresh: bool) -> h4rn_protocol::AccountLimitsReport {
+    match client
+        .request(ClientRequest::GetAccountLimits { refresh })
+        .await
+        .expect("account limits")
+    {
+        ResponseBody::AccountLimits { report } => report,
+        other => panic!("unexpected GetAccountLimits response: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn account_limits_follow_routing_between_the_local_cli_and_a_proxy_profile() {
+    use h4rn_protocol::{
+        AccountLimit, AccountLimitSourceKind, AccountLimitSourceState, LimitWindow, LimitWindowKind,
+    };
+
+    let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+    let limits = harness.account_limits();
+    limits.set(AccountLimit {
+        id: "codex".into(),
+        provider: "codex".into(),
+        plan: Some("Plus".into()),
+        windows: vec![LimitWindow {
+            id: "five_hour".into(),
+            kind: LimitWindowKind::Session,
+            used_percent: Some(20.0),
+            ..LimitWindow::default()
+        }],
+        ..AccountLimit::default()
+    });
+    let daemon = boot_inner(ThreadManagerOptions::default(), harness, true).await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+
+    let report = account_limits(&mut client, false).await;
+    assert_eq!(report.sources.len(), 1, "{report:?}");
+    let local = &report.sources[0];
+    assert_eq!(local.kind, AccountLimitSourceKind::Local);
+    assert_eq!(local.harnesses, [HarnessKind::Codex]);
+    assert_eq!(local.accounts[0].harness, Some(HarnessKind::Codex));
+    assert_eq!(local.accounts[0].plan.as_deref(), Some("Plus"));
+
+    // Served from the cache; a refresh this soon is held to the throttle.
+    account_limits(&mut client, false).await;
+    account_limits(&mut client, true).await;
+    assert_eq!(limits.reads(), 1);
+
+    let profile = match client
+        .request(ClientRequest::AddProxyProfile {
+            profile: ProxyProfileDraft {
+                name: "home".into(),
+                // Never dialled: without a management key nothing is read.
+                base_url: "http://127.0.0.1:9".into(),
+                management_key: None,
+                api_key: None,
+                access_keys: Vec::new(),
+                default: true,
+            },
+        })
+        .await
+        .expect("add proxy profile")
+    {
+        ResponseBody::ProxyProfile { profile } => profile,
+        other => panic!("unexpected AddProxyProfile response: {other:?}"),
+    };
+    let report = account_limits(&mut client, false).await;
+    assert_eq!(report.sources.len(), 2);
+    assert_eq!(report.sources[0].kind, AccountLimitSourceKind::Local);
+    assert_eq!(report.sources[1].label, "home");
+    assert!(
+        report.sources[1].harnesses.is_empty(),
+        "no harness routes here yet"
+    );
+    assert_eq!(
+        report.sources[1].state,
+        AccountLimitSourceState::ManagementKeyMissing
+    );
+
+    client
+        .request(ClientRequest::SetProxyHarnessOverride {
+            profile_id: profile.id.clone(),
+            harness: HarnessKind::Codex,
+            enabled: true,
+            access_key: None,
+        })
+        .await
+        .expect("route Codex through the profile");
+    let report = account_limits(&mut client, false).await;
+    assert_eq!(report.sources.len(), 1, "no local harness is left to read");
+    assert_eq!(report.sources[0].id, profile.id.as_str());
+    assert_eq!(report.sources[0].harnesses, [HarnessKind::Codex]);
+    assert_eq!(limits.reads(), 1, "the routed CLI is not probed");
+}
+
+#[tokio::test]
+async fn a_slow_account_limits_read_does_not_hold_up_other_requests_on_its_connection() {
+    use h4rn_protocol::AccountLimit;
+
+    let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+    let limits = harness.account_limits();
+    limits.set(AccountLimit {
+        id: "codex".into(),
+        provider: "codex".into(),
+        ..AccountLimit::default()
+    });
+    // The CLI does not answer until the test says so.
+    let gate = limits.hold();
+    let daemon = boot_inner(ThreadManagerOptions::default(), harness, true).await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+
+    let slow = client
+        .send(ClientRequest::GetAccountLimits { refresh: false })
+        .await;
+    while limits.reads() == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The same socket keeps answering while the read is held open.
+    let settings = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.request(ClientRequest::GetAccountLimitsSettings),
+    )
+    .await
+    .expect("a second request is answered while the read is held")
+    .expect("settings");
+    assert!(matches!(
+        settings,
+        ResponseBody::AccountLimitsSettings { .. }
+    ));
+    gate.release();
+    match client.response(slow).await.expect("account limits") {
+        ResponseBody::AccountLimits { report } => {
+            assert_eq!(report.sources[0].accounts[0].id, "codex");
+        }
+        other => panic!("unexpected GetAccountLimits response: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn account_limits_push_a_frame_on_refresh_and_keep_their_interval() {
+    use h4rn_protocol::{
+        AccountLimit, AccountLimitsInterval, AccountLimitsRemoteState, AccountLimitsSettings,
+    };
+
+    let harness = FakeHarness::new().with_kind(HarnessKind::Codex);
+    harness.account_limits().set(AccountLimit {
+        id: "codex".into(),
+        provider: "codex".into(),
+        ..AccountLimit::default()
+    });
+    let daemon = boot_inner(ThreadManagerOptions::default(), harness, true).await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+
+    // Not signed in to connect: this machine only, and the report says so.
+    let report = account_limits(&mut client, false).await;
+    assert_eq!(
+        report.remote_state,
+        Some(AccountLimitsRemoteState::SignedOut)
+    );
+    assert!(report.sources[0].accounts[0].machines[0].local);
+
+    // A refresh answers and also reaches every subscriber as a frame.
+    let id = client
+        .send(ClientRequest::GetAccountLimits { refresh: true })
+        .await;
+    let (mut answered, mut pushed) = (None, None);
+    while answered.is_none() || pushed.is_none() {
+        match client.read_frame().await {
+            ServerFrame::Response { id: got, result } if got == id => {
+                answered = Some(result.expect("account limits"));
+            }
+            ServerFrame::AccountLimitsChanged { report } => pushed = Some(report),
+            _ => {}
+        }
+    }
+    match answered {
+        Some(ResponseBody::AccountLimits { report }) => {
+            assert_eq!(Some(report), pushed, "the frame carries the same report");
+        }
+        other => panic!("unexpected GetAccountLimits response: {other:?}"),
+    }
+
+    let settings = |response| match response {
+        ResponseBody::AccountLimitsSettings { settings, editable } => {
+            assert!(editable, "a loopback connection may change the interval");
+            settings
+        }
+        other => panic!("unexpected account-limit settings response: {other:?}"),
+    };
+    let current = settings(
+        client
+            .request(ClientRequest::GetAccountLimitsSettings)
+            .await
+            .expect("get settings"),
+    );
+    assert_eq!(current.refresh_interval, AccountLimitsInterval::FiveMinutes);
+    let saved = settings(
+        client
+            .request(ClientRequest::SetAccountLimitsSettings {
+                settings: AccountLimitsSettings {
+                    refresh_interval: AccountLimitsInterval::FifteenMinutes,
+                },
+            })
+            .await
+            .expect("set settings"),
+    );
+    assert_eq!(
+        saved.refresh_interval,
+        AccountLimitsInterval::FifteenMinutes
+    );
+    let reread = settings(
+        client
+            .request(ClientRequest::GetAccountLimitsSettings)
+            .await
+            .expect("get settings"),
+    );
+    assert_eq!(reread, saved);
 }

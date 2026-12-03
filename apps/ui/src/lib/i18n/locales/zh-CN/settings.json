@@ -723,6 +723,7 @@
     "checkAgain": "重新检查",
     "status": {
       "notInstalled": "未安装",
+      "versionUnavailable": "已安装 · 版本信息未及时返回",
       "updateAvailable": "有可用更新",
       "latestUnknown": "最新版本未知",
       "upToDate": "已是最新"
@@ -1114,7 +1115,17 @@
     "observed_other": "已记录 {{count}} 次限额",
     "failoverOn": "故障转移已开启",
     "failoverOff": "故障转移已关闭",
-    "savePolicy": "保存策略"
+    "savePolicy": "保存策略",
+    "accountLimits": "账户限额",
+    "checkLimits": "检查账户限额",
+    "checkLimitsHint": "h4rn 在后台读取每个账户的频率",
+    "checkLimitsAdminOnly": "只有拥有管理员权限的设备才能更改此项",
+    "interval": {
+      "off": "关闭",
+      "one_minute": "每分钟",
+      "five_minutes": "每 5 分钟",
+      "fifteen_minutes": "每 15 分钟"
+    }
   },
   "forges": {
     "title": "代码托管平台",

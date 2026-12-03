@@ -26,6 +26,11 @@
     "tokens": "Tokens",
     "cost": "Coste"
   },
+  "view": {
+    "label": "Vista",
+    "activity": "Actividad",
+    "limits": "Límites"
+  },
   "chart": {
     "title": {
       "tokens": {
@@ -52,7 +57,9 @@
     "viewTable": "Ver como tabla",
     "viewChart": "Ver como gráfico",
     "empty": "Aún no hay turnos medidos en este periodo.",
-    "bar": "{{label}} · {{value}}",
+    "lineLabel": "Uso a lo largo del tiempo; usa las flechas para leer cada punto",
+    "pointReadout": "{{label}}: {{values}}",
+    "pointValue": "{{name}} {{value}}",
     "hour": "Hora",
     "day": "Día",
     "total": "Total"
@@ -97,13 +104,14 @@
     "note": "El tiempo inactivo es el que un turno esperó por ti: aprobaciones, preguntas y límites."
   },
   "limits": {
-    "title": "Límites",
+    "title": "Límites alcanzados recientemente",
     "settings": "Ajustes de reanudación automática",
     "unavailable": "Los límites no están disponibles ahora mismo. {{detail}}",
     "none": "No se ha observado ningún límite. h4rn los lee del harness o del proxy cuando aparecen.",
     "account": "cuenta",
     "limited": "Limitado",
     "limitedAt": "Limitado · {{percent}}",
+    "used": "{{percent}} usado",
     "resets": "Se restablece: {{time}} · en {{countdown}}",
     "resetsNow": "Se restablece ahora",
     "noReset": "No se ha indicado hora de restablecimiento.",
@@ -120,6 +128,88 @@
       "proxy": "del proxy",
       "provider": "del proveedor"
     }
+  },
+  "accountLimits": {
+    "refresh": "Actualizar límites",
+    "checked": "Comprobado {{when}}",
+    "thisMachine": "Esta máquina",
+    "noHarness": "Ningún harness pasa por aquí",
+    "noAccounts": "Aquí todavía no hay cuentas configuradas.",
+    "sourceState": {
+      "management_key_missing": "Añade la clave de gestión para leer las cuentas de este proxy.",
+      "management_key_rejected": "El proxy rechazó la clave de gestión.",
+      "unreachable": "No se pudo conectar con este proxy.",
+      "unsupported": "Este proxy no informa de los límites de sus cuentas."
+    },
+    "openProxySettings": "Abrir los ajustes de CLIProxyAPI",
+    "accountState": {
+      "no_plan_limits": "Sin límites de plan: se paga por uso",
+      "signed_out": "Sin sesión iniciada",
+      "unsupported": "Este proveedor no informa de sus límites",
+      "error": "No se pudieron leer los límites"
+    },
+    "coolingUntil": "En enfriamiento hasta las {{time}}",
+    "disabled": "Desactivada",
+    "resetCredits_one": "{{count, number}} crédito de restablecimiento",
+    "resetCredits_many": "{{count, number}} créditos de restablecimiento",
+    "resetCredits_other": "{{count, number}} créditos de restablecimiento",
+    "observed": "visto {{when}}",
+    "observedHint": "Visto en la última respuesta que pasó por el proxy, no leído en directo",
+    "percentLeft": "Queda {{percent}}",
+    "amountLeft": "Quedan {{left}} de {{limit}}",
+    "amountLeftUnit": "Quedan {{left}} de {{limit}} {{unit}}",
+    "resetsIn": "Se restablece en {{countdown}}",
+    "resetsAt": "Se restablece: {{time}}",
+    "resetsNow": "Se restablece ahora",
+    "meter": "{{window}}: {{left}}",
+    "meterResets": "{{window}}: {{left}}, se restablece en {{countdown}}",
+    "noWindows": "No se ha informado de ningún límite",
+    "empty": {
+      "title": "No hay cuentas que mostrar",
+      "body": "Inicia sesión en Codex o Claude Code, o enruta un harness a través de CLIProxyAPI."
+    },
+    "errorHint": "El daemon no pudo leer las cuentas. Inténtalo de nuevo en un momento.",
+    "window": {
+      "hours_one": "{{count, number}} hora",
+      "hours_many": "{{count, number}} horas",
+      "hours_other": "{{count, number}} horas",
+      "days_one": "{{count, number}} día",
+      "days_many": "{{count, number}} días",
+      "days_other": "{{count, number}} días",
+      "minutes_one": "{{count, number}} minuto",
+      "minutes_many": "{{count, number}} minutos",
+      "minutes_other": "{{count, number}} minutos",
+      "daily": "Diario",
+      "weekly": "Semanal",
+      "monthly": "Mensual",
+      "session": "Sesión",
+      "credits": "Créditos",
+      "other": "Límite",
+      "scoped": "{{window}} · {{scope}}",
+      "extraUsage": "Uso adicional",
+      "family": "{{family}} · {{window}}",
+      "quota": "Cuota",
+      "reportedQuota": "Cuota informada"
+    },
+    "thisMachineInline": "esta máquina",
+    "otherMachine": "Otra máquina",
+    "otherMachineInline": "otra máquina",
+    "alsoOn": "También en {{machines}}",
+    "alsoVia": "También vía {{proxies}}",
+    "alsoOnVia": "También en {{machines}} y vía {{proxies}}",
+    "readOn": "{{machine}}: leído {{when}}",
+    "staleHint": "Compartido por última vez {{time}}. Esa máquina no ha enviado una lectura más reciente.",
+    "remote": {
+      "signed_out": "Solo se muestra esta máquina — inicia sesión en Connect para incluir tus otras máquinas",
+      "unreachable": "No se pudo contactar con Connect; solo se muestra esta máquina",
+      "unreachableStale": "No se pudo contactar con Connect; las demás máquinas se muestran como se vieron por última vez",
+      "unsupported": "Tu servidor de Connect aún no comparte los límites de cuenta; solo se muestra esta máquina",
+      "shareFailed": "No se pudieron compartir los límites de esta máquina con tus otras máquinas"
+    },
+    "signInExpired": "Sesión caducada — ejecuta un turno en {{harness}} para renovarla",
+    "cliTooOld": "Actualiza {{harness}} para ver sus límites",
+    "keyRejected": "Se rechazó la clave — actualízala para leer esta cuenta",
+    "tooManyAccounts": "Sin leer — este proxy tiene más cuentas de las que cubre una lectura"
   },
   "resets": {
     "title": "Historial de restablecimientos",
@@ -159,18 +249,12 @@
     "context": "{{percent}} de contexto"
   },
   "resume": {
-    "paused": "{{title}} está en pausa",
-    "hitLimit": "{{harness}} alcanzó un límite.",
-    "hitLimitUnknown": "El harness alcanzó un límite.",
-    "hitLimitAt": "{{harness}} alcanzó un límite a las {{time}}. h4rn reanuda el turno a las {{resumeAt}} con su contexto guardado.",
-    "hitLimitAtUnknown": "El harness alcanzó un límite a las {{time}}. h4rn reanuda el turno a las {{resumeAt}} con su contexto guardado.",
-    "autoResumesAt": "Reanudación automática: {{time}}",
-    "untilAutoResume": "hasta la reanudación automática",
+    "limitReached": "Límite de uso alcanzado",
+    "resumesAt": "Se reanuda a las {{time}} · en {{countdown}}",
     "lastFailed": "Falló el último intento: {{error}}",
     "failOver": "Conmutar…",
     "failingOver": "Conmutando…",
     "cancel": "Cancelar la reanudación automática",
-    "cancelShort": "Cancelar",
     "cancelling": "Cancelando…",
     "resumeNow": "Reanudar ahora",
     "resuming": "Reanudando…",

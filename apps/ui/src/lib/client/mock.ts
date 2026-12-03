@@ -10,6 +10,9 @@ import {
 import { BinaryKind, decodeFrame, encodeFrame } from "@/features/attachments/frames";
 import { createMockFs } from "@/features/ide/mockFs";
 import type {
+  AccountLimit,
+  AccountLimitsInterval,
+  AccountLimitsReport,
   AcpAgent,
   AcpAgentSpec,
   AgentState,
@@ -31,6 +34,7 @@ import type {
   Item,
   LimitStatus,
   LimitsReport,
+  LimitWindow,
   McpImportPreview,
   McpRequest,
   McpServerInput,
@@ -2042,6 +2046,10 @@ class MockDaemon {
   private skillInventory: SkillInventory;
   /** Settings → Labs → Rewind files with Edit from here, off by default. */
   private rewindFilesEnabled = false;
+  private accountLimitsInterval: AccountLimitsInterval = "five_minutes";
+  /** Bumped on every re-arm, so only the latest background read pushes. */
+  private accountLimitsPush = 0;
+  private accountLimitsPushArmed = false;
   private lifecycleSettings: ThreadLifecycleSettings = {
     auto_settle_after_days: 7,
     settle_on_merge: true,
@@ -2406,6 +2414,7 @@ class MockDaemon {
           hosts: this.hosts,
           daemon_timezone: "Europe/Berlin",
           thread_lifecycle: 4,
+          account_limits: true,
         });
         return;
       case "list_hosts":
@@ -3387,6 +3396,32 @@ class MockDaemon {
         return;
       case "get_limits":
         this.ok(frame.id, { type: "limits", report: this.limitsReport() });
+        return;
+      case "get_account_limits":
+        if (body.refresh) {
+          // A fresh read answers and is pushed to every client, like the daemon's.
+          const report = this.accountLimitsReport(0);
+          this.ok(frame.id, { type: "account_limits", report });
+          this.sendAccountLimits(report);
+          this.scheduleAccountLimitsPush();
+        } else {
+          this.ok(frame.id, { type: "account_limits", report: this.accountLimitsReport() });
+          if (!this.accountLimitsPushArmed) this.scheduleAccountLimitsPush();
+        }
+        return;
+      case "get_account_limits_settings":
+        this.ok(frame.id, {
+          type: "account_limits_settings",
+          settings: { refresh_interval: this.accountLimitsInterval },
+        });
+        return;
+      case "set_account_limits_settings":
+        this.accountLimitsInterval = body.settings.refresh_interval;
+        this.scheduleAccountLimitsPush();
+        this.ok(frame.id, {
+          type: "account_limits_settings",
+          settings: { refresh_interval: this.accountLimitsInterval },
+        });
         return;
       case "pairing_confirmations":
         this.ok(frame.id, { type: "pairing_confirmations", confirmations: [] });
@@ -4624,6 +4659,31 @@ class MockDaemon {
     });
   }
 
+  /** The background read: one pushed report per interval while it is on. */
+  private scheduleAccountLimitsPush(): void {
+    const generation = ++this.accountLimitsPush;
+    const every: Record<AccountLimitsInterval, number | null> = {
+      off: null,
+      one_minute: 60_000,
+      five_minutes: 5 * 60_000,
+      fifteen_minutes: 15 * 60_000,
+    };
+    const ms = every[this.accountLimitsInterval];
+    this.accountLimitsPushArmed = ms !== null;
+    if (ms === null) return;
+    this.later(ms, () => {
+      if (generation !== this.accountLimitsPush) return;
+      this.sendAccountLimits(this.accountLimitsReport(0));
+      this.scheduleAccountLimitsPush();
+    });
+  }
+
+  private sendAccountLimits(report: AccountLimitsReport): void {
+    if (this.disposed) return;
+    const frame: ServerFrame = { kind: "account_limits_changed", report };
+    this.handlers.onMessage(wire(frame));
+  }
+
   private sendUsage(event: import("@/gen").UsageStreamEvent): void {
     if (this.disposed) return;
     const frame: ServerFrame = { kind: "usage_event", event };
@@ -4731,6 +4791,315 @@ class MockDaemon {
 
   private limitsReport(): LimitsReport {
     return { limits: this.limitHistory, policy: this.resumePolicy };
+  }
+
+  /**
+   * What a daemon with Codex and Claude Code signed in locally and OpenCode
+   * routed through a CLIProxyAPI profile would report: every account state
+   * the Limits view draws, with reset times relative to now.
+   */
+  private accountLimitsReport(checkedAgo = 2 * 60_000): AccountLimitsReport {
+    const MIN = 60_000;
+    // Built at runtime so no address-shaped literal sits in the source.
+    const email = (user: string) => [user, "example.com"].join("@");
+    const limitWindow = (
+      id: string,
+      overrides: Partial<LimitWindow> & Pick<LimitWindow, "kind">,
+    ): LimitWindow => ({
+      id,
+      label: null,
+      used_percent: null,
+      used: null,
+      limit: null,
+      unit: null,
+      window_minutes: null,
+      resets_at: null,
+      observed: false,
+      observed_at: null,
+      ...overrides,
+    });
+    const fiveHour = (used: number, resetsIn: number) =>
+      limitWindow("five_hour", {
+        kind: "session",
+        used_percent: used,
+        window_minutes: 300,
+        resets_at: iso(resetsIn),
+      });
+    const weekly = (used: number, resetsIn: number) =>
+      limitWindow("seven_day", {
+        kind: "weekly",
+        used_percent: used,
+        window_minutes: 10_080,
+        resets_at: iso(resetsIn),
+      });
+    const checked = iso(-checkedAgo);
+    const account = (
+      fields: Partial<AccountLimit> & Pick<AccountLimit, "id" | "provider">,
+    ): AccountLimit => ({
+      harness: null,
+      label: null,
+      plan: null,
+      state: "ok",
+      detail: null,
+      windows: [],
+      cooling_until: null,
+      reset_credits: null,
+      identity: null,
+      detail_code: null,
+      machines: [],
+      also_in: [],
+      aliases: [],
+      read_on: null,
+      stale: false,
+      checked_at: checked,
+      ...fields,
+    });
+    const seenAt = iso(-12 * MIN);
+    // Another machine, signed in to the same Connect account; its snapshot
+    // is 20 minutes old, so its section reads as stale.
+    const orionAt = iso(-20 * MIN);
+    const here = (observedAt: string) => ({
+      id: "mch_atlas",
+      label: "atlas",
+      local: true,
+      observed_at: observedAt,
+    });
+    const orion = { id: "mch_orion", label: "orion", local: false, observed_at: orionAt };
+    const hubAccount = (fields: Partial<AccountLimit> & Pick<AccountLimit, "id" | "provider">) =>
+      account({ machines: [here(checked), orion], ...fields });
+    return {
+      checked_at: checked,
+      remote_state: "ok",
+      share_failed: false,
+      sources: [
+        {
+          id: "local",
+          kind: "local",
+          label: "",
+          harnesses: ["claude_code", "codex", "opencode", "antigravity"],
+          state: "ok",
+          detail: null,
+          checked_at: checked,
+          machine: null,
+          hub: null,
+          stale: false,
+          accounts: [
+            account({
+              id: "codex",
+              provider: "codex",
+              harness: "codex",
+              label: email("dev"),
+              plan: "Plus",
+              reset_credits: 2,
+              identity: "openai:email:mock-dev",
+              // The same account is signed in on orion; it is listed once, here.
+              machines: [here(checked), orion],
+              also_in: [{ source_id: "local", kind: "local", label: "", machine: orion }],
+              windows: [fiveHour(38, 2 * HOUR + 4 * MIN), weekly(61, 3 * DAY + 5 * HOUR)],
+            }),
+            account({
+              id: "claude-code",
+              provider: "claude",
+              harness: "claude_code",
+              label: email("dev"),
+              plan: "Max",
+              windows: [
+                fiveHour(92, HOUR + 12 * MIN),
+                weekly(40, 4 * DAY + 2 * HOUR),
+                limitWindow("seven_day:opus", {
+                  kind: "weekly",
+                  label: "Opus",
+                  used_percent: 100,
+                  window_minutes: 10_080,
+                  resets_at: iso(4 * DAY + 2 * HOUR),
+                }),
+              ],
+            }),
+            account({
+              id: "opencode-go",
+              provider: "opencode-go",
+              harness: "opencode",
+              label: "OpenCode Go",
+              identity: "opencode-go:mock",
+              windows: [
+                limitWindow("go_rolling", {
+                  kind: "session",
+                  used_percent: 24,
+                  window_minutes: 300,
+                  resets_at: iso(3 * HOUR + 31 * MIN),
+                }),
+                limitWindow("go_weekly", {
+                  kind: "weekly",
+                  used_percent: 57,
+                  window_minutes: 10_080,
+                  resets_at: iso(2 * DAY + 11 * HOUR),
+                }),
+                limitWindow("go_monthly", {
+                  kind: "monthly",
+                  used_percent: 31,
+                  resets_at: iso(18 * DAY + 4 * HOUR),
+                }),
+              ],
+            }),
+            account({
+              id: "antigravity",
+              provider: "antigravity",
+              harness: "antigravity",
+              label: email("dev"),
+              identity: "google-account:mock",
+              windows: [
+                limitWindow("gemini-5h", {
+                  kind: "session",
+                  label: "Gemini",
+                  used_percent: 25,
+                  window_minutes: 300,
+                  resets_at: iso(2 * HOUR + 48 * MIN),
+                }),
+                limitWindow("gemini-weekly", {
+                  kind: "weekly",
+                  label: "Gemini",
+                  used_percent: 12,
+                  window_minutes: 10_080,
+                  resets_at: iso(5 * DAY + 7 * HOUR),
+                }),
+                limitWindow("3p-5h", {
+                  kind: "session",
+                  label: "Claude & GPT (shared)",
+                  used_percent: 90,
+                  window_minutes: 300,
+                  resets_at: iso(52 * MIN),
+                }),
+              ],
+            }),
+          ],
+        },
+        {
+          id: "home",
+          kind: "proxy",
+          label: "home",
+          // orion reads the same proxy; its profile folded into this one.
+          harnesses: ["opencode", "claude_code"],
+          state: "ok",
+          detail: null,
+          checked_at: checked,
+          machine: null,
+          hub: "hub:mock-home",
+          stale: false,
+          accounts: [
+            hubAccount({
+              id: "3",
+              provider: "claude",
+              harness: "claude_code",
+              label: email("work"),
+              plan: "Max",
+              windows: [fiveHour(12, 3 * HOUR + 40 * MIN), weekly(55, 2 * DAY + 9 * HOUR)],
+            }),
+            hubAccount({
+              id: "4",
+              provider: "claude",
+              harness: "claude_code",
+              label: email("side-project"),
+              plan: "Pro",
+              cooling_until: iso(47 * MIN),
+              windows: [fiveHour(100, 47 * MIN), weekly(83, 5 * DAY + 3 * HOUR)],
+            }),
+            account({
+              id: "5",
+              provider: "codex",
+              harness: "codex",
+              label: email("ci"),
+              plan: "Pro",
+              windows: [
+                limitWindow("primary", {
+                  kind: "session",
+                  used_percent: 22,
+                  window_minutes: 300,
+                  resets_at: iso(3 * HOUR + 18 * MIN),
+                  observed: true,
+                  observed_at: seenAt,
+                }),
+                limitWindow("secondary", {
+                  kind: "weekly",
+                  used_percent: 47,
+                  window_minutes: 10_080,
+                  resets_at: iso(6 * DAY + 4 * HOUR),
+                  observed: true,
+                  observed_at: seenAt,
+                }),
+              ],
+            }),
+            account({
+              id: "6",
+              provider: "synthetic",
+              label: "synthetic-main",
+              plan: "Standard",
+              windows: [
+                limitWindow("subscription:requests", {
+                  kind: "session",
+                  label: "Requests",
+                  used_percent: 18,
+                  window_minutes: 300,
+                  resets_at: iso(4 * HOUR + 10 * MIN),
+                }),
+                limitWindow("credits:weekly", {
+                  kind: "credits",
+                  label: "Weekly credits",
+                  used: 7.6,
+                  limit: 20,
+                  unit: "USD",
+                  resets_at: iso(2 * DAY + 6 * HOUR),
+                }),
+              ],
+            }),
+            account({
+              id: "7",
+              provider: "claude",
+              harness: "claude_code",
+              label: email("old"),
+              state: "disabled",
+            }),
+          ],
+        },
+        {
+          id: "lab",
+          kind: "proxy",
+          label: "lab",
+          harnesses: [],
+          state: "management_key_missing",
+          detail: "no management key is saved for this profile",
+          checked_at: checked,
+          machine: null,
+          hub: null,
+          stale: false,
+          accounts: [],
+        },
+        {
+          id: "local",
+          kind: "local",
+          label: "",
+          harnesses: ["claude_code", "codex"],
+          state: "ok",
+          detail: null,
+          checked_at: orionAt,
+          machine: orion,
+          hub: null,
+          stale: true,
+          accounts: [
+            account({
+              id: "claude-code",
+              provider: "claude",
+              harness: "claude_code",
+              label: email("orion"),
+              plan: "Pro",
+              identity: "claude:email:mock-orion",
+              checked_at: orionAt,
+              machines: [orion],
+              windows: [fiveHour(46, 3 * HOUR + 2 * MIN), weekly(71, 6 * DAY + 1 * HOUR)],
+            }),
+          ],
+        },
+      ],
+    };
   }
 
   private attachmentsFor(ids: string[]): Attachment[] {

@@ -95,6 +95,7 @@ key file.
 | `ListProxyModels { profile_id, refresh, access_key? }` | `ProxyModels { catalog }` |
 | `SetProxyHarnessOverride { profile_id, harness, enabled, access_key? }` | `ProxyProfile { profile }` |
 | `ListProxyLimits { profile_id }` | `ProxyLimits { limits }` |
+| `GetAccountLimits { refresh }` (every profile, with the local CLIs) | `AccountLimits { report }` — see [Account limits](#account-limits) |
 | `PickProxyFailover { profile_id, current_model, policy, access_key? }` | `ProxyFailover { choice }` |
 
 Access keys:
@@ -269,6 +270,48 @@ reject a key the profile does not have.
 The `exclude` list is honoured, and a model with an active cooldown is never chosen. The selection
 is advisory: CPA retries across credentials itself, and h4rn uses the choice to decide what to send
 on the next turn.
+
+## Account limits
+
+The Usage page's **Limits** view (ADR-064) shows how much is left on every credential a profile
+holds. `GetAccountLimits` returns one source per profile beside the local CLIs' own accounts; the
+reader is `h4rn_proxy::read_account_limits`, and `ProxyService::account_limits` reads one profile.
+
+| Step | Route | Notes |
+|---|---|---|
+| List credentials | `GET /v0/management/auth-files`, else `GET /v8/management/credentials` | 401/403 → `management_key_rejected`; 404 on both → `unsupported` (management off or too old); unreachable or 5xx → `unreachable` |
+| Codex | `POST …/api-call` → `GET https://chatgpt.com/backend-api/wham/usage` (+ `…/wham/rate-limit-reset-credits` beside it, 5 s, optional) | `OpenAI-Beta: codex-1`, `Originator: Codex Desktop`, `Chatgpt-Account-Id` from `id_token` |
+| Claude | `POST …/api-call` → `GET https://api.anthropic.com/api/oauth/usage` | `anthropic-beta: oauth-2025-04-20` and a `claude-code/<version>` user agent (it answers 429 without one) |
+| Antigravity | `POST …/api-call` → `POST …/v1internal:retrieveUserQuotaSummary` on the daily and the prod Cloud Code host at once, else `…:fetchAvailableModels` | body `{project}` when the credential has a `project_id`, else `{}`; buckets merged with the daily host winning and mapped like the local Antigravity read (ADR-065); every credential also asks `GET https://www.googleapis.com/oauth2/v2/userinfo` for its identity (the Google account, over any listed email, kept as an alias), beside the quota read and whichever path answers, on its own 5 s budget |
+| Quota plugin or probe | `POST /v0/management/quota/fetch {auth_index}`, else `POST /v8/management/plugins/{quota_plugin_id}/quota` | buckets become windows; summary metrics only when there are no buckets (a `<key>_used`/`<key>_limit` pair is one credit window); 501 → `unsupported` |
+| Fallback | `quota.signals` on the credential | Codex `X-Codex-{Primary,Secondary}-{Used-Percent,Window-Minutes,Reset-At,Reset-After-Seconds}`, `X-Codex-Plan-Type`; Claude `Anthropic-Ratelimit-Unified-{5h,7d}-{Utilization,Reset}` (0–1). Windows are `observed` with the snapshot's `observed_at` |
+
+`api-call` tries `/v0/management/api-call`, then `/v8/management/requests/api-call` on a 404, and
+keeps whichever answered for the rest of the read; with neither, accounts fall back to the
+signals. Account states: `ok`, `disabled` (listed, never probed), `error` (the live read failed and
+no signals were seen; `detail` names the HTTP status), `unsupported` (a provider with no read and
+no plugin). `cooling_until` is the latest active `cooldowns[].retry_at`.
+
+Provider replies may contain tokens: only the fields above are parsed, nothing is logged, and a
+failure is described by its HTTP status. Every management request of one profile read (the
+listing, quota reads, plugins, reset credits and `userinfo`) shares four slots, a waiting quota
+request taking the next free slot before any optional one. Each call has 15 s and ends by the
+profile's 25 s deadline, so whatever usable windows arrived before it are kept (one Cloud Code
+host's quota survives the other overrunning). A rejected management key on an account's live read
+is coded `key_rejected` and a credential past the first 200 `too_many_accounts`; the daemon never
+retries either. The daemon caches each profile's read for 60 s, shares one read between concurrent
+requests and lets `refresh` read again at most every 10 s. Profile edits and routing toggles wait
+for a limits publication in progress (at most one Connect push), and a publication is checked
+against the profiles and routing as they are under that hold (ADR-065).
+
+Each account carries an `identity` (ADR-065): its email hashed with the provider family (and the
+ChatGPT workspace for Codex), or Antigravity's Google account id, so an account also signed in
+locally, or read through another machine's profile, is listed once. A profile on a remote
+(non-loopback) endpoint gets a `hub` key, a hash of that endpoint; two machines' profiles with the
+same hub are shown as one source. Loopback, `.localhost` and wildcard endpoints are machine-local.
+
+Not verified against a live upstream build: whether upstream v8.1.x still answers v0
+`quota/fetch` and exposes `quota.signals`; the reader handles both answers.
 
 ## Diagnostic codes
 

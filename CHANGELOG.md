@@ -7,6 +7,39 @@ All notable changes to h4rn are recorded here. The format follows
 
 ### Added
 
+- **Usage shows how much is left on each account.** An **Activity | Limits** switch in the Usage
+  header (and under the phone title) opens Limits, which reads live and so drops the scope and
+  range pickers. Each source gets a section: **This machine** for Codex and Claude Code running on
+  their own sign-in (read from the CLI without sending a prompt), then one per CLIProxyAPI profile
+  with the harnesses routed through it. Every account lists its plan and a meter per window (5-hour,
+  weekly, per-model weekly, plugin credits such as "$12.40 of $20 left") with what is left and when
+  it resets; amber at a quarter left, red at none. A credential cooling down says until when, Codex
+  reset credits are counted, and a reading taken from the last proxied response rather than live
+  says how old it is. API-key and gateway logins read "No plan limits", a disabled credential is
+  listed without being probed, and a proxy without a working management key says so with a link to
+  its settings. Both upstream CLIProxyAPI and the fork are read through the same management routes
+  (falling back to v8 routes and to passive quota headers when a route is missing), and plugin
+  quota comes from `quota/fetch`. Reads are cached for a minute; Refresh asks again. Recent limit
+  hits and the reset history moved here from Activity (ADR-064).
+- **Usage over time is a line chart, and a paused thread shows a slim strip.** The Activity
+  chart draws one smooth line per harness or model over a faint wash, on one axis with four
+  gridlines and the first, middle and last dates (as T3 Code's usage chart does). Hovering, or
+  focusing it and using the arrow keys, shows a crosshair and a readout that follows the pointer
+  with every series and their total; the table view is unchanged. A thread paused at a limit shows
+  one compact strip above its composer ("Usage limit reached · Resumes at 21:54 · in 34m 59s" with
+  Fail over…, Cancel auto-resume and Resume now) instead of the large card, and only in that
+  thread, no longer on the Usage page.
+- **Limits covers OpenCode Go, Antigravity and your other machines.** This machine now lists the
+  OpenCode Go subscription (5-hour, weekly and monthly, read with the key OpenCode keeps) and the
+  Antigravity account (each model family's 5-hour and weekly quota, such as "Gemini · 5-hour"; a
+  saved sign-in that has expired says to run an Antigravity turn to renew it). Every machine signed
+  in to Connect shares its accounts, so the view adds a section per other machine, and an account
+  seen on several machines or proxies is shown once, with "Also on orion" beside it and when each
+  machine last read it in its tooltip. A machine that has not shared for over 15 minutes says how
+  old its reading is; signed out of Connect or unable to reach it, the view says it is showing this
+  machine only. Each machine checks its accounts in the background every 5 minutes by default and
+  the view updates as readings arrive; Settings → Auto-resume → **Check account limits** sets it to
+  every minute, every 15 minutes or off (ADR-065).
 - **New thread works like T3 Code's: choose a project, then type.** New thread (`⌘⇧N`, the
   sidebar, the palette) opens a searchable "New thread in…" list of your projects, most recently
   used first with the current thread's project leading, so `⌘⇧N`, `Enter` and typing is all it

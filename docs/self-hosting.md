@@ -215,6 +215,12 @@ still return the JSON error envelope.
   daemon also mirrors remote-action records (`thread.created`, `terminal.opened`,
   `file.written`) to `POST /v1/audit`, and keeps a local first copy even when offline.
 - **Usage:** `POST /v1/usage` appends to the durable ledger (ADR-024).
+- **Account limits:** a signed-in daemon `PUT`s its own account-limits snapshot to
+  `/v1/account-limits` (only a machine's daemon may; one row per machine, replaced on write,
+  at most 256 KiB, merge fields cleared) and any device of the user `GET`s every machine's latest
+  one from the last 24 hours, `stale` after 15 minutes (ADR-065). Snapshots hold account labels
+  (emails), plans, windows and hashed identities, never keys or tokens. Daemons treat a 404 from an
+  older deployment as "this machine only", so upgrade connect (migration `0011`) to share them.
 
 ### Daemon login, pairing and addresses
 

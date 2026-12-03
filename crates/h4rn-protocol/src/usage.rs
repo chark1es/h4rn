@@ -392,6 +392,419 @@ pub struct LimitsReport {
     pub policy: AutoResumePolicy,
 }
 
+/// How much is left on every account a harness on this host uses.
+///
+/// Not to be confused with [`LimitsReport`], which lists limits a turn
+/// actually hit. This is a live read of each account's plan allowance: the
+/// local harness CLIs for harnesses that run on their own account, and each
+/// CLIProxyAPI profile's credentials for harnesses routed through it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct AccountLimitsReport {
+    /// One entry per source, local first, then proxy profiles that serve a
+    /// harness, then profiles no harness routes through.
+    #[serde(default)]
+    pub sources: Vec<AccountLimitSource>,
+    /// When the daemon assembled this report.
+    #[serde(default)]
+    pub checked_at: DateTime<Utc>,
+    /// Whether other machines' accounts could be gathered through
+    /// h4rn-connect (ADR-065). `None` from a daemon that predates it, and in
+    /// a machine's own snapshot as stored on connect.
+    #[serde(default)]
+    pub remote_state: Option<AccountLimitsRemoteState>,
+    /// Connect could be read but refused or missed this machine's last
+    /// snapshot, so other machines may not list its accounts. `false` from
+    /// a daemon that predates it, and in a stored snapshot.
+    #[serde(default)]
+    pub share_failed: bool,
+    /// The daemon's proxy configuration revision this report was checked
+    /// against (the one [`crate::ProxyEvent::ProfilesChanged`] carries): a
+    /// client that has seen a later edit knows the report predates it.
+    /// Absent (0) from a daemon that predates it, and in a stored snapshot.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(as = "Option<f64>", optional)]
+    pub config_revision: u64,
+}
+
+/// serde's `skip_serializing_if` passes a reference.
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// Whether a report includes the user's other machines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountLimitsRemoteState {
+    /// Connect answered; every other machine's latest snapshot is merged in
+    /// (there may be none).
+    Ok,
+    /// This daemon is not signed in to h4rn-connect; only this machine is
+    /// shown.
+    SignedOut,
+    /// Connect could not be reached or failed; only this machine is shown.
+    Unreachable,
+    /// The connect server predates shared account limits; only this machine
+    /// is shown until it is updated.
+    Unsupported,
+}
+
+/// A machine an account or source was seen on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AccountLimitMachine {
+    /// The connect machine id; empty for this machine when the daemon is
+    /// not signed in to connect.
+    #[serde(default)]
+    pub id: String,
+    /// The machine's name in connect; empty when unknown. Clients call the
+    /// answering daemon's own machine "This machine" whatever this says.
+    #[serde(default)]
+    pub label: String,
+    /// `true` for the machine whose daemon assembled the report.
+    #[serde(default)]
+    pub local: bool,
+    /// When that machine last read the account (or the source).
+    #[serde(default)]
+    pub observed_at: DateTime<Utc>,
+}
+
+/// Another source an account was also found in, besides the one it is
+/// listed under.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AccountLimitSighting {
+    /// That source's id (`local` or a proxy profile id, unique per machine).
+    #[serde(default)]
+    pub source_id: String,
+    /// Local CLIs or a proxy profile.
+    #[serde(default)]
+    pub kind: AccountLimitSourceKind,
+    /// The proxy profile's name; empty for a local source.
+    #[serde(default)]
+    pub label: String,
+    /// The machine that source belongs to.
+    #[serde(default)]
+    pub machine: AccountLimitMachine,
+}
+
+/// A stable reason behind an account's state, for clients to word
+/// themselves; [`AccountLimit::detail`] stays the English diagnostic.
+///
+/// Every code names a failure that reading again cannot fix (it needs the
+/// person: a sign-in, an upgrade, a new key), so the daemon's background
+/// reads never retry an account that carries one.
+///
+/// A code added later reads as [`Self::Unknown`] on an older peer instead of
+/// failing the whole report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountLimitDetailCode {
+    /// The CLI's saved sign-in has expired and h4rn cannot renew it; using
+    /// the harness once renews it (Antigravity).
+    SignInExpired,
+    /// The CLI is too old to report its limits; upgrading it does.
+    CliTooOld,
+    /// The provider or the proxy rejected the key the read used.
+    KeyRejected,
+    /// The proxy holds more credentials than one read covers; this one was
+    /// listed but not read.
+    TooManyAccounts,
+    /// A code this client does not know yet.
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for AccountLimitDetailCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let code = String::deserialize(deserializer)?;
+        Ok(match code.as_str() {
+            "sign_in_expired" => Self::SignInExpired,
+            "cli_too_old" => Self::CliTooOld,
+            "key_rejected" => Self::KeyRejected,
+            "too_many_accounts" => Self::TooManyAccounts,
+            _ => Self::Unknown,
+        })
+    }
+}
+
+/// How often the daemon reads every account in the background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountLimitsInterval {
+    /// Never in the background; only when the Usage page asks.
+    Off,
+    /// Every minute.
+    OneMinute,
+    /// Every five minutes (the default).
+    #[default]
+    FiveMinutes,
+    /// Every fifteen minutes.
+    FifteenMinutes,
+}
+
+impl AccountLimitsInterval {
+    /// The wait between background reads, or `None` when off.
+    pub fn period(self) -> Option<std::time::Duration> {
+        let minutes = match self {
+            Self::Off => return None,
+            Self::OneMinute => 1,
+            Self::FiveMinutes => 5,
+            Self::FifteenMinutes => 15,
+        };
+        Some(std::time::Duration::from_secs(minutes * 60))
+    }
+}
+
+/// This machine's account-limit settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AccountLimitsSettings {
+    /// How often every account is read in the background.
+    #[serde(default)]
+    pub refresh_interval: AccountLimitsInterval,
+}
+
+/// Where a set of accounts is read from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountLimitSourceKind {
+    /// The harness CLIs on this host, each on its own signed-in account.
+    #[default]
+    Local,
+    /// A CLIProxyAPI profile and the credentials it holds.
+    Proxy,
+}
+
+/// Whether a source could be read at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountLimitSourceState {
+    /// Read; each account carries its own state.
+    #[default]
+    Ok,
+    /// The proxy profile has no management key, which listing its
+    /// credentials needs.
+    ManagementKeyMissing,
+    /// The proxy rejected the profile's management key.
+    ManagementKeyRejected,
+    /// The source could not be reached.
+    Unreachable,
+    /// The source cannot report accounts (for example, its management API
+    /// is disabled or predates credential listing).
+    Unsupported,
+}
+
+/// One place accounts are read from: this host's harness CLIs or one
+/// CLIProxyAPI profile.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct AccountLimitSource {
+    /// `local` for this host's CLIs, else the proxy profile id.
+    #[serde(default)]
+    pub id: String,
+    /// Local CLIs or a proxy profile.
+    #[serde(default)]
+    pub kind: AccountLimitSourceKind,
+    /// The proxy profile's name; empty for the local source, which the
+    /// client names itself.
+    #[serde(default)]
+    pub label: String,
+    /// The installed harnesses whose traffic this source serves; empty for
+    /// a proxy profile no harness routes through.
+    #[serde(default)]
+    pub harnesses: Vec<HarnessKind>,
+    /// Whether the source could be read.
+    #[serde(default)]
+    pub state: AccountLimitSourceState,
+    /// Plain English diagnostic when the source is not `ok`; never a
+    /// secret or a provider response body.
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// The accounts read from this source.
+    #[serde(default)]
+    pub accounts: Vec<AccountLimit>,
+    /// When this source was read; older than the report when it came from
+    /// the cache.
+    #[serde(default)]
+    pub checked_at: DateTime<Utc>,
+    /// The machine this source belongs to; `None` for the answering
+    /// daemon's own sources.
+    #[serde(default)]
+    pub machine: Option<AccountLimitMachine>,
+    /// For a proxy profile on a remote (non-loopback) endpoint, a hash of
+    /// that endpoint: two machines' profiles with the same `hub` read the
+    /// same proxy and are shown once. `None` for a local source and a
+    /// machine-local proxy (loopback or wildcard address).
+    #[serde(default)]
+    pub hub: Option<String>,
+    /// `true` when this came from another machine's snapshot that is more
+    /// than 15 minutes old.
+    #[serde(default)]
+    pub stale: bool,
+    /// `true` when the snapshot this came from was cut to connect's caps and
+    /// left some of the source's accounts out: a credential missing from it
+    /// may still be on the proxy. Absent (false) from an older daemon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub partial: bool,
+}
+
+/// What could be learned about one account's limits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountLimitState {
+    /// Read; [`AccountLimit::windows`] holds what was reported.
+    #[default]
+    Ok,
+    /// The account has no plan limits (an API key, a cloud provider or a
+    /// gateway billed per use).
+    NoPlanLimits,
+    /// The harness is installed but not signed in.
+    SignedOut,
+    /// The proxy credential is disabled; it was not probed.
+    Disabled,
+    /// The read failed; [`AccountLimit::detail`] says how.
+    Error,
+    /// The provider offers no way to read its limits.
+    Unsupported,
+}
+
+/// One account and how much of its allowance is left.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct AccountLimit {
+    /// The harness slug for a local account, the credential's
+    /// `auth_index` for a proxy account.
+    #[serde(default)]
+    pub id: String,
+    /// Provider as the source names it: `codex`, `claude`, `antigravity`,
+    /// or a plugin provider.
+    #[serde(default)]
+    pub provider: String,
+    /// The harness this account serves: always set for a local account,
+    /// set for a proxy account when the provider maps to one harness.
+    #[serde(default)]
+    pub harness: Option<HarnessKind>,
+    /// The account's email, else the credential's label or file name.
+    /// Never a secret.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// The plan as the provider reports it ("Plus", "Max", ...).
+    #[serde(default)]
+    pub plan: Option<String>,
+    /// What could be read.
+    #[serde(default)]
+    pub state: AccountLimitState,
+    /// Plain English diagnostic (an HTTP status, a CLI error); never a
+    /// secret or a provider response body.
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// The allowance windows, in the provider's order.
+    #[serde(default)]
+    pub windows: Vec<LimitWindow>,
+    /// The latest active CLIProxyAPI cooldown on this credential.
+    #[serde(default)]
+    pub cooling_until: Option<DateTime<Utc>>,
+    /// Codex rate-limit reset credits available, when reported.
+    #[serde(default)]
+    pub reset_credits: Option<u32>,
+    /// When this account was read.
+    #[serde(default)]
+    pub checked_at: DateTime<Utc>,
+    /// An opaque, stable key for the account itself, the same on every
+    /// machine and source that sees it: a hash of the provider family and
+    /// email (plus the ChatGPT workspace for Codex), or a provider
+    /// fingerprint (OpenCode Go key, Google account). Never a secret.
+    /// `None` when nothing identifies the account; such entries are never
+    /// merged.
+    #[serde(default)]
+    pub identity: Option<String>,
+    /// A stable reason for [`Self::state`] a client can word itself.
+    #[serde(default)]
+    pub detail_code: Option<AccountLimitDetailCode>,
+    /// Every machine this account was seen on, this machine first, each
+    /// with when it was last read there. Filled when the daemon merges
+    /// machines and sources; empty in a machine's own snapshot.
+    #[serde(default)]
+    pub machines: Vec<AccountLimitMachine>,
+    /// The other sources (on this or another machine) the same account was
+    /// found in; the entry is listed once, under its first source.
+    #[serde(default)]
+    pub also_in: Vec<AccountLimitSighting>,
+    /// Other identities the reader also knows this account by, such as the
+    /// email key of an Antigravity account named by its Google account. The
+    /// merge uses them to list an account once when another reading only
+    /// knows the weaker key (an expired sign-in that can only name its
+    /// email). Hashes like [`Self::identity`]; never a secret.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// The machine whose reading is shown and the moment that reading
+    /// describes. Filled when the daemon merges machines and sources; `None`
+    /// in a machine's own snapshot.
+    #[serde(default)]
+    pub read_on: Option<AccountLimitMachine>,
+    /// The reading shown comes from another machine's snapshot that is old
+    /// (connect calls it stale, or connect is unreachable and the last good
+    /// one stands in). Filled by the merge; `false` in a snapshot.
+    #[serde(default)]
+    pub stale: bool,
+}
+
+/// The span an allowance window covers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitWindowKind {
+    /// A short rolling session window (Codex and Claude's five hours).
+    Session,
+    /// A daily allowance.
+    Daily,
+    /// A weekly allowance.
+    Weekly,
+    /// A monthly allowance or spend cap.
+    Monthly,
+    /// A credit or currency balance.
+    Credits,
+    /// Anything else, named by [`LimitWindow::label`].
+    #[default]
+    Other,
+}
+
+/// One allowance window on an account.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct LimitWindow {
+    /// Stable id within the account: `five_hour`, `seven_day`,
+    /// `seven_day:<model>`, `credits:<key>`, and so on.
+    #[serde(default)]
+    pub id: String,
+    /// The span the window covers.
+    #[serde(default)]
+    pub kind: LimitWindowKind,
+    /// The provider's own name for it (a model scope, a plugin metric);
+    /// clients localise known ids and kinds themselves.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// How much is used, 0 to 100.
+    #[serde(default)]
+    pub used_percent: Option<f64>,
+    /// Amount used, for a credit or currency metric.
+    #[serde(default)]
+    pub used: Option<f64>,
+    /// The allowance, for a credit or currency metric.
+    #[serde(default)]
+    pub limit: Option<f64>,
+    /// Unit of [`Self::used`] and [`Self::limit`] (a currency code or a
+    /// provider unit).
+    #[serde(default)]
+    pub unit: Option<String>,
+    /// The window's length in minutes, when known.
+    #[serde(default)]
+    pub window_minutes: Option<u32>,
+    /// When the window resets, when known.
+    #[serde(default)]
+    pub resets_at: Option<DateTime<Utc>>,
+    /// `true` when this is a passive snapshot of the headers on the last
+    /// proxied response rather than a live read.
+    #[serde(default)]
+    pub observed: bool,
+    /// When that snapshot was taken.
+    #[serde(default)]
+    pub observed_at: Option<DateTime<Utc>>,
+}
+
 /// Scheduled resumes and the limit history behind them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct Resets {
@@ -399,6 +812,50 @@ pub struct Resets {
     pub schedules: Vec<ResumeSchedule>,
     /// Observed limit hits, newest first.
     pub history: Vec<LimitStatus>,
+}
+
+/// The largest account-limits snapshot connect stores, in bytes of JSON. A
+/// daemon trims its own snapshot to these limits before pushing it.
+pub const ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
+/// At most this many sources in one snapshot.
+pub const ACCOUNT_LIMITS_MAX_SOURCES: usize = 64;
+/// At most this many accounts in one source of a snapshot.
+pub const ACCOUNT_LIMITS_MAX_ACCOUNTS: usize = 256;
+/// At most this many windows on one account of a snapshot.
+pub const ACCOUNT_LIMITS_MAX_WINDOWS: usize = 64;
+/// At most this many aliases on one account of a snapshot.
+pub const ACCOUNT_LIMITS_MAX_ALIASES: usize = 8;
+/// At most this many characters in any one text field of a snapshot.
+pub const ACCOUNT_LIMITS_MAX_TEXT: usize = 512;
+
+/// One machine's latest account-limits snapshot as connect returns it
+/// (`GET /v1/account-limits`, ADR-065).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountLimitsMachineSnapshot {
+    /// The machine that pushed it.
+    #[serde(default)]
+    pub machine_id: String,
+    /// The machine's name in connect.
+    #[serde(default)]
+    pub machine_name: String,
+    /// When connect stored it.
+    #[serde(default)]
+    pub received_at: DateTime<Utc>,
+    /// `true` when older than 15 minutes.
+    #[serde(default)]
+    pub stale: bool,
+    /// The machine's own sources, as it read them.
+    #[serde(default)]
+    pub report: AccountLimitsReport,
+}
+
+/// Every machine's latest account-limits snapshot for the signed-in user.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountLimitsSnapshots {
+    /// One entry per machine with a snapshot from the last 24 hours, oldest
+    /// machine first.
+    #[serde(default)]
+    pub machines: Vec<AccountLimitsMachineSnapshot>,
 }
 
 /// One ledger row as synced to h4rn-connect.
@@ -530,4 +987,104 @@ pub enum UsageStreamEvent {
         /// The schedule, or `None` when it was cleared.
         schedule: Option<ResumeSchedule>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_limits_read_from_an_older_or_newer_peer() {
+        // Every field defaults, so a daemon that adds one (or a client that
+        // drops one) still reads the rest.
+        let report: AccountLimitsReport =
+            serde_json::from_str(r#"{"sources":[{"id":"local","accounts":[{"id":"codex"}]}]}"#)
+                .expect("report");
+        let source = &report.sources[0];
+        assert_eq!(source.kind, AccountLimitSourceKind::Local);
+        assert_eq!(source.state, AccountLimitSourceState::Ok);
+        assert_eq!(source.accounts[0].state, AccountLimitState::Ok);
+        assert!(source.accounts[0].windows.is_empty());
+
+        let window: LimitWindow =
+            serde_json::from_str(r#"{"id":"five_hour","kind":"session","used_percent":12.5}"#)
+                .expect("window");
+        assert_eq!(window.kind, LimitWindowKind::Session);
+        assert_eq!(window.used_percent, Some(12.5));
+        assert!(!window.observed);
+    }
+
+    #[test]
+    fn account_limit_states_are_snake_case_on_the_wire() {
+        let value = serde_json::to_value(AccountLimitSourceState::ManagementKeyRejected)
+            .expect("serialize");
+        assert_eq!(value, "management_key_rejected");
+        let value = serde_json::to_value(AccountLimitState::NoPlanLimits).expect("serialize");
+        assert_eq!(value, "no_plan_limits");
+    }
+
+    #[test]
+    fn round_two_fields_default_for_an_older_peer() {
+        let report: AccountLimitsReport = serde_json::from_str(
+            r#"{"sources":[{"id":"home","kind":"proxy","accounts":[{"id":"1"}]}]}"#,
+        )
+        .expect("report");
+        assert_eq!(report.remote_state, None);
+        let source = &report.sources[0];
+        assert_eq!(source.machine, None);
+        assert_eq!(source.hub, None);
+        assert!(!source.stale);
+        let account = &source.accounts[0];
+        assert_eq!(account.identity, None);
+        assert_eq!(account.detail_code, None);
+        assert!(account.machines.is_empty() && account.also_in.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_detail_code_still_reads() {
+        let account: AccountLimit =
+            serde_json::from_str(r#"{"id":"x","detail_code":"brand_new"}"#).expect("account");
+        assert_eq!(account.detail_code, Some(AccountLimitDetailCode::Unknown));
+        let value = serde_json::to_value(AccountLimitDetailCode::SignInExpired).expect("serialize");
+        assert_eq!(value, "sign_in_expired");
+    }
+
+    #[test]
+    fn the_refresh_interval_defaults_to_five_minutes() {
+        let settings: AccountLimitsSettings = serde_json::from_str("{}").expect("settings");
+        assert_eq!(
+            settings.refresh_interval,
+            AccountLimitsInterval::FiveMinutes
+        );
+        assert_eq!(
+            AccountLimitsInterval::FifteenMinutes.period(),
+            Some(std::time::Duration::from_secs(900))
+        );
+        assert_eq!(AccountLimitsInterval::Off.period(), None);
+        let value = serde_json::to_value(AccountLimitsInterval::OneMinute).expect("serialize");
+        assert_eq!(value, "one_minute");
+    }
+
+    #[test]
+    fn account_limit_settings_are_read_with_view_and_saved_with_admin() {
+        let get: crate::ClientRequest =
+            serde_json::from_str(r#"{"type":"get_account_limits_settings"}"#).expect("get");
+        assert_eq!(get.required_scope(), crate::connect::PairScope::View);
+        let set: crate::ClientRequest = serde_json::from_str(
+            r#"{"type":"set_account_limits_settings","settings":{"refresh_interval":"off"}}"#,
+        )
+        .expect("set");
+        assert_eq!(set.required_scope(), crate::connect::PairScope::Admin);
+    }
+
+    #[test]
+    fn get_account_limits_defaults_to_the_cache() {
+        let request: crate::ClientRequest =
+            serde_json::from_str(r#"{"type":"get_account_limits"}"#).expect("request");
+        assert!(matches!(
+            request,
+            crate::ClientRequest::GetAccountLimits { refresh: false }
+        ));
+        assert_eq!(request.required_scope(), crate::connect::PairScope::View);
+    }
 }

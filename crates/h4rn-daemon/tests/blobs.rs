@@ -258,6 +258,7 @@ impl Client {
                 | ServerFrame::TerminalEvent { .. }
                 | ServerFrame::ProxyEvent { .. }
                 | ServerFrame::UsageEvent { .. }
+                | ServerFrame::AccountLimitsChanged { .. }
                 | ServerFrame::HarnessEvent { .. }
                 | ServerFrame::HarnessModelsEvent { .. }
                 | ServerFrame::ScheduleEvent { .. }

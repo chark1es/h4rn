@@ -3342,3 +3342,307 @@ a current daemon answers within its 2 s `wsl.exe` limit) and keeps at most
 one in flight, folding refreshes asked for meanwhile into one more request
 after it settles; once it fails the menu shows only the default, and `+`
 opens it as before.
+
+## ADR-064: The Usage page reads how much is left on each account
+
+**Status:** Accepted; extended by ADR-065 (OpenCode Go, Antigravity, other
+machines, background reads)
+
+The Usage page only showed limits a turn had already hit (`GetLimits`, ADR-024).
+People also want to know how much is left before they start: on the account a
+local CLI is signed in to, and on each credential a CLIProxyAPI profile holds,
+because a routed harness spends the proxy's accounts, not its own.
+
+`GetAccountLimits { refresh }` answers `AccountLimits { report }`, a list of
+sources. The names avoid `LimitStatus`/`LimitsReport`, which stay the observed
+hits.
+
+- **Local source** (`id: "local"`): the installed harnesses no proxy toggle
+  routes, read through `Harness::read_account_limits`. Codex runs `app-server`
+  with `account/read` (no account is signed out; an API-key account has no plan
+  limits) and `account/rateLimits/read` (the `codex` limit, extra per-model
+  limits labelled by `limitName`, reset credits). Claude Code runs `claude -p`
+  in stream-json with `--safe-mode`, sends the `initialize` and `get_usage`
+  control requests and nothing else; `rate_limits_available: false` is "no plan
+  limits" (API key, Bedrock/Vertex, a gateway token), not an error. Both reuse
+  the model probes' children: own process group, a hard deadline, killed when
+  done, never given a session's proxy environment. OpenCode and Antigravity had
+  no local read at first; ADR-065 adds both (OpenCode Go and the Antigravity
+  sign-in), so this sentence is superseded. The source is omitted when no
+  harness can report.
+- **Proxy sources**: one per profile, listing the installed harnesses it routes;
+  a profile nothing routes is still listed, last. The reader lists credentials
+  from `auth-files`, asks the provider's own usage endpoint through `api-call`
+  (Codex `wham/usage` plus reset credits, Claude `oauth/usage`, Antigravity's
+  quota summary), runs `quota/fetch` for a credential with `supports_quota`, and
+  otherwise shows the passive `quota.signals` header snapshot marked `observed`
+  with its time. Cooldowns become `cooling_until`; a disabled credential is
+  listed, never probed.
+
+Upstream and the fork are told apart by what answers, never by a version: a
+404 on a v0 route retries its v8 name once (`/v8/management/credentials`,
+`/v8/management/requests/api-call`, `/v8/management/plugins/{quota_plugin_id}/quota`),
+and the api-call route that answered is kept for the rest of the read. No
+`api-call` at all (an older upstream) falls back to the signals.
+
+Each source is cached for 60 s and read on its own task, so concurrent requests
+share one read and a disconnecting client cancels nothing. `refresh` reads again
+at most once per 10 s per source, which keeps a view-scope device from spawning
+CLIs or calling providers in a loop. A profile edit drops its cached read. A
+proxy read uses at most four accounts at once, 15 s per call and 25 s in all.
+Optional calls (Codex reset credits; ADR-065's Antigravity `userinfo`) start
+beside the quota call with 5 s of their own, ending at least 0.5 s before the
+profile's deadline, and are attached only if they answered: they never cost the
+reading. The report is answered from its own task, so other requests on the
+same connection are not held behind a slow read.
+
+Provider replies may hold tokens: only the needed fields are parsed, nothing is
+logged, and a failure is named by its HTTP status alone.
+
+## ADR-065: Account limits for OpenCode Go and Antigravity, across machines, on an interval
+
+**Status:** Accepted
+
+ADR-064 read Codex and Claude Code locally and every CLIProxyAPI credential.
+People also run OpenCode Go and Antigravity on their own sign-in, use the same
+accounts on several machines, and want the numbers kept current without
+pressing Refresh. Each part follows T3 Code's implementation.
+
+**OpenCode Go** (`h4rn_harness::account_limits::opencode_go`). OpenCode has no
+command for it, so the read takes the Go key where OpenCode keeps it and asks
+`GET https://opencode.ai/zen/go/v1/usage` (5 s). Keys, in OpenCode's order: the
+active `opencode` then `opencode-go` row of the `credential` table in
+`<data>/opencode/opencode.db`, whose `value` is `{type:"key",key,metadata?}` (`$OPENCODE_DB` relative to that folder;
+`:memory:` means none), opened read-only with a 100 ms busy timeout and skipped
+when `metadata.server` is not `https://opencode.ai/console`; then auth.json's
+`opencode-go` `{type:"api",key}` (`$OPENCODE_AUTH_CONTENT` replaces the file and
+hides the database); then `$OPENCODE_API_KEY`. `<data>` is `$XDG_DATA_HOME` or
+`~/.local/share`. A 401 or 403 tries the next key; 403 on the last is a Zen key
+without Go (`no_plan_limits`); no key leaves OpenCode out. Windows `go_rolling`
+(session, 5 h), `go_weekly`, `go_monthly`; the label is "OpenCode Go".
+OpenCode stays in the local source **even when a proxy toggle routes it**:
+routing adds the proxy as one more provider in the generated
+`OPENCODE_CONFIG_CONTENT`, which OpenCode merges over the user's own config, so
+the Go subscription remains selectable and spendable.
+
+**Antigravity** (`…::antigravity`). The profile is the adapter's:
+`$H4RN_AGY_APP_DATA_DIR`, else `<$H4RN_AGY_GEMINI_DIR or ~/.gemini>/antigravity-cli`.
+`antigravity-acp/acp_token.json` (an OAuth client and refresh token) is
+refreshed at Google's token endpoint and the access token cached until a
+minute before expiry. Without it, the CLI's own `antigravity-oauth-token`
+(under `antigravity-acp/` or the profile root) is used as is: it carries no
+OAuth client, so h4rn cannot renew it, and an expired one is an `error` with
+`detail_code: sign_in_expired` ("run an Antigravity turn to renew it"). The
+1.5 CLI may keep its sign-in in the OS keyring instead; h4rn does not read the
+keyring (T3 needs a native binding per platform for it), so such a host reads
+as signed out. `retrieveUserQuotaSummary` is asked on the daily and prod Cloud
+Code hosts (prod first for a business sign-in: the CLI token's `auth_method`,
+and for `acp_token.json` its own `auth_method` when present, else the CLI
+token's beside it, else personal), with T3's hub user agent, and
+the buckets merged with the first host winning; without buckets,
+`fetchAvailableModels` model quotas stand in. Buckets map like T3's: id = the
+bucket id, label = the family (Gemini, Gemini Argon/Carbon, "Claude & GPT
+(shared)"), kind `session` for `5h` and `weekly` for `weekly`, else `other`
+labelled "family · name"; an untouched bucket's rolling reset is dropped. The
+CLIProxyAPI reader now uses the same mapping, endpoints and fallback through
+`api-call`. Both hosts are asked at once on both paths, and every request ends
+by the read's own deadline (25 s locally, the profile's 25 s through the
+proxy), so one host's quota is kept however long the other takes.
+
+**Deadlines and request slots.** Any reader that makes several calls keeps
+whatever usable windows arrived before its deadline: every call ends by the
+deadline itself, and the outer timeouts (an account's in the proxy reader, the
+local read's 30 s, the daemon's 30 s per-CLI backstop) are backstops past it,
+never the thing that ends a read that already has an answer. In the proxy
+reader every management request of one profile read — the listing, quota
+reads, quota plugins, reset credits and `userinfo` — goes through one set of
+four slots, and a waiting quota request takes the next free slot before any
+enrichment request, so optional calls never starve a quota read and a gateway
+that admits four requests in flight is never sent more. Up to four accounts
+are read at once and each finishes on its own, so a slow credential never
+keeps the next one from starting; the listing's order is restored at the end.
+
+**Identity.** `AccountLimit.identity` is an opaque, non-secret key that is the
+same wherever one account is seen: `<family>:email:<sha256(lowercased email)>`
+(families fold `claude-code` into `claude` and `codex` into `openai`), plus
+`/workspace:<sha256(ChatGPT account id)>` for Codex when known (local
+`account/rateLimits/read`'s `accountId`, a proxy credential's
+`id_token.chatgpt_account_id`); `opencode-go:key:<sha256("opencode-go\0"+key)>`;
+and, for every Antigravity account, `antigravity:account:` +
+`sha256("google-account\0"+userinfo id)`, as T3 does. Identity is resolved
+as a step of its own, beside the quota read and on its own 5 s budget,
+whichever quota path answered (a direct read, a quota plugin, passive signals
+or none): every path asks Google's `userinfo` — the local CLI token (even when
+it names its email), the refreshable `acp_token.json`, and each proxy
+credential through `api-call` (even when the listing has an email) — so a
+local sign-in and a proxy credential of one Google account always pool. The
+email key is kept in `AccountLimit.aliases`. Only when `userinfo` cannot be
+read (an expired local token, a failed or slow call) does the email key stand
+in; the merge then takes it for the Google account that lists it as an alias
+when exactly one does, and otherwise pools it only with other email-keyed
+readings. Anything else has no identity and is never merged.
+
+**Merging** (`h4rn_daemon::account_limits::merge`, table-tested). Sources are
+ordered this machine first, then other machines in connect's order. Proxy
+profiles whose endpoint is the same non-loopback URL carry the same `hub`
+(a hash of the endpoint; loopback, `.localhost` and wildcard addresses are
+machine-local and have none) and fold into the first such source, accounts
+matched by credential id; when that source read no account itself, the one
+that did speaks for it, its `stale` flag and read time included. Which
+account a hub credential holds, and whether it is still there, disabled or
+cooling down, is the word of the hub's latest confirmed listing (the newest of
+its sources whose listing succeeded): a credential an older listing had and
+that one lacks is dropped (unless that listing may be incomplete: a snapshot
+marked `partial` because the daemon cut it to Connect's caps, or one from an
+older daemon at the account cap), one it lists as disabled is shown disabled
+with no allowance and that listing's label, and its cooldown is that
+listing's. Only an enabled credential's quota may come from an older reading,
+and only from a reading of the account the listing names: an older reading
+whose identity is a peer of the listing's (the credential was signed in to
+another account since), or where only one of the two names an account at all
+(nothing then shows it is the same account), is replaced by the listing's own
+reading before folding, so when the new account's quota request failed the row shows the new
+account with that error and no windows, never the previous account's
+allowance. Then accounts with one identity fold into the first
+occurrence: a Codex identity without a workspace adopts the only workspace seen
+for that email and stays unmerged when there are several (T3's rule), and two
+credentials inside one source are never folded. Folding (by credential in a
+hub, or by identity) keeps the strongest identity any reading knew — any over
+none, a Google account over its email alias, a workspace over the bare email —
+whichever reading wins, the weaker form kept as an alias. Two readings of one
+hub credential with *peer* identities (two Google accounts, two workspaces, two
+emails) mean the credential file was signed in to another account in place
+(CLIProxyAPI derives the auth index from the provider and file path): the
+better reading is the account now and replaces the other whole — identity,
+label, aliases, windows and sightings — and the other account is neither shown
+under it nor aliased, so a local sign-in to the old account stays its own row.
+The kept entry takes the best
+reading (usable over failed, then the later moment it describes: a live
+read's `checked_at`, but for a reading made only of passive windows the oldest
+`observed_at`, and below any dated reading when that is missing, so yesterday's
+headers fetched a minute ago never replace a live read), and with it
+`read_on` (the machine and the moment that reading describes) and `stale`
+(whether it came from an old snapshot), so the page dates the reading shown,
+not the first one met; `machines` lists
+every machine it was seen on, this one first, with when it was read there, and
+`also_in` names every other source (proxy or another machine's local CLIs). A
+source emptied by folding is dropped; one that was empty to begin with (an
+unreachable proxy) stays.
+
+**Across machines through h4rn-connect.** A signed-in daemon `PUT`s its own
+sources to `/v1/account-limits` after each background read and each refresh
+(at most every 10 s), never data merged in from elsewhere; connect validates
+the shape (256 KiB, 64 sources, 256 accounts each, 64 windows each, 8 aliases
+each, 512 characters per field; the caps live in `h4rn_protocol` and the
+daemon trims its own snapshot to them before pushing — first sources, first
+accounts, fields cut, then the largest source's last accounts until it fits —
+so one large hub never gets a machine refused whole; a source that loses
+accounts either way is marked `partial`, which connect stores as it is, so
+no reader takes the accounts left out for removed ones), clears any merge fields
+and keeps one row per (user, machine), replaced on write. A push connect
+refuses or misses while it can be read sets `share_failed`, and the page says
+this machine's limits could not be shared. `GET /v1/account-limits` returns every machine's
+snapshot from the last 24 hours with its name and `received_at`, `stale` past
+15 minutes. The daemon caches that read for 60 s (5 s budget) and merges it in;
+`AccountLimitsReport.remote_state` says `ok`, `signed_out`, `unreachable`
+(the last good read, kept apart from the failed ones, is reused through any
+number of failures for up to 24 hours with every machine marked `stale`, and
+the page says other machines are shown as last seen) or `unsupported` — an older connect answers 404,
+which is remembered for 30 minutes so neither pushes nor reads are retried or
+logged meanwhile. Machine labels are connect's machine names; clients call
+their own daemon's machine "This machine". Privacy: what reaches the user's
+own connect is what the Usage page shows — account labels (emails, as the
+usage ledger already sends), plans, windows and hashed identities; never a key,
+token or provider body. Production connect needs the 0011 migration and a
+redeploy before other machines appear.
+
+**Polling.** Every source is read in the background on this machine's
+`AccountLimitsSettings.refresh_interval` (`off`, `one_minute`,
+`five_minutes` — the default, T3's balanced preset — or `fifteen_minutes`),
+persisted in `<data_dir>/account-limits-settings.json` and changed with
+`GetAccountLimitsSettings` (view; it also answers `editable`, whether this
+connection holds `admin`, and the page disables the picker when it does not) /
+`SetAccountLimitsSettings` (admin). The first read is 15 s after start. A
+source that failed in a way a retry can fix (unreachable, or an account error
+without a detail code) is read again on its own 30 s later, then after 60 s,
+120 s and so on up to an hour while it keeps failing, starting over once it
+reads well. Only a source the poll actually read moves its count: a retry
+of one source shows every other source's last read, however old, without
+reading it or counting its cached failure again. A due retry answered from a
+read still under 10 s old (a refresh just read the source) is not counted
+either, but waits its current delay again from now, so the poller never
+comes straight back for it. A failure only the person can fix carries a `detail_code`
+(`sign_in_expired`, `cli_too_old`, `key_rejected`, `too_many_accounts` for a
+credential past the proxy's 200-credential read) and is never retried, nor is a
+rejected management key or an unsupported read. The next full read is always
+the last one plus the interval set now, so a change made while a read runs
+takes effect when it ends. Each background read and each refresh is sent to clients as
+`ServerFrame::AccountLimitsChanged { report }` (already merged) on the `usage`
+topic; a slow client skips to the newest. The existing cache, in-flight
+sharing and 10 s refresh throttle still apply, so a poll and a request never
+read one source twice at once. A proxy read belongs to the profile revision it
+started under; an edit makes it uncacheable and callers waiting on it read again.
+Publication and configuration changes exclude each other: every profile edit
+and routing toggle takes the proxy's profiles gate for writing, and a
+publication holds it for reading from its check through the Connect push and
+the broadcast. Under that hold the report is checked against every proxy
+source's revision and the routing plan (which sources exist and which
+harnesses each covers); a report read under older settings is read again,
+outside the hold, and after three tries the out-of-date sources are left out.
+Nothing obsolete is ever pushed, so no corrective push exists; an edit lifts
+the 10 s push gap so the next publication shares the edited profile. An edit
+waits at most for one push (5 s). Publications that share run one at a time.
+The proxy keeps a configuration revision that moves on with every edit (it
+starts at the clock's milliseconds); `ProfilesChanged` carries it and every
+published report carries the one it was checked against (`config_revision`,
+absent from older daemons and from Connect snapshots), so a client drops a
+report queued before an edit it has already heard of, and that report cannot
+mark the Limits view fresh again. A restarted daemon whose clock was set back
+starts below the old revision, so the client starts its revision over on
+every reconnect, takes the next report whatever its time, and treats the
+report shown as no longer fresh.
+Saving the interval, updating it in memory and telling the poller happen under
+one lock.
+
+**Older daemons and slow reads.** `hello.account_limits` (absent, so `false`,
+from a daemon that predates it) says whether the daemon answers the three
+account-limit requests. An older daemon cannot parse them and replies with an
+error whose id the client cannot match, so the client refuses them itself and
+the page says the daemon cannot read account limits, with no retry. A cold read
+may take the 30 s source backstop plus 5 s each for Connect's push and read, so
+the page asks with a 50 s timeout, and its Try again asks for the daemon's
+cached answer instead of starting another slow read. A CLI's detection
+(`--version`) is reused per harness for a minute, at most one runs per harness
+however many reads ask, and a read waits for it at most 10 s; every adapter's
+`--version` runs in its own process group with its output in anonymous files
+and is killed with its group and reaped after 8 s, so a CLI that hangs on it
+leaves no process or blocking thread behind. A CLI on disk that only fails to
+answer in those 8 s is slow, not missing (`Detection::TimedOut`): the Limits
+read keeps the last install found (or, with none, shows the "could not be
+started" row and caches nothing), and the host inventory keeps the harness
+listed unless an earlier detection found it missing — at startup and when
+Settings → Harnesses lists versions alike, the latter showing the last
+version found (or, with none, "installed, version unknown" via
+`HarnessVersionInfo.version_timed_out`) and asking again after 30 s rather
+than caching the listing for three hours. The read itself then has its own
+30 s backstop. When the page's client is replaced (a machine switch, sign-in
+or pairing), the Limits report, its freshness, capability and settings are
+forgotten, and answers or frames from the old client are dropped. A proxy
+`ProfilesChanged` frame forgets the report's freshness and, while the Limits
+view is on screen, reads it again; so does a transport reconnect. A report
+larger than one paired-session frame (512 KiB) is not trimmed: the daemon's
+writer already splits every text frame on a paired connection into 192 KiB
+chunks that the client reassembles, which a regression test checks with three
+machines' snapshots at Connect's caps. A row in a stale section shows its own
+reading's age whenever it differs from the section's by more than a minute.
+
+The Connect note shows `unreachable` and `unsupported` always (only a daemon
+signed in to Connect reports them) and `signed_out` only when the user has
+other machines (more than one Connect machine or host); it says other machines
+are shown as last seen whenever any other machine's reading is still in the
+report, folded or not.
+
+**Diagnostics.** Everything an account-limits read reports, logs or shares is
+fixed words chosen by h4rn: a local CLI's error text, stderr and paths are
+never copied (stderr only spots a rejected flag), and a failed Connect call
+keeps only an HTTP status, never a refresh body or a URL.

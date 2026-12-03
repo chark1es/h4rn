@@ -842,6 +842,17 @@ impl DaemonBuilder {
         manager.set_reported_efforts(
             Arc::clone(&harness_models) as Arc<dyn crate::threads::ReportedEfforts>
         );
+        let account_limits = crate::account_limits::AccountLimitService::new(
+            Arc::clone(&catalog),
+            Arc::clone(&hosts),
+            Arc::clone(&proxy),
+            crate::account_limits::settings::AccountLimitsSettingsStore::open(
+                &self.config.data_dir,
+            ),
+            remote.as_ref().map(|remote| {
+                Arc::clone(&remote.client) as Arc<dyn crate::account_limits::remote::RemoteLimits>
+            }),
+        );
 
         let relay_dialer = Arc::new(crate::remote::RelayDialer::new());
         let alert_settings = Arc::new(crate::alerts::AgentAlertSettingsStore::open(
@@ -867,6 +878,7 @@ impl DaemonBuilder {
             acp_agents,
             harness_versions,
             harness_models,
+            account_limits,
             projects,
             import,
             manager,
@@ -939,6 +951,7 @@ pub struct Daemon {
     meter: Arc<h4rn_meter::MeterHub>,
     harness_versions: Arc<crate::harness_versions::HarnessVersionService>,
     harness_models: Arc<crate::harness_models::HarnessModelService>,
+    account_limits: Arc<crate::account_limits::AccountLimitService>,
     acp_agents: Arc<crate::acp_agents::AcpAgentService>,
     projects: Arc<crate::projects::ProjectService>,
     import: Arc<crate::import::ImportService>,
@@ -1231,6 +1244,7 @@ impl Daemon {
             meter: Arc::clone(&self.meter),
             harness_versions: Arc::clone(&self.harness_versions),
             harness_models: Arc::clone(&self.harness_models),
+            account_limits: Arc::clone(&self.account_limits),
             acp_agents: Arc::clone(&self.acp_agents),
             projects: Arc::clone(&self.projects),
             import: Arc::clone(&self.import),
@@ -1287,6 +1301,7 @@ impl Daemon {
         // waiting for the next topology report, which may never come while the
         // peer set is stable.
         remote_tasks.push(tokio::spawn(mcp.peers().run_retries()));
+        remote_tasks.push(self.account_limits.start_polling());
         remote_tasks.push(tokio::spawn(proxy_usage_ingest_loop(
             Arc::clone(&self.proxy),
             Arc::clone(&self.meter),

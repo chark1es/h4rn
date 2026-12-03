@@ -26,6 +26,11 @@
     "tokens": "トークン",
     "cost": "コスト"
   },
+  "view": {
+    "label": "表示",
+    "activity": "アクティビティ",
+    "limits": "上限"
+  },
   "chart": {
     "title": {
       "tokens": {
@@ -52,7 +57,9 @@
     "viewTable": "表で表示",
     "viewChart": "グラフで表示",
     "empty": "この期間に計測されたターンはまだありません。",
-    "bar": "{{label}} · {{value}}",
+    "lineLabel": "使用量の推移。矢印キーで各時点を読み上げます",
+    "pointReadout": "{{label}}：{{values}}",
+    "pointValue": "{{name}} {{value}}",
     "hour": "時間",
     "day": "日付",
     "total": "合計"
@@ -95,13 +102,14 @@
     "note": "アイドルは、ターンがあなたを待っていた時間です（承認、質問、上限）。"
   },
   "limits": {
-    "title": "上限",
+    "title": "最近の上限到達",
     "settings": "自動再開の設定",
     "unavailable": "現在、上限を取得できません。{{detail}}",
     "none": "上限は検出されていません。上限が発生すると、h4rn が harness またはプロキシから読み取ります。",
     "account": "アカウント",
     "limited": "上限到達",
     "limitedAt": "上限到達 · {{percent}}",
+    "used": "{{percent}} 使用済み",
     "resets": "{{time}} にリセット · あと {{countdown}}",
     "resetsNow": "まもなくリセット",
     "noReset": "リセット時刻は報告されていません。",
@@ -116,6 +124,80 @@
       "proxy": "プロキシから",
       "provider": "プロバイダーから"
     }
+  },
+  "accountLimits": {
+    "refresh": "上限を更新",
+    "checked": "{{when}}に確認",
+    "thisMachine": "このマシン",
+    "noHarness": "ここを経由する harness はありません",
+    "noAccounts": "ここにはまだアカウントが設定されていません。",
+    "sourceState": {
+      "management_key_missing": "このプロキシのアカウントを読み取るには管理キーを追加してください。",
+      "management_key_rejected": "プロキシが管理キーを拒否しました。",
+      "unreachable": "このプロキシに接続できません。",
+      "unsupported": "このプロキシはアカウントの上限を報告しません。"
+    },
+    "openProxySettings": "CLIProxyAPI の設定を開く",
+    "accountState": {
+      "no_plan_limits": "プランの上限なし（従量課金）",
+      "signed_out": "サインインしていません",
+      "unsupported": "このプロバイダーは上限を報告しません",
+      "error": "上限を読み取れませんでした"
+    },
+    "coolingUntil": "{{time}} までクールダウン中",
+    "disabled": "無効",
+    "resetCredits_other": "リセットクレジット {{count, number}} 件",
+    "observed": "{{when}}の時点",
+    "observedHint": "ライブで読み取った値ではなく、プロキシ経由の直近の応答で確認した値です",
+    "percentLeft": "残り {{percent}}",
+    "amountLeft": "残り {{left}} / {{limit}}",
+    "amountLeftUnit": "残り {{left}} / {{limit}} {{unit}}",
+    "resetsIn": "あと {{countdown}} でリセット",
+    "resetsAt": "{{time}} にリセット",
+    "resetsNow": "まもなくリセット",
+    "meter": "{{window}}：{{left}}",
+    "meterResets": "{{window}}：{{left}}、あと {{countdown}} でリセット",
+    "noWindows": "報告された上限はありません",
+    "empty": {
+      "title": "表示するアカウントがありません",
+      "body": "Codex か Claude Code にサインインするか、harness を CLIProxyAPI 経由にしてください。"
+    },
+    "errorHint": "デーモンがアカウントを読み取れませんでした。少し待ってからもう一度お試しください。",
+    "window": {
+      "hours_other": "{{count, number}} 時間",
+      "days_other": "{{count, number}} 日間",
+      "minutes_other": "{{count, number}} 分",
+      "daily": "日次",
+      "weekly": "週次",
+      "monthly": "月次",
+      "session": "セッション",
+      "credits": "クレジット",
+      "other": "上限",
+      "scoped": "{{window}} · {{scope}}",
+      "extraUsage": "追加使用量",
+      "family": "{{family}} · {{window}}",
+      "quota": "クォータ",
+      "reportedQuota": "報告されたクォータ"
+    },
+    "thisMachineInline": "このマシン",
+    "otherMachine": "別のマシン",
+    "otherMachineInline": "別のマシン",
+    "alsoOn": "{{machines}} にもあり",
+    "alsoVia": "{{proxies}} 経由でもあり",
+    "alsoOnVia": "{{machines}} にも、{{proxies}} 経由でもあり",
+    "readOn": "{{machine}}: {{when}}に取得",
+    "staleHint": "最後の共有: {{time}}。そのマシンから新しい値は届いていません。",
+    "remote": {
+      "signed_out": "このマシンのみ表示中 — 他のマシンも含めるには Connect にサインインしてください",
+      "unreachable": "Connect に接続できないため、このマシンのみ表示しています",
+      "unreachableStale": "Connect に接続できないため、他のマシンは最後に確認した時点の内容を表示しています",
+      "unsupported": "Connect サーバーがアカウント上限の共有にまだ対応していないため、このマシンのみ表示しています",
+      "shareFailed": "このマシンのアカウント上限を他のマシンと共有できませんでした"
+    },
+    "signInExpired": "サインインの有効期限切れ — {{harness}} でターンを実行すると更新されます",
+    "cliTooOld": "上限を表示するには {{harness}} を更新してください",
+    "keyRejected": "キーが拒否されました — このアカウントを読み取るにはキーを更新してください",
+    "tooManyAccounts": "未読取 — このプロキシのアカウント数が 1 回の読み取りの上限を超えています"
   },
   "resets": {
     "title": "リセット履歴",
@@ -155,18 +237,12 @@
     "context": "コンテキスト {{percent}}"
   },
   "resume": {
-    "paused": "{{title}} は一時停止中です",
-    "hitLimit": "{{harness}} が上限に達しました。",
-    "hitLimitUnknown": "harness が上限に達しました。",
-    "hitLimitAt": "{{harness}} が {{time}} に上限に達しました。h4rn は保存されたコンテキストで {{resumeAt}} にターンを再開します。",
-    "hitLimitAtUnknown": "harness が {{time}} に上限に達しました。h4rn は保存されたコンテキストで {{resumeAt}} にターンを再開します。",
-    "autoResumesAt": "{{time}} に自動再開",
-    "untilAutoResume": "後に自動再開",
+    "limitReached": "使用上限に達しました",
+    "resumesAt": "{{time}} に再開 · あと {{countdown}}",
     "lastFailed": "前回の試行に失敗しました：{{error}}",
     "failOver": "フェイルオーバー…",
     "failingOver": "フェイルオーバー中…",
     "cancel": "自動再開をキャンセル",
-    "cancelShort": "キャンセル",
     "cancelling": "キャンセル中…",
     "resumeNow": "今すぐ再開",
     "resuming": "再開中…",

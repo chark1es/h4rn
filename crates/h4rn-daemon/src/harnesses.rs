@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use h4rn_harness::{Harness, HarnessInstall};
+use h4rn_harness::{Detection, Harness, HarnessInstall};
 use h4rn_protocol::HarnessKind;
 
 /// The set of adapters this daemon can start.
@@ -22,6 +22,13 @@ pub trait HarnessCatalog: Send + Sync {
 
     /// Detection information for one harness, when registered and installed.
     fn detect(&self, kind: HarnessKind) -> Option<HarnessInstall>;
+
+    /// Like [`Self::detect`], telling a CLI that did not answer `--version`
+    /// in time from one that is not installed.
+    fn detect_install(&self, kind: HarnessKind) -> Detection {
+        self.detect(kind)
+            .map_or(Detection::Missing, Detection::Installed)
+    }
 }
 
 /// A deterministic catalog built from registered adapters.
@@ -75,6 +82,12 @@ impl HarnessCatalog for StaticHarnessCatalog {
         self.harnesses
             .get(&kind)
             .and_then(|harness| harness.detect())
+    }
+
+    fn detect_install(&self, kind: HarnessKind) -> Detection {
+        self.harnesses
+            .get(&kind)
+            .map_or(Detection::Missing, |harness| harness.detect_install())
     }
 }
 

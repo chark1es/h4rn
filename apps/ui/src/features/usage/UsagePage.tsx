@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { EntityAvatar } from "@/components/agent/EntityAvatar";
 import { ChipSelect } from "@/components/common/ChipSelect";
-import { PhoneLargeTitle } from "@/components/shell/PhoneNav";
+import { PhoneLargeTitle, PhoneNavButton } from "@/components/shell/PhoneNav";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Tip } from "@/components/ui/tooltip";
 import type {
@@ -23,9 +23,8 @@ import { formatNumber, i18n } from "@/lib/i18n";
 import { navigate, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
 
-import { AutoResumeCards } from "./AutoResumeCard";
+import { AccountLimits, AccountLimitsChecked, AccountLimitsRemoteNote } from "./AccountLimits";
 import {
-  axisMoney,
   bucketLabel,
   bucketTotal,
   countdownPrecise,
@@ -37,11 +36,14 @@ import {
   seriesColor,
   tokenParts,
 } from "./presentation";
+import { UsageLineChart } from "./UsageLineChart";
 import {
   type ChartMetric,
   type GroupKey,
   getUsageState,
+  loadAccountLimitsIfStale,
   loadUsage,
+  refreshAccountLimits,
   refreshUsage,
   selectedThread,
   setGroupBy,
@@ -49,6 +51,9 @@ import {
   setRange,
   setScope,
   setTableView,
+  setView,
+  type UsageView,
+  usagePageOpened,
   useUsage,
 } from "./usageStore";
 
@@ -59,6 +64,8 @@ const SCOPES: UsageScope[] = ["thread", "workspace", "machine", "global"];
 const GROUPS: GroupKey[] = ["harness", "model"];
 
 const METRICS: ChartMetric[] = ["tokens", "cost"];
+
+const VIEWS: UsageView[] = ["activity", "limits"];
 
 const SKELETON_STATS = ["tokens", "cost", "throughput", "first-token", "active", "runtime"];
 
@@ -164,6 +171,55 @@ function RangePicker({ compact = false }: { compact?: boolean }) {
   );
 }
 
+/** Activity (what ran) or Limits (what is left), as T3 Code's Usage page splits them. */
+function ViewSwitch({ compact = false }: { compact?: boolean }) {
+  const { t } = useTranslation("usage");
+  const view = useUsage((state) => state.query.view);
+  return (
+    <SegmentedControl
+      width={compact ? "full" : "auto"}
+      aria-label={t("view.label")}
+      value={view}
+      onValueChange={(value) => {
+        if (value) setView(value as UsageView);
+      }}
+    >
+      {VIEWS.map((key) => (
+        <SegmentedControlItem key={key} value={key}>
+          {t(`view.${key}`)}
+        </SegmentedControlItem>
+      ))}
+    </SegmentedControl>
+  );
+}
+
+/** Refreshes whichever view is showing; in Limits it asks for a fresh read of every account. */
+function RefreshButton() {
+  const { t } = useTranslation("usage");
+  const view = useUsage((state) => state.query.view);
+  const busy = useUsage((state) =>
+    state.query.view === "limits" ? state.accountLimitsLoading : state.reportLoading,
+  );
+  const label = view === "limits" ? t("accountLimits.refresh") : t("refresh");
+  return (
+    <Tip label={label}>
+      <button
+        type="button"
+        className="q-btn secondary"
+        aria-label={label}
+        aria-busy={busy || undefined}
+        onClick={view === "limits" ? refreshAccountLimits : refreshUsage}
+      >
+        <RefreshCwIcon
+          className={cn("q-icon s14", busy && "q-spin")}
+          strokeWidth={1.5}
+          aria-hidden
+        />
+      </button>
+    </Tip>
+  );
+}
+
 function GroupPicker() {
   const { t } = useTranslation("usage");
   const groupBy = useUsage((state) => state.query.groupBy);
@@ -201,130 +257,6 @@ function MetricPicker() {
         </SegmentedControlItem>
       ))}
     </SegmentedControl>
-  );
-}
-
-function seriesValue(point: UsageBucketPoint, metric: ChartMetric): number {
-  return metric === "cost" ? point.totals.cost_micros / 1_000_000 : bucketTotal(point, metric);
-}
-
-/** Rounds up to 1, 2, 2.5 or 5 times a power of ten, so the axis reads 0 / 50k / 100k. */
-function niceCeil(value: number): number {
-  const power = 10 ** Math.floor(Math.log10(value));
-  const step = [1, 2, 2.5, 5, 10].find((candidate) => candidate * power >= value) ?? 10;
-  return step * power;
-}
-
-function UsageChart({ report, metric }: { report: UsageReport; metric: ChartMetric }) {
-  const { t } = useTranslation("usage");
-  const bucket = report.bucket;
-  const labels = report.buckets.map((point) => bucketLabel(point, bucket));
-  const totals = report.buckets.map((_, index) =>
-    report.series.reduce((sum, series) => {
-      const pointValue = series.points[index];
-      return sum + (pointValue ? seriesValue(pointValue, metric) : 0);
-    }, 0),
-  );
-  const max = niceCeil(Math.max(...totals, 1));
-  const ticks = [max, max / 2, 0];
-
-  if (report.buckets.length === 0) {
-    return (
-      <div className="q-empty" style={{ padding: "28px 0" }}>
-        <p className="m-0">{t("chart.empty")}</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="q-chart-wrap h-55">
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-end",
-          gap: 0,
-          height: "100%",
-          padding: "6px 0 24px 48px",
-          position: "relative",
-        }}
-      >
-        {ticks.map((tick) => (
-          <span
-            key={tick}
-            className="num"
-            style={{
-              position: "absolute",
-              left: 0,
-              bottom: `calc(24px + ${(tick / max) * 190}px)`,
-              width: 42,
-              textAlign: "right",
-              fontSize: 12,
-              color: "var(--fg-3)",
-              transform: "translateY(50%)",
-            }}
-          >
-            {metric === "cost" ? axisMoney(tick) : formatTokens(tick)}
-          </span>
-        ))}
-        {report.buckets.map((point, index) => {
-          const total = totals[index] ?? 0;
-          return (
-            <div
-              key={point.start}
-              style={{
-                flex: 1,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "flex-end",
-                height: "100%",
-                position: "relative",
-              }}
-              title={t("chart.bar", {
-                label: labels[index] ?? "",
-                value:
-                  metric === "cost" ? formatCost(point.totals.cost_micros) : formatTokens(total),
-              })}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "stretch",
-                  width: report.buckets.length > 24 ? 10 : 20,
-                  justifyContent: "flex-end",
-                }}
-              >
-                {[...report.series].reverse().map((series, reverseIndex) => {
-                  const seriesIndex = report.series.length - 1 - reverseIndex;
-                  const seriesPoint = series.points[index];
-                  const value = seriesPoint ? seriesValue(seriesPoint, metric) : 0;
-                  if (value <= 0) return null;
-                  return (
-                    <div
-                      key={series.key}
-                      style={{
-                        height: Math.max(1, (value / max) * 186),
-                        background: seriesColor(series.key, seriesIndex),
-                        borderRadius: reverseIndex === 0 ? "4px 4px 0 0" : 0,
-                      }}
-                    />
-                  );
-                })}
-              </div>
-              {index % 2 === 0 || index === report.buckets.length - 1 ? (
-                <span
-                  className="num"
-                  style={{ fontSize: 12, color: "var(--fg-3)", position: "absolute", bottom: -18 }}
-                >
-                  {labels[index]}
-                </span>
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
-    </div>
   );
 }
 
@@ -484,7 +416,7 @@ function LimitRow({ limit }: { limit: LimitStatus }) {
     limit.limit > 0
       ? consumed >= 100
         ? t("limits.limitedAt", { percent: formatPercent(consumed) })
-        : formatPercent(consumed)
+        : t("limits.used", { percent: formatPercent(consumed) })
       : t("limits.limited");
   const tone = consumed >= 100 ? "danger" : consumed >= 75 ? "warn" : "";
   const harness = limit.harness ?? thread?.harness ?? "claude_code";
@@ -509,10 +441,8 @@ function LimitRow({ limit }: { limit: LimitStatus }) {
           {label}
         </span>
       </div>
-      <div className={cn("q-meter", tone)}>
-        <i style={{ width: `${limit.limit > 0 ? Math.max(consumed, 2) : 100}%` }} />
-      </div>
-      <div className="q-faint num" style={{ fontSize: 12, marginTop: 5 }}>
+      {/* No meter: account meters above show what is left, so a used-fill bar here would read backwards. */}
+      <div className="q-faint num" style={{ fontSize: 12 }}>
         {limit.reset_at
           ? Date.parse(limit.reset_at) <= now
             ? t("limits.resetsNow")
@@ -696,23 +626,33 @@ function ActiveIdle({ report }: { report: UsageReport }) {
         </span>
         <span className="q-muted">{t("activeIdle.idle", { duration: formatSpan(idle) })}</span>
       </div>
-      <p className="q-faint" style={{ fontSize: 12, margin: "10px 0 24px", lineHeight: "17px" }}>
+      <p className="q-faint" style={{ fontSize: 12, margin: "10px 0 0", lineHeight: "17px" }}>
         {t("activeIdle.note")}
       </p>
-      <div className="q-sec-h" style={{ marginBottom: 6 }}>
-        <h2>{t("limits.title")}</h2>
-        <button
-          type="button"
-          className="q-link text-xs"
-          onClick={() =>
-            navigate({ kind: "placeholder", surface: "settings", path: "/settings/resume" })
-          }
-        >
-          {t("limits.settings")}
-        </button>
-      </div>
-      <LimitsPanel />
     </div>
+  );
+}
+
+function openResumeSettings(): void {
+  navigate({ kind: "placeholder", surface: "settings", path: "/settings/resume" });
+}
+
+/** Limits a turn actually ran into, newest first, then when each one reset. */
+function LimitHits() {
+  const { t } = useTranslation("usage");
+  return (
+    <>
+      <section className="q-sec mt-12" aria-labelledby="q-limit-hits">
+        <div className="q-sec-h">
+          <h2 id="q-limit-hits">{t("limits.title")}</h2>
+          <button type="button" className="q-link text-xs" onClick={openResumeSettings}>
+            {t("limits.settings")}
+          </button>
+        </div>
+        <LimitsPanel />
+      </section>
+      <ResetHistory />
+    </>
   );
 }
 
@@ -766,6 +706,7 @@ function EmptyOrError({ report }: { report: UsageReport | null }) {
 export function UsagePage() {
   const { t } = useTranslation("usage");
   const isPhone = useIsPhone();
+  const view = useUsage((state) => state.query.view);
   const report = useUsage((state) => state.report);
   const tableView = useUsage((state) => state.query.tableView);
   const metric = useUsage((state) => state.query.metric);
@@ -776,12 +717,15 @@ export function UsagePage() {
     state.ui.selectedThreadId ? state.threads[state.ui.selectedThreadId] : undefined,
   );
   const connection = useApp((state) => state.connection.status);
+  const accountLimitsLoading = useUsage((state) => state.accountLimitsLoading);
 
   // A direct link mounts the page before the handshake finishes; asking then
   // would surface a spurious "not connected" error, so wait for online.
   useEffect(() => {
     if (connection === "online") startPage();
   }, [connection]);
+
+  useEffect(() => usagePageOpened(), []);
 
   useEffect(() => {
     if (scope === "global") return;
@@ -797,6 +741,7 @@ export function UsagePage() {
     }
   }, [scope, scopeId, thread]);
 
+  const limits = view === "limits";
   const context = thread
     ? scope === "workspace"
       ? thread.workspace_path
@@ -808,33 +753,61 @@ export function UsagePage() {
   if (isPhone) {
     return (
       <main className="q-main" aria-label={t("title")}>
-        <PhoneLargeTitle title={t("title")} actions={<ScopePicker compact />} />
+        <PhoneLargeTitle
+          title={t("title")}
+          actions={
+            limits ? (
+              <PhoneNavButton label={t("accountLimits.refresh")} onClick={refreshAccountLimits}>
+                <RefreshCwIcon
+                  className={cn("q-icon s22", accountLimitsLoading && "q-spin")}
+                  strokeWidth={1.5}
+                  aria-hidden
+                />
+              </PhoneNavButton>
+            ) : (
+              <ScopePicker compact />
+            )
+          }
+        />
         <div className="q-ph-body">
           <div className="px-4 pb-2.5">
-            <RangePicker compact />
+            <ViewSwitch compact />
           </div>
-          <OfflineNote />
-          <AutoResumeCards compact />
-          <div className="q-ph-group">
-            <Stats report={report} phone />
-          </div>
-          <div className="q-ph-group py-3 px-4">
-            <div className="mb-2.5 flex items-center justify-between gap-2">
-              <GroupPicker />
-              <MetricPicker />
+          {limits ? null : (
+            <div className="px-4 pb-2.5">
+              <RangePicker compact />
             </div>
-            {report ? <UsageChart report={report} metric={metric} /> : null}
-            {report ? <Legend report={report} /> : null}
-            {!report ? <EmptyOrError report={report} /> : null}
-          </div>
-          <div className="q-ph-gh">{t("limits.title")}</div>
-          <div className="q-ph-group pt-1 px-4 pb-2.5">
-            <LimitsPanel />
-          </div>
-          <div className="q-ph-gh">{t(`breakdown.title.${groupBy}`)}</div>
-          <div className="q-ph-group pt-1 px-4 pb-3">
-            <Breakdown report={report ?? emptyReport()} />
-          </div>
+          )}
+          {limits ? <AccountLimitsRemoteNote phone /> : null}
+          <OfflineNote />
+          {limits ? (
+            <>
+              <AccountLimits phone />
+              <div className="q-ph-gh">{t("limits.title")}</div>
+              <div className="q-ph-group pt-1 px-4 pb-2.5">
+                <LimitsPanel />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="q-ph-group">
+                <Stats report={report} phone />
+              </div>
+              <div className="q-ph-group py-3 px-4">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <GroupPicker />
+                  <MetricPicker />
+                </div>
+                {report ? <UsageLineChart report={report} metric={metric} /> : null}
+                {report ? <Legend report={report} /> : null}
+                {!report ? <EmptyOrError report={report} /> : null}
+              </div>
+              <div className="q-ph-gh">{t(`breakdown.title.${groupBy}`)}</div>
+              <div className="q-ph-group pt-1 px-4 pb-3">
+                <Breakdown report={report ?? emptyReport()} />
+              </div>
+            </>
+          )}
         </div>
       </main>
     );
@@ -845,79 +818,83 @@ export function UsagePage() {
       <header className="q-page-head">
         <h1>{t("title")}</h1>
         <span className="grow" />
-        <ScopePicker />
-        <RangePicker />
-        <Tip label={t("refresh")}>
-          <button
-            type="button"
-            className="q-btn secondary"
-            aria-label={t("refresh")}
-            onClick={refreshUsage}
-          >
-            <RefreshCwIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
-          </button>
-        </Tip>
+        {limits ? null : <ScopePicker />}
+        {limits ? null : <RangePicker />}
+        <ViewSwitch />
+        <RefreshButton />
       </header>
 
       <div className="q-page">
         <div className="q-wrap">
-          <p className="q-faint" style={{ fontSize: 12, margin: "-8px 0 16px" }}>
-            {context}
+          <p className="q-faint" style={{ fontSize: 12, margin: "-8px 0 16px", minHeight: 16 }}>
+            {limits ? <AccountLimitsChecked /> : context}
           </p>
           <OfflineNote />
-          <AutoResumeCards />
-          <Stats report={report} />
+          {limits ? (
+            <>
+              <AccountLimits />
+              <LimitHits />
+            </>
+          ) : (
+            <>
+              <Stats report={report} />
 
-          <div
-            style={{ display: "grid", gridTemplateColumns: "1fr 300px", gap: 40, marginBottom: 36 }}
-          >
-            <div className="q-sec" style={{ margin: 0 }}>
-              <div className="q-sec-h">
-                <h2>
-                  {t(
-                    `chart.title.${metric}.${report?.bucket === "hour" ? "hour" : "day"}.${groupBy}`,
-                  )}
-                </h2>
-                <button
-                  type="button"
-                  className="q-btn ghost q-inline-end"
-                  style={{ height: 24 }}
-                  onClick={() => setTableView(!tableView)}
-                >
-                  {tableView ? t("chart.viewChart") : t("chart.viewTable")}
-                </button>
-              </div>
-              <div className="flex gap-2 items-center flex-wrap mb-2.5">
-                <GroupPicker />
-                <MetricPicker />
-              </div>
-              {report ? (
-                <>
-                  <Legend report={report} />
-                  {tableView ? (
-                    <SeriesTable report={report} metric={metric} />
-                  ) : (
-                    <UsageChart report={report} metric={metric} />
-                  )}
-                </>
-              ) : null}
-              <EmptyOrError report={report} />
-            </div>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 300px",
+                  gap: 40,
+                  marginBottom: 36,
+                }}
+              >
+                <div className="q-sec" style={{ margin: 0 }}>
+                  <div className="q-sec-h">
+                    <h2>
+                      {t(
+                        `chart.title.${metric}.${report?.bucket === "hour" ? "hour" : "day"}.${groupBy}`,
+                      )}
+                    </h2>
+                    <button
+                      type="button"
+                      className="q-btn ghost q-inline-end"
+                      style={{ height: 24 }}
+                      onClick={() => setTableView(!tableView)}
+                    >
+                      {tableView ? t("chart.viewChart") : t("chart.viewTable")}
+                    </button>
+                  </div>
+                  <div className="flex gap-2 items-center flex-wrap mb-2.5">
+                    <GroupPicker />
+                    <MetricPicker />
+                  </div>
+                  {report ? (
+                    <>
+                      <Legend report={report} />
+                      {tableView ? (
+                        <SeriesTable report={report} metric={metric} />
+                      ) : (
+                        <UsageLineChart report={report} metric={metric} />
+                      )}
+                    </>
+                  ) : null}
+                  <EmptyOrError report={report} />
+                </div>
 
-            {report ? (
-              <ActiveIdle report={report} />
-            ) : (
-              <div className="q-sec" style={{ margin: 0 }}>
-                <div className="q-skel h-45" />
+                {report ? (
+                  <ActiveIdle report={report} />
+                ) : (
+                  <div className="q-sec" style={{ margin: 0 }}>
+                    <div className="q-skel h-45" />
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          {report ? <Breakdown report={report} /> : null}
-          <ResetHistory />
-          <p className="q-faint" style={{ fontSize: 12, marginTop: 16 }}>
-            <ClockIcon className="q-icon s14" aria-hidden /> {t("footnote")}
-          </p>
+              {report ? <Breakdown report={report} /> : null}
+              <p className="q-faint" style={{ fontSize: 12, marginTop: 16 }}>
+                <ClockIcon className="q-icon s14" aria-hidden /> {t("footnote")}
+              </p>
+            </>
+          )}
         </div>
       </div>
     </main>
@@ -927,6 +904,7 @@ export function UsagePage() {
 function startPage(): void {
   if (getUsageState().query.scope !== "global" && !selectedThread()) setScope("global");
   refreshUsage();
+  if (getUsageState().query.view === "limits") loadAccountLimitsIfStale();
 }
 
 function emptyReport(): UsageReport {

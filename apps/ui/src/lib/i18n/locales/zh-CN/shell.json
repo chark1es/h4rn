@@ -160,6 +160,10 @@
       "message": "与守护进程的连接未能及时完成握手。",
       "hint": "守护进程可能正忙。请重试，或在状态栏中检查连接。"
     },
+    "accountLimitsUnsupported": {
+      "message": "此守护进程无法读取账户限额。",
+      "hint": "在该机器上更新 h4rn，即可查看每个账户的剩余额度。"
+    },
     "requestTimeout": {
       "message": "守护进程未在 {{seconds, number}} 秒内答复 `{{request}}`。",
       "hint": "守护进程可能正忙。请重试，或在状态栏中检查连接。"

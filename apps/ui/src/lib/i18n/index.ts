@@ -391,7 +391,7 @@ export function formatDuration(ms: number): string {
   return new Intl.ListFormat(activeLocale(), { style: "narrow", type: "unit" }).format(units);
 }
 
-export type ClockUnit = "millisecond" | "second" | "minute" | "hour";
+export type ClockUnit = "millisecond" | "second" | "minute" | "hour" | "day";
 
 /**
  * How Chinese and Japanese write a clock figure's units: the unit word sits
@@ -403,8 +403,8 @@ export type ClockUnit = "millisecond" | "second" | "minute" | "hour";
  * catalogue, so a translated value can never change how the code reads it.
  */
 const CLOCK_UNITS: Partial<Record<Locale, Record<ClockUnit, string>>> = {
-  "zh-CN": { millisecond: "毫秒", second: "秒", minute: "分", hour: "小时" },
-  ja: { millisecond: "ミリ秒", second: "秒", minute: "分", hour: "時間" },
+  "zh-CN": { millisecond: "毫秒", second: "秒", minute: "分", hour: "小时", day: "天" },
+  ja: { millisecond: "ミリ秒", second: "秒", minute: "分", hour: "時間", day: "日" },
 };
 
 /**
@@ -441,6 +441,25 @@ export function formatClock(seconds: number): string {
     return pair(formatClockUnit(minutes, "minute"), formatClockUnit(rest, "second", pad));
   }
   return formatClockUnit(rest, "second");
+}
+
+/**
+ * How long until a far-off moment, coarse enough for a clock that ticks every
+ * half minute: whole minutes under an hour ("14m"), hours and minutes under a
+ * day ("2h 14m"), then days and hours ("4d 6h", "4天6小时", "4日6時間").
+ */
+export function formatCountdown(seconds: number): string {
+  const total = Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 0;
+  if (total < 3600) return formatClockUnit(Math.max(1, Math.ceil(total / 60)), "minute");
+  if (total < 86_400) return formatClock(total);
+  const days = Math.floor(total / 86_400);
+  const hours = Math.floor((total % 86_400) / 3600);
+  const major = formatClockUnit(days, "day");
+  if (hours === 0) return major;
+  const minor = formatClockUnit(hours, "hour");
+  return CLOCK_UNITS[activeLocale()]
+    ? `${major}${minor}`
+    : formatList([major, minor], "unit", "narrow");
 }
 
 /**

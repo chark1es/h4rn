@@ -26,6 +26,11 @@
     "tokens": "Tokens",
     "cost": "Cost"
   },
+  "view": {
+    "label": "View",
+    "activity": "Activity",
+    "limits": "Limits"
+  },
   "chart": {
     "title": {
       "tokens": {
@@ -52,7 +57,9 @@
     "viewTable": "View as table",
     "viewChart": "View as chart",
     "empty": "No metered turns in this range yet.",
-    "bar": "{{label}} · {{value}}",
+    "lineLabel": "Usage over time; use the arrow keys to read each point",
+    "pointReadout": "{{label}}: {{values}}",
+    "pointValue": "{{name}} {{value}}",
     "hour": "Hour",
     "day": "Day",
     "total": "Total"
@@ -96,13 +103,14 @@
     "note": "Idle counts time a turn waited on you: approvals, questions, and limits."
   },
   "limits": {
-    "title": "Limits",
+    "title": "Recent limit hits",
     "settings": "Auto-resume settings",
     "unavailable": "Limits are unavailable right now. {{detail}}",
     "none": "No limits observed. h4rn reads them from the harness or the proxy when they appear.",
     "account": "account",
     "limited": "Limited",
     "limitedAt": "Limited · {{percent}}",
+    "used": "{{percent}} used",
     "resets": "Resets {{time}} · in {{countdown}}",
     "resetsNow": "Resets now",
     "noReset": "No reset time reported.",
@@ -118,6 +126,84 @@
       "proxy": "from the proxy",
       "provider": "from the provider"
     }
+  },
+  "accountLimits": {
+    "refresh": "Refresh limits",
+    "checked": "Checked {{when}}",
+    "thisMachine": "This machine",
+    "noHarness": "No harness routes here",
+    "noAccounts": "No accounts are set up here.",
+    "sourceState": {
+      "management_key_missing": "Add the management key to read this proxy's accounts.",
+      "management_key_rejected": "The proxy rejected the management key.",
+      "unreachable": "Couldn't reach this proxy.",
+      "unsupported": "This proxy doesn't report account limits."
+    },
+    "openProxySettings": "Open CLIProxyAPI settings",
+    "accountState": {
+      "no_plan_limits": "No plan limits — billed per use",
+      "signed_out": "Not signed in",
+      "unsupported": "This provider doesn't report limits",
+      "error": "Couldn't read limits"
+    },
+    "coolingUntil": "Cooling down until {{time}}",
+    "disabled": "Disabled",
+    "resetCredits_one": "{{count, number}} reset credit",
+    "resetCredits_other": "{{count, number}} reset credits",
+    "observed": "as of {{when}}",
+    "observedHint": "Last seen in a proxied response, not read live",
+    "percentLeft": "{{percent}} left",
+    "amountLeft": "{{left}} of {{limit}} left",
+    "amountLeftUnit": "{{left}} of {{limit}} {{unit}} left",
+    "resetsIn": "Resets in {{countdown}}",
+    "resetsAt": "Resets {{time}}",
+    "resetsNow": "Resets now",
+    "meter": "{{window}}: {{left}}",
+    "meterResets": "{{window}}: {{left}}, resets in {{countdown}}",
+    "noWindows": "No limits reported",
+    "empty": {
+      "title": "No accounts to show",
+      "body": "Sign in to Codex or Claude Code, or route a harness through CLIProxyAPI."
+    },
+    "errorHint": "The daemon couldn't read the accounts. Try again in a moment.",
+    "window": {
+      "hours_one": "{{count, number}}-hour",
+      "hours_other": "{{count, number}}-hour",
+      "days_one": "{{count, number}}-day",
+      "days_other": "{{count, number}}-day",
+      "minutes_one": "{{count, number}}-minute",
+      "minutes_other": "{{count, number}}-minute",
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "monthly": "Monthly",
+      "session": "Session",
+      "credits": "Credits",
+      "other": "Limit",
+      "scoped": "{{window}} · {{scope}}",
+      "extraUsage": "Extra usage",
+      "family": "{{family}} · {{window}}",
+      "quota": "Quota",
+      "reportedQuota": "Reported quota"
+    },
+    "thisMachineInline": "this machine",
+    "otherMachine": "Another machine",
+    "otherMachineInline": "another machine",
+    "alsoOn": "Also on {{machines}}",
+    "alsoVia": "Also via {{proxies}}",
+    "alsoOnVia": "Also on {{machines}}, via {{proxies}}",
+    "readOn": "{{machine}}: read {{when}}",
+    "staleHint": "Last shared {{time}}. That machine hasn't sent a newer reading.",
+    "remote": {
+      "signed_out": "Showing this machine only — sign in to Connect to include your other machines",
+      "unreachable": "Couldn't reach Connect; showing this machine only",
+      "unreachableStale": "Couldn't reach Connect; other machines are shown as last seen",
+      "unsupported": "Your Connect server doesn't share account limits yet; showing this machine only",
+      "shareFailed": "Couldn't share this machine's limits with your other machines"
+    },
+    "signInExpired": "Sign-in expired — run a turn in {{harness}} to renew it",
+    "cliTooOld": "Update {{harness}} to see its limits",
+    "keyRejected": "The key was rejected — update it to read this account",
+    "tooManyAccounts": "Not read — this proxy holds more accounts than one read covers"
   },
   "resets": {
     "title": "Reset history",
@@ -157,18 +243,12 @@
     "context": "{{percent}} context"
   },
   "resume": {
-    "paused": "{{title}} is paused",
-    "hitLimit": "{{harness}} hit a limit.",
-    "hitLimitUnknown": "The harness hit a limit.",
-    "hitLimitAt": "{{harness}} hit a limit at {{time}}. h4rn resumes the turn at {{resumeAt}} with its saved context.",
-    "hitLimitAtUnknown": "The harness hit a limit at {{time}}. h4rn resumes the turn at {{resumeAt}} with its saved context.",
-    "autoResumesAt": "Auto-resumes at {{time}}",
-    "untilAutoResume": "until auto-resume",
+    "limitReached": "Usage limit reached",
+    "resumesAt": "Resumes at {{time}} · in {{countdown}}",
     "lastFailed": "Last attempt failed: {{error}}",
     "failOver": "Fail over…",
     "failingOver": "Failing over…",
     "cancel": "Cancel auto-resume",
-    "cancelShort": "Cancel",
     "cancelling": "Cancelling…",
     "resumeNow": "Resume now",
     "resuming": "Resuming…",

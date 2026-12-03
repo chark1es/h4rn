@@ -21197,9 +21197,11 @@ mod tests {
                 access_keys: Vec::new(),
                 default: true,
             })
+            .await
             .expect("profile");
         proxy
             .set_harness_override(&profile.id, HarnessKind::ClaudeCode, true, None)
+            .await
             .expect("toggle");
         let (harness, sessions) = FakeHarness::new().with_session_count();
         let host = HostId::new("host_test");

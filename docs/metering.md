@@ -140,6 +140,41 @@ several reports describe one death, the exit/status report wins
 over the generic stdout-close notice even when its text is shorter; only
 reports of the same kind are compared by detail.
 
+### Limits left vs. limits hit
+
+Two different things share the word "limit":
+
+- **Limit hits** (`LimitStatus`, `GetLimits`, `ListResets`): what a turn ran
+  into, recorded when it happened, and what auto-resume schedules from.
+- **Account limits** (`GetAccountLimits`, ADR-064): a live read of how much is
+  left on each account right now — the allowance windows (five-hour, weekly,
+  model-scoped, monthly spend, plugin credits), their reset times, a proxy
+  credential's cooldown and Codex reset credits. Sources are the local CLIs for
+  harnesses that run on their own account (Codex `account/rateLimits/read`,
+  Claude Code `get_usage`) and each CLIProxyAPI profile for harnesses routed
+  through it (see [cliproxyapi.md](cliproxyapi.md#account-limits)). Nothing is
+  stored in the ledger; the daemon caches each source for 60 s, and a `refresh`
+  reads again at most every 10 s.
+
+OpenCode Go and Antigravity are read locally too (ADR-065): OpenCode Go with
+the Go key OpenCode keeps (database, auth.json or `OPENCODE_API_KEY`) against
+`opencode.ai`, Antigravity with the sign-in `agy` saved in its profile against
+Cloud Code's quota summary. OpenCode stays in the local source while a proxy
+routes it, because its routing keeps the user's own providers. An expired
+Antigravity sign-in is an error with `detail_code: sign_in_expired`.
+
+Every account carries a hashed `identity`, and a signed-in daemon shares its own
+sources through h4rn-connect (`PUT`/`GET /v1/account-limits`), so the report
+lists each account once across machines and sources, with `machines` and
+`also_in` saying where else it was seen and `remote_state` whether other
+machines could be included. The daemon reads every source in the background on
+this machine's interval (`GetAccountLimitsSettings` / `SetAccountLimitsSettings`;
+off, 1, 5 — the default — or 15 minutes), re-reads a source whose failure a
+retry could fix after 30 s, backing off (60 s, 120 s, … up to 1 h) while it keeps
+failing and never retrying a permanent one (an expired sign-in, a rejected key,
+a too-old CLI), and pushes each report as an `AccountLimitsChanged` frame
+(ADR-065).
+
 ### Scheduling
 
 - **Known reset inside `max_wait`**: resume exactly at the reset plus
@@ -240,8 +275,10 @@ the reason; the card's "Fail over…" button is then disabled with it as a toolt
 
 ## Requests and events
 
-Client requests: `GetUsage`, `GetLimits`, `ListResets`, `CancelResume`,
-`ResumeNow`, `ListFailoverOptions`, `FailOver`, `SetAutoResumePolicy`.
+Client requests: `GetUsage`, `GetLimits`, `GetAccountLimits`,
+`GetAccountLimitsSettings`, `SetAccountLimitsSettings` (admin), `ListResets`,
+`CancelResume`, `ResumeNow`, `ListFailoverOptions`, `FailOver`,
+`SetAutoResumePolicy`.
 
 Tool rows carry `ToolCall.stats`: `diff {added, removed}` for edits and
 `matches {count, unit}` for searches, derived in `h4rn_harness::stats` from each
@@ -249,7 +286,8 @@ adapter's own result (Claude `structuredPatch`/`Grep` results, Codex `fileChange
 diffs, OpenCode `metadata`, ACP diff content). Tools that report neither get none.
 
 Ephemeral server frames (`ServerFrame::UsageEvent`): `UsageTick`,
-`LimitStatus`, `ScheduleChanged`. Durable lifecycle changes
+`LimitStatus`, `ScheduleChanged`; and `ServerFrame::AccountLimitsChanged`, a
+whole merged account-limits report after each background read or refresh. Durable lifecycle changes
 (`usage_limit_hit`, `thread_upserted`) stay in the sequenced event log.
 
 `GetUsage` supports thread, workspace, machine and global scopes, grouping by

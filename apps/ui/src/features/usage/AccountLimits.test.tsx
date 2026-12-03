@@ -1,0 +1,843 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type {
+  AccountLimit,
+  AccountLimitMachine,
+  AccountLimitSource,
+  AccountLimitsReport,
+  LimitWindow,
+} from "@/gen";
+import { setLocalePreference } from "@/lib/i18n";
+
+const NOW = Date.parse("2026-03-10T12:00:00Z");
+const at = (ms: number) => new Date(NOW + ms).toISOString();
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+// Built at runtime so no address-shaped literal sits in the source.
+const email = (user: string) => [user, "example.com"].join("@");
+
+const mock = vi.hoisted(() => ({
+  app: {
+    connection: { status: "online" as string },
+    ui: { selectedThreadId: null as string | null },
+    threads: {} as Record<string, unknown>,
+    localHostId: "atlas",
+    hosts: {} as Record<string, unknown>,
+    hostSwitches: {} as Record<string, unknown>,
+  },
+  requests: [] as Array<{ type: string; refresh?: boolean }>,
+  responses: {} as Record<string, unknown>,
+  navigate: ((_route: unknown) => undefined) as (route: unknown) => unknown,
+}));
+
+vi.mock("@/lib/store/appStore", () => ({
+  useApp: (selector: (state: unknown) => unknown) => selector(mock.app),
+  getState: () => mock.app,
+  getClient: () => ({
+    request: async (body: { type: string; refresh?: boolean }) => {
+      mock.requests.push(body);
+      return mock.responses[body.type];
+    },
+  }),
+  navigate: (route: unknown) => mock.navigate(route),
+  applyResumeSchedule: vi.fn(),
+  applyLimitObservation: vi.fn(),
+}));
+
+vi.mock("@/lib/client/frames", () => ({ onUsageFrame: () => () => undefined }));
+
+const { UsagePage } = await import("./UsagePage");
+const { AutoResumeSettings } = await import("./AutoResumeSettings");
+const { resetUsageStoreForTests } = await import("./usageStore");
+
+function limitWindow(id: string, fields: Partial<LimitWindow>): LimitWindow {
+  return {
+    id,
+    kind: "session",
+    label: null,
+    used_percent: null,
+    used: null,
+    limit: null,
+    unit: null,
+    window_minutes: null,
+    resets_at: null,
+    observed: false,
+    observed_at: null,
+    ...fields,
+  };
+}
+
+function account(fields: Partial<AccountLimit> & Pick<AccountLimit, "id">): AccountLimit {
+  return {
+    provider: "claude",
+    harness: null,
+    label: null,
+    plan: null,
+    state: "ok",
+    detail: null,
+    windows: [],
+    cooling_until: null,
+    reset_credits: null,
+    identity: null,
+    detail_code: null,
+    machines: [],
+    also_in: [],
+    aliases: [],
+    read_on: null,
+    stale: false,
+    checked_at: at(-2 * MIN),
+    ...fields,
+  };
+}
+
+const report: AccountLimitsReport = {
+  checked_at: at(-2 * MIN),
+  remote_state: null,
+  share_failed: false,
+  sources: [
+    {
+      id: "local",
+      kind: "local",
+      label: "",
+      harnesses: ["claude_code", "codex"],
+      state: "ok",
+      detail: null,
+      checked_at: at(-2 * MIN),
+      machine: null,
+      hub: null,
+      stale: false,
+      accounts: [
+        account({
+          id: "codex",
+          provider: "codex",
+          harness: "codex",
+          label: email("dev"),
+          plan: "Plus",
+          reset_credits: 2,
+          windows: [
+            limitWindow("five_hour", {
+              used_percent: 38,
+              window_minutes: 300,
+              resets_at: at(2 * HOUR + 14 * MIN),
+            }),
+            limitWindow("seven_day:opus", {
+              kind: "weekly",
+              label: "Opus",
+              used_percent: 100,
+              window_minutes: 10_080,
+            }),
+          ],
+        }),
+        account({
+          id: "claude-code",
+          harness: "claude_code",
+          state: "no_plan_limits",
+          detail: "signed in with ANTHROPIC_AUTH_TOKEN",
+        }),
+      ],
+    },
+    {
+      id: "home",
+      kind: "proxy",
+      label: "home",
+      harnesses: ["opencode"],
+      state: "ok",
+      detail: null,
+      checked_at: at(-2 * MIN),
+      machine: null,
+      hub: null,
+      stale: false,
+      accounts: [
+        account({
+          id: "4",
+          harness: "claude_code",
+          label: email("side"),
+          plan: "Pro",
+          cooling_until: "2026-03-10T12:47:00Z",
+          windows: [limitWindow("five_hour", { used_percent: 92, window_minutes: 300 })],
+        }),
+        account({
+          id: "5",
+          provider: "codex",
+          harness: "codex",
+          label: email("ci"),
+          windows: [
+            limitWindow("primary", {
+              used_percent: 22,
+              window_minutes: 480,
+              observed: true,
+              observed_at: at(-12 * MIN),
+            }),
+          ],
+        }),
+        account({
+          id: "6",
+          provider: "synthetic",
+          label: "synthetic-main",
+          windows: [
+            limitWindow("credits:weekly", {
+              kind: "credits",
+              label: "Weekly credits",
+              used: 7.6,
+              limit: 20,
+              unit: "USD",
+            }),
+          ],
+        }),
+        account({ id: "7", label: email("old"), state: "disabled" }),
+      ],
+    },
+    {
+      id: "lab",
+      kind: "proxy",
+      label: "lab",
+      harnesses: [],
+      state: "management_key_missing",
+      detail: null,
+      checked_at: at(-2 * MIN),
+      machine: null,
+      hub: null,
+      stale: false,
+      accounts: [],
+    },
+    {
+      id: "far",
+      kind: "proxy",
+      label: "far",
+      harnesses: ["antigravity"],
+      state: "unreachable",
+      detail: "connection refused",
+      checked_at: at(-2 * MIN),
+      machine: null,
+      hub: null,
+      stale: false,
+      accounts: [],
+    },
+  ],
+};
+
+beforeAll(() => {
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.scrollIntoView ??= () => undefined;
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => false,
+    }),
+  });
+});
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  mock.app.hosts = {};
+  mock.app.hostSwitches = {};
+  mock.requests = [];
+  mock.navigate = vi.fn();
+  mock.responses = {
+    get_usage: { type: "usage_report", report: null },
+    get_limits: { type: "limits", report: { limits: [] } },
+    list_resets: { type: "resets", resets: { schedules: [], history: [] } },
+    get_account_limits: { type: "account_limits", report },
+  };
+  resetUsageStoreForTests();
+});
+
+afterEach(async () => {
+  cleanup();
+  vi.useRealTimers();
+  await act(() => setLocalePreference("en"));
+});
+
+async function openLimits() {
+  render(<UsagePage />);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("radio", { name: "Limits" }));
+  });
+  await screen.findByRole("heading", { name: "This machine" });
+}
+
+function section(name: string): HTMLElement {
+  const heading = screen.getByRole("heading", { name });
+  const element = heading.closest("section");
+  if (!element) throw new Error(`no section for ${name}`);
+  return element;
+}
+
+describe("the Limits view", () => {
+  it("swaps the period pickers for a reading of every account", async () => {
+    render(<UsagePage />);
+    expect(screen.getByRole("radiogroup", { name: "Range" })).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Limits" }));
+    });
+    await screen.findByRole("heading", { name: "This machine" });
+    expect(screen.queryByRole("radiogroup", { name: "Range" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "Limits", checked: true })).toBeTruthy();
+    expect(screen.getByText("Checked 2 minutes ago")).toBeTruthy();
+    expect(mock.requests).toContainEqual({ type: "get_account_limits", refresh: false });
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh limits" }));
+    expect(mock.requests).toContainEqual({ type: "get_account_limits", refresh: true });
+  });
+
+  it("shows what is left on each local account", async () => {
+    await openLimits();
+    const local = section("This machine");
+    expect(within(local).getByText("Claude Code, Codex")).toBeTruthy();
+    expect(within(local).getByText("Codex")).toBeTruthy();
+    expect(within(local).getByText("Plus")).toBeTruthy();
+    expect(within(local).getByText("2 reset credits")).toBeTruthy();
+    expect(within(local).getByText("62% left")).toBeTruthy();
+    expect(within(local).getByText("Resets in 2h 14m")).toBeTruthy();
+    expect(
+      within(local).getByRole("img", { name: "5-hour: 62% left, resets in 2h 14m" }),
+    ).toBeTruthy();
+    // An exhausted window reads red and says so in words.
+    const opus = within(local).getByText("0% left");
+    expect(opus.className).toContain("q-danger");
+    expect(within(local).getByText("Weekly · Opus")).toBeTruthy();
+    // An API-key login is not an error: it has no plan limits.
+    expect(within(local).getByText("No plan limits — billed per use")).toBeTruthy();
+  });
+
+  it("names a proxy's cooldowns, passive readings, credits and disabled credentials", async () => {
+    await openLimits();
+    const home = section("home");
+    expect(home.querySelector(".aside")?.textContent).toBe("CLIProxyAPI·OpenCode");
+    expect(within(home).getByText(/^Cooling down until /)).toBeTruthy();
+    expect(within(home).getByText("8% left").className).toContain("q-warn");
+    expect(within(home).getByText("8-hour")).toBeTruthy();
+    expect(within(home).getByText("as of 12 minutes ago")).toBeTruthy();
+    expect(within(home).getByText("Synthetic")).toBeTruthy();
+    expect(within(home).getByText("$12.40 of $20 left")).toBeTruthy();
+    expect(within(home).getByText("Disabled")).toBeTruthy();
+  });
+
+  it("says why a proxy could not be read and where to fix it", async () => {
+    await openLimits();
+    const lab = section("lab");
+    expect(lab.querySelector(".aside")?.textContent).toBe("CLIProxyAPI·No harness routes here");
+    expect(
+      within(lab).getByText("Add the management key to read this proxy's accounts."),
+    ).toBeTruthy();
+    fireEvent.click(within(lab).getByRole("button", { name: "Open CLIProxyAPI settings" }));
+    expect(mock.navigate).toHaveBeenCalledWith({
+      kind: "placeholder",
+      surface: "settings",
+      path: "/settings/providers",
+    });
+
+    const far = section("far");
+    expect(within(far).getByText("Couldn't reach this proxy.")).toBeTruthy();
+    expect(within(far).queryByRole("button")).toBeNull();
+  });
+
+  it("says when there are no accounts to show", async () => {
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: { sources: [], checked_at: at(0), remote_state: null },
+    };
+    render(<UsagePage />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Limits" }));
+    });
+    expect(await screen.findByText("No accounts to show")).toBeTruthy();
+  });
+
+  it("words the accounts in Japanese", async () => {
+    await act(() => setLocalePreference("ja"));
+    render(<UsagePage />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "上限" }));
+    });
+    await screen.findByRole("heading", { name: "このマシン" });
+    expect(screen.getByText("残り 62%")).toBeTruthy();
+    expect(screen.getByText("あと 2時間14分 でリセット")).toBeTruthy();
+    expect(screen.getByText("リセットクレジット 2 件")).toBeTruthy();
+    expect(screen.getByText("週次 · Opus")).toBeTruthy();
+  });
+});
+
+const here: AccountLimitMachine = {
+  id: "mch_atlas",
+  label: "atlas",
+  local: true,
+  observed_at: at(-2 * MIN),
+};
+const orion: AccountLimitMachine = {
+  id: "mch_orion",
+  label: "orion",
+  local: false,
+  observed_at: at(-20 * MIN),
+};
+
+function source(fields: Partial<AccountLimitSource> & Pick<AccountLimitSource, "id">) {
+  return {
+    kind: "local",
+    label: "",
+    harnesses: [],
+    state: "ok",
+    detail: null,
+    checked_at: at(-2 * MIN),
+    machine: null,
+    hub: null,
+    stale: false,
+    accounts: [],
+    ...fields,
+  } satisfies AccountLimitSource;
+}
+
+const merged: AccountLimitsReport = {
+  checked_at: at(-2 * MIN),
+  remote_state: "ok",
+  share_failed: false,
+  sources: [
+    source({
+      id: "local",
+      harnesses: ["codex", "opencode", "antigravity"],
+      accounts: [
+        account({
+          id: "codex",
+          provider: "codex",
+          harness: "codex",
+          label: email("dev"),
+          identity: "openai:email:x",
+          machines: [here, orion],
+          also_in: [{ source_id: "local", kind: "local", label: "", machine: orion }],
+          windows: [limitWindow("five_hour", { used_percent: 10, window_minutes: 300 })],
+        }),
+        account({
+          id: "opencode-go",
+          provider: "opencode-go",
+          harness: "opencode",
+          label: "OpenCode Go",
+          windows: [
+            limitWindow("go_rolling", { used_percent: 24, window_minutes: 300 }),
+            limitWindow("go_monthly", { kind: "monthly", used_percent: 31 }),
+          ],
+        }),
+        account({
+          id: "antigravity",
+          provider: "antigravity",
+          harness: "antigravity",
+          label: email("dev"),
+          state: "error",
+          detail_code: "sign_in_expired",
+          detail: "Antigravity's saved sign-in has expired; run an Antigravity turn to renew it",
+        }),
+      ],
+    }),
+    source({
+      id: "local",
+      harnesses: ["claude_code"],
+      checked_at: at(-20 * MIN),
+      machine: orion,
+      stale: true,
+      accounts: [
+        account({
+          id: "claude-code",
+          harness: "claude_code",
+          label: email("orion"),
+          machines: [orion],
+          windows: [limitWindow("five_hour", { used_percent: 46, window_minutes: 300 })],
+        }),
+      ],
+    }),
+    source({
+      id: "lab",
+      kind: "proxy",
+      label: "lab",
+      harnesses: ["opencode"],
+      machine: orion,
+      accounts: [account({ id: "9", label: email("lab"), also_in: [] })],
+    }),
+  ],
+};
+
+describe("the Limits view across machines", () => {
+  it("lists another machine's accounts under its name, once per account", async () => {
+    mock.responses.get_account_limits = { type: "account_limits", report: merged };
+    await openLimits();
+    const local = section("This machine");
+    expect(within(local).getByText("Also on orion")).toBeTruthy();
+    // OpenCode Go is named once, with its harness's mark.
+    expect(within(local).getAllByText("OpenCode Go")).toHaveLength(1);
+    expect(within(local).getByText("Monthly")).toBeTruthy();
+    expect(
+      within(local).getByText("Sign-in expired — run a turn in Antigravity to renew it"),
+    ).toBeTruthy();
+
+    const remote = section("orion");
+    const aside = remote.querySelector(".aside") as HTMLElement;
+    expect(within(aside).getByText("as of 20 minutes ago")).toBeTruthy();
+    expect(aside.textContent?.endsWith("·Claude Code")).toBe(true);
+    expect(within(remote).getByText(email("orion"))).toBeTruthy();
+    expect(within(remote).queryByText("Also on orion")).toBeNull();
+
+    // A proxy profile read by another machine says whose it is.
+    expect(section("lab").querySelector(".aside")?.textContent).toBe("orion·CLIProxyAPI·OpenCode");
+  });
+
+  it("says quietly when other machines are missing, only if there are others", async () => {
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: { ...report, remote_state: "signed_out" },
+    };
+    mock.app.hosts = { atlas: {} };
+    mock.app.hostSwitches = {};
+    await openLimits();
+    expect(screen.queryByText(/showing this machine only/i)).toBeNull();
+    cleanup();
+
+    // Two Connect machines with one host each: the other machine counts.
+    resetUsageStoreForTests();
+    mock.app.hostSwitches = { mch_atlas: {}, mch_orion: {} };
+    await openLimits();
+    expect(
+      screen.getByText(
+        "Showing this machine only — sign in to Connect to include your other machines",
+      ),
+    ).toBeTruthy();
+    cleanup();
+
+    resetUsageStoreForTests();
+    mock.app.hostSwitches = {};
+    mock.app.hosts = { atlas: {}, orion: {} };
+    await openLimits();
+    expect(
+      screen.getByText(
+        "Showing this machine only — sign in to Connect to include your other machines",
+      ),
+    ).toBeTruthy();
+    cleanup();
+
+    // A daemon signed in to Connect that cannot reach it says so, even
+    // when this device knows of no other machine.
+    resetUsageStoreForTests();
+    mock.app.hosts = { atlas: {} };
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: { ...report, remote_state: "unreachable" },
+    };
+    await openLimits();
+    expect(screen.getByText("Couldn't reach Connect; showing this machine only")).toBeTruthy();
+    cleanup();
+
+    resetUsageStoreForTests();
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: { ...report, remote_state: "unsupported" },
+    };
+    await openLimits();
+    expect(
+      screen.getByText(
+        "Your Connect server doesn't share account limits yet; showing this machine only",
+      ),
+    ).toBeTruthy();
+    cleanup();
+
+    // Another machine's reading folded into this machine's section is still
+    // another machine's, shown as last seen.
+    resetUsageStoreForTests();
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...report,
+        remote_state: "unreachable",
+        sources: [
+          ...report.sources.slice(0, 1),
+          source({
+            id: "home",
+            kind: "proxy",
+            label: "home",
+            accounts: [account({ id: "1", machines: [orion] })],
+          }),
+        ],
+      },
+    };
+    await openLimits();
+    expect(
+      screen.getByText("Couldn't reach Connect; other machines are shown as last seen"),
+    ).toBeTruthy();
+    cleanup();
+
+    // Connect answered but did not store this machine's snapshot.
+    resetUsageStoreForTests();
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: { ...report, remote_state: "ok", share_failed: true },
+    };
+    await openLimits();
+    expect(
+      screen.getByText("Couldn't share this machine's limits with your other machines"),
+    ).toBeTruthy();
+    cleanup();
+    mock.app.hosts = { atlas: {}, orion: {} };
+
+    // Still showing the other machines last read: the line says so.
+    resetUsageStoreForTests();
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: { ...merged, remote_state: "unreachable" },
+    };
+    await openLimits();
+    expect(
+      screen.getByText("Couldn't reach Connect; other machines are shown as last seen"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/showing this machine only/i)).toBeNull();
+  });
+
+  it("dates a proxy section folded from another machine's old snapshot", async () => {
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...merged,
+        sources: [
+          ...merged.sources.slice(0, 1),
+          source({
+            id: "home",
+            kind: "proxy",
+            label: "home",
+            stale: true,
+            checked_at: at(-20 * MIN),
+            accounts: [account({ id: "1", label: email("hub"), machines: [orion] })],
+          }),
+        ],
+      },
+    };
+    await openLimits();
+    const aside = section("home").querySelector(".aside") as HTMLElement;
+    expect(within(aside).getByText("as of 20 minutes ago")).toBeTruthy();
+  });
+
+  it("dates an account whose reading came from another machine's old snapshot", async () => {
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...merged,
+        sources: [
+          ...merged.sources.slice(0, 1),
+          source({
+            id: "home",
+            kind: "proxy",
+            label: "home",
+            checked_at: at(-1 * MIN),
+            accounts: [
+              account({
+                id: "1",
+                label: email("hub"),
+                machines: [orion],
+                stale: true,
+                read_on: { ...orion, observed_at: at(-20 * MIN) },
+              }),
+            ],
+          }),
+        ],
+      },
+    };
+    await openLimits();
+    const home = section("home");
+    expect(within(home.querySelector(".aside") as HTMLElement).queryByText(/as of/)).toBeNull();
+    expect(within(home).getByText("as of 20 minutes ago")).toBeTruthy();
+  });
+});
+
+describe("failures only the person can fix", () => {
+  it("says what each one needs", async () => {
+    const local = report.sources[0] as AccountLimitSource;
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...report,
+        sources: [
+          {
+            ...local,
+            accounts: [
+              account({
+                id: "claude_code",
+                provider: "claude",
+                harness: "claude_code",
+                state: "error",
+                detail: "this Claude Code is too old to report its limits",
+                detail_code: "cli_too_old",
+              }),
+              account({
+                id: "opencode",
+                provider: "opencode-go",
+                harness: "opencode",
+                state: "error",
+                detail_code: "key_rejected",
+              }),
+            ],
+          },
+        ],
+      },
+    };
+    await openLimits();
+    const here = section("This machine");
+    expect(within(here).getByText("Update Claude Code to see its limits")).toBeTruthy();
+    expect(
+      within(here).getByText("The key was rejected — update it to read this account"),
+    ).toBeTruthy();
+  });
+});
+
+describe("a stale section of readings of different ages", () => {
+  it("dates the accounts whose reading is not as old as the section says", async () => {
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...merged,
+        sources: [
+          ...merged.sources.slice(0, 1),
+          source({
+            id: "home",
+            kind: "proxy",
+            label: "home",
+            stale: true,
+            checked_at: at(-20 * MIN),
+            accounts: [
+              account({
+                id: "1",
+                label: email("same"),
+                machines: [orion],
+                stale: true,
+                read_on: { ...orion, observed_at: at(-20 * MIN) },
+              }),
+              account({
+                id: "2",
+                label: email("older"),
+                machines: [orion],
+                stale: true,
+                read_on: { ...orion, observed_at: at(-45 * MIN) },
+              }),
+            ],
+          }),
+        ],
+      },
+    };
+    await openLimits();
+    const home = section("home");
+    const aside = home.querySelector(".aside") as HTMLElement;
+    expect(within(aside).getByText("as of 20 minutes ago")).toBeTruthy();
+    // Only the section says 20 minutes; the older reading says its own age.
+    expect(within(home).getAllByText("as of 20 minutes ago")).toHaveLength(1);
+    expect(within(home).getByText("as of 45 minutes ago")).toBeTruthy();
+  });
+});
+
+describe("the Limits view's failures", () => {
+  it("tries again from the daemon's cache after a failed read", async () => {
+    mock.responses = new Proxy(mock.responses, {
+      get(target, key: string) {
+        if (key === "get_account_limits") throw new Error("timed out");
+        return target[key];
+      },
+    });
+    render(<UsagePage />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Limits" }));
+    });
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    mock.requests.length = 0;
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    expect(mock.requests).toContainEqual({ type: "get_account_limits", refresh: false });
+    expect(mock.requests).not.toContainEqual({ type: "get_account_limits", refresh: true });
+  });
+
+  it("says an older daemon cannot read account limits, without a retry", async () => {
+    const { clientProto, H4rnRequestError } = await import("@/lib/client/errors");
+    mock.responses = new Proxy(mock.responses, {
+      get(target, key: string) {
+        if (key === "get_account_limits") {
+          throw new H4rnRequestError(clientProto("unsupported", "accountLimitsUnsupported"));
+        }
+        return target[key];
+      },
+    });
+    render(<UsagePage />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Limits" }));
+    });
+    expect(await screen.findByText("This daemon can't read account limits.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+});
+
+describe("the background check setting", () => {
+  beforeEach(() => {
+    mock.responses.get_limits = {
+      type: "limits",
+      report: {
+        limits: [],
+        policy: { failover: false, max_wait_ms: 6 * HOUR, prompt: "Continue.", jitter_ms: 15_000 },
+      },
+    };
+    mock.responses.get_account_limits_settings = {
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+    };
+  });
+
+  it("shows the daemon's interval beside the auto-resume policy", async () => {
+    render(<AutoResumeSettings />);
+    expect(await screen.findByText("Check account limits")).toBeTruthy();
+    expect(
+      await screen.findByRole("combobox", { name: "Check account limits: Every 5 minutes" }),
+    ).toBeTruthy();
+    expect(screen.getByText("How often h4rn reads each account in the background")).toBeTruthy();
+    expect(mock.requests).toContainEqual({ type: "get_account_limits_settings" });
+  });
+
+  it("disables the interval for a connection without admin access", async () => {
+    mock.responses.get_account_limits_settings = {
+      type: "account_limits_settings",
+      settings: { refresh_interval: "five_minutes" },
+      editable: false,
+    };
+    render(<AutoResumeSettings />);
+    const picker = await screen.findByRole("combobox", {
+      name: "Check account limits: Every 5 minutes",
+    });
+    expect(picker.hasAttribute("disabled") || picker.getAttribute("aria-disabled") === "true").toBe(
+      true,
+    );
+    expect(screen.getByText("Only a device with admin access can change this")).toBeTruthy();
+  });
+
+  it("says why a change was refused and keeps the daemon's value", async () => {
+    const { setAccountLimitsInterval } = await import("./usageStore");
+    render(<AutoResumeSettings />);
+    await screen.findByRole("combobox", { name: "Check account limits: Every 5 minutes" });
+    mock.responses.set_account_limits_settings = undefined;
+    const original = mock.responses;
+    mock.responses = new Proxy(original, {
+      get(target, key: string) {
+        if (key === "set_account_limits_settings") {
+          throw new Error("This device may only view this machine's settings.");
+        }
+        return target[key];
+      },
+    });
+    await act(async () => {
+      await setAccountLimitsInterval("off");
+    });
+    mock.responses = original;
+    expect(screen.getByText("This device may only view this machine's settings.")).toBeTruthy();
+    expect(
+      screen.getByRole("combobox", { name: "Check account limits: Every 5 minutes" }),
+    ).toBeTruthy();
+  });
+});

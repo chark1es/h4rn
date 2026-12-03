@@ -3267,10 +3267,6 @@
   flex: 1;
   min-width: 0;
 }
-.q-ph-resume .grow {
-  flex: 1;
-  min-width: 0;
-}
 .q-ph-li .grow {
   flex: 1;
   min-width: 0;
@@ -3810,6 +3806,78 @@
 .q-chart-wrap {
   position: relative;
 }
+/* Usage → Activity line chart, after T3 Code's: a y-axis column beside a
+   plot stretched to its box, and three dates under it. */
+.q-line-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.q-line-chart-row {
+  display: flex;
+  gap: 8px;
+}
+.q-line-chart-y {
+  position: relative;
+  flex: none;
+  width: 48px;
+  height: 224px;
+}
+.q-line-chart-tick {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: var(--fg-3);
+}
+.q-line-chart-plot {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 224px;
+  outline: none;
+  touch-action: pan-y;
+}
+.q-line-chart-plot:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+  border-radius: 4px;
+}
+.q-line-chart-plot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.q-line-chart-x {
+  display: flex;
+  justify-content: space-between;
+  padding-left: 56px;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+.q-line-chart-tip {
+  min-width: 150px;
+  max-width: 100%;
+}
+.q-line-chart-total {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.q-line-key-name {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg-2);
+  min-width: 0;
+}
+.q-line-key {
+  flex: none;
+  width: 12px;
+  height: 2px;
+  border-radius: 1px;
+  margin-right: 6px;
+}
 .q-legend {
   display: flex;
   gap: 18px;
@@ -3863,6 +3931,221 @@
 .q-meter.danger i {
   background: var(--danger);
 }
+
+/* Usage → Limits: one block per account, one row per allowance window. The
+   window rows share fixed columns, so meters line up across every account;
+   in a narrow column each window stacks (name and figure, meter, reset). */
+.q-acct-list {
+  container-type: inline-size;
+}
+.q-acct {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.q-acct-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 20px;
+}
+.q-acct-h .who {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.q-acct-h .name {
+  font-weight: 500;
+  white-space: nowrap;
+}
+.q-acct-h .label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-2);
+}
+.q-acct-h .plan {
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.q-acct-h .meta {
+  display: flex;
+  gap: 14px;
+  flex: none;
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.q-acct-seen {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.q-acct.off .who {
+  opacity: 0.6;
+}
+/* A provider with no harness identity gets a neutral initial, not a colour. */
+.q-acct-mono {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--fill-2);
+  color: var(--fg-2);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+.q-acct-note {
+  margin: 4px 0 0;
+  padding-inline-start: 24px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg-3);
+}
+.q-acct-src-note {
+  margin: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 16px;
+}
+.q-acct-src-note.phone {
+  padding: 12px 16px;
+  border-top: 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+.q-lw-list {
+  display: grid;
+  /* The figure and reset columns grow for a longer language rather than
+     spilling; in English every account keeps the same widths, so meters line
+     up from one account to the next. */
+  grid-template-columns: 10rem minmax(0, 1fr) minmax(8rem, max-content) minmax(9rem, max-content);
+  gap: 8px 16px;
+  align-items: center;
+  margin-top: 10px;
+  padding-inline-start: 24px;
+  font-size: 12px;
+  line-height: 16px;
+}
+.q-lw {
+  display: contents;
+}
+.q-lw-n {
+  grid-column: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-2);
+}
+.q-lw > .q-meter,
+.q-lw-none {
+  grid-column: 2;
+}
+.q-lw-v {
+  grid-column: 3;
+  text-align: end;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.q-lw-r {
+  grid-column: 4;
+  text-align: end;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@container (max-width: 640px) {
+  .q-acct-h {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .q-acct-h .meta {
+    flex-basis: 100%;
+    padding-inline-start: 24px;
+  }
+  .q-lw-list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .q-lw {
+    display: grid;
+    column-gap: 16px;
+    align-items: center;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "name value"
+      "meter meter"
+      "reset reset";
+    row-gap: 6px;
+  }
+  .q-lw-n {
+    grid-area: name;
+  }
+  .q-lw > .q-meter {
+    grid-area: meter;
+  }
+  .q-lw-v {
+    grid-area: value;
+  }
+  .q-lw-r {
+    grid-area: reset;
+    text-align: start;
+  }
+  .q-lw-r:empty,
+  .q-lw-none {
+    display: none;
+  }
+}
+/* Phone: other machines missing from the list, under the view switch. */
+.q-acct-remote {
+  margin: -2px 16px 10px;
+  font-size: 13px;
+  line-height: 18px;
+}
+/* Phone: each source is an inset group; accounts are its rows. */
+.q-acct-gh {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.q-acct-gh h2 {
+  margin: 0;
+  font: inherit;
+  color: var(--fg-2);
+  flex: none;
+}
+.q-acct-gh .aside {
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-3);
+  font-size: 12px;
+}
+.q-ph-group .q-acct {
+  padding: 12px 16px;
+}
+.q-ph-group .q-acct:last-child {
+  border-bottom: 0;
+}
+.q-ph-group .q-acct-h {
+  font-size: 15px;
+}
+.q-ph-group .q-lw-list {
+  font-size: 13px;
+  line-height: 18px;
+}
 .q-split {
   display: flex;
   height: 8px;
@@ -3879,10 +4162,74 @@
   align-items: center;
   background: var(--bg-raised);
 }
-.q-resume .cd {
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+
+/* A thread paused at a limit: one slim strip above the composer, like T3
+   Code's limit banner. Text first; the three actions stay on its right and
+   wrap below it only when the column is too narrow. */
+.q-resume-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 34px;
+  padding: 5px 6px 5px 10px;
+  margin: 0 0 8px;
+  border-radius: 8px;
+  background: var(--warn-soft);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg-2);
+}
+.q-resume-ic {
+  flex: none;
+  color: var(--warn);
+}
+.q-resume-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.q-resume-when {
+  white-space: nowrap;
+}
+.q-resume-ttl {
+  color: var(--fg);
+  font-weight: 500;
+}
+.q-resume-err {
+  display: block;
+  margin-top: 2px;
+}
+.q-resume-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.q-resume-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.q-resume-act:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--fg) 7%, transparent);
+  color: var(--fg);
+}
+.q-resume-act.primary {
+  color: var(--accent);
+}
+.q-resume-act:disabled {
+  opacity: 0.5;
+}
+.q-resume-act:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* Library */
@@ -4910,66 +5257,6 @@
    the light theme's 1px edge to stay distinct on any surface. */
 .dark .q-ph-group {
   background: var(--fill);
-}
-.q-ph-resume {
-  margin: 0 16px 22px;
-  padding: 16px;
-  border-radius: 12px;
-  background: var(--bg-raised);
-  box-shadow: inset 0 0 0 1px var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-.dark .q-ph-resume {
-  background: var(--fill);
-  box-shadow: none;
-}
-.q-ph-resume .head {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-}
-.q-ph-resume .ttl {
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 22px;
-}
-.q-ph-resume .sub {
-  font-size: 14px;
-  line-height: 20px;
-}
-.q-ph-resume .cd {
-  font-size: 24px;
-  line-height: 36px;
-  font-weight: 600;
-}
-.q-ph-resume .actions {
-  display: flex;
-  gap: 10px;
-}
-.q-ph-ask-f .q-btn {
-  flex: 1;
-}
-.q-ph .q-btn:where(:not(.q-inline-start, .q-inline-end)) {
-  height: 44px;
-  border-radius: 12px;
-  font-size: 16px;
-  padding: 0 18px;
-  justify-content: center;
-}
-.q-pair-foot .q-btn {
-  width: 100%;
-}
-.q-ph-resume .actions .q-btn {
-  flex: 1;
-  min-width: 0;
-  height: 44px;
-}
-.q-ph-resume .more .q-btn {
-  width: 100%;
-  height: 44px;
 }
 .q-ph-gh {
   font-size: 13px;

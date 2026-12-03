@@ -35,7 +35,8 @@ vi.mock("./harnessStore", () => ({
   loadAcpAgentSpec: () => Promise.resolve({}),
 }));
 
-import { HarnessSettings } from "./HarnessSettings";
+import type { HarnessVersionInfo } from "@/gen";
+import { HarnessSettings, statusText } from "./HarnessSettings";
 
 describe("ACP agent form layout", () => {
   afterEach(() => {
@@ -63,5 +64,28 @@ describe("ACP agent form layout", () => {
     );
     expect(css).toContain(".q-acp-row .q-acp-name");
     expect(css).toContain(".q-acp-row .q-acp-value");
+  });
+});
+
+describe("harness row status", () => {
+  const row = (fields: Partial<HarnessVersionInfo>): HarnessVersionInfo => ({
+    harness: "codex",
+    installed: null,
+    latest: null,
+    update_available: false,
+    method: { kind: "unavailable" },
+    path: null,
+    ...fields,
+  });
+
+  it("calls a CLI whose version did not answer in time installed, not missing", () => {
+    expect(statusText(row({ version_timed_out: true }))).toBe(
+      "Installed · version didn't answer in time",
+    );
+    expect(statusText(row({}))).toBe("Not installed");
+    // An older daemon omits the flag: missing, as before.
+    const older = row({});
+    delete older.version_timed_out;
+    expect(statusText(older)).toBe("Not installed");
   });
 });
