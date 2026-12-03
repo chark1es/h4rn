@@ -175,7 +175,7 @@ async function renderPage() {
       <AutoResumeCards />
     </>,
   );
-  await screen.findByText("Fix the parser", { exact: false });
+  await vi.waitFor(() => expect(document.querySelector(".q-resume-bar")).not.toBeNull());
   await screen.findAllByText(/claude|Claude/);
 }
 
@@ -189,9 +189,9 @@ describe("the usage page in another language", () => {
   it("leaves the paused-thread card to the thread", async () => {
     render(<UsagePage />);
     await screen.findAllByText(/claude|Claude/);
-    expect(screen.queryByText("Fix the parser is paused")).toBeNull();
+    expect(document.querySelector(".q-resume-bar")).toBeNull();
     await act(async () => setView("limits"));
-    expect(screen.queryByText("Fix the parser is paused")).toBeNull();
+    expect(document.querySelector(".q-resume-bar")).toBeNull();
   });
 
   it("keeps English as it was", async () => {
@@ -203,8 +203,11 @@ describe("the usage page in another language", () => {
     expect(screen.getByText("3 turns")).toBeTruthy();
     expect(screen.getByText("50% active")).toBeTruthy();
     expect(screen.getAllByText("2m 05s").length).toBeGreaterThan(0);
-    expect(screen.getByText("Fix the parser is paused")).toBeTruthy();
+    // The paused thread's strip: what happened, when it resumes, the actions.
+    expect(screen.getByText("Usage limit reached")).toBeTruthy();
+    expect(document.querySelector(".q-resume-bar .num")?.textContent).toMatch(/ · in 2m 05s$/);
     expect(screen.getByRole("button", { name: "Resume now" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel auto-resume" })).toBeTruthy();
     // Limit hits moved to the Limits view.
     expect(screen.queryByText("5-hour")).toBeNull();
 
@@ -231,13 +234,13 @@ describe("the usage page in another language", () => {
     // Japanese durations use its own units with no space inside, never a Latin
     // "2m05s" or a spaced "2 分05 秒": the countdown, the stats and the
     // breakdown's Active column.
-    expect(document.querySelector(".cd")?.textContent).toBe("2分05秒");
+    expect(document.querySelector(".q-resume-bar .num")?.textContent).toMatch(/あと 2分05秒$/);
     expect(screen.getAllByRole("cell", { name: "2分05秒" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("cell", { name: "640ミリ秒" }).length).toBeGreaterThan(0);
     expect(screen.queryByText(/\d+m\d+s/)).toBeNull();
     expect(screen.queryByText(/\d [分秒]|\d 時間\d/)).toBeNull();
     expect(screen.queryByText(/\d+\s?ms\b/)).toBeNull();
-    expect(screen.getByText("Fix the parser は一時停止中です")).toBeTruthy();
+    expect(screen.getByText("使用上限に達しました")).toBeTruthy();
     expect(screen.getByRole("button", { name: "今すぐ再開" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "自動再開をキャンセル" })).toBeTruthy();
 
@@ -275,7 +278,7 @@ describe("the usage page in another language", () => {
   it("words durations in Chinese without a space or a Latin unit", async () => {
     await act(() => setLocalePreference("zh-CN"));
     await renderPage();
-    expect(document.querySelector(".cd")?.textContent).toBe("2分05秒");
+    expect(document.querySelector(".q-resume-bar .num")?.textContent).toMatch(/还有 2分05秒$/);
     expect(screen.getAllByRole("cell", { name: "2分05秒" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("cell", { name: "640毫秒" }).length).toBeGreaterThan(0);
     expect(screen.queryByText(/分钟/)).toBeNull();

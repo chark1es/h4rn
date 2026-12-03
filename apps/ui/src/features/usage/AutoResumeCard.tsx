@@ -78,122 +78,57 @@ export function AutoResumeCards({
         const thread = threads[schedule.thread_id];
         const state = pending[schedule.thread_id];
         const harness = thread?.harness;
-        const failoverMenu = (
-          <FailOverMenu
-            compact={compact}
-            options={failover[schedule.thread_id]}
-            harness={harness}
-            busy={state !== undefined}
-            label={state === "failover" ? t("resume.failingOver") : t("resume.failOver")}
-            onChoose={(choice) => void failOver(schedule.thread_id, choice)}
-          />
-        );
-        const cancel = (
-          <button
-            type="button"
-            className="q-btn secondary"
-            disabled={state !== undefined}
-            onClick={() => void cancelResume(schedule.thread_id)}
-          >
-            {state === "cancel"
-              ? t("resume.cancelling")
-              : compact
-                ? t("resume.cancelShort")
-                : t("resume.cancel")}
-          </button>
-        );
-        const resume = (
-          <button
-            type="button"
-            className="q-btn primary"
-            disabled={state !== undefined}
-            onClick={() => void resumeNow(schedule.thread_id)}
-          >
-            {state === "resume" ? t("resume.resuming") : t("resume.resumeNow")}
-          </button>
-        );
-        if (compact) {
-          return (
-            <div key={schedule.schedule_id} className="q-ph-resume">
-              <div className="head">
-                <span className="q-warn">
-                  <ClockIcon className="q-icon s20" strokeWidth={1.5} aria-hidden />
-                </span>
-                <div className="grow">
-                  <div className="ttl">
-                    {t("resume.paused", { title: thread?.title ?? schedule.thread_id })}
-                  </div>
-                  <div className="q-muted sub">
-                    {harness
-                      ? t("resume.hitLimit", { harness: harnessLabel(harness) })
-                      : t("resume.hitLimitUnknown")}
-                  </div>
-                </div>
-              </div>
-              <div>
-                <div className="q-num cd">{countdownPrecise(schedule.resume_at, now)}</div>
-                <div className="q-muted sub">
-                  {t("resume.autoResumesAt", { time: absoluteTime(schedule.resume_at) })}
-                </div>
-              </div>
-              {schedule.last_error ? (
-                <div className="q-danger sub">
-                  {t("resume.lastFailed", { error: schedule.last_error })}
-                </div>
-              ) : null}
-              <div className="actions">
-                {cancel}
-                {resume}
-              </div>
-              <div className="more">{failoverMenu}</div>
-            </div>
-          );
-        }
         return (
-          <div key={schedule.schedule_id} className="q-resume" style={{ marginBottom: 28 }}>
-            <span className="q-warn">
-              <ClockIcon className="q-icon s20" strokeWidth={1.5} aria-hidden />
-            </span>
-            {/* The text keeps room to read as sentences; in a narrow
-                thread column the countdown and actions wrap below it. */}
-            <div style={{ flex: "1 1 260px", minWidth: 0 }}>
-              <div style={{ fontWeight: 600 }}>
-                {t("resume.paused", { title: thread?.title ?? schedule.thread_id })}
-              </div>
-              <div className="q-muted" style={{ marginTop: 2, fontSize: 13 }}>
-                {harness
-                  ? t("resume.hitLimitAt", {
-                      harness: harnessLabel(harness),
-                      time: absoluteTime(schedule.scheduled_at),
-                      resumeAt: absoluteTime(schedule.resume_at),
-                    })
-                  : t("resume.hitLimitAtUnknown", {
-                      time: absoluteTime(schedule.scheduled_at),
-                      resumeAt: absoluteTime(schedule.resume_at),
-                    })}
-              </div>
+          // One slim strip above the composer, as T3 Code shows it: what
+          // happened and when the turn resumes, then three small actions.
+          // The thread is already on screen, so its title is not repeated.
+          <div key={schedule.schedule_id} className="q-resume-bar" role="status" aria-live="polite">
+            <ClockIcon className="q-icon s14 q-resume-ic" strokeWidth={1.75} aria-hidden />
+            <div className="q-resume-text">
+              <span className="q-resume-ttl">{t("resume.limitReached")}</span>{" "}
+              <span className="num q-resume-when">
+                {t("resume.resumesAt", {
+                  time: absoluteTime(schedule.resume_at),
+                  countdown: countdownPrecise(schedule.resume_at, now),
+                })}
+              </span>
               {schedule.last_error ? (
-                <div className="q-danger" style={{ marginTop: 6, fontSize: 12 }}>
+                <span className="q-danger q-resume-err">
                   {t("resume.lastFailed", { error: schedule.last_error })}
-                </div>
+                </span>
               ) : null}
             </div>
-            <div className="q-num" style={{ textAlign: "right" }}>
-              <div className="cd num">{countdownPrecise(schedule.resume_at, now)}</div>
-              <div className="q-faint" style={{ fontSize: 12 }}>
-                {t("resume.untilAutoResume")}
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: 6, marginLeft: "auto" }}>
-              {failoverMenu}
-              {cancel}
-              {resume}
+            <div className="q-resume-acts">
+              <FailOverMenu
+                compact={compact}
+                options={failover[schedule.thread_id]}
+                harness={harness}
+                busy={state !== undefined}
+                label={state === "failover" ? t("resume.failingOver") : t("resume.failOver")}
+                onChoose={(choice) => void failOver(schedule.thread_id, choice)}
+              />
+              <button
+                type="button"
+                className="q-resume-act"
+                disabled={state !== undefined}
+                onClick={() => void cancelResume(schedule.thread_id)}
+              >
+                {state === "cancel" ? t("resume.cancelling") : t("resume.cancel")}
+              </button>
+              <button
+                type="button"
+                className="q-resume-act primary"
+                disabled={state !== undefined}
+                onClick={() => void resumeNow(schedule.thread_id)}
+              >
+                {state === "resume" ? t("resume.resuming") : t("resume.resumeNow")}
+              </button>
             </div>
           </div>
         );
       })}
       {actionError ? (
-        <p className="q-danger" style={{ fontSize: 12, marginTop: -16, marginBottom: 20 }}>
+        <p className="q-danger" style={{ fontSize: 12, margin: "-4px 0 8px" }}>
           {actionError.message}
           {actionError.hint ? ` ${actionError.hint}` : ""}
         </p>
@@ -231,12 +166,12 @@ function FailOverMenu({
   return (
     <Menu>
       <MenuTrigger
-        className="q-btn ghost"
+        className="q-resume-act"
         disabled={busy || options === undefined || none}
         title={reason}
       >
         {label}
-        <ChevronDownIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+        <ChevronDownIcon className="q-icon s12" strokeWidth={1.75} aria-hidden />
       </MenuTrigger>
       <MenuContent align={compact ? "center" : "end"} className="w-72 max-w-90">
         <MenuGroup>
