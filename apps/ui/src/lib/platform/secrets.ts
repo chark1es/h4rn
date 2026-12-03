@@ -47,6 +47,8 @@ const KNOWN_KEYS = [
 ] as const;
 
 const OLDEST_KEYCHAIN_ACCOUNT = "credentials";
+/** The desktop keychain entry from before ADR-038, carried into `rein.remote.credentials`. */
+const OLDEST_SLOT = { service: OLDEST_KEYCHAIN_SERVICE, account: OLDEST_KEYCHAIN_ACCOUNT };
 
 type TauriInternals = {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
@@ -302,6 +304,11 @@ async function erase(key: string): Promise<void> {
     // A 1.x copy that was never carried over must not come back.
     const legacy = legacySlot(key);
     if (legacy !== null) await deleteSlot(legacy);
+    // The pre-ADR-038 entry carries over into this one at every desktop
+    // start, so it must go too or a sign-out would come back.
+    if (key === "rein.remote.credentials" && secretShell() === "desktop") {
+      await deleteSlot(OLDEST_SLOT);
+    }
     return;
   }
   try {
@@ -455,10 +462,7 @@ async function migrateLegacyKeychain(): Promise<void> {
     return;
   }
   try {
-    const value = await shellInternals.invoke<string | null>("keychain_get", {
-      service: OLDEST_KEYCHAIN_SERVICE,
-      account: OLDEST_KEYCHAIN_ACCOUNT,
-    });
+    const value = await shellInternals.invoke<string | null>("keychain_get", OLDEST_SLOT);
     if (!value) return;
     memory.set("rein.remote.credentials", value);
     await persist("rein.remote.credentials", value);
@@ -470,10 +474,7 @@ async function migrateLegacyKeychain(): Promise<void> {
 
 async function deleteLegacyKeychain(shellInternals: TauriInternals): Promise<void> {
   try {
-    await shellInternals.invoke("keychain_delete", {
-      service: OLDEST_KEYCHAIN_SERVICE,
-      account: OLDEST_KEYCHAIN_ACCOUNT,
-    });
+    await shellInternals.invoke("keychain_delete", OLDEST_SLOT);
   } catch {
     // Ignore.
   }

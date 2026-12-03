@@ -102,8 +102,16 @@ describe("platform secret store", () => {
   });
 });
 
-/** A desktop shell whose OS keychain is a map keyed `service/account`. */
-function stubDesktopKeychain(entries: Record<string, string>, refuseWrites = false) {
+/**
+ * A desktop shell whose OS keychain is a map keyed `service/account`.
+ * `refuseDeletes` lists entries whose delete fails (for example a denied ACL
+ * prompt after the app's signature changed).
+ */
+function stubDesktopKeychain(
+  entries: Record<string, string>,
+  refuseWrites = false,
+  refuseDeletes = new Set<string>(),
+) {
   const keychain = new Map(Object.entries(entries));
   const invoke = async (command: string, args: Record<string, string>) => {
     const id = `${args.service}/${args.account}`;
@@ -114,6 +122,7 @@ function stubDesktopKeychain(entries: Record<string, string>, refuseWrites = fal
       return null;
     }
     if (command === "keychain_delete") {
+      if (refuseDeletes.has(id)) throw new Error("denied");
       keychain.delete(id);
       return null;
     }
@@ -165,6 +174,27 @@ describe("secrets h4rn 1.x stored", () => {
     await prepareSecrets();
     expect(peekSecret("rein.remote.credentials")).toBe("oldest");
     expect(keychain.has("h4rn-connect/credentials")).toBe(false);
+  });
+
+  it("a sign-out removes the pre-ADR-038 entry the start could not delete", async () => {
+    const refuseDeletes = new Set(["h4rn-connect/credentials"]);
+    const keychain = stubDesktopKeychain(
+      { "h4rn-connect/credentials": "oldest" },
+      false,
+      refuseDeletes,
+    );
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBe("oldest");
+    // The start copied it over but the keychain refused the delete.
+    expect(keychain.get("h4rn-connect/credentials")).toBe("oldest");
+
+    refuseDeletes.clear();
+    await deleteSecret("rein.remote.credentials");
+    expect(keychain.has("h4rn-connect/credentials")).toBe(false);
+
+    resetSecretStoreForTests();
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBeNull();
   });
 });
 
