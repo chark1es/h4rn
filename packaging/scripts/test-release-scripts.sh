@@ -128,4 +128,21 @@ if bash "${ROOT}/packaging/scripts/generate-latest-json.sh" \
   fail "generate-latest-json.sh accepted a release without darwin-x86_64"
 fi
 
+# --- daemon archives -------------------------------------------------------
+# Each target ships `reind-v…` and, for `h4rnd update` on h4rn 1.x, the same
+# binary as `h4rnd-v…` with an `h4rnd` inside (ADR-066).
+printf 'fake reind\n' >"${WORK}/reind"
+REIN_VERSION="${VERSION}" REIN_DAEMON_BINARY="${WORK}/reind" \
+  bash "${ROOT}/packaging/scripts/build-daemon-archives.sh" x86_64-unknown-linux-gnu "${WORK}/daemon" >/dev/null
+new="${WORK}/daemon/reind-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+old="${WORK}/daemon/h4rnd-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+[[ -f "${new}" && -f "${new}.sha256" ]] || fail "no reind archive"
+[[ -f "${old}" && -f "${old}.sha256" ]] || fail "no legacy h4rnd archive"
+[[ "$(tar -xzOf "${new}" "reind-v${VERSION}-x86_64-unknown-linux-gnu/reind")" == "fake reind" ]] ||
+  fail "reind archive binary"
+[[ "$(tar -xzOf "${old}" "h4rnd-v${VERSION}-x86_64-unknown-linux-gnu/h4rnd")" == "fake reind" ]] ||
+  fail "the legacy archive does not carry the same binary as h4rnd"
+tar -tzf "${old}" | grep -q 'contrib/reind.service' || fail "legacy archive contrib"
+(cd "${WORK}/daemon" && sha256sum -c --quiet ./*.sha256) || fail "archive checksums"
+
 printf 'release scripts: ok\n'

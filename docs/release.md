@@ -32,6 +32,7 @@ verification builds in §8.
 | Daemon Linux musl | `reind-v<version>-x86_64-unknown-linux-musl.tar.gz` (static) |
 | Daemon macOS | `reind-v<version>-universal-apple-darwin.tar.gz` |
 | Daemon Windows | `reind-v<version>-x86_64-pc-windows-msvc.zip` |
+| Daemon, h4rn 1.x names | `h4rnd-v<version>-<target>.{tar.gz,zip}` for each target above: the same binary, named `h4rnd`, so `h4rnd update` on h4rn 1.x finds it (ADR-066) |
 | Android | `app-release.aab` (Play) and `app-release.apk` (GitHub release) |
 | iOS | `rein-<run>.ipa` when Apple signing secrets are present; the simulator compile always runs |
 | Relay image | `ghcr.io/<owner>/rein-connect:<version>`, `:latest` and `:sha-<commit>` for `linux/amd64` and `linux/arm64` |
@@ -211,7 +212,8 @@ reind update --rollback       # restore reind.previous
 ```
 
 The update downloads the archive for the build's target triple (macOS uses the
-universal archive) and `SHA256SUMS` with its `SHA256SUMS.sig`, verifies the
+universal archive; a release from before the rename, such as
+`--version 1.3.0`, only has the `h4rnd-v…` archive, which is used instead) and `SHA256SUMS` with its `SHA256SUMS.sig`, verifies the
 signature over the checksum file against the compiled key, and then checks the
 archive's SHA-256. The signature is required: a release that only signs the
 archive does not bind the version or the target, so it is refused.
@@ -334,7 +336,7 @@ verbatim by the workflow.
 | Name | Kind | Purpose |
 |---|---|---|
 | `GITHUB_TOKEN` | automatic | Draft release, asset upload, GHCR push. No setup. |
-| `REIN_UPDATER_PUBKEY` | secret | Minisign public key for the desktop and daemon updaters. Requires `TAURI_SIGNING_PRIVATE_KEY`; the workflow refuses a release with the public key alone. |
+| `REIN_UPDATER_PUBKEY` | secret | Minisign public key for the desktop and daemon updaters. Requires `TAURI_SIGNING_PRIVATE_KEY`; the workflow refuses a release with the public key alone. The workflow falls back to the pre-rename secret `H4RN_UPDATER_PUBKEY` (secret values cannot be copied), so existing repositories need no change. It must stay the key h4rn 1.x was built with, or 1.x apps and daemons cannot update. |
 
 ### Optional, per platform
 
@@ -345,7 +347,7 @@ unsigned desktop bundles and compiles the iOS simulator app.
 |---|---|---|
 | `TAURI_SIGNING_PRIVATE_KEY` | updater | Minisign private key. Required whenever `REIN_UPDATER_PUBKEY` is set; enables `.sig`, `SHA256SUMS.sig` and `latest.json`. |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | updater | Password for the private key. |
-| `REIN_UPDATER_ENDPOINT` | updater | **Repository variable**, not a secret. Update manifest URL. |
+| `REIN_UPDATER_ENDPOINT` | updater | **Repository variable**, not a secret. Update manifest URL. `H4RN_UPDATER_ENDPOINT` is read when it is unset. |
 | `WINDOWS_CERTIFICATE_BASE64` | Windows | Base64 of an Authenticode `.pfx`. |
 | `WINDOWS_CERTIFICATE_PASSWORD` | Windows | `.pfx` password. |
 | `APPLE_CERTIFICATE` | macOS/iOS | Base64 of the distribution `.p12`. |

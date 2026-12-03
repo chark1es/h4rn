@@ -3,7 +3,32 @@
 All notable changes to rein are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
-## Unreleased
+## 2.0.0 — 2026-12-03
+
+**h4rn is now rein.** Same app, new name: the desktop app, the `reind` daemon (was `h4rnd`), the
+phone app, the `rein-connect` relay and its image and chart, the `rein://` links, the `REIN_*`
+settings and the repository (`github.com/chark1es/rein`; the old URLs redirect). Everything you
+set up with h4rn carries over on its own (ADR-066):
+
+- **Desktop.** Updating from h4rn 1.3 installs rein in its place. On first start rein moves h4rn's
+  settings, paired hosts, window layout and saved sign-ins (the app's folders, its web storage and
+  its keychain entries) to the rein names, and keeps start-at-login if it was on. On Windows the
+  MSI upgrades h4rn in place and the setup .exe removes h4rn after installing rein, keeping your
+  data. On macOS the app stays where it was (`h4rn.app`), now named rein inside.
+- **Daemons.** `h4rnd update` installs 2.0.0 (releases also ship the daemon under its old name).
+  The daemon moves its data folder from `h4rn` to `rein` on start, unless an h4rn daemon is still
+  using it; `H4RN_*` variables keep working, with a warning naming each one to rename.
+  `reind service install` replaces the h4rn background service instead of running a second one.
+- **Pairings, tokens and sessions** stay valid: the names that are part of signatures and stored
+  tokens did not change, and a 2.0 app, daemon or relay works with 1.3 ones in either direction.
+  `h4rn://` pairing links and QR codes still open.
+- **Clones, worktrees and branches** made under `~/h4rn` and `h4rn/` stay manageable; new ones use
+  `~/rein` and `rein/`.
+- **Relay.** No database change. A deployment keeps its database by setting `REIN_PG_USER` and
+  `REIN_PG_DATABASE` to `h4rn` (and, for docker compose, `COMPOSE_PROJECT_NAME=h4rn`); the compose
+  files now read only `REIN_*` names. See "Upgrading an h4rn deployment" in docs/self-hosting.md.
+- **Phone.** The phone app is a new app, `dev.rein.app`: install it and pair again. A 1.3 phone app
+  cannot read rein's new `rein://` QR codes.
 
 ### Added
 

@@ -91,7 +91,7 @@ jobs:
           echo "version ${version}, prerelease ${prerelease}, publishing $([[ "${EVENT}" == "push" ]] && echo yes || echo 'no (dry run)')"
       - name: Require the signing key when the updater key is configured
         env:
-          REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.REIN_UPDATER_PUBKEY || '' }}
+          REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && (secrets.REIN_UPDATER_PUBKEY || secrets.H4RN_UPDATER_PUBKEY) || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
         run: |
           # The two updater secrets are a pair: without the private key the
@@ -188,8 +188,8 @@ jobs:
       - name: Generate the release Tauri config
         shell: bash
         env:
-          REIN_UPDATER_ENDPOINT: ${{ vars.REIN_UPDATER_ENDPOINT }}
-          REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.REIN_UPDATER_PUBKEY || '' }}
+          REIN_UPDATER_ENDPOINT: ${{ vars.REIN_UPDATER_ENDPOINT || vars.H4RN_UPDATER_ENDPOINT }}
+          REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && (secrets.REIN_UPDATER_PUBKEY || secrets.H4RN_UPDATER_PUBKEY) || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           WINDOWS_CERTIFICATE_BASE64: ${{ github.event_name == 'push' && secrets.WINDOWS_CERTIFICATE_BASE64 || '' }}
         run: |
@@ -299,7 +299,7 @@ jobs:
       # an empty secret leaves the daemon unable to self-update, which is the
       # documented safe default. The repository becomes the GitHub Releases
       # source baked into the binary.
-      REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.REIN_UPDATER_PUBKEY || '' }}
+      REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && (secrets.REIN_UPDATER_PUBKEY || secrets.H4RN_UPDATER_PUBKEY) || '' }}
       REIN_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
@@ -344,7 +344,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     env:
-      REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.REIN_UPDATER_PUBKEY || '' }}
+      REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && (secrets.REIN_UPDATER_PUBKEY || secrets.H4RN_UPDATER_PUBKEY) || '' }}
       REIN_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
     steps:
       - uses: actions/checkout@v4

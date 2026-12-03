@@ -7,11 +7,15 @@ local ACP command ([docs/acp.md](docs/acp.md)) and whatever comes next, on this 
 one. The desktop, mobile and browser clients are
 pure views over a single Rust daemon and one typed WebSocket protocol.
 
-> **Status: v1.3.0.** The daemon, the typed protocol, the Noise transport,
+> **Status: v2.0.0.** The daemon, the typed protocol, the Noise transport,
 > the relay, MCP sharing, skills, metering, forges and packaging are implemented and tested; the
 > desktop, mobile and browser clients are pure views over the daemon. Two paths are deliberately
 > not implemented yet — see [Known limits](#known-limits). The detailed history is in
 > [CHANGELOG.md](CHANGELOG.md).
+
+> **rein was called h4rn up to 1.3.** Updating an h4rn install keeps its data, settings, pairings
+> and sign-ins; [ADR-066](docs/decisions.md) lists what carries over and how, and
+> [docs/self-hosting.md](docs/self-hosting.md) covers an h4rn relay deployment.
 
 ## What is here
 

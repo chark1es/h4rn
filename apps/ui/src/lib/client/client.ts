@@ -505,7 +505,7 @@ const DEFAULT_DEVICE: DeviceInfo = {
   device_id: "web",
   name: "rein web",
   platform: "web",
-  app_version: "1.3.0",
+  app_version: "2.0.0",
 };
 
 const FATAL_CLOSE_CODES = new Map<number, ClientErrorKind>([
