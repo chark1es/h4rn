@@ -3625,8 +3625,9 @@
 .q-etab[aria-selected="true"] {
   color: var(--fg);
 }
-/* The dot sits in the close control's slot (2px gap + half of 18px), so
-   the tab keeps its width when the × replaces it. */
+/* The dot sits centred in the close control's slot (2px gap + half of the
+   18px ×, plus half of the 6px dot), so the tab keeps its width when the ×
+   replaces it. */
 .q-etab .dirty {
   position: absolute;
   top: 50%;
@@ -3697,7 +3698,8 @@
   opacity: 0;
   flex: none;
 }
-/* The selected tab always shows its ×, like the active terminal. */
+/* The selected tab shows its ×, like the active terminal, unless the
+   unsaved dot stands in for it (below). */
 .q-ttab-wrap:hover .q-ttab-x,
 .q-ttab-wrap:focus-within .q-ttab-x,
 .q-etab-wrap.sel > .q-ttab-x {
@@ -3705,8 +3707,11 @@
 }
 /* The dirty dot and the close control share the same slot: the dot marks
    unsaved changes at rest, the × takes its place on hover or focus. */
+/* While the dot shows, the hidden × under it must not take a tap: on a
+   touch screen, tapping the dot would otherwise ask to close the file. */
 .q-etab-wrap.dirty:not(:hover, :focus-within) > .q-ttab-x {
   opacity: 0;
+  pointer-events: none;
 }
 .q-ttab-wrap:hover .q-etab .dirty,
 .q-ttab-wrap:focus-within .q-etab .dirty {
