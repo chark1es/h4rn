@@ -508,12 +508,20 @@ async function loadWebSecrets(): Promise<void> {
   if (!database) return;
   const key = await wrappingKey(database);
   if (!key) return;
-  for (const [name, value] of await decryptAll(database, key)) memory.set(name, value);
+  for (const [name, value] of (await decryptAll(database, key)).values) memory.set(name, value);
 }
 
-/** Every record in one secret database that `key` can open. */
-async function decryptAll(database: IDBDatabase, key: CryptoKey): Promise<Map<string, string>> {
+/**
+ * Every record in one secret database that `key` can open, and whether all of
+ * them could be read. `complete` is false when the store could not be read or
+ * any record failed to decrypt.
+ */
+async function decryptAll(
+  database: IDBDatabase,
+  key: CryptoKey,
+): Promise<{ values: Map<string, string>; complete: boolean }> {
   const values = new Map<string, string>();
+  let complete = true;
   try {
     const transaction = database.transaction(RECORD_STORE, "readonly");
     const records = await requestResult<StoredRecord[]>(
@@ -532,23 +540,34 @@ async function decryptAll(database: IDBDatabase, key: CryptoKey): Promise<Map<st
         );
         if (plaintext) {
           values.set(record.key, new TextDecoder().decode(plaintext));
+        } else {
+          complete = false;
         }
       } catch {
         // A record from another key (for example after a profile reset) is
         // skipped rather than failing the whole store.
+        complete = false;
       }
     }
   } catch {
     // An unavailable database degrades to memory for this page load.
+    complete = false;
   }
-  return values;
+  return { values, complete };
+}
+
+/** How many records one secret database holds; throws when it cannot be read. */
+async function countRecords(database: IDBDatabase): Promise<number> {
+  const transaction = database.transaction(RECORD_STORE, "readonly");
+  return requestResult<number>(transaction.objectStore(RECORD_STORE).count());
 }
 
 /**
  * Carries the web secrets 1.x kept in its own `h4rn-secrets` database over
  * (ADR-066): each `h4rn.*` record is stored under its `rein.*` name unless
- * one exists, and the old database is deleted only after every write
- * succeeded.
+ * one exists. The old database is deleted only when every record was read and
+ * decrypted and every copy was committed to the rein database; otherwise it
+ * stays for the next start, and this page load still uses what it read.
  */
 async function migrateLegacyWebSecrets(): Promise<void> {
   if (typeof indexedDB === "undefined") return;
@@ -560,16 +579,27 @@ async function migrateLegacyWebSecrets(): Promise<void> {
     }
     const legacy = await openSecretDatabase(LEGACY_SECRET_DB);
     if (!legacy) return;
-    const key = await readWrappingKey(legacy);
-    const records = key ? await decryptAll(legacy, key) : new Map<string, string>();
-    legacy.close();
-    let complete = true;
+    let records: Map<string, string>;
+    let complete: boolean;
+    try {
+      const key = await readWrappingKey(legacy);
+      if (key) {
+        ({ values: records, complete } = await decryptAll(legacy, key));
+      } else {
+        // Without its key nothing can be read; an empty store has nothing to lose.
+        records = new Map();
+        complete = (await countRecords(legacy)) === 0;
+      }
+    } finally {
+      legacy.close();
+    }
     for (const [oldName, value] of records) {
       const name = currentKey(oldName);
+      // A rein record loaded from the rein database is already durable.
       if (name === null || memory.has(name)) continue;
+      memory.set(name, value);
       try {
         await writeWebSecret(name, value);
-        memory.set(name, value);
       } catch {
         complete = false;
       }
@@ -584,12 +614,15 @@ async function readWebSecret(key: string): Promise<string | null> {
   return memory.get(key) ?? null;
 }
 
+/** Commits one encrypted record; throws when it could not be stored durably. */
 async function writeWebSecret(key: string, value: string): Promise<void> {
   const database = await openWebDatabase();
   const cryptoApi = browserCrypto();
-  if (!database || !cryptoApi?.subtle) return;
+  if (!database || !cryptoApi?.subtle) {
+    throw new Error(i18n.t("shell:secureStorage.unavailable"));
+  }
   const wrapping = await wrappingKey(database);
-  if (!wrapping) return;
+  if (!wrapping) throw new Error(i18n.t("shell:secureStorage.unavailable"));
   const iv = cryptoApi.getRandomValues(new Uint8Array(12));
   const data = await cryptoApi.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(key) },

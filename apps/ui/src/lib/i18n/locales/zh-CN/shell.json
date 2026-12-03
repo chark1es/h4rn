@@ -322,6 +322,7 @@
     "hostOffline": "主机离线：rein 已无法连接到它。"
   },
   "secureStorage": {
+    "unavailable": "此浏览器无法使用安全存储。",
     "requestFailed": "IndexedDB 请求失败。",
     "writeFailed": "IndexedDB 写入失败。",
     "writeAborted": "IndexedDB 写入被中止。"

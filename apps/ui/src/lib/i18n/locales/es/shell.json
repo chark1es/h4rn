@@ -324,6 +324,7 @@
     "hostOffline": "Host sin conexión: rein ya no puede contactar con él."
   },
   "secureStorage": {
+    "unavailable": "El almacenamiento seguro no está disponible en este navegador.",
     "requestFailed": "La solicitud a IndexedDB falló.",
     "writeFailed": "La escritura en IndexedDB falló.",
     "writeAborted": "La escritura en IndexedDB se interrumpió."

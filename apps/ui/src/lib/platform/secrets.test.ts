@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
+import { type FakeIndexedDb, fakeIndexedDb } from "@/test/indexedDb";
 import {
   deleteSecret,
   peekSecret,
@@ -165,5 +165,127 @@ describe("secrets h4rn 1.x stored", () => {
     await prepareSecrets();
     expect(peekSecret("rein.remote.credentials")).toBe("oldest");
     expect(keychain.has("h4rn-connect/credentials")).toBe(false);
+  });
+});
+
+/** Stores `entries` the way 1.x did: AES-GCM records in `h4rn-secrets`. */
+async function seedLegacyWebStore(
+  idb: FakeIndexedDb,
+  entries: Record<string, string>,
+  options: { corrupt?: string[]; withoutKey?: boolean } = {},
+): Promise<void> {
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
+  const records = new Map<unknown, Record<string, unknown>>();
+  for (const [name, value] of Object.entries(entries)) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = options.corrupt?.includes(name)
+      ? new Uint8Array(32).buffer
+      : await crypto.subtle.encrypt(
+          { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(name) },
+          key,
+          new TextEncoder().encode(value),
+        );
+    records.set(name, { key: name, iv, data });
+  }
+  const meta = new Map<unknown, Record<string, unknown>>();
+  if (!options.withoutKey) meta.set("wrap", { id: "wrap", key });
+  idb.databases.set("h4rn-secrets", {
+    stores: new Map([
+      ["records", { keyPath: "key", rows: records }],
+      ["meta", { keyPath: "id", rows: meta }],
+    ]),
+  });
+}
+
+describe("browser secrets h4rn 1.x stored", () => {
+  let idb: FakeIndexedDb;
+
+  beforeEach(() => {
+    idb = fakeIndexedDb();
+    vi.stubGlobal("indexedDB", idb.factory);
+    stubWindow();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("moves every record to rein-secrets and then deletes h4rn-secrets", async () => {
+    await seedLegacyWebStore(idb, {
+      "h4rn.secure.identity": "legacy-identity",
+      "h4rn.remote.credentials": "legacy-refresh",
+    });
+    await prepareSecrets();
+    expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
+    expect(peekSecret("rein.remote.credentials")).toBe("legacy-refresh");
+    expect([...(idb.rows("rein-secrets", "records")?.keys() ?? [])].sort()).toEqual([
+      "rein.remote.credentials",
+      "rein.secure.identity",
+    ]);
+    expect(idb.databases.has("h4rn-secrets")).toBe(false);
+
+    // The copies are durable: a fresh page load reads them back.
+    resetSecretStoreForTests();
+    await prepareSecrets();
+    expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
+  });
+
+  it("keeps h4rn-secrets when the rein wrapping key cannot be created", async () => {
+    await seedLegacyWebStore(idb, { "h4rn.secure.identity": "legacy-identity" });
+    vi.spyOn(crypto.subtle, "generateKey").mockRejectedValue(new Error("denied"));
+    await prepareSecrets();
+    // This page load still works from memory, and the only durable copy stays.
+    expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
+    expect(idb.databases.has("h4rn-secrets")).toBe(true);
+    expect(idb.rows("h4rn-secrets", "records")?.size).toBe(1);
+  });
+
+  it("keeps h4rn-secrets when one record cannot be decrypted", async () => {
+    await seedLegacyWebStore(
+      idb,
+      { "h4rn.secure.identity": "legacy-identity", "h4rn.remote.credentials": "unreadable" },
+      { corrupt: ["h4rn.remote.credentials"] },
+    );
+    await prepareSecrets();
+    expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
+    expect(peekSecret("rein.remote.credentials")).toBeNull();
+    expect(idb.rows("rein-secrets", "records")?.has("rein.secure.identity")).toBe(true);
+    expect(idb.databases.has("h4rn-secrets")).toBe(true);
+  });
+
+  it("keeps h4rn-secrets when its records cannot be read without a key", async () => {
+    await seedLegacyWebStore(
+      idb,
+      { "h4rn.secure.identity": "legacy-identity" },
+      { withoutKey: true },
+    );
+    await prepareSecrets();
+    expect(peekSecret("rein.secure.identity")).toBeNull();
+    expect(idb.databases.has("h4rn-secrets")).toBe(true);
+  });
+
+  it("keeps h4rn-secrets when a rein write fails", async () => {
+    await seedLegacyWebStore(idb, { "h4rn.secure.identity": "legacy-identity" });
+    idb.failWrites("rein-secrets", "records");
+    await prepareSecrets();
+    expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
+    expect(idb.rows("rein-secrets", "records")?.size ?? 0).toBe(0);
+    expect(idb.databases.has("h4rn-secrets")).toBe(true);
+  });
+
+  it("finishes the move on a later start once writes succeed", async () => {
+    await seedLegacyWebStore(idb, { "h4rn.secure.identity": "legacy-identity" });
+    vi.spyOn(crypto.subtle, "generateKey").mockRejectedValueOnce(new Error("denied"));
+    await prepareSecrets();
+    expect(idb.databases.has("h4rn-secrets")).toBe(true);
+
+    resetSecretStoreForTests();
+    await prepareSecrets();
+    expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
+    expect(idb.rows("rein-secrets", "records")?.has("rein.secure.identity")).toBe(true);
+    expect(idb.databases.has("h4rn-secrets")).toBe(false);
   });
 });

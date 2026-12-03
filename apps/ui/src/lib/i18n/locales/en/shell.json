@@ -323,6 +323,7 @@
     "hostOffline": "Host offline: rein can no longer reach it."
   },
   "secureStorage": {
+    "unavailable": "Secure storage is not available in this browser.",
     "requestFailed": "The IndexedDB request failed.",
     "writeFailed": "The IndexedDB write failed.",
     "writeAborted": "The IndexedDB write was aborted."
