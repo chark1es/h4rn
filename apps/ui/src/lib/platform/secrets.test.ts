@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { peekSecret, prepareSecrets, resetSecretStoreForTests, setSecret } from "./secrets";
+import {
+  deleteSecret,
+  peekSecret,
+  prepareSecrets,
+  resetSecretStoreForTests,
+  setSecret,
+} from "./secrets";
 
 function memoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -93,5 +99,71 @@ describe("platform secret store", () => {
     expect(url).toContain("theme=dark");
     expect(local.length).toBe(0);
     expect(session.length).toBe(0);
+  });
+});
+
+/** A desktop shell whose OS keychain is a map keyed `service/account`. */
+function stubDesktopKeychain(entries: Record<string, string>, refuseWrites = false) {
+  const keychain = new Map(Object.entries(entries));
+  const invoke = async (command: string, args: Record<string, string>) => {
+    const id = `${args.service}/${args.account}`;
+    if (command === "keychain_get") return keychain.get(id) ?? null;
+    if (command === "keychain_set") {
+      if (refuseWrites) throw new Error("locked");
+      keychain.set(id, args.secret ?? "");
+      return null;
+    }
+    if (command === "keychain_delete") {
+      keychain.delete(id);
+      return null;
+    }
+    throw new Error(`unexpected ${command}`);
+  };
+  stubWindow({
+    __TAURI_INTERNALS__: { invoke },
+    navigator: { userAgent: "Mozilla/5.0 (Macintosh)" },
+    location: { href: "tauri://localhost/" },
+    history: { replaceState: () => undefined },
+  });
+  return keychain;
+}
+
+describe("secrets h4rn 1.x stored", () => {
+  it("moves a 1.x keychain entry to the rein name", async () => {
+    const keychain = stubDesktopKeychain({
+      "h4rn/h4rn.remote.credentials": "legacy-credentials",
+      "h4rn/h4rn.token": "legacy-token",
+    });
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBe("legacy-credentials");
+    expect(peekSecret("rein.token")).toBe("legacy-token");
+    expect(keychain.get("rein/rein.token")).toBe("legacy-token");
+    expect(keychain.has("h4rn/h4rn.token")).toBe(false);
+  });
+
+  it("keeps the 1.x entry when the new write fails", async () => {
+    const keychain = stubDesktopKeychain({ "h4rn/h4rn.token": "legacy-token" }, true);
+    await prepareSecrets();
+    expect(peekSecret("rein.token")).toBe("legacy-token");
+    expect(keychain.get("h4rn/h4rn.token")).toBe("legacy-token");
+  });
+
+  it("prefers the rein entry and deletes both on sign-out", async () => {
+    const keychain = stubDesktopKeychain({
+      "rein/rein.token": "current",
+      "h4rn/h4rn.token": "stale",
+    });
+    await prepareSecrets();
+    expect(peekSecret("rein.token")).toBe("current");
+    await deleteSecret("rein.token");
+    expect(keychain.has("rein/rein.token")).toBe(false);
+    expect(keychain.has("h4rn/h4rn.token")).toBe(false);
+  });
+
+  it("moves the pre-ADR-038 h4rn-connect entry", async () => {
+    const keychain = stubDesktopKeychain({ "h4rn-connect/credentials": "oldest" });
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBe("oldest");
+    expect(keychain.has("h4rn-connect/credentials")).toBe(false);
   });
 });

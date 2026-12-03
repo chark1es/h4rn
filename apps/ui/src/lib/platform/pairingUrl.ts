@@ -13,6 +13,7 @@
  */
 
 import { i18n } from "@/lib/i18n";
+import { isAppProtocol } from "@/lib/legacy";
 
 export type PairingTarget =
   | { kind: "connect"; raw: string }
@@ -36,7 +37,7 @@ export function isDirectPairingUrl(raw: string): boolean {
   try {
     const url = new URL(raw);
     return (
-      url.protocol === "rein:" &&
+      isAppProtocol(url.protocol) &&
       targetOf(url) === "pair" &&
       isDirectPairingParams(url.searchParams)
     );
@@ -54,7 +55,7 @@ export function isDirectPairingUrl(raw: string): boolean {
  */
 export function parsePairingUrl(raw: string): PairingTarget | null {
   const url = new URL(raw);
-  if (url.protocol !== "rein:") return null;
+  if (!isAppProtocol(url.protocol)) return null;
   const target = targetOf(url);
   if (!TARGETS.includes(target)) return null;
 

@@ -24,6 +24,7 @@ mod commands;
 mod daemon;
 mod diagnostics;
 mod leftovers;
+mod legacy;
 mod lifecycle;
 mod platform;
 mod preview;
@@ -99,8 +100,30 @@ fn macos_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<taur
     Ok(menu)
 }
 
+/// Turns "start at login" on for rein when h4rn 1.x had it on, then removes
+/// the 1.x login item, which names a binary the update replaced (ADR-066).
+fn carry_over_login_item(app: &tauri::AppHandle) {
+    use tauri_plugin_autostart::ManagerExt;
+    if !legacy::legacy_login_item_present() {
+        return;
+    }
+    match app.autolaunch().enable() {
+        Ok(()) => {
+            legacy::remove_legacy_login_item();
+            diagnostics::info("carried h4rn's start-at-login setting over");
+        }
+        Err(error) => diagnostics::warn(&format!(
+            "could not carry h4rn's start-at-login setting over: {error}"
+        )),
+    }
+}
+
 /// Build and run the desktop shell.
 pub fn run() {
+    let context = tauri::generate_context!();
+    // h4rn 1.x's folders, WebView storage included, move to the rein
+    // identifier before Tauri reads a file or creates a webview (ADR-066).
+    let carried_over = legacy::migrate_app_dirs(&context.config().identifier);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(macos_menu).on_menu_event(|app, event| {
@@ -174,9 +197,13 @@ pub fn run() {
             updates::app_update_set_auto,
             updates::app_update_install,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
             diagnostics::init(&handle);
+            for note in &carried_over {
+                diagnostics::info(note);
+            }
+            carry_over_login_item(&handle);
             // Reads the install record, so it needs the app's paths.
             app.manage(UpdateState::new(&handle));
 
@@ -256,7 +283,7 @@ pub fn run() {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building the rein desktop shell");
 
     app.run(|handle, event| match event {

@@ -29,6 +29,7 @@ import {
   withHostEnabled,
 } from "@/lib/host-switch";
 import { i18n } from "@/lib/i18n";
+import { isAppProtocol } from "@/lib/legacy";
 import { takeConnectPair, takeOidcCallback } from "@/lib/platform/pending";
 import {
   readSessionState,
@@ -1318,7 +1319,7 @@ export function parseConnectPairing(raw: string): ConnectPairingPayload | null {
   } catch {
     return null;
   }
-  if (url.protocol !== "rein:" || url.hostname !== "pair") return null;
+  if (!isAppProtocol(url.protocol) || url.hostname !== "pair") return null;
   const connectUrl = url.searchParams.get("c");
   const machineId = url.searchParams.get("m");
   const key = url.searchParams.get("k");

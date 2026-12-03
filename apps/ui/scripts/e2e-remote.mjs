@@ -9,6 +9,7 @@
 // Skips cleanly when Docker is not reachable. Everything this script starts is
 // torn down with `docker compose down -v --remove-orphans`.
 
+import "./legacy-env.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";

@@ -12,6 +12,7 @@
  * are 390×844 (plus the 360×780 floor), and every screen is captured in light
  * and dark.
  */
+import "./legacy-env.mjs";
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";

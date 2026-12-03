@@ -72,15 +72,26 @@ pub fn wsl_output(distro: &str, args: &[&str]) -> Option<String> {
 pub fn start_wsl_daemon(distro: &str, port: u16) -> bool {
     use std::os::windows::process::CommandExt;
 
-    let bind = format!("127.0.0.1:{port}");
+    let script = wsl_serve_script(port);
     std::process::Command::new("wsl.exe")
-        .args(["-d", distro, "--", "reind", "serve", "--bind", &bind])
+        .args(["-d", distro, "--", "sh", "-c", &script])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .is_ok()
+}
+
+/// The `sh -c` script that starts the distribution's daemon: `reind`, or a
+/// 1.x `h4rnd` that `h4rnd update` moved to 2.x under its old name.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn wsl_serve_script(port: u16) -> String {
+    format!(
+        "if command -v reind >/dev/null 2>&1; then exec reind serve --bind 127.0.0.1:{port}; \
+         else exec {legacy} serve --bind 127.0.0.1:{port}; fi",
+        legacy = crate::legacy::LEGACY_DAEMON_BINARY
+    )
 }
 
 #[cfg(windows)]
@@ -113,6 +124,13 @@ pub fn decode_wsl_output(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wsl_daemon_still_named_h4rnd_starts() {
+        let script = wsl_serve_script(47800);
+        assert!(script.contains("exec reind serve --bind 127.0.0.1:47800"));
+        assert!(script.contains("exec h4rnd serve --bind 127.0.0.1:47800"));
+    }
 
     #[test]
     fn utf16_output_is_decoded() {

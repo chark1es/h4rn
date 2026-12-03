@@ -11,6 +11,7 @@
  * e2e suite. Focus-ring screenshots go to REIN_KB_OUT (default
  * ../screenshots/keyboard/). Prints a Markdown table and exits 1 on a failure.
  */
+import "./legacy-env.mjs";
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";

@@ -401,7 +401,9 @@ pub async fn wsl_endpoints(activate: Option<&str>) -> Vec<DaemonEndpoint> {
     for distro in platform::wsl_distros() {
         let probe = distro.clone();
         let token = tauri::async_runtime::spawn_blocking(move || {
-            platform::wsl_output(&probe, &["reind", "token"])
+            platform::wsl_output(&probe, &["reind", "token"]).or_else(|| {
+                platform::wsl_output(&probe, &[crate::legacy::LEGACY_DAEMON_BINARY, "token"])
+            })
         })
         .await
         .ok()
@@ -637,6 +639,15 @@ fn spawn_local(app: &AppHandle) -> Result<Sidecar, String> {
                 .args(["serve"])
                 .set_process_group(true)
                 .spawn()
+                .or_else(|path_error| {
+                    // A 1.x daemon updated in place still runs as `h4rnd`.
+                    shell
+                        .command(crate::legacy::LEGACY_DAEMON_BINARY)
+                        .args(["serve"])
+                        .set_process_group(true)
+                        .spawn()
+                        .map_err(|_| path_error)
+                })
                 .map_err(|path_error| {
                     format!("sidecar failed: {sidecar_error}; reind on PATH failed: {path_error}")
                 })?
@@ -704,7 +715,8 @@ async fn local_token(app: &AppHandle) -> Option<String> {
     .flatten()
 }
 
-/// Runs `reind token`, the bundled sidecar first and then `reind` on `PATH`,
+/// Runs `reind token`, the bundled sidecar first, then `reind` (or a 1.x
+/// `h4rnd`) on `PATH`,
 /// each bounded by `deadline`. Synchronous: it runs under the spawn gate.
 fn run_token(app: &AppHandle, deadline: Instant) -> Option<String> {
     let shell = app.shell();
@@ -718,7 +730,14 @@ fn run_token(app: &AppHandle, deadline: Instant) -> Option<String> {
             return Some(token);
         }
     }
-    read(shell.command("reind").args(["token"]).into())
+    read(shell.command("reind").args(["token"]).into()).or_else(|| {
+        read(
+            shell
+                .command(crate::legacy::LEGACY_DAEMON_BINARY)
+                .args(["token"])
+                .into(),
+        )
+    })
 }
 
 /// Whether `/healthz` answers on a loopback port.

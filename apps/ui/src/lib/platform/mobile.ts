@@ -23,8 +23,8 @@
 
 import { i18n } from "@/lib/i18n";
 import { joinSentences } from "@/lib/i18n/sentences";
+import { isAppProtocol } from "@/lib/legacy";
 import { openThread } from "@/lib/store/appStore";
-
 import { parsePairingUrl as classifyPairingUrl, isDirectPairingUrl } from "./pairingUrl";
 import { rememberConnectPair, rememberOidcCallback } from "./pending";
 import { nativeTakePendingPushLink } from "./push";
@@ -87,7 +87,7 @@ export function normaliseDaemon(raw: string): string {
 export function parseThreadUrl(raw: string): string | null {
   try {
     const url = new URL(raw);
-    if (url.protocol !== "rein:") return null;
+    if (!isAppProtocol(url.protocol)) return null;
     if (url.hostname !== "thread") return null;
     const id = decodeURIComponent(url.pathname.replace(/^\/+/, "").replace(/\/+$/, ""));
     return id.length > 0 ? id : null;

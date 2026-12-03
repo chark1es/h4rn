@@ -5,6 +5,7 @@
 // watch streamed text, settle it, reload, delegate and cancel a subagent, and
 // check usage, limits, MCP and skills wiring against a real daemon.
 
+import "./legacy-env.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";

@@ -29,7 +29,8 @@ plugins {
     id("rust")
 }
 
-val googleServicesFile = System.getenv("REIN_ANDROID_GOOGLE_SERVICES_FILE")
+val googleServicesFile = (System.getenv("REIN_ANDROID_GOOGLE_SERVICES_FILE")
+    ?: System.getenv("H4RN_ANDROID_GOOGLE_SERVICES_FILE")) // 1.x name (ADR-066)
     ?.takeIf { it.isNotBlank() }
     ?.let { file(it) }
 val hasGoogleServices = googleServicesFile != null && googleServicesFile.exists()

@@ -18,6 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.7.0", features = [] }
 
 [dependencies]
+dirs = "6.0.0"
 getrandom = "0.3.4"
 keyring = { version = "4.2.0", features = ["v1"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -37,6 +38,7 @@ tokio = { version = "1.54.1", features = ["sync", "time", "net", "io-util"] }
 [dev-dependencies]
 # The stall watchdog's tests drive their own runtime.
 tokio = { version = "1.54.1", features = ["rt"] }
+tempfile = "3.27.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

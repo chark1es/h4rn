@@ -46,11 +46,11 @@
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["rein"]
+        "schemes": ["rein", "h4rn"]
       },
       "mobile": [
         {
-          "scheme": ["rein"]
+          "scheme": ["rein", "h4rn"]
         }
       ]
     }

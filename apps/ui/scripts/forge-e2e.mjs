@@ -5,6 +5,7 @@
 // built UI, adds the Gitea account through Settings, opens the PR list and
 // detail, posts a comment and hands the PR to the fake agent.
 
+import "./legacy-env.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
