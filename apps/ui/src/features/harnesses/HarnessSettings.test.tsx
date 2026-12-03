@@ -84,6 +84,8 @@ describe("harness row status", () => {
     );
     expect(statusText(row({}))).toBe("Not installed");
     // An older daemon omits the flag: missing, as before.
-    expect(statusText(row({ version_timed_out: undefined }))).toBe("Not installed");
+    const older = row({});
+    delete older.version_timed_out;
+    expect(statusText(older)).toBe("Not installed");
   });
 });
