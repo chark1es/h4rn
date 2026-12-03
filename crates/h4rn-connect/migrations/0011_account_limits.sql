@@ -1,4 +1,4 @@
--- Each machine's latest account-limits snapshot (ADR-064).
+-- Each machine's latest account-limits snapshot (ADR-065).
 --
 -- A signed-in daemon replaces its own row after every background read, so
 -- every other machine of the user can list the same accounts without

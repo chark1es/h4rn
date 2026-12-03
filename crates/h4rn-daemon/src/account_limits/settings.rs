@@ -1,4 +1,4 @@
-//! This machine's account-limit settings (ADR-064).
+//! This machine's account-limit settings (ADR-065).
 //!
 //! The setting lives in `<data_dir>/account-limits-settings.json`, beside the
 //! rewind and worktree settings. An unreadable file falls back to the

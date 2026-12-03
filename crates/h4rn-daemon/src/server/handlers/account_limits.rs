@@ -1,4 +1,4 @@
-//! Account limits on the Usage page (ADR-063, ADR-064): the report, this
+//! Account limits on the Usage page (ADR-064, ADR-065): the report, this
 //! machine's background-read interval, and the live report frames.
 
 use h4rn_protocol::{ClientRequest, ProtoError, ProtoErrorCode, ResponseBody, ServerFrame, Topic};

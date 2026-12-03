@@ -1,4 +1,4 @@
-//! How much is left on each credential a CLIProxyAPI profile holds (ADR-063).
+//! How much is left on each credential a CLIProxyAPI profile holds (ADR-064).
 //!
 //! Upstream CLIProxyAPI and the fork expose the same management routes for
 //! this, so nothing here reads a version string:
@@ -17,7 +17,7 @@
 //! 4. When no live read works, the passive header snapshot is shown, marked
 //!    `observed` with the time it was taken.
 //!
-//! Each account carries an identity (ADR-064) so the daemon can list it once
+//! Each account carries an identity (ADR-065) so the daemon can list it once
 //! when the same account is also signed in locally or read through another
 //! machine's profile: the email (plus the ChatGPT workspace for Codex) when
 //! the credential lists one. An Antigravity credential is named by its

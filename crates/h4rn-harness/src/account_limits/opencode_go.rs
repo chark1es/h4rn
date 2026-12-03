@@ -1,5 +1,5 @@
 //! How much is left on the OpenCode Go subscription OpenCode is signed in to
-//! (ADR-064).
+//! (ADR-065).
 //!
 //! OpenCode has no CLI command for this, so the read follows T3 Code's: find
 //! the Go key where OpenCode keeps it and ask `opencode.ai` directly.

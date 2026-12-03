@@ -195,7 +195,7 @@ impl Harness for AntigravityHarness {
         .await
     }
 
-    /// The signed-in Google account's quota (ADR-064), read from Cloud Code
+    /// The signed-in Google account's quota (ADR-065), read from Cloud Code
     /// with the sign-in `agy` saved in the profile the adapter uses.
     async fn read_account_limits(
         &self,

@@ -180,7 +180,7 @@ daemon_timezone: string,
 thread_lifecycle?: number, 
 /**
  * Whether the daemon answers `GetAccountLimits` and its settings
- * requests (ADR-063/064).
+ * requests (ADR-064/064).
  *
  * A daemon that predates them omits it (`false`): it cannot parse
  * those requests and answers them with an error the client cannot

@@ -1,4 +1,4 @@
-//! How much is left on the account a harness CLI is signed in to (ADR-063).
+//! How much is left on the account a harness CLI is signed in to (ADR-064).
 //!
 //! Each CLI answers in its own dialect, without a prompt and at no cost:
 //!

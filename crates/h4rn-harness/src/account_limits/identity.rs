@@ -1,4 +1,4 @@
-//! Stable, non-secret keys for accounts (ADR-064).
+//! Stable, non-secret keys for accounts (ADR-065).
 //!
 //! The same account can show up on several machines (each signed in to the
 //! same Codex account) and in several sources (a local CLI and a proxy

@@ -116,7 +116,7 @@ pub struct AppState {
     pub harness_versions: Arc<crate::harness_versions::HarnessVersionService>,
     /// Cached harness model lists and their detection.
     pub harness_models: Arc<crate::harness_models::HarnessModelService>,
-    /// Account limits for the Usage page (ADR-063).
+    /// Account limits for the Usage page (ADR-064).
     pub account_limits: Arc<crate::account_limits::AccountLimitService>,
     /// User-configured local ACP agents.
     pub acp_agents: Arc<crate::acp_agents::AcpAgentService>,

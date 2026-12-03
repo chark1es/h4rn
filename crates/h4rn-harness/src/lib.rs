@@ -917,7 +917,7 @@ pub trait Harness: Send + Sync {
     }
 
     /// Reads how much is left on the account this harness's CLI is signed
-    /// in to (ADR-063), asking the CLI without a prompt.
+    /// in to (ADR-064), asking the CLI without a prompt.
     ///
     /// `install` is what [`Self::detect`] just returned. Adapters whose CLI
     /// has no such read keep this default; the daemon leaves them out of the

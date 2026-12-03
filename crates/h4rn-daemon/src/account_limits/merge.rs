@@ -1,5 +1,5 @@
 //! One list of accounts from this machine's sources and every other
-//! machine's snapshot (ADR-064).
+//! machine's snapshot (ADR-065).
 //!
 //! The same account is often seen more than once: two machines signed in to
 //! one Codex account, or a Claude account signed in locally that a proxy

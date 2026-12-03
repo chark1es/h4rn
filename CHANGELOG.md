@@ -20,7 +20,7 @@ All notable changes to h4rn are recorded here. The format follows
   its settings. Both upstream CLIProxyAPI and the fork are read through the same management routes
   (falling back to v8 routes and to passive quota headers when a route is missing), and plugin
   quota comes from `quota/fetch`. Reads are cached for a minute; Refresh asks again. Recent limit
-  hits and the reset history moved here from Activity (ADR-063).
+  hits and the reset history moved here from Activity (ADR-064).
 - **Usage over time is a line chart, and a paused thread shows a slim strip.** The Activity
   chart draws one smooth line per harness or model over a faint wash, on one axis with four
   gridlines and the first, middle and last dates (as T3 Code's usage chart does). Hovering, or
@@ -39,7 +39,7 @@ All notable changes to h4rn are recorded here. The format follows
   old its reading is; signed out of Connect or unable to reach it, the view says it is showing this
   machine only. Each machine checks its accounts in the background every 5 minutes by default and
   the view updates as readings arrive; Settings → Auto-resume → **Check account limits** sets it to
-  every minute, every 15 minutes or off (ADR-064).
+  every minute, every 15 minutes or off (ADR-065).
 - **New thread works like T3 Code's: choose a project, then type.** New thread (`⌘⇧N`, the
   sidebar, the palette) opens a searchable "New thread in…" list of your projects, most recently
   used first with the current thread's project leading, so `⌘⇧N`, `Enter` and typing is all it

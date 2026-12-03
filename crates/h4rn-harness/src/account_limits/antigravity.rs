@@ -1,5 +1,5 @@
 //! How much is left on the Google account Antigravity is signed in to
-//! (ADR-064), and the quota mapping the CLIProxyAPI reader shares.
+//! (ADR-065), and the quota mapping the CLIProxyAPI reader shares.
 //!
 //! `agy` has no command for this, so the read follows T3 Code's: take the
 //! sign-in `agy` saved in its profile and ask Cloud Code's quota API.

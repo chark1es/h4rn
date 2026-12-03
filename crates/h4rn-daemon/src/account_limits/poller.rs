@@ -1,4 +1,4 @@
-//! When the daemon reads every account in the background (ADR-064).
+//! When the daemon reads every account in the background (ADR-065).
 //!
 //! Like T3 Code's provider-status refresh: the first read comes shortly
 //! after start, then one every [`AccountLimitsInterval`] (default five

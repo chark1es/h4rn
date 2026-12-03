@@ -218,7 +218,7 @@ still return the JSON error envelope.
 - **Account limits:** a signed-in daemon `PUT`s its own account-limits snapshot to
   `/v1/account-limits` (only a machine's daemon may; one row per machine, replaced on write,
   at most 256 KiB, merge fields cleared) and any device of the user `GET`s every machine's latest
-  one from the last 24 hours, `stale` after 15 minutes (ADR-064). Snapshots hold account labels
+  one from the last 24 hours, `stale` after 15 minutes (ADR-065). Snapshots hold account labels
   (emails), plans, windows and hashed identities, never keys or tokens. Daemons treat a 404 from an
   older deployment as "this machine only", so upgrade connect (migration `0011`) to share them.
 

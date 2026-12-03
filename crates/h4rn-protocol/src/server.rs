@@ -76,7 +76,7 @@ pub enum ServerFrame {
         /// The tick, limit status or schedule change.
         event: crate::usage::UsageStreamEvent,
     },
-    /// A fresh account-limits report, outside the durable log (ADR-064).
+    /// A fresh account-limits report, outside the durable log (ADR-065).
     ///
     /// Sent on the `usage` topic after each background read and each
     /// refresh, already merged across machines like
@@ -205,7 +205,7 @@ pub enum ResponseBody {
         #[ts(as = "Option<u32>", optional)]
         thread_lifecycle: u32,
         /// Whether the daemon answers `GetAccountLimits` and its settings
-        /// requests (ADR-063/064).
+        /// requests (ADR-064/064).
         ///
         /// A daemon that predates them omits it (`false`): it cannot parse
         /// those requests and answers them with an error the client cannot

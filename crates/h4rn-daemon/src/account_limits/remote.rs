@@ -1,4 +1,4 @@
-//! Other machines' account limits through h4rn-connect (ADR-064).
+//! Other machines' account limits through h4rn-connect (ADR-065).
 //!
 //! Each signed-in daemon pushes its own snapshot (`PUT /v1/account-limits`,
 //! only the sources it read itself) and reads every machine's latest one

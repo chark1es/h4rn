@@ -3273,9 +3273,9 @@ generous wait, not a bound on how long a start can take. Correctness comes
 from the start id, so a start that outlives the wait is asked again safely. Against a
 daemon below `thread_lifecycle` 5 the client sends no id and never resends.
 
-## ADR-063: The Usage page reads how much is left on each account
+## ADR-064: The Usage page reads how much is left on each account
 
-**Status:** Accepted; extended by ADR-064 (OpenCode Go, Antigravity, other
+**Status:** Accepted; extended by ADR-065 (OpenCode Go, Antigravity, other
 machines, background reads)
 
 The Usage page only showed limits a turn had already hit (`GetLimits`, ADR-024).
@@ -3297,7 +3297,7 @@ hits.
   limits" (API key, Bedrock/Vertex, a gateway token), not an error. Both reuse
   the model probes' children: own process group, a hard deadline, killed when
   done, never given a session's proxy environment. OpenCode and Antigravity had
-  no local read at first; ADR-064 adds both (OpenCode Go and the Antigravity
+  no local read at first; ADR-065 adds both (OpenCode Go and the Antigravity
   sign-in), so this sentence is superseded. The source is omitted when no
   harness can report.
 - **Proxy sources**: one per profile, listing the installed harnesses it routes;
@@ -3320,7 +3320,7 @@ share one read and a disconnecting client cancels nothing. `refresh` reads again
 at most once per 10 s per source, which keeps a view-scope device from spawning
 CLIs or calling providers in a loop. A profile edit drops its cached read. A
 proxy read uses at most four accounts at once, 15 s per call and 25 s in all.
-Optional calls (Codex reset credits; ADR-064's Antigravity `userinfo`) start
+Optional calls (Codex reset credits; ADR-065's Antigravity `userinfo`) start
 beside the quota call with 5 s of their own, ending at least 0.5 s before the
 profile's deadline, and are attached only if they answered: they never cost the
 reading. The report is answered from its own task, so other requests on the
@@ -3329,11 +3329,11 @@ same connection are not held behind a slow read.
 Provider replies may hold tokens: only the needed fields are parsed, nothing is
 logged, and a failure is named by its HTTP status alone.
 
-## ADR-064: Account limits for OpenCode Go and Antigravity, across machines, on an interval
+## ADR-065: Account limits for OpenCode Go and Antigravity, across machines, on an interval
 
 **Status:** Accepted
 
-ADR-063 read Codex and Claude Code locally and every CLIProxyAPI credential.
+ADR-064 read Codex and Claude Code locally and every CLIProxyAPI credential.
 People also run OpenCode Go and Antigravity on their own sign-in, use the same
 accounts on several machines, and want the numbers kept current without
 pressing Refresh. Each part follows T3 Code's implementation.

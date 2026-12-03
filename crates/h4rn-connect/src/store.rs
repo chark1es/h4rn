@@ -2242,7 +2242,7 @@ impl Store {
         Ok(id)
     }
 
-    /// Replaces one machine's account-limits snapshot (ADR-064) and drops
+    /// Replaces one machine's account-limits snapshot (ADR-065) and drops
     /// the user's snapshots older than a day.
     pub async fn put_account_limits(
         &self,

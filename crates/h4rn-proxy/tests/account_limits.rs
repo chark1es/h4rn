@@ -1,4 +1,4 @@
-//! Account limits read through a mock CLIProxyAPI (ADR-063).
+//! Account limits read through a mock CLIProxyAPI (ADR-064).
 //!
 //! Upstream and the fork answer the same routes, so the fixtures differ only
 //! in what each build is known to do: upstream answers `api-call` and plugin

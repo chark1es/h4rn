@@ -327,7 +327,7 @@ const SHOTS = [
     settle: 1200,
   },
   {
-    // The Activity | Limits switch: how much is left on each account (ADR-063).
+    // The Activity | Limits switch: how much is left on each account (ADR-064).
     name: "usage-limits",
     device: "desktop",
     path: "/usage",

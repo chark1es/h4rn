@@ -189,7 +189,7 @@ impl Harness for OpenCodeHarness {
         crate::models::probe_opencode(&install.path, SCRUBBED_ENV).await
     }
 
-    /// The OpenCode Go subscription's limits (ADR-064), read from
+    /// The OpenCode Go subscription's limits (ADR-065), read from
     /// `opencode.ai` with the Go key OpenCode keeps; no Go key leaves
     /// OpenCode out of the local account limits.
     async fn read_account_limits(

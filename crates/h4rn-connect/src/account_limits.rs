@@ -1,4 +1,4 @@
-//! Shared account limits (ADR-064): each machine's latest snapshot.
+//! Shared account limits (ADR-065): each machine's latest snapshot.
 //!
 //! A daemon `PUT`s its own sources after every background read; any device of
 //! the same user `GET`s every machine's latest one. This module holds the

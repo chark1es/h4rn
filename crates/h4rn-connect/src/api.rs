@@ -2168,7 +2168,7 @@ async fn ingest_usage(
     Ok(Json(response))
 }
 
-/// Stores the calling machine's account-limits snapshot (ADR-064).
+/// Stores the calling machine's account-limits snapshot (ADR-065).
 ///
 /// Only a machine's own daemon may write it; the body is checked and
 /// normalised by [`crate::account_limits::normalize_snapshot`].

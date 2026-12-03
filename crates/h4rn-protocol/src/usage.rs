@@ -408,7 +408,7 @@ pub struct AccountLimitsReport {
     #[serde(default)]
     pub checked_at: DateTime<Utc>,
     /// Whether other machines' accounts could be gathered through
-    /// h4rn-connect (ADR-064). `None` from a daemon that predates it, and in
+    /// h4rn-connect (ADR-065). `None` from a daemon that predates it, and in
     /// a machine's own snapshot as stored on connect.
     #[serde(default)]
     pub remote_state: Option<AccountLimitsRemoteState>,
@@ -829,7 +829,7 @@ pub const ACCOUNT_LIMITS_MAX_ALIASES: usize = 8;
 pub const ACCOUNT_LIMITS_MAX_TEXT: usize = 512;
 
 /// One machine's latest account-limits snapshot as connect returns it
-/// (`GET /v1/account-limits`, ADR-064).
+/// (`GET /v1/account-limits`, ADR-065).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccountLimitsMachineSnapshot {
     /// The machine that pushed it.

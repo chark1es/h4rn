@@ -1,4 +1,4 @@
-//! How much is left on every account this host's harnesses use (ADR-063).
+//! How much is left on every account this host's harnesses use (ADR-064).
 //!
 //! A harness that runs on its own account is read through its CLI (the
 //! *local* source); a harness routed through a CLIProxyAPI profile uses that
@@ -30,7 +30,7 @@
 //! side; a read runs on its own task, so a client that disconnects does not
 //! cancel it for the others waiting on it.
 //!
-//! Round two (ADR-064) adds three things around those reads:
+//! Round two (ADR-065) adds three things around those reads:
 //!
 //! - [`poller`]: every source is read in the background on this machine's
 //!   interval, and each read is pushed to subscribed clients as an

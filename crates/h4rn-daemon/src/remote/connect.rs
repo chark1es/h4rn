@@ -823,7 +823,7 @@ impl ConnectClient {
         }
     }
 
-    /// An account-limits call (ADR-064): 404 from a connect that predates
+    /// An account-limits call (ADR-065): 404 from a connect that predates
     /// the routes is [`RemoteError::Unsupported`]; nothing from the body is
     /// kept but the parsed reply.
     async fn account_limits_call(
@@ -883,7 +883,7 @@ impl ConnectClient {
     }
 }
 
-/// Connect's account-limits route (ADR-064).
+/// Connect's account-limits route (ADR-065).
 const ACCOUNT_LIMITS_PATH: &str = "/v1/account-limits";
 
 /// Fixed words for a failed account-limits call, which the service logs.

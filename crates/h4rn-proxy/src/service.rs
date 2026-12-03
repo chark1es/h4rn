@@ -573,7 +573,7 @@ impl ProxyService {
     }
 
     /// Reads how much is left on every credential the profile holds
-    /// (ADR-063). A profile that cannot be read comes back as a source whose
+    /// (ADR-064). A profile that cannot be read comes back as a source whose
     /// `state` says why; only an unknown profile is an error. `harnesses` is
     /// left for the caller to fill in.
     pub async fn account_limits(

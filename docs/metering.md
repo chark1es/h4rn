@@ -146,7 +146,7 @@ Two different things share the word "limit":
 
 - **Limit hits** (`LimitStatus`, `GetLimits`, `ListResets`): what a turn ran
   into, recorded when it happened, and what auto-resume schedules from.
-- **Account limits** (`GetAccountLimits`, ADR-063): a live read of how much is
+- **Account limits** (`GetAccountLimits`, ADR-064): a live read of how much is
   left on each account right now — the allowance windows (five-hour, weekly,
   model-scoped, monthly spend, plugin credits), their reset times, a proxy
   credential's cooldown and Codex reset credits. Sources are the local CLIs for
@@ -156,7 +156,7 @@ Two different things share the word "limit":
   stored in the ledger; the daemon caches each source for 60 s, and a `refresh`
   reads again at most every 10 s.
 
-OpenCode Go and Antigravity are read locally too (ADR-064): OpenCode Go with
+OpenCode Go and Antigravity are read locally too (ADR-065): OpenCode Go with
 the Go key OpenCode keeps (database, auth.json or `OPENCODE_API_KEY`) against
 `opencode.ai`, Antigravity with the sign-in `agy` saved in its profile against
 Cloud Code's quota summary. OpenCode stays in the local source while a proxy
@@ -173,7 +173,7 @@ off, 1, 5 — the default — or 15 minutes), re-reads a source whose failure a
 retry could fix after 30 s, backing off (60 s, 120 s, … up to 1 h) while it keeps
 failing and never retrying a permanent one (an expired sign-in, a rejected key,
 a too-old CLI), and pushes each report as an `AccountLimitsChanged` frame
-(ADR-064).
+(ADR-065).
 
 ### Scheduling
 
