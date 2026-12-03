@@ -28,7 +28,9 @@ set up with h4rn carries over on its own (ADR-066):
 - **Relay.** No database change, and the compose files keep an h4rn deployment on its database
   with its `H4RN_*` variables as they are. Helm releases upgrade with
   `nameOverride=h4rn-connect` and the `h4rn` role and database. See "Upgrading an h4rn
-  deployment" in docs/self-hosting.md.
+  deployment" in docs/self-hosting.md. A relay moved to a new domain keeps the old one as an alias
+  (`REIN_CONNECT_PUBLIC_BASE_URL_ALIASES`), so daemons and phones signed in on either domain
+  still pair with each other and sign in.
 - **Package managers.** Homebrew and winget see rein as a new package. Homebrew: run
   `brew uninstall --cask h4rn` (not `--zap`), then `brew install --cask rein`; the rein cask
   refuses to install beside h4rn. winget: the ID changed from `H4rn.h4rn` to `Rein.rein`;

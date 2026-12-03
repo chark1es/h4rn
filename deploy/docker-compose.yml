@@ -65,6 +65,7 @@ services:
     environment:
       REIN_CONNECT_BIND: 0.0.0.0:8787
       REIN_CONNECT_PUBLIC_BASE_URL: ${REIN_CONNECT_PUBLIC_BASE_URL:-${H4RN_CONNECT_PUBLIC_BASE_URL:?set REIN_CONNECT_PUBLIC_BASE_URL (the URL clients use)}}
+      REIN_CONNECT_PUBLIC_BASE_URL_ALIASES: ${REIN_CONNECT_PUBLIC_BASE_URL_ALIASES:-${H4RN_CONNECT_PUBLIC_BASE_URL_ALIASES:-}}
       # The same choice for the relay: an h4rn deployment's URL is rendered
       # only when H4RN_PG_PASSWORD is set, and the relay reads
       # REIN_CONNECT_DATABASE_URL first and DATABASE_URL when it is empty.

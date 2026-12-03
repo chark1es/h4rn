@@ -376,7 +376,7 @@ impl OidcRegistry {
         let provider = self.provider(provider_id).await?;
         if !provider
             .config
-            .allows_redirect(redirect_uri, &self.config.public_base_url)
+            .allows_redirect(redirect_uri, &self.config.relay_urls())
         {
             return Err(AppError::bad_request_hint(
                 "redirect_uri_not_allowed",

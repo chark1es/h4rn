@@ -113,6 +113,32 @@ daemons against a 1.x relay (the wire names that changed are sent and accepted u
 names; ADR-066 lists them). OIDC providers that list `h4rn://callback` as a redirect keep
 working for 1.x phones; add `rein://callback` for 2.0 phones.
 
+#### Renaming your relay's domain: keep the old one as an alias
+
+Apps and daemons store the relay URL they signed in with. When you move the relay to a new
+domain (h4rn.example to rein.example, say), keep serving the old domain from the same relay and
+list it as an alias:
+
+```bash
+REIN_CONNECT_PUBLIC_BASE_URL=https://rein.example
+REIN_CONNECT_PUBLIC_BASE_URL_ALIASES=https://h4rn.example
+```
+
+- The relay treats a pairing made for either domain as its own, so a daemon still signed in on
+  the old domain can be paired from a phone signed in on the new one, and the reverse. Pairing
+  QR codes and links the relay hands out always name `REIN_CONNECT_PUBLIC_BASE_URL`, so make
+  that the domain new apps use (2.0 apps default to it). A 2.0 app compares a QR's relay with
+  the one it is signed in to before claiming it, so an app signed in on the old domain asks to
+  sign in on the new one when it scans such a QR.
+- Sign-in through the relay's own callback works on both domains: the flow is kept in the
+  database, so it finishes on whichever domain the provider redirects to. Register
+  `https://<each domain>/v1/auth/<id>/callback` on the provider for every domain a client may
+  sign in through.
+- Everything else (sessions, guest links, the relay socket) already works on any domain that
+  reaches the relay. Aliases must use the same scheme as the base URL (https in hosted mode).
+  A browser that loads a web UI from both domains needs both in `REIN_CONNECT_CORS_ORIGINS`.
+- Keep the alias while 1.x apps and daemons that stored the old domain are in use.
+
 ## 2. Configuration
 
 Environment variables win over the optional TOML file. The file is read from
@@ -121,7 +147,8 @@ both, using the snake_case names shown below.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `REIN_CONNECT_PUBLIC_BASE_URL` | required | URL clients use, no trailing slash. Must be HTTPS in hosted mode. |
+| `REIN_CONNECT_PUBLIC_BASE_URL` | required | URL clients use, no trailing slash. Must be HTTPS in hosted mode. Links the relay hands out name it. |
+| `REIN_CONNECT_PUBLIC_BASE_URL_ALIASES` | empty | Comma-separated further URLs that reach this relay, such as its domain before a rename. Pairings and login callbacks on them are accepted. Same scheme as the base URL. See "Renaming your relay's domain". |
 | `REIN_CONNECT_BIND` | `127.0.0.1:8787` | Listen address. Containers set `0.0.0.0:8787`. |
 | `REIN_CONNECT_DATABASE_URL` (or `DATABASE_URL`) | required | Postgres connection string. |
 | `REIN_CONNECT_KEK` | required | 32 bytes, base64 or hex. Envelope-encrypts provider refresh tokens and the refresh-successor window (ADR-016). |
@@ -192,7 +219,8 @@ frame sizes), never payloads or secrets.
   `device_authorization_endpoint` (OrbitID has it off by default).
 
 The relay also accepts its own callback `${PUBLIC_BASE_URL}/v1/auth/<id>/callback` for
-server-side code exchange.
+server-side code exchange, and the same path under each of
+`REIN_CONNECT_PUBLIC_BASE_URL_ALIASES`. Register each one the provider should redirect to.
 
 ### OrbitID
 

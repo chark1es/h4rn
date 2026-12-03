@@ -19,6 +19,7 @@ fail() {
 
 OLD=(H4RN_PG_PASSWORD=oldpw H4RN_CONNECT_KEK=oldkek H4RN_CONNECT_SIGNING_KEY=oldsig
   H4RN_CONNECT_PUBLIC_BASE_URL=https://h4rn.example
+  H4RN_CONNECT_PUBLIC_BASE_URL_ALIASES=https://h4rn-old.example
   'H4RN_CONNECT_OIDC_PROVIDERS=[{"id":"orbitid"}]')
 NEW=(REIN_PG_PASSWORD=newpw REIN_CONNECT_KEK=newkek REIN_CONNECT_SIGNING_KEY=newsig
   REIN_CONNECT_PUBLIC_BASE_URL=https://rein.example)
@@ -83,6 +84,18 @@ for file in deploy/coolify.compose.yml deploy/docker-compose.yml; do
   expect "$file old: providers" \
     "$(value "$json" services connect environment REIN_CONNECT_OIDC_PROVIDERS)" '[{"id":"orbitid"}]'
 
+  expect "$file old: aliases" \
+    "$(value "$json" services connect environment REIN_CONNECT_PUBLIC_BASE_URL_ALIASES)" \
+    https://h4rn-old.example
+
+  json=$(render "$file" "${NEW[@]}")
+  expect "$file new: aliases" \
+    "$(value "$json" services connect environment REIN_CONNECT_PUBLIC_BASE_URL_ALIASES)" ""
+  json=$(render "$file" "${NEW[@]}" REIN_CONNECT_PUBLIC_BASE_URL_ALIASES=https://h4rn.example)
+  expect "$file renamed: aliases" \
+    "$(value "$json" services connect environment REIN_CONNECT_PUBLIC_BASE_URL_ALIASES)" \
+    https://h4rn.example
+
   json=$(render "$file" "${NEW[@]}")
   expect "$file new: relay URL" "$(relay_url "$json")" "postgres://rein:newpw@postgres:5432/rein"
   expect "$file new: postgres" "$(postgres_names "$json")" "rein/rein"
@@ -92,6 +105,10 @@ for file in deploy/coolify.compose.yml deploy/docker-compose.yml; do
   expect "$file both: relay URL" "$(relay_url "$json")" "postgres://h4rn:newpw@postgres:5432/h4rn"
   expect "$file both: postgres" "$(postgres_names "$json")" "h4rn/h4rn"
   expect "$file both: KEK" "$(value "$json" services connect environment REIN_CONNECT_KEK)" newkek
+  json=$(render "$file" "${OLD[@]}" "${NEW[@]}" REIN_CONNECT_PUBLIC_BASE_URL_ALIASES=https://h4rn.example)
+  expect "$file both: aliases" \
+    "$(value "$json" services connect environment REIN_CONNECT_PUBLIC_BASE_URL_ALIASES)" \
+    https://h4rn.example
 
   json=$(render "$file" "${OLD[@]}" REIN_PG_USER=custom REIN_PG_DATABASE=customdb)
   expect "$file explicit: relay URL" "$(relay_url "$json")" "postgres://custom:oldpw@postgres:5432/customdb"

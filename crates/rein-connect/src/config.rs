@@ -102,24 +102,29 @@ impl ProviderConfig {
         scopes.into_iter().collect()
     }
 
-    /// The callback this relay serves for the provider.
-    pub fn relay_callback(&self, public_base_url: &str) -> String {
-        format!("{}/v1/auth/{}/callback", public_base_url, self.id)
+    /// The callback this relay serves for the provider at `relay_url`.
+    pub fn relay_callback(&self, relay_url: &str) -> String {
+        format!("{}/v1/auth/{}/callback", relay_url, self.id)
     }
 
     /// Whether `redirect_uri` is acceptable for this provider.
     ///
-    /// Exact match, plus the relay callback. OrbitID's TS build matches
-    /// exactly (quirk 19), so the deployment must register the concrete
-    /// loopback port and the mobile deep link.
+    /// Exact match, plus the relay callback under any of `relay_urls` (the
+    /// public base URL and its aliases, [`Config::relay_urls`]). The login
+    /// flow lives in the database, so a callback on either domain finishes it,
+    /// but the identity provider must list each callback the relay is reached
+    /// by. OrbitID's TS build matches exactly (quirk 19), so the deployment
+    /// must register the concrete loopback port and the mobile deep link.
     ///
     /// An app redirect listed under the pre-rename `h4rn://` scheme also
     /// allows the same `rein://` redirect, and the reverse, so a provider
     /// configured for 1.x keeps working for 2.x apps (ADR-066). The identity
     /// provider's own client must still list the redirect the app sends.
-    pub fn allows_redirect(&self, redirect_uri: &str, public_base_url: &str) -> bool {
+    pub fn allows_redirect(&self, redirect_uri: &str, relay_urls: &[&str]) -> bool {
         let wanted = rein_protocol::legacy::with_current_scheme(redirect_uri);
-        redirect_uri == self.relay_callback(public_base_url)
+        relay_urls
+            .iter()
+            .any(|url| redirect_uri == self.relay_callback(url))
             || self
                 .redirect_uris
                 .iter()
@@ -168,7 +173,13 @@ impl Default for RateLimits {
 #[serde(default)]
 pub struct Config {
     /// Public base URL clients use to reach this relay, no trailing slash.
+    /// Links the relay hands out (pairing QR codes) always name it.
     pub public_base_url: String,
+    /// Further URLs that reach this same relay
+    /// (`REIN_CONNECT_PUBLIC_BASE_URL_ALIASES`, comma-separated), such as the
+    /// domain it had before a rename. A pairing made for one of them, and the
+    /// relay's login callback under it, are accepted as this relay's own.
+    pub public_base_url_aliases: Vec<String>,
     /// Listen address (`REIN_CONNECT_BIND`).
     pub bind: SocketAddr,
     /// Postgres URL.
@@ -254,6 +265,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             public_base_url: String::new(),
+            public_base_url_aliases: Vec::new(),
             bind: crate::default_addr(),
             database_url: String::new(),
             kek: String::new(),
@@ -293,6 +305,7 @@ impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Config")
             .field("public_base_url", &self.public_base_url)
+            .field("public_base_url_aliases", &self.public_base_url_aliases)
             .field("bind", &self.bind)
             .field("database_url", &"<redacted>")
             .field("kek", &"<redacted>")
@@ -399,6 +412,9 @@ impl Config {
     fn apply_env(&mut self) -> Result<()> {
         if let Some(value) = env("REIN_CONNECT_PUBLIC_BASE_URL") {
             self.public_base_url = value;
+        }
+        if let Some(value) = env("REIN_CONNECT_PUBLIC_BASE_URL_ALIASES") {
+            self.public_base_url_aliases = split_list(&value);
         }
         if let Some(value) = env("REIN_CONNECT_BIND") {
             self.bind = value.parse().map_err(|_| {
@@ -560,6 +576,7 @@ impl Config {
                 ),
             ));
         }
+        self.normalise_aliases(&base)?;
         if self.database_url.trim().is_empty() {
             return Err(AppError::config(
                 "missing_database_url",
@@ -662,6 +679,66 @@ impl Config {
         }
 
         Ok(())
+    }
+
+    /// Validates the aliases like the base URL. Each must also use the base
+    /// URL's scheme, because the relay decides cookie security from that one
+    /// scheme. Duplicates and the base URL itself are dropped.
+    fn normalise_aliases(&mut self, base: &url::Url) -> Result<()> {
+        let mut aliases: Vec<String> = Vec::new();
+        for alias in std::mem::take(&mut self.public_base_url_aliases) {
+            let alias = alias.trim().trim_end_matches('/').to_string();
+            if alias.is_empty() {
+                continue;
+            }
+            let parsed = url::Url::parse(&alias)
+                .ok()
+                .filter(|parsed| parsed.has_host())
+                .ok_or_else(|| {
+                    AppError::config(
+                        "invalid_public_base_url_alias",
+                        format!("public_base_url alias `{alias}` is not a URL"),
+                        None,
+                    )
+                })?;
+            if parsed.scheme() != base.scheme() {
+                return Err(AppError::config(
+                    "public_base_url_alias_scheme",
+                    format!(
+                        "public_base_url alias `{alias}` must use {}, like public_base_url",
+                        base.scheme()
+                    ),
+                    Some(
+                        "Serve every domain of the relay the same way, all https or (local dev) all http."
+                            .to_string(),
+                    ),
+                ));
+            }
+            if alias != self.public_base_url && !aliases.contains(&alias) {
+                aliases.push(alias);
+            }
+        }
+        self.public_base_url_aliases = aliases;
+        Ok(())
+    }
+
+    /// Every URL this relay is reached by: the public base URL first, then its
+    /// aliases, without a trailing slash. Trimmed here as well as in
+    /// [`Config::normalise`], so a config built in code without it still
+    /// matches.
+    pub fn relay_urls(&self) -> Vec<&str> {
+        std::iter::once(self.public_base_url.as_str())
+            .chain(self.public_base_url_aliases.iter().map(String::as_str))
+            .map(|url| url.trim().trim_end_matches('/'))
+            .filter(|url| !url.is_empty())
+            .collect()
+    }
+
+    /// Whether `url` names this relay (the base URL or an alias). A trailing
+    /// slash is ignored.
+    pub fn is_relay_url(&self, url: &str) -> bool {
+        let url = url.trim().trim_end_matches('/');
+        self.relay_urls().contains(&url)
     }
 
     /// Access-token lifetime.
@@ -888,12 +965,109 @@ mod tests {
             redirect_uris: vec!["rein://callback".to_string()],
             device_grant: true,
         };
-        assert!(provider.allows_redirect("rein://callback", "https://connect.example.com"));
+        let relay = ["https://connect.example.com"];
+        assert!(provider.allows_redirect("rein://callback", &relay));
         assert!(provider.allows_redirect(
             "https://connect.example.com/v1/auth/orbitid/callback",
-            "https://connect.example.com"
+            &relay
         ));
-        assert!(!provider.allows_redirect("https://evil.test/cb", "https://connect.example.com"));
+        assert!(!provider.allows_redirect("https://evil.test/cb", &relay));
+    }
+
+    #[test]
+    fn the_relay_callback_is_allowed_on_every_domain_of_the_relay() {
+        let provider = ProviderConfig {
+            id: "orbitid".to_string(),
+            display_name: "OrbitID".to_string(),
+            issuer: "https://auth.example.com".to_string(),
+            client_id: "oa_x".to_string(),
+            client_secret: None,
+            scopes: Vec::new(),
+            redirect_uris: Vec::new(),
+            device_grant: true,
+        };
+        let mut config = base();
+        config.public_base_url = "https://rein.example".to_string();
+        config.public_base_url_aliases = vec!["https://h4rn.example/".to_string()];
+        config.normalise().unwrap();
+        let relay = config.relay_urls();
+        assert!(provider.allows_redirect("https://rein.example/v1/auth/orbitid/callback", &relay));
+        assert!(provider.allows_redirect("https://h4rn.example/v1/auth/orbitid/callback", &relay));
+        assert!(
+            !provider.allows_redirect("https://other.example/v1/auth/orbitid/callback", &relay)
+        );
+    }
+
+    #[test]
+    fn aliases_are_normalised_and_validated_like_the_base_url() {
+        let mut config = base();
+        config.public_base_url = "https://rein.example/".to_string();
+        config.public_base_url_aliases = vec![
+            " https://h4rn.example/ ".to_string(),
+            "https://h4rn.example".to_string(),
+            "https://rein.example".to_string(),
+            String::new(),
+        ];
+        config.normalise().unwrap();
+        assert_eq!(config.public_base_url_aliases, vec!["https://h4rn.example"]);
+        assert_eq!(
+            config.relay_urls(),
+            vec!["https://rein.example", "https://h4rn.example"]
+        );
+        assert!(config.is_relay_url("https://h4rn.example/"));
+        assert!(config.is_relay_url("https://rein.example"));
+        assert!(!config.is_relay_url("https://other.example"));
+        assert!(!config.is_relay_url("http://h4rn.example"));
+
+        let mut config = base();
+        config.public_base_url_aliases = vec!["not a url".to_string()];
+        let error = config.normalise().unwrap_err();
+        assert_eq!(error.body().code, "invalid_public_base_url_alias");
+
+        // Hosted mode needs https on every domain, like the base URL.
+        let mut config = base();
+        config.mode = Mode::Hosted;
+        config.allow_insecure = false;
+        config.public_base_url = "https://rein.example".to_string();
+        config.public_base_url_aliases = vec!["http://h4rn.example".to_string()];
+        let error = config.normalise().unwrap_err();
+        assert_eq!(error.body().code, "public_base_url_alias_scheme");
+    }
+
+    #[test]
+    fn aliases_are_read_from_either_variable_name() {
+        // SAFETY: this is the only test that touches these variables.
+        unsafe {
+            std::env::set_var(
+                "H4RN_CONNECT_PUBLIC_BASE_URL_ALIASES",
+                "https://h4rn.example, https://old.example/",
+            );
+        }
+        let mut legacy = base();
+        let applied_legacy = legacy.apply_env();
+        unsafe {
+            std::env::set_var(
+                "REIN_CONNECT_PUBLIC_BASE_URL_ALIASES",
+                "https://h4rn.example",
+            );
+        }
+        let mut current = base();
+        let applied = current.apply_env();
+        unsafe {
+            std::env::remove_var("H4RN_CONNECT_PUBLIC_BASE_URL_ALIASES");
+            std::env::remove_var("REIN_CONNECT_PUBLIC_BASE_URL_ALIASES");
+        }
+        applied_legacy.expect("apply env");
+        applied.expect("apply env");
+        assert_eq!(
+            legacy.public_base_url_aliases,
+            vec!["https://h4rn.example", "https://old.example/"]
+        );
+        // The rein name wins when both are set.
+        assert_eq!(
+            current.public_base_url_aliases,
+            vec!["https://h4rn.example"]
+        );
     }
 
     #[test]
@@ -908,12 +1082,12 @@ mod tests {
             redirect_uris: vec!["h4rn://callback".to_string()],
             device_grant: true,
         };
-        let base = "https://connect.example.com";
-        assert!(provider.allows_redirect("rein://callback", base));
-        assert!(provider.allows_redirect("h4rn://callback", base));
-        assert!(!provider.allows_redirect("rein://elsewhere", base));
+        let base = ["https://connect.example.com"];
+        assert!(provider.allows_redirect("rein://callback", &base));
+        assert!(provider.allows_redirect("h4rn://callback", &base));
+        assert!(!provider.allows_redirect("rein://elsewhere", &base));
         provider.redirect_uris = vec!["rein://callback".to_string()];
-        assert!(provider.allows_redirect("h4rn://callback", base));
+        assert!(provider.allows_redirect("h4rn://callback", &base));
     }
 
     #[test]

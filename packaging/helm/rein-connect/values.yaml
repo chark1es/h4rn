@@ -67,6 +67,9 @@ resources: {}
 # with envFrom; secrets are referenced separately.
 config:
   publicBaseUrl: "http://localhost:8787"
+  # Other URLs that reach this relay, comma-separated (for example its domain
+  # before a rename). See docs/self-hosting.md.
+  publicBaseUrlAliases: ""
   mode: self_hosted
   corsOrigins: ""
   webDir: ""

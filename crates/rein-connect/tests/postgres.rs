@@ -300,6 +300,72 @@ async fn refresh_rotation_replays_within_grace_then_revokes_the_family() {
 
 #[tokio::test]
 #[ignore = "requires REIN_TEST_DATABASE_URL (use ./scripts/test-connect.sh)"]
+async fn a_pairing_naming_the_relay_s_old_domain_is_claimed_there_too() {
+    // A relay renamed from h4rn.example to rein.example serves both. A QR whose
+    // connect_url names the old domain (a 1.x daemon signed in there) or the
+    // new one is this relay's; a QR for some other relay is not (ADR-066).
+    let state = test_state_with(|config| {
+        config.public_base_url_aliases = vec!["http://127.0.0.1:8787/".to_string()];
+    })
+    .await;
+    let subject = Uuid::now_v7().to_string();
+    let daemon = actor_with_subject(
+        &state,
+        ConnectDeviceKind::Daemon,
+        Some("renamed-relay-machine"),
+        &subject,
+    )
+    .await;
+    let client = actor_with_subject(&state, ConnectDeviceKind::Mobile, None, &subject).await;
+    let machine_id = daemon.device.machine_id.expect("daemon machine");
+
+    for (connect_url, accepted) in [
+        ("https://other-relay.example", false),
+        ("http://127.0.0.1:8787", true),
+        ("http://localhost:8787/", true),
+    ] {
+        let (status, body) = send(
+            &state,
+            request(
+                Method::POST,
+                "/v1/pairings",
+                Some(&daemon),
+                Some(serde_json::json!({"machine_id": machine_id.to_string()})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mut payload = PairingPayload::parse(body["qr"].as_str().unwrap()).unwrap();
+        // Links the relay hands out always name its primary URL.
+        assert_eq!(payload.connect_url, "http://localhost:8787");
+        payload.connect_url = connect_url.to_string();
+        let (status, body) = send(
+            &state,
+            request(
+                Method::POST,
+                "/v1/pairings/claim",
+                Some(&client),
+                Some(serde_json::json!({
+                    "payload": payload.to_url(),
+                    "device_public_key": b64(
+                        SigningKey::from_bytes(&client.seed).verifying_key().as_bytes()
+                    ),
+                })),
+            ),
+        )
+        .await;
+        if accepted {
+            assert_eq!(status, StatusCode::OK, "{connect_url}: {body}");
+            assert_eq!(body["pairing"]["state"], "claimed");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{connect_url}: {body}");
+            assert_eq!(body["code"], "pairing_wrong_relay");
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires REIN_TEST_DATABASE_URL (use ./scripts/test-connect.sh)"]
 async fn pairing_is_single_use_and_scoped_to_the_machine_owner() {
     let state = test_state().await;
     let subject = Uuid::now_v7().to_string();

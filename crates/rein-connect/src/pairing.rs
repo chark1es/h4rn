@@ -105,6 +105,22 @@ pub async fn create(
     })
 }
 
+/// Refuses a pairing made for another relay.
+///
+/// The QR names the relay by the URL its daemon was told. That is this
+/// relay's public base URL or one of its aliases, for example the domain a
+/// 1.x daemon still uses after the relay was renamed (ADR-066).
+fn ensure_this_relay(config: &crate::config::Config, connect_url: &str) -> Result<()> {
+    if config.is_relay_url(connect_url) {
+        return Ok(());
+    }
+    Err(AppError::bad_request_hint(
+        "pairing_wrong_relay",
+        "the pairing was created for a different relay",
+        format!("This device is signed in to {}.", config.public_base_url),
+    ))
+}
+
 /// Claims a scanned QR for the authenticated device.
 pub async fn claim(
     state: &AppState,
@@ -119,14 +135,7 @@ pub async fn claim(
         )
     })?;
 
-    let configured = state.config.public_base_url.trim_end_matches('/');
-    if payload.connect_url.trim_end_matches('/') != configured {
-        return Err(AppError::bad_request_hint(
-            "pairing_wrong_relay",
-            "the pairing was created for a different relay",
-            format!("This device is signed in to {configured}."),
-        ));
-    }
+    ensure_this_relay(&state.config, &payload.connect_url)?;
     if payload.expires_at <= Utc::now() {
         return Err(AppError::bad_request_hint(
             "pairing_expired",
@@ -328,4 +337,44 @@ pub async fn machine_summary(
         hosts: hosts.iter().map(|host| host.to_wire()).collect(),
         addresses: state.store.addresses(machine.id).await?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_this_relay;
+    use crate::config::Config;
+
+    fn config() -> Config {
+        Config {
+            public_base_url: "https://rein.example".to_string(),
+            // Not normalised: the check must not depend on Config::normalise.
+            public_base_url_aliases: vec!["https://h4rn.example/".to_string()],
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn a_pairing_for_the_base_url_or_an_alias_is_this_relay_s() {
+        let config = config();
+        ensure_this_relay(&config, "https://rein.example").unwrap();
+        ensure_this_relay(&config, "https://rein.example/").unwrap();
+        // A 1.x daemon still signed in on the relay's old domain.
+        ensure_this_relay(&config, "https://h4rn.example").unwrap();
+        ensure_this_relay(&config, "https://h4rn.example/").unwrap();
+    }
+
+    #[test]
+    fn a_pairing_for_another_relay_is_refused() {
+        let config = config();
+        for url in [
+            "https://other.example",
+            "http://h4rn.example",
+            "https://h4rn.example.evil.test",
+            "https://rein.example/elsewhere",
+            "",
+        ] {
+            let error = ensure_this_relay(&config, url).unwrap_err();
+            assert_eq!(error.body().code, "pairing_wrong_relay", "{url}");
+        }
+    }
 }

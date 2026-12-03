@@ -7,6 +7,7 @@ metadata:
 data:
   REIN_CONNECT_BIND: "0.0.0.0:8787"
   REIN_CONNECT_PUBLIC_BASE_URL: {{ .Values.config.publicBaseUrl | quote }}
+  REIN_CONNECT_PUBLIC_BASE_URL_ALIASES: {{ .Values.config.publicBaseUrlAliases | quote }}
   REIN_CONNECT_MODE: {{ .Values.config.mode | quote }}
   REIN_CONNECT_CORS_ORIGINS: {{ .Values.config.corsOrigins | quote }}
   REIN_CONNECT_WEB_DIR: {{ .Values.config.webDir | quote }}
