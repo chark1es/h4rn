@@ -683,9 +683,10 @@ async fn creates_streams_and_moves_between_active_pinned_and_settled() {
             assert!(account_limits, "this daemon reads account limits");
             assert!(hosts[0].online);
             assert_eq!(hosts[0].host_id, host);
+            // The fake harness stands in for Claude Code. The host lists only
+            // CLIs actually installed (#139), so Codex or Antigravity appear
+            // only on a machine that has them; a CI runner does not.
             assert!(hosts[0].harnesses.contains(&HarnessKind::ClaudeCode));
-            assert!(hosts[0].harnesses.contains(&HarnessKind::Codex));
-            assert!(hosts[0].harnesses.contains(&HarnessKind::Antigravity));
         }
         other => panic!("unexpected hello: {other:?}"),
     }
