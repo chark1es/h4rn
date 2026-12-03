@@ -86,6 +86,12 @@ An old `.env` therefore stops `docker compose` at `REIN_PG_PASSWORD` instead of 
 second, empty database. A missed `REIN_PG_USER`/`REIN_PG_DATABASE` fails to connect for the
 same reason: Postgres only creates a role and database when its volume is empty.
 
+Phone pushes: Android devices keep the package name they registered with, so 1.x phones still
+get alerts as long as the Firebase project lists both `dev.h4rn.app` and `dev.rein.app`. The
+APNs topic is one per relay and its default is now `dev.rein.app`; a relay with 1.x iPhones that
+relied on the old default sets `REIN_CONNECT_APNS_TOPIC=dev.h4rn.app` until they move to the 2.0
+app.
+
 A `RUST_LOG` that names `h4rn_connect` keeps working (the relay maps it to `rein_connect`),
 and an `./h4rn-connect.toml` file is still read when there is no `./rein-connect.toml`.
 

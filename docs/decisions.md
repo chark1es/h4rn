@@ -3697,6 +3697,7 @@ and the CHANGELOG's history is a bug.
 | `x-h4rn-proof`/`-timestamp`/`-nonce` | Sent + accepted | The relay accepts either name (and its CORS allows both). Daemons send both. The view sends only `x-h4rn-*`: a 1.x relay's CORS preflight rejects `x-rein-*`. |
 | `x-h4rn-machine-filter` | Sent + accepted | The relay sends both; the view reads either. |
 | `h4rn_alert` push data key | Sent | The relay sends `h4rn_alert` beside `rein_alert`. |
+| Push targets `dev.h4rn.app` | Accepted | Android: each device's registered package name is stored and used, so 1.x phones keep getting pushes (the Firebase project must list both apps). iOS: the APNs topic is one per relay (`REIN_CONNECT_APNS_TOPIC`, default now `dev.rein.app`); a relay that still serves 1.x iPhones keeps `dev.h4rn.app` until they move to the 2.0 app. |
 | `h4rn://` scheme (`pair`, `connect`, `callback`, `thread`) | Accepted | Registered on desktop and mobile beside `rein://`; every parser (Rust and view) accepts it. New links, QR codes and the mobile OAuth redirect use `rein://`, so a 1.x phone cannot read a 2.0 QR code: install the 2.0 phone app. Relays match `h4rn://callback` and `rein://callback` redirects as the same app redirect. |
 | `H4RN_*` environment | Accepted | `reind` and `rein-connect` copy each set `H4RN_*` to its unset `REIN_*` name at start and log one warning per name (never the value). Build scripts, test scripts, UI node scripts, `build.rs` and Gradle do the same. Compose files pass only `REIN_*` on purpose (see relay deploy). |
 | `RUST_LOG=h4rn_daemon=…` | Accepted | `h4rn_*` targets are mapped to `rein_*`. |
@@ -3718,6 +3719,8 @@ and the CHANGELOG's history is a bug.
 | `h4rn/` branches, `h4rn-owner` worktree marker | Accepted | Listed, managed and deletable as before. |
 | MCP server name `h4rn` | Accepted | Reserved, and skipped by imports, so an agent config that still lists the 1.x hub is never imported as a server. The daemon writes no persistent agent config; per-thread config names the hub `rein`. |
 | `h4rn-connect.toml` | Accepted | Read when `rein-connect.toml` is absent. |
+| `h4rn-resource://` (hub resource URIs in thread history) | Accepted | Decoded like `rein-resource://`. |
+| GitHub secret `H4RN_UPDATER_PUBKEY`, variable `H4RN_UPDATER_ENDPOINT` | Accepted | The release workflow reads `REIN_*` first, then these (a secret's value cannot be copied to a new name). The key itself must stay the one 1.x was built with. |
 | Updater URL `github.com/chark1es/h4rn/releases/latest/download/latest.json` | Accepted (GitHub) | 1.3 apps keep polling it; GitHub redirects to `chark1es/rein`, whose `latest.json` names 2.0 bundles signed with the same key. |
 
 ### Desktop update from 1.3
