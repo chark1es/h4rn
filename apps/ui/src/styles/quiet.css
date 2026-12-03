@@ -3597,28 +3597,46 @@
   flex: 1;
   min-width: 0;
 }
+/* The wrapper is the tab's shape, so the close control sits inside the
+   selected tab rather than hanging off its edge. */
+.q-etab-wrap {
+  position: relative;
+  gap: 2px;
+  height: 30px;
+  padding-inline-end: 6px;
+  border-radius: 6px 6px 0 0;
+}
+.q-etab-wrap.sel {
+  background: var(--bg-sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+  clip-path: inset(-1px -1px 1px -1px);
+}
 .q-etab {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
-  padding: 0 10px 0 12px;
+  height: 100%;
+  padding: 0 4px 0 12px;
   border-radius: 6px 6px 0 0;
   color: var(--fg-2);
   font-size: 13px;
   position: relative;
 }
 .q-etab[aria-selected="true"] {
-  background: var(--bg-sunk);
   color: var(--fg);
-  box-shadow: inset 0 0 0 1px var(--line);
-  clip-path: inset(-1px -1px 1px -1px);
 }
+/* The dot sits in the close control's slot (2px gap + half of 18px), so
+   the tab keeps its width when the × replaces it. */
 .q-etab .dirty {
+  position: absolute;
+  top: 50%;
+  right: -14px;
   width: 6px;
   height: 6px;
+  margin-top: -3px;
   border-radius: 50%;
   background: var(--fg-2);
+  pointer-events: none;
 }
 .q-ebar {
   display: flex;
@@ -3679,12 +3697,17 @@
   opacity: 0;
   flex: none;
 }
+/* The selected tab always shows its ×, like the active terminal. */
 .q-ttab-wrap:hover .q-ttab-x,
-.q-ttab-wrap:focus-within .q-ttab-x {
+.q-ttab-wrap:focus-within .q-ttab-x,
+.q-etab-wrap.sel > .q-ttab-x {
   opacity: 1;
 }
 /* The dirty dot and the close control share the same slot: the dot marks
    unsaved changes at rest, the × takes its place on hover or focus. */
+.q-etab-wrap.dirty:not(:hover, :focus-within) > .q-ttab-x {
+  opacity: 0;
+}
 .q-ttab-wrap:hover .q-etab .dirty,
 .q-ttab-wrap:focus-within .q-etab .dirty {
   display: none;
