@@ -2,6 +2,7 @@ import { XIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
 import { type IdeTab, isDirty } from "./tabs";
 
 type TabStripProps = {
@@ -51,7 +52,11 @@ export function TabStrip({
                 const from = event.dataTransfer.getData("text/plain");
                 if (from) onReorder(from, index);
               }}
-              className="q-ttab-wrap"
+              className={cn(
+                "q-ttab-wrap q-etab-wrap",
+                tab.path === activePath && "sel",
+                dirty && "dirty",
+              )}
             >
               <TabsTab
                 value={tab.path}
