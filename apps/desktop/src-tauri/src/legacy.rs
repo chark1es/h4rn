@@ -214,11 +214,25 @@ pub fn legacy_login_item_file(home: &Path) -> Option<PathBuf> {
 #[cfg(windows)]
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
+/// Where rein's NSIS installer records h4rn's login item (Windows). h4rn's
+/// uninstaller, which that installer runs, deletes the `Run` value before
+/// rein first starts, so the installer copies it here (`windows/hooks.nsh`).
+#[cfg(windows)]
+const MIGRATION_KEY: &str = r"HKCU\Software\rein\Migration";
+
+/// The value under [`MIGRATION_KEY`] that holds h4rn's former `Run` command.
+#[cfg_attr(not(windows), allow(dead_code))]
+const LOGIN_ITEM_MARKER: &str = "h4rnLoginItem";
+
 /// Whether h4rn 1.x was set to start at login.
 pub fn legacy_login_item_present() -> bool {
     #[cfg(windows)]
     {
-        reg(&["query", RUN_KEY, "/v", LEGACY_PRODUCT_NAME])
+        let run = reg_output(&["query", RUN_KEY, "/v", LEGACY_PRODUCT_NAME])
+            .and_then(|output| reg_query_value(&output, LEGACY_PRODUCT_NAME));
+        let marker = reg_output(&["query", MIGRATION_KEY, "/v", LOGIN_ITEM_MARKER])
+            .and_then(|output| reg_query_value(&output, LOGIN_ITEM_MARKER));
+        login_item_carries_over(run.as_deref(), marker.as_deref())
     }
     #[cfg(not(windows))]
     {
@@ -228,11 +242,43 @@ pub fn legacy_login_item_present() -> bool {
     }
 }
 
-/// Removes h4rn 1.x's login item, which points at a binary that is gone.
+/// Whether h4rn's start-at-login carries over on Windows: its `Run` value is
+/// still there (an MSI upgrade, or rein started before the uninstaller ran),
+/// or the NSIS installer recorded it before h4rn's uninstaller deleted it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn login_item_carries_over(run_value: Option<&str>, installer_marker: Option<&str>) -> bool {
+    [run_value, installer_marker]
+        .into_iter()
+        .flatten()
+        .any(|command| !command.trim().is_empty())
+}
+
+/// The data of value `name` in `reg query <key> /v <name>` output.
+///
+/// The output lists it as `    <name>    REG_SZ    <data>`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn reg_query_value(output: &str, name: &str) -> Option<String> {
+    output.lines().find_map(|line| {
+        let rest = line.trim_start().strip_prefix(name)?;
+        if !rest.starts_with([' ', '\t']) {
+            return None;
+        }
+        let mut fields = rest.trim_start().splitn(2, char::is_whitespace);
+        let kind = fields.next()?;
+        if !kind.starts_with("REG_") {
+            return None;
+        }
+        Some(fields.next().unwrap_or_default().trim().to_owned())
+    })
+}
+
+/// Removes h4rn 1.x's login item, which points at a binary that is gone, and
+/// the installer's record of it.
 pub fn remove_legacy_login_item() {
     #[cfg(windows)]
     {
-        let _ = reg(&["delete", RUN_KEY, "/v", LEGACY_PRODUCT_NAME, "/f"]);
+        let _ = reg_output(&["delete", RUN_KEY, "/v", LEGACY_PRODUCT_NAME, "/f"]);
+        let _ = reg_output(&["delete", MIGRATION_KEY, "/f"]);
     }
     #[cfg(not(windows))]
     if let Some(file) = dirs::home_dir().and_then(|home| legacy_login_item_file(&home)) {
@@ -240,17 +286,22 @@ pub fn remove_legacy_login_item() {
     }
 }
 
+/// Runs `reg` and returns its output when it succeeded.
 #[cfg(windows)]
-fn reg(args: &[&str]) -> bool {
+fn reg_output(args: &[&str]) -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("reg")
+    let output = std::process::Command::new("reg")
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
-        .stdout(std::process::Stdio::null())
+        .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[cfg(test)]
@@ -372,5 +423,41 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(config["identifier"], "dev.rein.desktop");
         assert_ne!(config["identifier"], LEGACY_IDENTIFIER);
+    }
+    #[test]
+    fn an_nsis_upgrade_keeps_start_at_login_when_h4rn_had_it_on() {
+        // h4rn's uninstaller deleted its Run value; the installer recorded it.
+        let marker = reg_query_value(
+            "\r\nHKEY_CURRENT_USER\\Software\\rein\\Migration\r\n    h4rnLoginItem    REG_SZ    \"C:\\Users\\a\\AppData\\Local\\h4rn\\h4rn.exe\"\r\n\r\n",
+            LOGIN_ITEM_MARKER,
+        );
+        assert_eq!(
+            marker.as_deref(),
+            Some("\"C:\\Users\\a\\AppData\\Local\\h4rn\\h4rn.exe\"")
+        );
+        assert!(login_item_carries_over(None, marker.as_deref()));
+        // An MSI upgrade leaves h4rn's own Run value in place.
+        let run = reg_query_value(
+            "HKEY_CURRENT_USER\\...\\Run\n    h4rn\tREG_SZ\tC:\\h4rn\\h4rn.exe --minimized\n",
+            LEGACY_PRODUCT_NAME,
+        );
+        assert_eq!(run.as_deref(), Some("C:\\h4rn\\h4rn.exe --minimized"));
+        assert!(login_item_carries_over(run.as_deref(), None));
+    }
+
+    #[test]
+    fn an_nsis_upgrade_leaves_start_at_login_off_when_h4rn_had_it_off() {
+        // `reg query` fails for a missing value, so neither source is read.
+        assert!(!login_item_carries_over(None, None));
+        assert!(!login_item_carries_over(Some(""), Some("  ")));
+        // Another value whose name merely starts with h4rn is not h4rn's.
+        assert_eq!(
+            reg_query_value(
+                "    h4rnd    REG_SZ    C:\\x\\h4rnd.exe\n",
+                LEGACY_PRODUCT_NAME
+            ),
+            None
+        );
+        assert_eq!(reg_query_value("", LOGIN_ITEM_MARKER), None);
     }
 }

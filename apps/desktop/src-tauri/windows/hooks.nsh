@@ -18,17 +18,20 @@
 ; - PREINSTALL turns update mode off for this run, so rein gets its Start
 ;   menu and desktop shortcuts even when h4rn's updater started this
 ;   installer with /UPDATE (update mode skips shortcuts, and h4rn's uninstaller
-;   removes h4rn's).
+;   removes h4rn's). It also notes whether h4rn starts at login: h4rn's
+;   uninstaller deletes that `Run` value.
 ; - POSTINSTALL runs h4rn's uninstaller silently. A silent Tauri uninstaller
 ;   never ticks "delete app data", so `%APPDATA%\dev.h4rn.desktop` and
 ;   `%LOCALAPPDATA%\dev.h4rn.desktop` (settings and WebView storage) stay for
 ;   rein to carry over on its first start, and it only removes the h4rn://
 ;   handler while that still points at h4rn.exe (rein registered it for
-;   rein.exe just before). It also removes h4rn's Run entry; rein turns its
-;   own on at first start when h4rn's was there.
+;   rein.exe just before). When h4rn started at login, it then records that
+;   under `HKCU\Software\rein\Migration` (`h4rnLoginItem`); rein turns its own
+;   login item on at first start and clears the record.
 
 Var LegacyH4rnUninstaller
 Var LegacyH4rnDir
+Var LegacyH4rnRun
 Var ReinHookTmp
 Var ReinHookLen
 
@@ -72,6 +75,7 @@ Var ReinHookLen
 !macro NSIS_HOOK_PREINSTALL
   StrCpy $LegacyH4rnUninstaller ""
   StrCpy $LegacyH4rnDir ""
+  StrCpy $LegacyH4rnRun ""
   UserInfo::GetAccountType
   Pop $2
   ${If} $2 == "Admin"
@@ -95,6 +99,7 @@ Var ReinHookLen
   ${If} $LegacyH4rnUninstaller != ""
     DetailPrint "Replacing h4rn 1.x at $LegacyH4rnDir"
     StrCpy $UpdateMode 0
+    ReadRegStr $LegacyH4rnRun HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "h4rn"
   ${EndIf}
 !macroend
 
@@ -106,5 +111,9 @@ Var ReinHookLen
     ; In-place uninstallers cannot delete themselves.
     Delete "$LegacyH4rnUninstaller"
     RMDir "$LegacyH4rnDir"
+    ; h4rn's uninstaller removed its Run value; rein carries it over.
+    ${If} $LegacyH4rnRun != ""
+      WriteRegStr HKCU "Software\rein\Migration" "h4rnLoginItem" "$LegacyH4rnRun"
+    ${EndIf}
   ${EndIf}
 !macroend
