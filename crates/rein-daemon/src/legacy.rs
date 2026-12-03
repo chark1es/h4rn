@@ -1,0 +1,369 @@
+//! What this daemon carries over from an h4rn 1.x install on the same
+//! machine (ADR-066): the environment, the data directory, keychain entries
+//! and the background service. Wire names shared with other components live
+//! in [`rein_protocol::legacy`].
+//!
+//! Nothing here deletes data. A legacy directory is moved, never copied and
+//! removed; a legacy service is replaced only by `reind service install`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use rein_protocol::legacy::{LEGACY_APP_DIR, SecretSlot, carry_over};
+
+use crate::config::APP_DIR;
+
+/// The data-directory lock file. Its name is permanent: a 2.x daemon that
+/// falls back to the 1.x directory and a 1.x daemon must exclude each other.
+pub const LEGACY_DAEMON_LOCK_FILE: &str = ".h4rn-daemon.lock";
+
+/// The systemd user unit 1.x installed.
+pub const LEGACY_UNIT_NAME: &str = "h4rnd.service";
+
+/// The launchd label 1.x installed.
+pub const LEGACY_LAUNCHD_LABEL: &str = "dev.h4rn.h4rnd";
+
+/// The macOS log folder 1.x's launch agent wrote to (`~/Library/Logs/h4rn`).
+pub const LEGACY_LOG_DIR: &str = LEGACY_APP_DIR;
+
+/// Keychain services 1.x stored secrets under, by their 2.x name.
+pub const LEGACY_KEYCHAIN_SERVICES: [(&str, &str); 5] = [
+    ("dev.rein.proxy", "dev.h4rn.proxy"),
+    ("rein-forge", "h4rn-forge"),
+    ("rein-linear", "h4rn-linear"),
+    ("rein-text-generation", "h4rn-text-generation"),
+    ("rein-mcp", "h4rn-mcp"),
+];
+
+/// The 1.x keychain service for a 2.x one, if it had one.
+pub fn legacy_keychain_service(service: &str) -> Option<&'static str> {
+    LEGACY_KEYCHAIN_SERVICES
+        .iter()
+        .find(|(new, _)| *new == service)
+        .map(|(_, legacy)| *legacy)
+}
+
+// ---------------------------------------------------------------------------
+// Startup notices
+// ---------------------------------------------------------------------------
+
+static NOTICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Queues a line to log once tracing is set up.
+pub fn notice(message: impl Into<String>) {
+    if let Ok(mut notices) = NOTICES.lock() {
+        notices.push(message.into());
+    }
+}
+
+/// Logs and clears the queued notices. Called right after `init_tracing`.
+pub fn log_startup_notices() {
+    let notices = NOTICES
+        .lock()
+        .map(|mut notices| std::mem::take(&mut *notices))
+        .unwrap_or_default();
+    for message in notices {
+        tracing::warn!("{message}");
+    }
+}
+
+/// Copies `H4RN_*` variables to their unset `REIN_*` names and queues one
+/// deprecation warning per name.
+///
+/// # Safety
+///
+/// Call first thing in `main`, before any thread exists.
+pub unsafe fn promote_legacy_env() {
+    // SAFETY: forwarded from the caller.
+    for name in unsafe { rein_protocol::legacy::promote_legacy_env() } {
+        notice(rein_protocol::legacy::env_deprecation_message(&name));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Data directory
+// ---------------------------------------------------------------------------
+
+/// What [`migrate_dir`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DirMigration {
+    /// There was nothing to carry over.
+    Nothing,
+    /// Both existed; the new one is used and the legacy one left alone.
+    BothExist,
+    /// The legacy directory was renamed to the new path.
+    Moved,
+    /// The legacy directory stays in use; the reason says why.
+    KeptLegacy(String),
+}
+
+/// The default data directory under `base` (the platform data directory),
+/// without changing anything on disk: `<base>/rein`, or `<base>/h4rn` while
+/// only that one exists.
+pub fn peek_default_data_dir(base: &Path) -> PathBuf {
+    let new = base.join(APP_DIR);
+    let legacy = base.join(LEGACY_APP_DIR);
+    if !exists(&new) && exists(&legacy) {
+        legacy
+    } else {
+        new
+    }
+}
+
+/// Resolves the default data directory under `base`, moving a 1.x directory
+/// to the new name first when that is safe.
+///
+/// Returns the directory to use. Never runs two directories at once: when
+/// the legacy one cannot be moved it is used as it is.
+pub fn resolve_default_data_dir(base: &Path) -> PathBuf {
+    let new = base.join(APP_DIR);
+    let legacy = base.join(LEGACY_APP_DIR);
+    match migrate_data_dir(&legacy, &new) {
+        DirMigration::Nothing => new,
+        DirMigration::BothExist => {
+            notice(format!(
+                "both {} and the h4rn 1.x folder {} exist; using {} and leaving the old one alone",
+                new.display(),
+                legacy.display(),
+                new.display()
+            ));
+            new
+        }
+        DirMigration::Moved => {
+            notice(format!(
+                "moved the h4rn 1.x data folder {} to {}",
+                legacy.display(),
+                new.display()
+            ));
+            new
+        }
+        DirMigration::KeptLegacy(reason) => {
+            notice(format!(
+                "using the h4rn 1.x data folder {} as it is ({reason}); it moves to {} on a later start",
+                legacy.display(),
+                new.display()
+            ));
+            legacy
+        }
+    }
+}
+
+/// Whether `path` is h4rn 1.x's default data directory under `base`, which
+/// 1.x services name explicitly (`H4RN_DATA_DIR=~/.local/share/h4rn`).
+pub fn is_legacy_default_data_dir(path: &Path, base: &Path) -> bool {
+    path == base.join(LEGACY_APP_DIR)
+}
+
+/// Moves a daemon data directory, unless a daemon is still running on it.
+///
+/// A running 1.x daemon holds the lock file inside it; moving the folder
+/// under it would split its files between two paths, so the folder stays.
+pub fn migrate_data_dir(legacy: &Path, new: &Path) -> DirMigration {
+    if exists(new) {
+        return if exists(legacy) {
+            DirMigration::BothExist
+        } else {
+            DirMigration::Nothing
+        };
+    }
+    if !exists(legacy) {
+        return DirMigration::Nothing;
+    }
+    match crate::daemon::DataDirLock::acquire(legacy) {
+        // Released before the rename: Windows cannot rename a folder that
+        // holds an open file.
+        Ok(lock) => drop(lock),
+        Err(_) => {
+            return DirMigration::KeptLegacy("an h4rn daemon is still running on it".to_owned());
+        }
+    }
+    migrate_dir(legacy, new)
+}
+
+/// Renames `legacy` to `new` when only `legacy` exists. Same volume, so the
+/// rename is atomic; a failure leaves `legacy` untouched.
+pub fn migrate_dir(legacy: &Path, new: &Path) -> DirMigration {
+    if exists(new) {
+        return if exists(legacy) {
+            DirMigration::BothExist
+        } else {
+            DirMigration::Nothing
+        };
+    }
+    if !exists(legacy) {
+        return DirMigration::Nothing;
+    }
+    if let Some(parent) = new.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        return DirMigration::KeptLegacy(format!("could not create {}: {error}", parent.display()));
+    }
+    match std::fs::rename(legacy, new) {
+        Ok(()) => DirMigration::Moved,
+        Err(error) => DirMigration::KeptLegacy(format!("the move failed: {error}")),
+    }
+}
+
+fn exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+// ---------------------------------------------------------------------------
+// Keychain
+// ---------------------------------------------------------------------------
+
+/// A keychain entry as a [`SecretSlot`].
+pub struct KeychainSlot(Option<keyring::Entry>);
+
+impl KeychainSlot {
+    /// The entry for `service`/`account`; an entry that cannot be opened
+    /// reads as empty.
+    pub fn new(service: &str, account: &str) -> Self {
+        Self(keyring::Entry::new(service, account).ok())
+    }
+}
+
+impl SecretSlot for KeychainSlot {
+    fn read(&self) -> Result<Option<String>, String> {
+        let Some(entry) = &self.0 else {
+            return Ok(None);
+        };
+        match entry.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn write(&self, value: &str) -> Result<(), String> {
+        match &self.0 {
+            Some(entry) => entry.set_password(value).map_err(|error| error.to_string()),
+            None => Err("the keychain entry could not be opened".to_owned()),
+        }
+    }
+
+    fn remove(&self) -> Result<(), String> {
+        match &self.0 {
+            Some(entry) => match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(error) => Err(error.to_string()),
+            },
+            None => Ok(()),
+        }
+    }
+}
+
+/// Reads `account` from the keychain under `service`, carrying a secret 1.x
+/// stored under the legacy service name over ([`carry_over`]).
+pub fn keychain_get(service: &str, account: &str) -> Result<Option<String>, String> {
+    let new = KeychainSlot::new(service, account);
+    match legacy_keychain_service(service) {
+        Some(legacy) => carry_over(&new, &KeychainSlot::new(legacy, account)),
+        None => new.read(),
+    }
+}
+
+/// Deletes `account` under `service` and under its 1.x service name, so a
+/// secret that was never carried over cannot come back after a delete.
+pub fn keychain_delete(service: &str, account: &str) -> Result<(), String> {
+    if let Some(legacy) = legacy_keychain_service(service) {
+        let _ = KeychainSlot::new(legacy, account).remove();
+    }
+    KeychainSlot::new(service, account).remove()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_legacy_data_dir_moves_once_and_keeps_its_files() {
+        let base = tempfile::tempdir().unwrap();
+        let legacy = base.path().join("h4rn");
+        std::fs::create_dir_all(legacy.join("threads")).unwrap();
+        std::fs::write(legacy.join("access_token"), "token").unwrap();
+        assert_eq!(peek_default_data_dir(base.path()), legacy);
+
+        let resolved = resolve_default_data_dir(base.path());
+        assert_eq!(resolved, base.path().join("rein"));
+        assert_eq!(
+            std::fs::read_to_string(resolved.join("access_token")).unwrap(),
+            "token"
+        );
+        assert!(resolved.join("threads").is_dir());
+        assert!(!legacy.exists());
+        // A second start finds nothing left to move.
+        assert_eq!(resolve_default_data_dir(base.path()), resolved);
+        assert_eq!(peek_default_data_dir(base.path()), resolved);
+    }
+
+    #[test]
+    fn an_existing_new_dir_is_never_clobbered() {
+        let base = tempfile::tempdir().unwrap();
+        let legacy = base.path().join("h4rn");
+        let new = base.path().join("rein");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(legacy.join("access_token"), "old").unwrap();
+        std::fs::write(new.join("access_token"), "new").unwrap();
+        assert_eq!(migrate_data_dir(&legacy, &new), DirMigration::BothExist);
+        assert_eq!(resolve_default_data_dir(base.path()), new);
+        assert_eq!(
+            std::fs::read_to_string(new.join("access_token")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(legacy.join("access_token")).unwrap(),
+            "old"
+        );
+    }
+
+    #[test]
+    fn a_fresh_machine_gets_the_new_dir() {
+        let base = tempfile::tempdir().unwrap();
+        assert_eq!(
+            resolve_default_data_dir(base.path()),
+            base.path().join("rein")
+        );
+        assert!(
+            !base.path().join("rein").exists(),
+            "nothing is created here"
+        );
+    }
+
+    #[test]
+    fn a_dir_a_running_daemon_holds_is_used_where_it_is() {
+        let base = tempfile::tempdir().unwrap();
+        let legacy = base.path().join("h4rn");
+        std::fs::create_dir_all(&legacy).unwrap();
+        let held = crate::daemon::DataDirLock::acquire(&legacy).unwrap();
+        assert!(legacy.join(LEGACY_DAEMON_LOCK_FILE).exists());
+        assert!(matches!(
+            migrate_data_dir(&legacy, &base.path().join("rein")),
+            DirMigration::KeptLegacy(_)
+        ));
+        assert_eq!(resolve_default_data_dir(base.path()), legacy);
+        drop(held);
+        assert_eq!(
+            resolve_default_data_dir(base.path()),
+            base.path().join("rein")
+        );
+    }
+
+    #[test]
+    fn only_the_1x_default_folder_counts_as_the_default() {
+        let base = Path::new("/home/me/.local/share");
+        assert!(is_legacy_default_data_dir(&base.join("h4rn"), base));
+        assert!(!is_legacy_default_data_dir(Path::new("/srv/h4rn"), base));
+        assert!(!is_legacy_default_data_dir(&base.join("rein"), base));
+    }
+
+    #[test]
+    fn every_keychain_service_maps_to_its_1x_name() {
+        for (new, legacy) in LEGACY_KEYCHAIN_SERVICES {
+            assert_eq!(legacy_keychain_service(new), Some(legacy));
+            assert_eq!(new.replace("rein", "h4rn"), legacy);
+        }
+        assert_eq!(legacy_keychain_service("other"), None);
+    }
+}

@@ -71,10 +71,11 @@ impl DaemonSecretStore {
 impl SecretStore for DaemonSecretStore {
     fn get(&self, key: &str) -> Result<Option<String>, ProxyError> {
         let keychain = if self.keyring {
-            match self.entry(key).map(|entry| entry.get_password()) {
-                Ok(Ok(value)) => Keychain::Found(value),
-                Ok(Err(keyring::Error::NoEntry)) => Keychain::Absent,
-                Ok(Err(_)) | Err(_) => Keychain::Unanswered,
+            // Carries a key 1.x stored under its old service name (ADR-066).
+            match crate::legacy::keychain_get(KEYRING_SERVICE, key) {
+                Ok(Some(value)) => Keychain::Found(value),
+                Ok(None) => Keychain::Absent,
+                Err(_) => Keychain::Unanswered,
             }
         } else {
             Keychain::Off
@@ -100,11 +101,8 @@ impl SecretStore for DaemonSecretStore {
         // The file goes either way; a keychain that refused the delete may
         // still hold the secret, so that is reported rather than ignored.
         let mut refused = false;
-        if self.keyring {
-            match self.entry(key).map(|entry| entry.delete_credential()) {
-                Ok(Ok(())) | Ok(Err(keyring::Error::NoEntry)) => {}
-                Ok(Err(_)) | Err(_) => refused = true,
-            }
+        if self.keyring && crate::legacy::keychain_delete(KEYRING_SERVICE, key).is_err() {
+            refused = true;
         }
         rein_transport::remove_secret_file(&self.path(key))
             .map_err(|_| secret_backend_error("remove"))?;

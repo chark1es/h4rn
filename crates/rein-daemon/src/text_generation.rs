@@ -384,9 +384,9 @@ impl KeyStore {
     }
 
     fn load(&self, id: &TextGeneratorId) -> Result<Option<String>, TextGenerationError> {
+        // Carries a key 1.x stored under its old service name (ADR-066).
         if self.keychain
-            && let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, id.as_str())
-            && let Ok(key) = entry.get_password()
+            && let Ok(Some(key)) = crate::legacy::keychain_get(KEYCHAIN_SERVICE, id.as_str())
             && !key.is_empty()
         {
             return Ok(Some(key));
@@ -400,10 +400,8 @@ impl KeyStore {
     }
 
     fn remove(&self, id: &TextGeneratorId) {
-        if self.keychain
-            && let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, id.as_str())
-        {
-            let _ = entry.delete_credential();
+        if self.keychain {
+            let _ = crate::legacy::keychain_delete(KEYCHAIN_SERVICE, id.as_str());
         }
         if let Err(error) = rein_transport::keys::remove_secret_file(&self.path(id)) {
             tracing::warn!(%error, "could not remove a text generator key file");

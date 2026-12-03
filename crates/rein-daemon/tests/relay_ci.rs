@@ -59,7 +59,7 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
 fn database_url() -> String {
-    std::env::var("REIN_TEST_DATABASE_URL").expect(
+    rein_protocol::legacy::env_var("REIN_TEST_DATABASE_URL").expect(
         "REIN_TEST_DATABASE_URL must be set; run this in the connect-postgres CI job or \
          ./scripts/test-connect.sh",
     )

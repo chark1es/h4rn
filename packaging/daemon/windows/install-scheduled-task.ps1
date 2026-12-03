@@ -39,7 +39,9 @@ param(
   [string]$Binary = (Join-Path $PSScriptRoot "..\reind.exe"),
   [string]$DataDir = (Join-Path $env:LOCALAPPDATA "rein"),
   [string]$TaskName = "rein",
-  [string]$LegacyTaskName = "rein",
+  # Comma-separated tasks older releases registered: h4rn 1.x's per-account
+  # `h4rn-<user>` and the machine-wide `h4rn` before it.
+  [string]$LegacyTaskName = "h4rn",
   # Rewrite the action without touching a running daemon (used by `reind update`).
   [switch]$NoStart
 )
@@ -136,13 +138,18 @@ Register-ScheduledTask `
   -Description "Local rein daemon: supervises coding-agent harnesses and serves the rein protocol on loopback." `
   -Force | Out-Null
 
-# Older releases used one machine-wide `rein` task. Migrate it now that the
-# per-account task is registered, so only one daemon starts at logon.
-if ($LegacyTaskName -and $LegacyTaskName -ne $TaskName) {
-  if (Get-ScheduledTask -TaskName $LegacyTaskName -ErrorAction SilentlyContinue) {
-    Stop-ScheduledTask -TaskName $LegacyTaskName -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName $LegacyTaskName -Confirm:$false
-    Write-Host "Removed legacy scheduled task $LegacyTaskName"
+# Older releases registered other task names (h4rn 1.x's `h4rn-<user>`, and a
+# machine-wide `h4rn` before that). Migrate them now that this task is
+# registered, so only one daemon starts at logon and holds the port.
+$legacyNames = @($LegacyTaskName -split ',') |
+  ForEach-Object { $_.Trim() } |
+  Where-Object { $_ -and $_ -ne $TaskName } |
+  Select-Object -Unique
+foreach ($legacy in $legacyNames) {
+  if (Get-ScheduledTask -TaskName $legacy -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $legacy -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $legacy -Confirm:$false
+    Write-Host "Removed legacy scheduled task $legacy"
   }
 }
 

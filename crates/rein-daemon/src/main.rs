@@ -3,8 +3,18 @@
 use clap::Parser;
 use rein_daemon::{Cli, init_tracing};
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // `H4RN_*` settings from 1.x become `REIN_*` ones (ADR-066). This mutates
+    // the environment, so it runs before the async runtime starts threads.
+    // SAFETY: no other thread exists yet.
+    unsafe { rein_daemon::legacy::promote_legacy_env() };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(async_main())
+}
+
+async fn async_main() -> anyhow::Result<()> {
     // Finish an interrupted update before doing anything else: a Windows
     // replace moves the running binary aside and a rollback moves the current
     // one aside, so the install path may be missing. This holds the same
@@ -17,7 +27,12 @@ async fn main() -> anyhow::Result<()> {
         rein_daemon::update::recover_only()?;
         return Ok(());
     }
-    let (config, command) = cli.into_parts()?;
+    let explicit_data_dir = cli.data_dir.clone();
+    let (mut config, command) = cli.into_parts()?;
+    // Before anything creates the new folder, carry a 1.x one over. Only the
+    // real process does this; tests never move a home folder.
+    config.data_dir = rein_daemon::config::resolve_data_dir(explicit_data_dir.as_deref());
     init_tracing(&config.log_level);
+    rein_daemon::legacy::log_startup_notices();
     rein_daemon::run(config, command).await
 }

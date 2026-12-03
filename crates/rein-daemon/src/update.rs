@@ -332,13 +332,41 @@ pub fn release_version(tag: &str) -> &str {
 
 /// The release archive name for a version and target triple.
 pub fn archive_name(version: &str, target: &str) -> String {
+    archive_name_for(DAEMON_BINARY, version, target)
+}
+
+/// The archive name h4rn 1.x releases used (`h4rnd-v…`). 2.x releases
+/// publish the same binary under this name too, so a 1.x daemon's `h4rnd
+/// update` finds it (ADR-066).
+pub fn legacy_archive_name(version: &str, target: &str) -> String {
+    archive_name_for(LEGACY_DAEMON_BINARY, version, target)
+}
+
+fn archive_name_for(binary: &str, version: &str, target: &str) -> String {
     let target = asset_target(target);
     let extension = if target.contains("windows") {
         "zip"
     } else {
         "tar.gz"
     };
-    format!("reind-v{}-{target}.{extension}", release_version(version))
+    format!(
+        "{binary}-v{}-{target}.{extension}",
+        release_version(version)
+    )
+}
+
+/// The daemon archive to download from `release`: the rein one, or the h4rn
+/// one when the release predates the rename (`reind update --version 1.3.0`).
+pub fn release_archive_name(release: &ReleaseInfo, target: &str) -> String {
+    let name = archive_name(&release.version, target);
+    if release.assets.contains_key(&name) {
+        return name;
+    }
+    let legacy = legacy_archive_name(&release.version, target);
+    if release.assets.contains_key(&legacy) {
+        return legacy;
+    }
+    name
 }
 
 /// The target name used in release asset names.
@@ -472,21 +500,32 @@ pub fn verify_download(
     Ok(())
 }
 
-/// Extracts the `reind` binary from a release archive.
+/// The daemon binary's name inside a release archive.
+const DAEMON_BINARY: &str = "reind";
+
+/// The name h4rn 1.x archives (and the legacy-named 2.x ones) carry.
+const LEGACY_DAEMON_BINARY: &str = rein_protocol::legacy::LEGACY_DAEMON_BINARY;
+
+/// Extracts the daemon binary from a release archive: `reind`, or `h4rnd`
+/// in an archive made before the rename (ADR-066).
 pub fn extract_binary(archive: &[u8], target: &str) -> Result<Vec<u8>> {
-    let binary_name = if target.contains("windows") {
-        "reind.exe"
+    let windows = target.contains("windows");
+    let names = [DAEMON_BINARY, LEGACY_DAEMON_BINARY].map(|binary| {
+        if windows {
+            format!("{binary}.exe")
+        } else {
+            binary.to_owned()
+        }
+    });
+    if windows {
+        extract_zip(archive, &names)
     } else {
-        "reind"
-    };
-    if target.contains("windows") {
-        extract_zip(archive, binary_name)
-    } else {
-        extract_tar_gz(archive, binary_name)
+        extract_tar_gz(archive, &names)
     }
 }
 
-fn extract_tar_gz(archive: &[u8], binary_name: &str) -> Result<Vec<u8>> {
+fn extract_tar_gz(archive: &[u8], names: &[String]) -> Result<Vec<u8>> {
+    let binary_name = names[0].as_str();
     let decoder = flate2::read::GzDecoder::new(Cursor::new(archive));
     let mut tar = tar::Archive::new(decoder);
     for entry in tar.entries().context("read the daemon archive")? {
@@ -498,9 +537,13 @@ fn extract_tar_gz(archive: &[u8], binary_name: &str) -> Result<Vec<u8>> {
             .path()
             .context("read an archive entry path")?
             .into_owned();
-        if path.file_name().and_then(|name| name.to_str()) != Some(binary_name) {
+        let Some(binary_name) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| names.iter().any(|wanted| wanted == name))
+        else {
             continue;
-        }
+        };
         let size = entry.size();
         if size > MAX_DOWNLOAD_BYTES {
             bail!("{binary_name} in the archive is unreasonably large");
@@ -521,7 +564,8 @@ fn extract_tar_gz(archive: &[u8], binary_name: &str) -> Result<Vec<u8>> {
     bail!("the daemon archive does not contain {binary_name}")
 }
 
-fn extract_zip(archive: &[u8], binary_name: &str) -> Result<Vec<u8>> {
+fn extract_zip(archive: &[u8], names: &[String]) -> Result<Vec<u8>> {
+    let binary_name = names[0].as_str();
     let mut zip = zip::ZipArchive::new(Cursor::new(archive)).context("read the daemon zip")?;
     for index in 0..zip.len() {
         let file = zip.by_index(index).context("read a daemon zip entry")?;
@@ -533,9 +577,10 @@ fn extract_zip(archive: &[u8], binary_name: &str) -> Result<Vec<u8>> {
             .and_then(|name| name.to_str())
             .unwrap_or_default()
             .to_owned();
-        if name != binary_name {
+        if !names.contains(&name) {
             continue;
         }
+        let binary_name = name.as_str();
         if file.size() > MAX_DOWNLOAD_BYTES {
             bail!("{binary_name} in the archive is unreasonably large");
         }
@@ -1808,7 +1853,7 @@ pub(crate) async fn run_with(options: UpdateOptions, deps: UpdateDeps) -> Result
     // busy, using the service's endpoint rather than this process's bind.
     check_target_idle(&target, options.force, service_active.as_ref()).await?;
 
-    let asset_name = archive_name(&release.version, TARGET_TRIPLE);
+    let asset_name = release_archive_name(&release, TARGET_TRIPLE);
     let archive = client.download(release.asset(&asset_name)?).await?;
     let sums = client.download(release.asset("SHA256SUMS")?).await?;
     let sums_signature = String::from_utf8(client.download(sums_url).await?)
@@ -1949,7 +1994,7 @@ fn restart_or_explain(current: &Path, restart: &dyn Fn(&Path) -> crate::service:
 }
 
 fn print_manual_steps(repository: &ReleaseRepository, release: &ReleaseInfo) {
-    let asset = archive_name(&release.version, TARGET_TRIPLE);
+    let asset = release_archive_name(release, TARGET_TRIPLE);
     println!();
     println!("This build has no updater public key, so it will not install an unsigned binary.");
     println!("Update by hand:");
@@ -2225,6 +2270,44 @@ mod tests {
     }
 
     #[test]
+    fn legacy_archives_keep_the_h4rn_names() {
+        assert_eq!(
+            legacy_archive_name("2.0.0", "x86_64-unknown-linux-gnu"),
+            "h4rnd-v2.0.0-x86_64-unknown-linux-gnu.tar.gz"
+        );
+        assert_eq!(
+            legacy_archive_name("v2.0.0", "aarch64-apple-darwin"),
+            "h4rnd-v2.0.0-universal-apple-darwin.tar.gz"
+        );
+        assert_eq!(
+            legacy_archive_name("2.0.0", "x86_64-pc-windows-msvc"),
+            "h4rnd-v2.0.0-x86_64-pc-windows-msvc.zip"
+        );
+        let target = "x86_64-unknown-linux-gnu";
+        let release = |names: &[String]| ReleaseInfo {
+            version: "1.3.0".into(),
+            assets: names
+                .iter()
+                .map(|name| (name.clone(), format!("https://example.test/{name}")))
+                .collect(),
+        };
+        let new = archive_name("1.3.0", target);
+        let legacy = legacy_archive_name("1.3.0", target);
+        // A release from before the rename only has the h4rn archive.
+        assert_eq!(
+            release_archive_name(&release(std::slice::from_ref(&legacy)), target),
+            legacy
+        );
+        // A 2.x release has both; the rein one wins.
+        assert_eq!(
+            release_archive_name(&release(&[legacy.clone(), new.clone()]), target),
+            new
+        );
+        // Neither: the rein name, so the error names what was expected.
+        assert_eq!(release_archive_name(&release(&[]), target), new);
+    }
+
+    #[test]
     fn checksum_file_matches_plain_and_prefixed_names() {
         let sums = "aaaa  ./reind-v1-x86_64-unknown-linux-gnu.tar.gz\n\
                     bbbb *reind-v1-x86_64-pc-windows-msvc.zip\n";
@@ -2329,6 +2412,10 @@ mod tests {
     }
 
     fn tar_gz_with_binary(binary: &[u8]) -> Vec<u8> {
+        tar_gz_with_entry("reind-v1.0.0-x86_64-unknown-linux-gnu/reind", binary)
+    }
+
+    fn tar_gz_with_entry(path: &str, binary: &[u8]) -> Vec<u8> {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         {
             let mut builder = tar::Builder::new(&mut encoder);
@@ -2336,13 +2423,7 @@ mod tests {
             header.set_size(binary.len() as u64);
             header.set_mode(0o755);
             header.set_cksum();
-            builder
-                .append_data(
-                    &mut header,
-                    "reind-v1.0.0-x86_64-unknown-linux-gnu/reind",
-                    binary,
-                )
-                .unwrap();
+            builder.append_data(&mut header, path, binary).unwrap();
             builder.finish().unwrap();
         }
         encoder.finish().unwrap()
@@ -2372,6 +2453,31 @@ mod tests {
         );
         assert!(extract_binary(&tar, "x86_64-unknown-linux-gnu").is_ok());
         assert!(extract_binary(b"not an archive", "x86_64-unknown-linux-gnu").is_err());
+    }
+
+    #[test]
+    fn an_h4rn_archive_yields_its_h4rnd_binary() {
+        // `reind update --version 1.3.0` installs a pre-rename archive.
+        let tar = tar_gz_with_entry("h4rnd-v1.3.0-x86_64-unknown-linux-gnu/h4rnd", b"h4rnd");
+        assert_eq!(
+            extract_binary(&tar, "x86_64-unknown-linux-gnu").unwrap(),
+            b"h4rnd"
+        );
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file(
+                "h4rnd-v1.3.0-x86_64-pc-windows-msvc/h4rnd.exe",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(b"h4rnd.exe").unwrap();
+        let zip = writer.finish().unwrap().into_inner();
+        assert_eq!(
+            extract_binary(&zip, "x86_64-pc-windows-msvc").unwrap(),
+            b"h4rnd.exe"
+        );
+        let other = tar_gz_with_entry("x/other", b"other");
+        assert!(extract_binary(&other, "x86_64-unknown-linux-gnu").is_err());
     }
 
     #[test]

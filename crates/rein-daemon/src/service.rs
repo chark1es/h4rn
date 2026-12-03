@@ -31,8 +31,97 @@ use crate::config::Config;
 pub const UNIT_NAME: &str = "reind.service";
 /// The launchd job label.
 pub const LAUNCHD_LABEL: &str = "dev.rein.reind";
-/// The Task Scheduler name older releases used for every account.
-pub const LEGACY_WINDOWS_TASK: &str = "rein";
+/// h4rn 1.x's launchd label; handled like [`LEGACY_UNIT_NAME`].
+pub use crate::legacy::LEGACY_LAUNCHD_LABEL;
+/// h4rn 1.x's systemd unit; used while it is the only one installed, and
+/// replaced by `reind service install` (ADR-066).
+pub use crate::legacy::LEGACY_UNIT_NAME;
+
+/// The systemd unit this host's service is registered under: rein's, or
+/// h4rn 1.x's while only that one is installed.
+pub fn systemd_unit_name() -> &'static str {
+    // Unit tests never look at the real home's units.
+    if cfg!(test) {
+        return UNIT_NAME;
+    }
+    match home_dir() {
+        Ok(home) => systemd_unit_name_in(&home, xdg_config_home().as_deref()),
+        Err(_) => UNIT_NAME,
+    }
+}
+
+/// [`systemd_unit_name`] under a given home and XDG config directory.
+pub fn systemd_unit_name_in(home: &Path, xdg_config_home: Option<&Path>) -> &'static str {
+    let new = systemd_unit_path_named(home, xdg_config_home, UNIT_NAME);
+    let legacy = systemd_unit_path_named(home, xdg_config_home, LEGACY_UNIT_NAME);
+    if !new.exists() && legacy.exists() {
+        LEGACY_UNIT_NAME
+    } else {
+        UNIT_NAME
+    }
+}
+
+/// The launchd label this host's service is registered under, like
+/// [`systemd_unit_name`].
+pub fn launchd_label() -> &'static str {
+    if cfg!(test) {
+        return LAUNCHD_LABEL;
+    }
+    match home_dir() {
+        Ok(home) => launchd_label_in(&home),
+        Err(_) => LAUNCHD_LABEL,
+    }
+}
+
+/// [`launchd_label`] under a given home.
+pub fn launchd_label_in(home: &Path) -> &'static str {
+    if !launchd_plist_path_named(home, LAUNCHD_LABEL).exists()
+        && launchd_plist_path_named(home, LEGACY_LAUNCHD_LABEL).exists()
+    {
+        LEGACY_LAUNCHD_LABEL
+    } else {
+        LAUNCHD_LABEL
+    }
+}
+
+/// The listen address a service environment names: `REIN_BIND`, else the
+/// `H4RN_BIND` a 1.x unit or plist set (the daemon reads it the same way).
+fn bind_in(variables: Vec<(String, String)>) -> Option<String> {
+    let find = |name: &str| {
+        variables
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    };
+    find("REIN_BIND").or_else(|| find("H4RN_BIND"))
+}
+
+/// The data directory a service environment names, `REIN_DATA_DIR` or 1.x's
+/// `H4RN_DATA_DIR`.
+fn data_dir_in(variables: &[(String, String)]) -> Option<PathBuf> {
+    ["REIN_DATA_DIR", "H4RN_DATA_DIR"].iter().find_map(|name| {
+        variables
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| PathBuf::from(value))
+    })
+}
+/// The Task Scheduler names older releases used beside `task`: h4rn 1.x's
+/// per-account `h4rn-<user>` and the machine-wide `h4rn` before it (ADR-066).
+pub fn legacy_windows_tasks_for(task: &str) -> Vec<String> {
+    let per_account = match task.strip_prefix("rein") {
+        Some(rest) => format!("{}{rest}", rein_protocol::legacy::LEGACY_APP_DIR),
+        None => return Vec::new(),
+    };
+    let mut names = vec![per_account];
+    if !names
+        .iter()
+        .any(|name| name == rein_protocol::legacy::LEGACY_APP_DIR)
+    {
+        names.push(rein_protocol::legacy::LEGACY_APP_DIR.to_owned());
+    }
+    names
+}
 
 const SYSTEMD_TEMPLATE: &str = include_str!("../../../packaging/daemon/systemd/reind.service");
 const LAUNCHD_TEMPLATE: &str =
@@ -229,8 +318,12 @@ pub fn install(config: &Config, force: bool) -> Result<()> {
             binary.display()
         );
     }
-    let data_dir = absolute_path(&config.data_dir)?;
-    config.ensure_data_dir()?;
+    // h4rn 1.x's service goes first, so its daemon has stopped (and released
+    // the port and its data folder) before this one starts (ADR-066).
+    let legacy_data_dir = retire_legacy_service()?;
+    let data_dir = install_data_dir(&config.data_dir, legacy_data_dir);
+    let data_dir = absolute_path(&data_dir)?;
+    crate::config::create_private_dir(&data_dir)?;
 
     match ServicePlatform::current() {
         ServicePlatform::Systemd => install_systemd(&binary, &data_dir)?,
@@ -238,6 +331,85 @@ pub fn install(config: &Config, force: bool) -> Result<()> {
         ServicePlatform::Windows => install_windows(&binary, &data_dir)?,
     }
     Ok(())
+}
+
+/// The data directory a new service runs with.
+///
+/// An explicit one is kept. The default one is resolved again now that a 1.x
+/// daemon may have stopped, so its folder can move to the rein name; a 1.x
+/// service that ran a custom folder keeps that folder.
+fn install_data_dir(configured: &Path, legacy_service_dir: Option<PathBuf>) -> PathBuf {
+    let base = crate::config::platform_data_dir();
+    let new_default = base.join(crate::config::APP_DIR);
+    let legacy_default = base.join(rein_protocol::legacy::LEGACY_APP_DIR);
+    if configured != new_default && configured != legacy_default {
+        return configured.to_path_buf();
+    }
+    if let Some(custom) = legacy_service_dir
+        && custom != new_default
+        && custom != legacy_default
+    {
+        println!(
+            "Keeping the data directory the h4rn service used: {}",
+            custom.display()
+        );
+        return custom;
+    }
+    crate::legacy::resolve_default_data_dir(&base)
+}
+
+/// Stops and removes h4rn 1.x's service, returning the data directory it ran
+/// with when it named one. Windows' install script removes the legacy task.
+fn retire_legacy_service() -> Result<Option<PathBuf>> {
+    match ServicePlatform::current() {
+        ServicePlatform::Systemd => retire_legacy_systemd(),
+        ServicePlatform::Launchd => retire_legacy_launchd(),
+        ServicePlatform::Windows => Ok(None),
+    }
+}
+
+fn retire_legacy_systemd() -> Result<Option<PathBuf>> {
+    let home = home_dir()?;
+    let path = systemd_unit_path_named(&home, xdg_config_home().as_deref(), LEGACY_UNIT_NAME);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let data_dir = SystemdUnitText::read(&path)
+        .ok()
+        .and_then(|unit| data_dir_in(&unit.environment(&home)));
+    if command_available("systemctl") {
+        // Fails harmlessly when it is not loaded.
+        let _ = run_capture_allow_failure(&CommandSpec::new(
+            "systemctl",
+            ["--user", "disable", "--now", LEGACY_UNIT_NAME],
+        ));
+    }
+    std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+    if command_available("systemctl") {
+        let _ =
+            run_capture_allow_failure(&CommandSpec::new("systemctl", ["--user", "daemon-reload"]));
+    }
+    println!("Stopped and removed h4rn's {LEGACY_UNIT_NAME}.");
+    Ok(data_dir)
+}
+
+fn retire_legacy_launchd() -> Result<Option<PathBuf>> {
+    let home = home_dir()?;
+    let path = launchd_plist_path_named(&home, LEGACY_LAUNCHD_LABEL);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let data_dir = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|plist| data_dir_in(&launchd_environment(&plist)));
+    if command_available("launchctl") {
+        for command in launchd_bootout_commands(current_uid()?, LEGACY_LAUNCHD_LABEL) {
+            let _ = run_capture_allow_failure(&command);
+        }
+    }
+    std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+    println!("Stopped and removed h4rn's {LEGACY_LAUNCHD_LABEL} launch agent.");
+    Ok(data_dir)
 }
 
 /// Stops and removes the service without touching the data directory.
@@ -291,12 +463,12 @@ fn restart_current_service() -> Result<()> {
         ServicePlatform::Systemd => {
             ensure_available("systemctl")?;
             run_checked(&systemd_restart_command())?;
-            println!("Restarted {UNIT_NAME}.");
+            println!("Restarted {}.", systemd_unit_name());
         }
         ServicePlatform::Launchd => {
             ensure_available("launchctl")?;
             run_checked(&launchd_restart_command(current_uid()?))?;
-            println!("Restarted {LAUNCHD_LABEL}.");
+            println!("Restarted {}.", launchd_label());
         }
         ServicePlatform::Windows => {
             ensure_available("schtasks")?;
@@ -590,11 +762,7 @@ impl SystemdUnitText {
         home: &Path,
         unit_dir: &Path,
     ) -> std::result::Result<Option<String>, String> {
-        Ok(self
-            .effective_environment(home, unit_dir)?
-            .into_iter()
-            .find(|(key, _)| key == "REIN_BIND")
-            .map(|(_, value)| value))
+        Ok(bind_in(self.effective_environment(home, unit_dir)?))
     }
 
     /// The health endpoint the service's daemon uses.
@@ -979,10 +1147,7 @@ pub(crate) fn systemd_target_from(
                     unit_dir,
                 ) {
                     Ok(variables) => {
-                        bind = variables
-                            .into_iter()
-                            .find(|(key, _)| key == "REIN_BIND")
-                            .map(|(_, value)| value);
+                        bind = bind_in(variables);
                     }
                     Err(reason) => return RegisteredTarget::Unverified { reason },
                 }
@@ -998,7 +1163,9 @@ pub(crate) fn systemd_target_from(
         // own, so an unreadable manager environment leaves the endpoint unknown.
         match run(&systemd_show_environment_command()) {
             Ok(output) if output.success => {
-                bind = parse_show_environment(&output.text(), "REIN_BIND");
+                let text = output.text();
+                bind = parse_show_environment(&text, "REIN_BIND")
+                    .or_else(|| parse_show_environment(&text, "H4RN_BIND"));
             }
             _ => {
                 return RegisteredTarget::Unverified {
@@ -1025,7 +1192,7 @@ pub fn systemd_fragment_path_command() -> CommandSpec {
         [
             "--user",
             "show",
-            UNIT_NAME,
+            systemd_unit_name(),
             "--property=FragmentPath",
             "--value",
             "--no-pager",
@@ -1043,7 +1210,7 @@ pub fn systemd_exec_start_command() -> CommandSpec {
         [
             "--user",
             "show",
-            UNIT_NAME,
+            systemd_unit_name(),
             "--property=ExecStart",
             "--value",
             "--no-pager",
@@ -1063,7 +1230,14 @@ pub fn systemd_show_environment_command() -> CommandSpec {
 pub fn systemd_service_environment_command() -> CommandSpec {
     CommandSpec::new(
         "systemctl",
-        ["--user", "show", "-p", "Environment", "--value", UNIT_NAME],
+        [
+            "--user",
+            "show",
+            "-p",
+            "Environment",
+            "--value",
+            systemd_unit_name(),
+        ],
     )
 }
 
@@ -1080,7 +1254,7 @@ pub fn systemd_service_environment_files_command() -> CommandSpec {
             "-p",
             "EnvironmentFiles",
             "--value",
-            UNIT_NAME,
+            systemd_unit_name(),
         ],
     )
 }
@@ -1088,19 +1262,31 @@ pub fn systemd_service_environment_files_command() -> CommandSpec {
 /// The systemd user unit path.
 pub fn systemd_unit_path() -> Result<PathBuf> {
     let home = home_dir()?;
-    let config_home = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    Ok(systemd_unit_path_in(&home, config_home.as_deref()))
+    Ok(systemd_unit_path_named(
+        &home,
+        xdg_config_home().as_deref(),
+        systemd_unit_name(),
+    ))
 }
 
 /// The systemd user unit path under a given home and XDG config directory.
 pub fn systemd_unit_path_in(home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
+    systemd_unit_path_named(home, xdg_config_home, UNIT_NAME)
+}
+
+/// The path of the systemd user unit `name`.
+pub fn systemd_unit_path_named(home: &Path, xdg_config_home: Option<&Path>, name: &str) -> PathBuf {
     let config = xdg_config_home
         .filter(|path| path.is_absolute())
         .map(Path::to_path_buf)
         .unwrap_or_else(|| home.join(".config"));
-    config.join("systemd").join("user").join(UNIT_NAME)
+    config.join("systemd").join("user").join(name)
+}
+
+fn xdg_config_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 fn systemd_status() -> Result<ServiceStatus> {
@@ -1113,7 +1299,8 @@ fn systemd_status() -> Result<ServiceStatus> {
 
 fn install_systemd(binary: &Path, data_dir: &Path) -> Result<()> {
     ensure_available("systemctl")?;
-    let unit_path = systemd_unit_path()?;
+    let home = home_dir()?;
+    let unit_path = systemd_unit_path_in(&home, xdg_config_home().as_deref());
     install_systemd_at(binary, data_dir, &unit_path, &|spec| {
         run_capture_allow_failure(spec).map(CommandOutput::from_process)
     })?;
@@ -1182,7 +1369,7 @@ pub fn systemd_install_steps(write: bool, active: bool) -> Vec<CommandSpec> {
 
 /// Enables the unit without starting it, so it also comes back at login.
 pub fn systemd_enable_command() -> CommandSpec {
-    CommandSpec::new("systemctl", ["--user", "enable", UNIT_NAME])
+    CommandSpec::new("systemctl", ["--user", "enable", systemd_unit_name()])
 }
 
 fn uninstall_systemd() -> Result<()> {
@@ -1191,13 +1378,18 @@ fn uninstall_systemd() -> Result<()> {
         println!("{UNIT_NAME} is not installed.");
         return Ok(());
     }
+    let unit = systemd_unit_name();
     ensure_available("systemctl")?;
     for command in systemd_uninstall_commands() {
         run_checked(&command)?;
     }
     std::fs::remove_file(&unit_path).with_context(|| format!("remove {}", unit_path.display()))?;
     run_checked(&CommandSpec::new("systemctl", ["--user", "daemon-reload"]))?;
-    println!("Stopped and removed {UNIT_NAME}. The data directory was left untouched.");
+    println!("Stopped and removed {unit}. The data directory was left untouched.");
+    // An h4rn 1.x unit left beside a rein one goes too.
+    if unit == UNIT_NAME {
+        let _ = retire_legacy_systemd();
+    }
     Ok(())
 }
 
@@ -1338,13 +1530,13 @@ pub fn systemd_install_commands() -> Vec<CommandSpec> {
 pub fn systemd_uninstall_commands() -> Vec<CommandSpec> {
     vec![CommandSpec::new(
         "systemctl",
-        ["--user", "disable", "--now", UNIT_NAME],
+        ["--user", "disable", "--now", systemd_unit_name()],
     )]
 }
 
 /// The systemd restart command.
 pub fn systemd_restart_command() -> CommandSpec {
-    CommandSpec::new("systemctl", ["--user", "restart", UNIT_NAME])
+    CommandSpec::new("systemctl", ["--user", "restart", systemd_unit_name()])
 }
 
 /// The systemd status query.
@@ -1354,7 +1546,7 @@ pub fn systemd_status_command() -> CommandSpec {
         [
             "--user",
             "show",
-            UNIT_NAME,
+            systemd_unit_name(),
             "--property=LoadState,ActiveState,UnitFileState",
             "--no-pager",
         ],
@@ -1365,7 +1557,14 @@ pub fn systemd_status_command() -> CommandSpec {
 pub fn systemd_logs_command() -> CommandSpec {
     CommandSpec::new(
         "journalctl",
-        ["--user", "-u", "reind", "-n", "200", "--no-pager"],
+        [
+            "--user",
+            "-u",
+            systemd_unit_name(),
+            "-n",
+            "200",
+            "--no-pager",
+        ],
     )
 }
 
@@ -1431,14 +1630,19 @@ fn print_linger_advice() {
 
 /// The launch agent path.
 pub fn launchd_plist_path() -> Result<PathBuf> {
-    Ok(launchd_plist_path_in(&home_dir()?))
+    Ok(launchd_plist_path_named(&home_dir()?, launchd_label()))
 }
 
 /// The launch agent path under a given home.
 pub fn launchd_plist_path_in(home: &Path) -> PathBuf {
+    launchd_plist_path_named(home, LAUNCHD_LABEL)
+}
+
+/// The launch agent path for `label` under a given home.
+pub fn launchd_plist_path_named(home: &Path, label: &str) -> PathBuf {
     home.join("Library")
         .join("LaunchAgents")
-        .join(format!("{LAUNCHD_LABEL}.plist"))
+        .join(format!("{label}.plist"))
 }
 
 fn launchd_status() -> Result<ServiceStatus> {
@@ -1466,7 +1670,7 @@ pub fn launchd_service_status(print: &str, disabled: Option<&str>) -> ServiceSta
     ServiceStatus {
         installed: true,
         active: parse_launchd_print(print).active,
-        enabled: disabled.map(|output| !parse_launchd_disabled(output, LAUNCHD_LABEL)),
+        enabled: disabled.map(|output| !parse_launchd_disabled(output, launchd_label())),
     }
 }
 
@@ -1515,12 +1719,8 @@ pub(crate) fn launchd_target_from(path: &Path) -> RegisteredTarget {
     };
     // A `--bind` in ProgramArguments wins over EnvironmentVariables, which wins
     // over the daemon's compiled default.
-    let bind = bind_argument(arguments.iter().skip(1)).or_else(|| {
-        launchd_environment(&plist)
-            .into_iter()
-            .find(|(key, _)| key == "REIN_BIND")
-            .map(|(_, value)| value)
-    });
+    let bind =
+        bind_argument(arguments.iter().skip(1)).or_else(|| bind_in(launchd_environment(&plist)));
     match health_endpoint_for(bind.as_deref(), "the launch agent") {
         Ok(health) => RegisteredTarget::Runs {
             binary: PathBuf::from(program),
@@ -1532,10 +1732,7 @@ pub(crate) fn launchd_target_from(path: &Path) -> RegisteredTarget {
 
 /// The health endpoint named in a launch agent's `EnvironmentVariables`.
 pub fn launchd_health_endpoint(plist: &str) -> std::result::Result<SocketAddr, String> {
-    let bind = launchd_environment(plist)
-        .into_iter()
-        .find(|(key, _)| key == "REIN_BIND")
-        .map(|(_, value)| value);
+    let bind = bind_in(launchd_environment(plist));
     health_endpoint_for(bind.as_deref(), "the launch agent")
 }
 
@@ -1581,6 +1778,14 @@ fn install_launchd(binary: &Path, data_dir: &Path) -> Result<()> {
     let home = home_dir()?;
     let plist_path = launchd_plist_path_in(&home);
     let log_dir = home.join("Library").join("Logs").join("rein");
+    // Keep the log history 1.x's launch agent wrote (ADR-066).
+    let _ = crate::legacy::migrate_dir(
+        &home
+            .join("Library")
+            .join("Logs")
+            .join(crate::legacy::LEGACY_LOG_DIR),
+        &log_dir,
+    );
     std::fs::create_dir_all(&log_dir).with_context(|| format!("create {}", log_dir.display()))?;
     let rendered = render_launchd_plist(binary, data_dir, &home);
     let write = should_write_file(&plist_path, rendered.as_bytes())
@@ -1632,6 +1837,7 @@ fn uninstall_launchd() -> Result<()> {
         println!("{LAUNCHD_LABEL} is not installed.");
         return Ok(());
     }
+    let label = launchd_label();
     ensure_available("launchctl")?;
     for command in launchd_uninstall_commands(current_uid()?) {
         // A plist that is present but not bootstrapped still uninstalls.
@@ -1639,7 +1845,10 @@ fn uninstall_launchd() -> Result<()> {
     }
     std::fs::remove_file(&plist_path)
         .with_context(|| format!("remove {}", plist_path.display()))?;
-    println!("Stopped and removed {LAUNCHD_LABEL}. The data directory was left untouched.");
+    println!("Stopped and removed {label}. The data directory was left untouched.");
+    if label == LAUNCHD_LABEL {
+        let _ = retire_legacy_launchd();
+    }
     Ok(())
 }
 
@@ -1726,7 +1935,7 @@ pub fn launchd_install_commands(uid: u32, plist: &Path) -> Vec<CommandSpec> {
     vec![
         CommandSpec::new(
             "launchctl",
-            ["bootout", &format!("gui/{uid}/{LAUNCHD_LABEL}")],
+            ["bootout", &format!("gui/{uid}/{}", launchd_label())],
         ),
         CommandSpec::new(
             "launchctl",
@@ -1737,9 +1946,14 @@ pub fn launchd_install_commands(uid: u32, plist: &Path) -> Vec<CommandSpec> {
 
 /// Every command a launchd uninstall runs.
 pub fn launchd_uninstall_commands(uid: u32) -> Vec<CommandSpec> {
+    launchd_bootout_commands(uid, launchd_label())
+}
+
+/// Boots out the launch agent `label`.
+pub fn launchd_bootout_commands(uid: u32, label: &str) -> Vec<CommandSpec> {
     vec![CommandSpec::new(
         "launchctl",
-        ["bootout", &format!("gui/{uid}/{LAUNCHD_LABEL}")],
+        ["bootout", &format!("gui/{uid}/{label}")],
     )]
 }
 
@@ -1747,7 +1961,7 @@ pub fn launchd_uninstall_commands(uid: u32) -> Vec<CommandSpec> {
 pub fn launchd_restart_command(uid: u32) -> CommandSpec {
     CommandSpec::new(
         "launchctl",
-        ["kickstart", "-k", &format!("gui/{uid}/{LAUNCHD_LABEL}")],
+        ["kickstart", "-k", &format!("gui/{uid}/{}", launchd_label())],
     )
 }
 
@@ -1755,7 +1969,7 @@ pub fn launchd_restart_command(uid: u32) -> CommandSpec {
 pub fn launchd_status_command(uid: u32) -> CommandSpec {
     CommandSpec::new(
         "launchctl",
-        ["print", &format!("gui/{uid}/{LAUNCHD_LABEL}")],
+        ["print", &format!("gui/{uid}/{}", launchd_label())],
     )
 }
 
@@ -1829,8 +2043,8 @@ fn windows_status() -> Result<ServiceStatus> {
     }
     // A task registered by an older release is still reind: report it so
     // uninstall removes it and install migrates it.
-    if windows_task_name() != LEGACY_WINDOWS_TASK {
-        let legacy = windows_status_for(LEGACY_WINDOWS_TASK)?;
+    for legacy in legacy_windows_tasks_for(&windows_task_name()) {
+        let legacy = windows_status_for(&legacy)?;
         if legacy.installed {
             return Ok(legacy);
         }
@@ -1858,14 +2072,13 @@ fn windows_installed_task() -> Option<String> {
     {
         return Some(current);
     }
-    if current != LEGACY_WINDOWS_TASK
-        && windows_status_for(LEGACY_WINDOWS_TASK)
-            .map(|status| status.installed)
-            .unwrap_or(false)
-    {
-        return Some(LEGACY_WINDOWS_TASK.to_owned());
-    }
-    None
+    legacy_windows_tasks_for(&current)
+        .into_iter()
+        .find(|legacy| {
+            windows_status_for(legacy)
+                .map(|status| status.installed)
+                .unwrap_or(false)
+        })
 }
 
 fn windows_registered_target(run: CommandRunner<'_>) -> RegisteredTarget {
@@ -1993,15 +2206,20 @@ pub(crate) fn prepare_replace_with(
         ));
     }
     let current_installed = windows_task_installed_with(task, run)?;
-    let legacy_installed =
-        task != LEGACY_WINDOWS_TASK && windows_task_installed_with(LEGACY_WINDOWS_TASK, run)?;
+    let mut legacy_task = None;
+    for legacy in legacy_windows_tasks_for(task) {
+        if windows_task_installed_with(&legacy, run)? {
+            legacy_task = Some(legacy);
+            break;
+        }
+    }
+    let legacy_installed = legacy_task.is_some();
     if !current_installed && !legacy_installed {
         return Ok(false);
     }
-    let installed_task = if current_installed {
-        task
-    } else {
-        LEGACY_WINDOWS_TASK
+    let installed_task = match &legacy_task {
+        Some(legacy) if !current_installed => legacy.as_str(),
+        _ => task,
     };
     // Never repoint a task that belongs to another installation: its existing
     // action is the only recovery path that machine has. But an unreadable
@@ -2077,8 +2295,8 @@ pub fn prepare_stops_legacy() -> bool {
     if ServicePlatform::current() != ServicePlatform::Windows {
         return false;
     }
-    let current = windows_task_name();
-    if current == LEGACY_WINDOWS_TASK {
+    let legacy = legacy_windows_tasks_for(&windows_task_name());
+    if legacy.is_empty() {
         return false;
     }
     if !command_available("powershell") {
@@ -2088,9 +2306,11 @@ pub fn prepare_stops_legacy() -> bool {
     }
     // An unreadable status is treated as "may stop it" so the guard probes
     // again rather than silently skipping the check.
-    windows_status_for(LEGACY_WINDOWS_TASK)
-        .map(|status| status.installed)
-        .unwrap_or(true)
+    legacy.iter().any(|task| {
+        windows_status_for(task)
+            .map(|status| status.installed)
+            .unwrap_or(true)
+    })
 }
 
 fn install_windows(binary: &Path, data_dir: &Path) -> Result<()> {
@@ -2112,11 +2332,10 @@ fn install_windows(binary: &Path, data_dir: &Path) -> Result<()> {
 fn uninstall_windows() -> Result<()> {
     let task = windows_task_name();
     let current = windows_status_for(&task)?;
-    let legacy = if task == LEGACY_WINDOWS_TASK {
-        false
-    } else {
-        windows_status_for(LEGACY_WINDOWS_TASK)?.installed
-    };
+    let mut legacy = false;
+    for name in legacy_windows_tasks_for(&task) {
+        legacy |= windows_status_for(&name)?.installed;
+    }
     if !current.installed && !legacy {
         println!("Scheduled task {task} is not installed.");
         return Ok(());
@@ -2243,7 +2462,7 @@ fn windows_task_script_command(
         "-TaskName".to_owned(),
         task.to_owned(),
         "-LegacyTaskName".to_owned(),
-        LEGACY_WINDOWS_TASK.to_owned(),
+        legacy_windows_tasks_for(task).join(","),
     ];
     args.extend(extra.iter().map(|arg| (*arg).to_owned()));
     CommandSpec::new("powershell", args)
@@ -2263,7 +2482,7 @@ pub fn windows_uninstall_command(script: &Path, task: &str) -> CommandSpec {
             "-TaskName".to_owned(),
             task.to_owned(),
             "-LegacyTaskName".to_owned(),
-            LEGACY_WINDOWS_TASK.to_owned(),
+            legacy_windows_tasks_for(task).join(","),
         ],
     )
 }
@@ -2461,7 +2680,10 @@ pub fn windows_bind_env_command() -> CommandSpec {
             "-Command".to_owned(),
             "$u=[Environment]::GetEnvironmentVariable('REIN_BIND','User'); \
              $m=[Environment]::GetEnvironmentVariable('REIN_BIND','Machine'); \
-             if ($u) { 'User=' + $u } elseif ($m) { 'Machine=' + $m } else { 'Unset' }"
+             $lu=[Environment]::GetEnvironmentVariable('H4RN_BIND','User'); \
+             $lm=[Environment]::GetEnvironmentVariable('H4RN_BIND','Machine'); \
+             if ($u) { 'User=' + $u } elseif ($m) { 'Machine=' + $m } \
+             elseif ($lu) { 'User=' + $lu } elseif ($lm) { 'Machine=' + $lm } else { 'Unset' }"
                 .to_owned(),
         ],
     )
@@ -2933,7 +3155,7 @@ mod tests {
             systemd_logs_command(),
             CommandSpec::new(
                 "journalctl",
-                ["--user", "-u", "reind", "-n", "200", "--no-pager"]
+                ["--user", "-u", "reind.service", "-n", "200", "--no-pager"]
             )
         );
         // No command may ask a shell to reinterpret a path.
@@ -3120,6 +3342,12 @@ mod tests {
         assert_eq!(windows_task_name_for(Some("a'b")), "rein-a-b");
         assert_eq!(windows_task_name_for(Some("")), "rein");
         assert_eq!(windows_task_name_for(None), "rein");
+        // h4rn 1.x's per-account task and the shared one before it.
+        assert_eq!(
+            legacy_windows_tasks_for("rein-alice"),
+            vec!["h4rn-alice".to_owned(), "h4rn".to_owned()]
+        );
+        assert_eq!(legacy_windows_tasks_for("rein"), vec!["h4rn".to_owned()]);
         // No quote can escape the PowerShell single-quoted literal.
         assert!(!windows_task_name_for(Some("a'; rm -rf")).contains('\''));
     }
@@ -3150,7 +3378,7 @@ mod tests {
                 "-TaskName",
                 "rein-alice",
                 "-LegacyTaskName",
-                "rein",
+                "h4rn-alice,h4rn",
             ]
         );
         let uninstall = windows_uninstall_command(script, "rein-alice");
@@ -3167,7 +3395,7 @@ mod tests {
                 "-TaskName",
                 "rein-alice",
                 "-LegacyTaskName",
-                "rein",
+                "h4rn-alice,h4rn",
             ]
         );
         let restart = windows_restart_steps("rein-alice");
@@ -4337,8 +4565,8 @@ mod tests {
         assert!(!stopped_legacy, "no task was migrated, so none was stopped");
         assert_eq!(
             commands.borrow().len(),
-            2,
-            "only the two status queries run"
+            3,
+            "only the status queries run: this task, h4rn 1.x's and the older shared one"
         );
     }
 
@@ -4355,8 +4583,7 @@ mod tests {
         let run = move |spec: &CommandSpec| -> Result<CommandOutput> {
             if spec.args.iter().any(|arg| arg.contains("State=")) {
                 // Only the machine-wide task from an older release exists.
-                let installed =
-                    spec.display().contains("'rein'") && !spec.display().contains("'rein-alice'");
+                let installed = spec.display().contains("'h4rn'");
                 return Ok(ok_output(if installed {
                     "State=Ready\n"
                 } else {
@@ -4364,8 +4591,127 @@ mod tests {
                 }));
             }
             if spec.args.iter().any(|arg| arg.contains("Actions")) {
-                let installed =
-                    spec.display().contains("'rein'") && !spec.display().contains("'rein-alice'");
+                let installed = spec.display().contains("'h4rn'");
+                return Ok(ok_output(if installed { action.as_str() } else { "" }));
+            }
+            *recorded.borrow_mut() = Some(spec.clone());
+            Ok(ok_output(""))
+        };
+
+        let stopped_legacy = prepare_replace_with(
+            ServicePlatform::Windows,
+            &current,
+            "rein-alice",
+            true,
+            default_data,
+            &run,
+        )
+        .expect("an older task that relied on the default directory is migrated");
+        assert!(
+            stopped_legacy,
+            "the -NoStart migration removed the legacy task and stopped its daemon"
+        );
+
+        let prepare = prepare.borrow().clone().expect("the prepare step ran");
+        let data_arg = prepare
+            .args
+            .iter()
+            .position(|arg| arg == "-DataDir")
+            .and_then(|index| prepare.args.get(index + 1))
+            .map(String::as_str);
+        assert_eq!(
+            data_arg,
+            Some(default_data.to_string_lossy().as_ref()),
+            "the migrated task keeps the daemon's default data directory: {prepare:?}"
+        );
+    }
+
+    #[test]
+    fn a_1x_unit_or_launch_agent_is_used_until_rein_installs_its_own() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        assert_eq!(systemd_unit_name_in(home, None), UNIT_NAME);
+        assert_eq!(launchd_label_in(home), LAUNCHD_LABEL);
+
+        let legacy_unit = systemd_unit_path_named(home, None, LEGACY_UNIT_NAME);
+        std::fs::create_dir_all(legacy_unit.parent().unwrap()).unwrap();
+        std::fs::write(&legacy_unit, "[Service]\n").unwrap();
+        let legacy_plist = launchd_plist_path_named(home, LEGACY_LAUNCHD_LABEL);
+        std::fs::create_dir_all(legacy_plist.parent().unwrap()).unwrap();
+        std::fs::write(&legacy_plist, "<plist/>").unwrap();
+        assert_eq!(systemd_unit_name_in(home, None), "h4rnd.service");
+        assert_eq!(launchd_label_in(home), "dev.h4rn.h4rnd");
+
+        // Once rein's own exists, it is the one managed.
+        std::fs::write(systemd_unit_path_in(home, None), "[Service]\n").unwrap();
+        std::fs::write(launchd_plist_path_in(home), "<plist/>").unwrap();
+        assert_eq!(systemd_unit_name_in(home, None), UNIT_NAME);
+        assert_eq!(launchd_label_in(home), LAUNCHD_LABEL);
+    }
+
+    #[test]
+    fn a_1x_service_environment_still_names_the_bind_and_data_dir() {
+        let variables = vec![
+            (
+                "H4RN_DATA_DIR".to_owned(),
+                "/home/me/.local/share/h4rn".to_owned(),
+            ),
+            ("H4RN_BIND".to_owned(), "127.0.0.1:47800".to_owned()),
+        ];
+        assert_eq!(
+            data_dir_in(&variables),
+            Some(PathBuf::from("/home/me/.local/share/h4rn"))
+        );
+        assert_eq!(
+            bind_in(variables.clone()).as_deref(),
+            Some("127.0.0.1:47800")
+        );
+        let mut both = variables;
+        both.push(("REIN_BIND".to_owned(), "127.0.0.1:47900".to_owned()));
+        both.push(("REIN_DATA_DIR".to_owned(), "/srv/rein".to_owned()));
+        assert_eq!(bind_in(both.clone()).as_deref(), Some("127.0.0.1:47900"));
+        assert_eq!(data_dir_in(&both), Some(PathBuf::from("/srv/rein")));
+    }
+
+    #[test]
+    fn a_1x_service_that_used_the_default_folder_moves_with_it() {
+        let base = crate::config::platform_data_dir();
+        let legacy_default = base.join("h4rn");
+        let new_default = base.join("rein");
+        // An explicit custom folder always wins.
+        assert_eq!(
+            install_data_dir(Path::new("/srv/custom"), Some(legacy_default.clone())),
+            PathBuf::from("/srv/custom")
+        );
+        // A 1.x service's custom folder is kept.
+        assert_eq!(
+            install_data_dir(&new_default, Some(PathBuf::from("/srv/h4rn-data"))),
+            PathBuf::from("/srv/h4rn-data")
+        );
+    }
+
+    #[test]
+    fn a_1x_per_account_task_is_found_and_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("reind.exe");
+        std::fs::write(&current, b"bin").unwrap();
+        let default_data = Path::new(r"C:\Users\a\AppData\Roaming\rein");
+        let prepare = std::rc::Rc::new(std::cell::RefCell::new(None::<CommandSpec>));
+        let recorded = prepare.clone();
+        let action = format!("{}\tserve", current.display());
+
+        let run = move |spec: &CommandSpec| -> Result<CommandOutput> {
+            if spec.args.iter().any(|arg| arg.contains("State=")) {
+                // Only h4rn 1.x's per-account task exists.
+                let installed = spec.display().contains("'h4rn-alice'");
+                return Ok(ok_output(if installed {
+                    "State=Ready\n"
+                } else {
+                    "State=missing\n"
+                }));
+            }
+            if spec.args.iter().any(|arg| arg.contains("Actions")) {
+                let installed = spec.display().contains("'h4rn-alice'");
                 return Ok(ok_output(if installed { action.as_str() } else { "" }));
             }
             *recorded.borrow_mut() = Some(spec.clone());

@@ -44,7 +44,7 @@ const HARNESS_DETECTION_WAIT: std::time::Duration = std::time::Duration::from_se
 ///
 /// The file itself may remain after a crash; the operating system releases the
 /// lock when the process exits, so it is never stale.
-struct DataDirLock {
+pub(crate) struct DataDirLock {
     _file: std::fs::File,
 }
 
@@ -62,8 +62,10 @@ impl Drop for DataDirLock {
 }
 
 impl DataDirLock {
-    fn acquire(data_dir: &std::path::Path) -> anyhow::Result<Self> {
-        let path = data_dir.join(".rein-daemon.lock");
+    pub(crate) fn acquire(data_dir: &std::path::Path) -> anyhow::Result<Self> {
+        // The 1.x name on purpose: a 2.x daemon and a 1.x daemon on the same
+        // folder must exclude each other (ADR-066).
+        let path = data_dir.join(crate::legacy::LEGACY_DAEMON_LOCK_FILE);
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;

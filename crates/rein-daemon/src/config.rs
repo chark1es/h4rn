@@ -245,13 +245,35 @@ impl Config {
 /// `dirs::data_dir` is XDG on Linux (`$XDG_DATA_HOME` or
 /// `~/.local/share`), `~/Library/Application Support` on macOS and
 /// `%APPDATA%` on Windows. `REIN_DATA_DIR` wins when the CLI does not pass one.
+///
+/// This only looks: while an h4rn 1.x folder (`<data>/h4rn`) exists and the
+/// rein one does not, that is the default. [`resolve_data_dir`] moves it.
 pub fn default_data_dir() -> PathBuf {
-    if let Some(value) = std::env::var_os("REIN_DATA_DIR") {
+    if let Some(value) = rein_protocol::legacy::env_var_os("REIN_DATA_DIR") {
         return PathBuf::from(value);
     }
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(APP_DIR)
+    crate::legacy::peek_default_data_dir(&platform_data_dir())
+}
+
+/// The data directory a command runs with, given the `--data-dir` (or
+/// `REIN_DATA_DIR`) it was started with, if any.
+///
+/// With none, an h4rn 1.x folder is first moved to the rein name when no
+/// daemon is running on it (ADR-066). An explicit path to that same 1.x
+/// default folder counts as the default: every 1.x service unit, launch
+/// agent and scheduled task names it explicitly, and following the move
+/// keeps such a service and the desktop app's daemon on one folder.
+pub fn resolve_data_dir(explicit: Option<&Path>) -> PathBuf {
+    let base = platform_data_dir();
+    match explicit {
+        Some(path) if !crate::legacy::is_legacy_default_data_dir(path, &base) => path.to_path_buf(),
+        _ => crate::legacy::resolve_default_data_dir(&base),
+    }
+}
+
+/// The platform data directory everything above lives in.
+pub fn platform_data_dir() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Creates a directory with private permissions on Unix.

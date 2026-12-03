@@ -104,6 +104,20 @@ pub fn env_deprecation_message(legacy: &str) -> String {
     )
 }
 
+/// A `tracing` filter directive with 1.x crate targets (`h4rn_daemon=debug`)
+/// renamed to the 2.x ones, so a `RUST_LOG` or `REIN_LOG` kept from 1.x still
+/// selects the same logs.
+pub fn log_directive(directive: &str) -> String {
+    directive
+        .split(',')
+        .map(|part| match part.trim_start().strip_prefix("h4rn_") {
+            Some(rest) => format!("rein_{rest}"),
+            None => part.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 // ---------------------------------------------------------------------------
 // Deep links (accepted)
 // ---------------------------------------------------------------------------
@@ -270,6 +284,37 @@ pub fn has_managed_branch_prefix(branch: &str, prefix: &str) -> bool {
     branch.starts_with(prefix) || branch.starts_with(LEGACY_BRANCH_PREFIX)
 }
 
+// ---------------------------------------------------------------------------
+// Stored secrets (accepted)
+// ---------------------------------------------------------------------------
+
+/// One stored secret, so the carry-over rule can be tested without a real
+/// keychain.
+pub trait SecretSlot {
+    /// The stored value; `Ok(None)` when there is none.
+    fn read(&self) -> Result<Option<String>, String>;
+    /// Stores `value`.
+    fn write(&self, value: &str) -> Result<(), String>;
+    /// Removes the value; a missing one is fine.
+    fn remove(&self) -> Result<(), String>;
+}
+
+/// The carry-over rule for one secret: read new, else read legacy; on a
+/// legacy hit, write new, and delete the legacy copy only after that write
+/// succeeded. The value is returned either way.
+pub fn carry_over(new: &dyn SecretSlot, legacy: &dyn SecretSlot) -> Result<Option<String>, String> {
+    if let Some(value) = new.read()? {
+        return Ok(Some(value));
+    }
+    let Ok(Some(value)) = legacy.read() else {
+        return Ok(None);
+    };
+    if new.write(&value).is_ok() {
+        let _ = legacy.remove();
+    }
+    Ok(Some(value))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +331,15 @@ mod tests {
     }
 
     #[test]
+    fn log_directives_follow_the_crate_rename() {
+        assert_eq!(
+            log_directive("h4rn_daemon=debug,tower_http=info"),
+            "rein_daemon=debug,tower_http=info"
+        );
+        assert_eq!(log_directive("info"), "info");
+    }
+
+    #[test]
     fn app_schemes_cover_both_names() {
         assert!(is_app_scheme("rein"));
         assert!(is_app_scheme("h4rn"));
@@ -296,6 +350,74 @@ mod tests {
         assert_eq!(
             with_current_scheme("https://h4rn.example"),
             "https://h4rn.example"
+        );
+    }
+
+    #[derive(Default)]
+    struct Memory {
+        value: std::cell::RefCell<Option<String>>,
+        refuse_writes: bool,
+    }
+
+    impl SecretSlot for Memory {
+        fn read(&self) -> Result<Option<String>, String> {
+            Ok(self.value.borrow().clone())
+        }
+        fn write(&self, value: &str) -> Result<(), String> {
+            if self.refuse_writes {
+                return Err("refused".into());
+            }
+            *self.value.borrow_mut() = Some(value.to_owned());
+            Ok(())
+        }
+        fn remove(&self) -> Result<(), String> {
+            *self.value.borrow_mut() = None;
+            Ok(())
+        }
+    }
+
+    fn slot(value: Option<&str>, refuse_writes: bool) -> Memory {
+        Memory {
+            value: std::cell::RefCell::new(value.map(str::to_owned)),
+            refuse_writes,
+        }
+    }
+
+    #[test]
+    fn a_legacy_secret_moves_to_the_new_name() {
+        let new = slot(None, false);
+        let legacy = slot(Some("ghp-fake"), false);
+        assert_eq!(
+            carry_over(&new, &legacy).unwrap().as_deref(),
+            Some("ghp-fake")
+        );
+        assert_eq!(new.read().unwrap().as_deref(), Some("ghp-fake"));
+        assert_eq!(legacy.read().unwrap(), None, "deleted after the write");
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_legacy_secret() {
+        let new = slot(None, true);
+        let legacy = slot(Some("ghp-fake"), false);
+        assert_eq!(
+            carry_over(&new, &legacy).unwrap().as_deref(),
+            Some("ghp-fake")
+        );
+        assert_eq!(legacy.read().unwrap().as_deref(), Some("ghp-fake"));
+    }
+
+    #[test]
+    fn the_new_secret_wins_and_the_legacy_one_is_left_alone() {
+        let new = slot(Some("current"), false);
+        let legacy = slot(Some("stale"), false);
+        assert_eq!(
+            carry_over(&new, &legacy).unwrap().as_deref(),
+            Some("current")
+        );
+        assert_eq!(legacy.read().unwrap().as_deref(), Some("stale"));
+        assert_eq!(
+            carry_over(&slot(None, false), &slot(None, false)).unwrap(),
+            None
         );
     }
 

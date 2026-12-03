@@ -44,6 +44,7 @@ pub mod hosts;
 pub mod import;
 pub mod issue_links;
 pub mod journal;
+pub mod legacy;
 pub mod linear;
 pub mod mcp;
 pub mod mcp_peers;
@@ -81,9 +82,15 @@ pub fn version() -> &'static str {
 
 /// Initializes `tracing` with the configured filter.
 pub fn init_tracing(log_level: &str) {
-    let filter = tracing_subscriber::EnvFilter::try_new(log_level)
-        .or_else(|_| tracing_subscriber::EnvFilter::try_from_default_env())
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("rein_daemon=info"));
+    let filter =
+        tracing_subscriber::EnvFilter::try_new(rein_protocol::legacy::log_directive(log_level))
+            .or_else(|_| {
+                let from_env = std::env::var("RUST_LOG").unwrap_or_default();
+                tracing_subscriber::EnvFilter::try_new(rein_protocol::legacy::log_directive(
+                    &from_env,
+                ))
+            })
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("rein_daemon=info"));
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 

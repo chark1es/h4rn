@@ -32,7 +32,7 @@ use rein_connect::crypto::{b64, random_b64, random_bytes};
 use rein_connect::dpop::canonical_proof;
 
 fn database_url() -> String {
-    std::env::var("REIN_TEST_DATABASE_URL").expect(
+    rein_protocol::legacy::env_var("REIN_TEST_DATABASE_URL").expect(
         "REIN_TEST_DATABASE_URL must be set; run ./scripts/test-connect.sh instead of cargo test directly",
     )
 }

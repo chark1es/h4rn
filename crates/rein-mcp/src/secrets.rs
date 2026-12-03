@@ -17,6 +17,7 @@
 //! another machine: a shared server executes on its owner, so the proxy on the
 //! other machine has no secret to leak.
 
+use rein_protocol::legacy::SecretSlot as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -171,6 +172,7 @@ impl SecretStore for EncryptedFileSecretStore {
 /// OS keychain storage.
 pub struct KeychainSecretStore {
     service: String,
+    legacy_service: Option<String>,
 }
 
 impl KeychainSecretStore {
@@ -178,7 +180,15 @@ impl KeychainSecretStore {
     pub fn new(service: impl Into<String>) -> Self {
         Self {
             service: service.into(),
+            legacy_service: None,
         }
+    }
+
+    /// Also reads secrets an older release stored under `legacy`, moving each
+    /// one to `service` on first read (ADR-066).
+    pub fn with_legacy_service(mut self, legacy: impl Into<String>) -> Self {
+        self.legacy_service = Some(legacy.into());
+        self
     }
 
     fn entry(&self, id: &str) -> Result<keyring::Entry, SecretError> {
@@ -195,14 +205,23 @@ impl SecretStore for KeychainSecretStore {
     }
 
     fn get(&self, id: &str) -> Result<Option<String>, SecretError> {
-        match self.entry(id)?.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(SecretError::Backend(error.to_string())),
+        let new = KeychainSlot(self.entry(id)?);
+        match &self.legacy_service {
+            Some(legacy) => match keyring::Entry::new(legacy, id) {
+                Ok(entry) => rein_protocol::legacy::carry_over(&new, &KeychainSlot(entry))
+                    .map_err(SecretError::Backend),
+                Err(_) => new.read().map_err(SecretError::Backend),
+            },
+            None => new.read().map_err(SecretError::Backend),
         }
     }
 
     fn delete(&self, id: &str) -> Result<(), SecretError> {
+        if let Some(legacy) = &self.legacy_service
+            && let Ok(entry) = keyring::Entry::new(legacy, id)
+        {
+            let _ = KeychainSlot(entry).remove();
+        }
         match self.entry(id)?.delete_credential() {
             Ok(()) => Ok(()),
             Err(keyring::Error::NoEntry) => Ok(()),
@@ -214,6 +233,35 @@ impl SecretStore for KeychainSecretStore {
         "os-keychain"
     }
 }
+
+/// A keychain entry as a [`rein_protocol::legacy::SecretSlot`].
+struct KeychainSlot(keyring::Entry);
+
+impl rein_protocol::legacy::SecretSlot for KeychainSlot {
+    fn read(&self) -> Result<Option<String>, String> {
+        match self.0.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn write(&self, value: &str) -> Result<(), String> {
+        self.0
+            .set_password(value)
+            .map_err(|error| error.to_string())
+    }
+
+    fn remove(&self) -> Result<(), String> {
+        match self.0.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+/// The keychain service 1.x stored MCP secrets under.
+const LEGACY_KEYCHAIN_SERVICE: &str = "h4rn-mcp";
 
 /// The backend selected for a daemon data directory.
 pub enum OpenSecretStore {
@@ -230,7 +278,9 @@ impl OpenSecretStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, SecretError> {
         let path = path.into();
         if keyring::Entry::store_status().is_ok() {
-            Ok(Self::Keychain(KeychainSecretStore::new("rein-mcp")))
+            Ok(Self::Keychain(
+                KeychainSecretStore::new("rein-mcp").with_legacy_service(LEGACY_KEYCHAIN_SERVICE),
+            ))
         } else {
             Ok(Self::File(EncryptedFileSecretStore::open(path)?))
         }

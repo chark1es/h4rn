@@ -9,6 +9,19 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TARGET");
     // `option_env!` reads these in the library; without this a rebuild in the
     // same target directory could keep a stale key or repository.
-    println!("cargo:rerun-if-env-changed=REIN_UPDATER_PUBKEY");
-    println!("cargo:rerun-if-env-changed=REIN_REPOSITORY");
+    for (name, legacy) in [
+        ("REIN_UPDATER_PUBKEY", "H4RN_UPDATER_PUBKEY"),
+        ("REIN_REPOSITORY", "H4RN_REPOSITORY"),
+    ] {
+        println!("cargo:rerun-if-env-changed={name}");
+        println!("cargo:rerun-if-env-changed={legacy}");
+        // A build environment that still sets the pre-rename name (ADR-066)
+        // gets the same value under the new one. The key is public.
+        if std::env::var_os(name).is_none()
+            && let Ok(value) = std::env::var(legacy)
+        {
+            println!("cargo:warning={legacy} is deprecated; set {name} instead");
+            println!("cargo:rustc-env={name}={value}");
+        }
+    }
 }

@@ -196,11 +196,10 @@ impl SecretStore {
 
     pub(crate) fn load(&self, account_id: &str) -> Result<Option<String>, ForgeServiceError> {
         if self.keychain {
-            if let Ok(entry) = keyring::Entry::new(self.service, account_id) {
-                if let Ok(token) = entry.get_password() {
-                    if !token.is_empty() {
-                        return Ok(Some(token));
-                    }
+            // Carries a token 1.x stored under its old service name (ADR-066).
+            if let Ok(Some(token)) = crate::legacy::keychain_get(self.service, account_id) {
+                if !token.is_empty() {
+                    return Ok(Some(token));
                 }
             }
         }
@@ -213,10 +212,8 @@ impl SecretStore {
     }
 
     pub(crate) fn remove(&self, account_id: &str) {
-        if self.keychain
-            && let Ok(entry) = keyring::Entry::new(self.service, account_id)
-        {
-            let _ = entry.delete_credential();
+        if self.keychain {
+            let _ = crate::legacy::keychain_delete(self.service, account_id);
         }
         if let Err(error) = rein_transport::keys::remove_secret_file(&self.path(account_id)) {
             tracing::warn!(%error, "could not remove a stored secret");
