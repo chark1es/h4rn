@@ -3646,3 +3646,99 @@ report, folded or not.
 fixed words chosen by rein: a local CLI's error text, stderr and paths are
 never copied (stderr only spots a rejected flag), and a failed Connect call
 keeps only an HTTP status, never a refresh body or a URL.
+
+---
+
+## ADR-066: h4rn is now rein; what 2.0 keeps from 1.x and for how long
+
+**Status:** Accepted (2.0.0)
+
+The product was renamed from h4rn to rein in 2.0.0: crates, binaries (`reind`),
+packages, identifiers (`dev.rein.desktop`, `dev.rein.app`), the URL scheme
+(`rein://`), environment variables (`REIN_*`), the relay (`rein-connect`, its image and
+chart), the repository (`chark1es/rein`) and every word a person reads. Existing 1.3
+installs must carry over without losing data, pairings, settings, credentials or tokens,
+and the desktop app, standalone daemons, phone and relay update at different times. So
+some old names stay, in three kinds:
+
+- **Permanent**: part of a signature, MAC or hash input, or of a stored token or file
+  format. Changing it would invalidate pairings, sessions, tokens or encrypted files.
+- **Accepted**: still read, so a value 1.x stored or an older peer sent keeps working; new
+  code writes the rein name. Removable in **3.0** at the earliest, and only after 2.x has
+  been the latest release for six months.
+- **Sent**: still sent, beside or instead of the rein name, because a 1.x peer only
+  understands the old one. Removable when 1.x peers are no longer supported (same rule).
+
+Every legacy name lives in one place per component: `rein_protocol::legacy` (wire names,
+env helper, secret carry-over rule), `rein_daemon::legacy` (data folder, keychain,
+services), `apps/desktop/src-tauri/src/legacy.rs` (app folders, WebView storage, login
+item), `apps/ui/src/lib/legacy.ts` (view storage, schemes, headers),
+`apps/desktop/src-tauri/windows/hooks.nsh`, `scripts/lib/legacy-env.sh` and
+`apps/ui/scripts/legacy-env.mjs`. `git grep -i h4rn` outside those, tests of them, this ADR
+and the CHANGELOG's history is a bug.
+
+### Compatibility table
+
+| 1.x name | Kind | What 2.0 does |
+|---|---|---|
+| `h4rn-dpop-v1` (DPoP proof first line) | Permanent | Signed and verified unchanged. |
+| `h4rn-transport/1` (Noise prologue) | Permanent | Unchanged; a 2.0 and a 1.x peer still handshake. |
+| `h4rn pairing short authentication string v1` | Permanent | Unchanged; both sides show the same SAS. |
+| `h4rn-id-1` (encoded device identity) | Permanent | Stored identities still decode. |
+| `h4rn-encv1` prefix, `h4rn-secret-v1` AAD (encrypted secret files) | Permanent | Existing files decrypt; new files use the same format. |
+| `h4rn-resume-1` (resume ticket) | Permanent | Stored tickets still resume. |
+| `h4rn-connect/{pairing-secret,refresh-token,envelope,pairing-code}/v1`, `h4rn-connect/skills/` | Permanent | Relay hash domains and AADs unchanged; stored hashes and envelopes verify. |
+| JWT `iss=h4rn-connect`, `aud=h4rn` | Permanent | Live sessions stay valid across a relay upgrade. |
+| `h4rn_at_`, `h4rn_rt_`, `h4rn_code_`, `h4rn_auth_`, `h4rn_client_` (daemon OAuth), `h4rn_mcp_` (hub sessions) | Permanent | Tokens outside MCP clients hold keep working. |
+| `h4rn_guest` cookie | Permanent | The daemon sets it and the relay only forwards that name, in any version pairing. |
+| `h4rn-mcp-tunnel-1`/`h4rn_mcp_tunnel`, `h4rn-mcp-grants-1`/`h4rn_mcp_grants` | Permanent | Daemon-to-daemon handshakes; a 1.x and a 2.0 daemon still share MCP. |
+| `h4rn-skill-manifest-v1` | Permanent | Installed skills' manifests still parse. |
+| `.h4rn-daemon.lock` (data-folder lock) | Permanent | A 1.x and a 2.0 daemon on the same folder exclude each other. |
+| `x-h4rn-proof`/`-timestamp`/`-nonce` | Sent + accepted | The relay accepts either name (and its CORS allows both). Daemons send both. The view sends only `x-h4rn-*`: a 1.x relay's CORS preflight rejects `x-rein-*`. |
+| `x-h4rn-machine-filter` | Sent + accepted | The relay sends both; the view reads either. |
+| `h4rn_alert` push data key | Sent | The relay sends `h4rn_alert` beside `rein_alert`. |
+| `h4rn://` scheme (`pair`, `connect`, `callback`, `thread`) | Accepted | Registered on desktop and mobile beside `rein://`; every parser (Rust and view) accepts it. New links, QR codes and the mobile OAuth redirect use `rein://`, so a 1.x phone cannot read a 2.0 QR code: install the 2.0 phone app. Relays match `h4rn://callback` and `rein://callback` redirects as the same app redirect. |
+| `H4RN_*` environment | Accepted | `reind` and `rein-connect` copy each set `H4RN_*` to its unset `REIN_*` name at start and log one warning per name (never the value). Build scripts, test scripts, UI node scripts, `build.rs` and Gradle do the same. Compose files pass only `REIN_*` on purpose (see relay deploy). |
+| `RUST_LOG=h4rn_daemon=…` | Accepted | `h4rn_*` targets are mapped to `rein_*`. |
+| `<data>/h4rn` daemon folder | Accepted | Moved to `<data>/rein` on start (atomic rename) when no daemon holds its lock and no `rein` folder exists; otherwise used in place and logged. An explicit path to the 1.x default folder (every 1.x service names it) follows the move. `REIN_DATA_DIR` wins, then `H4RN_DATA_DIR`. |
+| `~/Library/Logs/h4rn` | Accepted | Moved to `~/Library/Logs/rein` by `reind service install`. |
+| Keychain services `dev.h4rn.proxy`, `h4rn-forge`, `h4rn-linear`, `h4rn-text-generation`, `h4rn-mcp` | Accepted | Read new, else legacy; a legacy hit is written to the rein service and deleted only after that write succeeded. Deletes remove both. |
+| View keychain service `h4rn` (accounts `h4rn.*`), oldest `h4rn-connect/credentials`, web IndexedDB `h4rn-secrets` | Accepted | Same rule, in `lib/platform/secrets.ts`. |
+| `localStorage`/`sessionStorage` `h4rn.*`, `h4rn:*` | Accepted | Renamed to `rein.*`/`rein:*` before any module reads one; a rein value wins. |
+| `dev.h4rn.desktop` app folders and WebView storage | Accepted | Before Tauri builds the app, each folder (config, data, local data, cache, logs; macOS also `~/Library/WebKit/<id>` and `~/Library/HTTPStorages/<id>`) is renamed to `dev.rein.desktop`. WebView2 and WebKitGTK keep their storage in the local data folder; WKWebView in `~/Library/WebKit`. A rein folder with content is never overwritten; a failed move retries, then copies. |
+| h4rn's login item | Accepted | If present, rein's is turned on and h4rn's removed. |
+| MSI upgrade code `bb120fdc-648c-51ae-b8f7-5261c5eecc20` | Permanent | Tauri's default for product `h4rn`, verified with `tauri inspect wix-upgrade-code` on the v1.3.0 config and pinned, so the 2.0 MSI upgrades h4rn in place. |
+| h4rn NSIS install (`…\Uninstall\h4rn`) | Accepted | rein's installer finds it, creates rein's shortcuts even under the updater's `/UPDATE`, then runs h4rn's uninstaller silently (`_?=` so it waits). A silent Tauri uninstaller keeps app data, and only removes `h4rn://` while it still points at `h4rn.exe`. One app remains. |
+| deb package `h4rn` | Accepted | rein's deb `Conflicts`/`Replaces`/`Provides: h4rn`, so dpkg replaces it. |
+| `h4rnd` binary | Accepted | 2.0 runs under that name. `reind update` keeps the running file's name. The desktop shell falls back to `h4rnd` on `PATH` and in WSL. |
+| Release assets `h4rnd-v<ver>-<target>.{tar.gz,zip}` with `h4rnd` inside | Sent | Every 2.x release also publishes the same binaries under these names, covered by the signed `SHA256SUMS`, so a 1.x `h4rnd update` (which follows GitHub's redirect from `chark1es/h4rn`) installs 2.0. `reind update --version 1.3.0` installs a pre-rename archive. |
+| `h4rnd.service`, `dev.h4rn.h4rnd`, tasks `h4rn-<user>` and `h4rn` | Accepted | `reind service` manages a legacy-only unit by name; `reind service install` stops and removes the legacy unit, agent or task before starting rein's (keeping a custom data folder), so two daemons never share a port. |
+| `~/h4rn` managed folder, `~/h4rn/chats` | Accepted | Clones there stay ordinary projects; `~/h4rn/chats` is still refused as a project. New clones and chats go to `~/rein`. |
+| `.h4rn-managed`, `.h4rn-tmp-*` skill markers | Accepted | Recognised as rein's own; the marker is renamed on the next write. |
+| `h4rn/` branches, `h4rn-owner` worktree marker | Accepted | Listed, managed and deletable as before. |
+| MCP server name `h4rn` | Accepted | Reserved, and skipped by imports, so an agent config that still lists the 1.x hub is never imported as a server. The daemon writes no persistent agent config; per-thread config names the hub `rein`. |
+| `h4rn-connect.toml` | Accepted | Read when `rein-connect.toml` is absent. |
+| Updater URL `github.com/chark1es/h4rn/releases/latest/download/latest.json` | Accepted (GitHub) | 1.3 apps keep polling it; GitHub redirects to `chark1es/rein`, whose `latest.json` names 2.0 bundles signed with the same key. |
+
+### Desktop update from 1.3
+
+- **macOS**: the updater unpacks `rein.app.tar.gz` into the running bundle's path, so the
+  app stays at `/Applications/h4rn.app` (shown as rein). Moving or renaming it is safe.
+- **Linux**: the AppImage is replaced at its current path and file name.
+- **Windows**: an MSI install upgrades in place (the pinned upgrade code); an NSIS install
+  ends with only rein installed (the hook above).
+
+### Relay deploy
+
+Compose volume keys and the database are unchanged; SQL migrations are byte-identical.
+The default role and database for new installs are `rein`, so an h4rn deployment sets
+`REIN_PG_USER=h4rn` and `REIN_PG_DATABASE=h4rn` (plus `COMPOSE_PROJECT_NAME=h4rn` for
+`deploy/docker-compose.yml`, `nameOverride=h4rn-connect` for Helm). The compose files read
+only `REIN_*`, so an old `.env` stops at `REIN_PG_PASSWORD` instead of silently starting an
+empty database; `docs/self-hosting.md` has the steps.
+
+### Phone
+
+`dev.rein.app` is a new app: install it beside or instead of the 1.x app and pair again.
+Its secure storage cannot read the old app's. Push needs a Firebase app registered for
+`dev.rein.app` (the `google-services.json` and APNs key are supplied at build time).
