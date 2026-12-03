@@ -293,6 +293,10 @@ pub enum ServiceCommand {
         /// Install even from a build or temporary directory.
         #[arg(long)]
         force: bool,
+        /// Whether `--data-dir`/`REIN_DATA_DIR` named the data directory.
+        /// Set from the global option, not parsed here.
+        #[arg(skip)]
+        explicit_data_dir: bool,
     },
     /// Stop and remove the service; the data directory is kept.
     Uninstall,
@@ -307,7 +311,10 @@ pub enum ServiceCommand {
 /// Runs one `reind service` subcommand.
 pub fn run(config: &Config, command: ServiceCommand) -> Result<()> {
     match command {
-        ServiceCommand::Install { force } => install(config, force),
+        ServiceCommand::Install {
+            force,
+            explicit_data_dir,
+        } => install(config, force, explicit_data_dir),
         ServiceCommand::Uninstall => uninstall(),
         ServiceCommand::Status => status(),
         ServiceCommand::Restart => restart(config),
@@ -316,7 +323,10 @@ pub fn run(config: &Config, command: ServiceCommand) -> Result<()> {
 }
 
 /// Installs and starts the service for the current user.
-pub fn install(config: &Config, force: bool) -> Result<()> {
+///
+/// `explicit_data_dir` says the person named `config.data_dir`; it is then
+/// used as it is, even over the folder an h4rn 1.x service ran with.
+pub fn install(config: &Config, force: bool, explicit_data_dir: bool) -> Result<()> {
     let binary = current_binary_path()?;
     if !force && is_build_or_temp_path(&binary, &std::env::temp_dir()) {
         bail!(
@@ -331,7 +341,7 @@ pub fn install(config: &Config, force: bool) -> Result<()> {
     let home = home_dir().ok();
     let data_dir = install_data_dir(DataDirSources {
         configured: &config.data_dir,
-        explicit: false,
+        explicit: explicit_data_dir,
         legacy_service: legacy_data_dir,
         installed_service: home.as_deref().and_then(installed_service_data_dir),
         base: &crate::config::platform_data_dir(),
@@ -4860,6 +4870,29 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(new_default.join("access_token")).unwrap(),
             "token"
+        );
+    }
+
+    #[test]
+    fn an_explicit_default_data_dir_wins_over_a_1x_services_folder() {
+        // `reind --data-dir %APPDATA%\rein service install` while h4rn's task
+        // ran on D:\DaemonData: the named folder is the one the new task gets.
+        let base = tempfile::tempdir().unwrap();
+        let new_default = base.path().join("rein");
+        let chosen = install_data_dir(DataDirSources {
+            explicit: true,
+            legacy_service: Some(PathBuf::from("D:\\DaemonData")),
+            installed_service: Some(PathBuf::from("/srv/old")),
+            ..sources(&new_default, base.path())
+        });
+        assert_eq!(chosen, new_default);
+        // Not named: the 1.x task's folder is kept.
+        assert_eq!(
+            install_data_dir(DataDirSources {
+                legacy_service: Some(PathBuf::from("D:\\DaemonData")),
+                ..sources(&new_default, base.path())
+            }),
+            PathBuf::from("D:\\DaemonData")
         );
     }
 

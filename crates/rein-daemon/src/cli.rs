@@ -145,6 +145,7 @@ impl Cli {
     /// Resolves configuration and returns the subcommand.
     pub fn into_parts(self) -> Result<(Config, Command)> {
         let mut config = Config::default();
+        let data_dir_named = self.data_dir.is_some();
         if let Some(data_dir) = self.data_dir {
             config.data_dir = data_dir;
         }
@@ -174,9 +175,18 @@ impl Cli {
         if let Some(log_level) = self.log_level {
             config.log_level = log_level;
         }
-        let command = self
+        let mut command = self
             .command
             .ok_or_else(|| anyhow::anyhow!("a subcommand is required (try `reind --help`)"))?;
+        if let Command::Service {
+            command:
+                crate::service::ServiceCommand::Install {
+                    explicit_data_dir, ..
+                },
+        } = &mut command
+        {
+            *explicit_data_dir = data_dir_named;
+        }
         Ok((config, command))
     }
 }
@@ -244,7 +254,29 @@ mod tests {
         assert!(matches!(
             cli.into_parts().unwrap().1,
             Command::Service {
-                command: crate::service::ServiceCommand::Install { force: true }
+                command: crate::service::ServiceCommand::Install {
+                    force: true,
+                    explicit_data_dir: false
+                }
+            }
+        ));
+        // A named data directory reaches the install, even the default one.
+        let default = crate::config::platform_data_dir().join("rein");
+        let cli = Cli::try_parse_from([
+            "reind".as_ref(),
+            "--data-dir".as_ref(),
+            default.as_os_str(),
+            "service".as_ref(),
+            "install".as_ref(),
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.into_parts().unwrap().1,
+            Command::Service {
+                command: crate::service::ServiceCommand::Install {
+                    explicit_data_dir: true,
+                    ..
+                }
             }
         ));
 
