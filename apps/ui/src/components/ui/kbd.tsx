@@ -128,16 +128,24 @@ function KeyCaps({ value, className }: { value: string; className?: string | und
   );
 }
 
-/** Keycaps for a command's current binding; follows rebinding live. */
+/**
+ * Keycaps for a command's current binding; follows rebinding live. A command
+ * with no binding shows `unset` (a list of every shortcut says "Not set"),
+ * or nothing.
+ */
 function ShortcutCaps({
   command,
   className,
+  unset,
 }: {
   command: CommandId;
   className?: string | undefined;
+  unset?: React.ReactNode;
 }) {
   useKeybindingsVersion();
-  return <KeyCaps value={chordKeys(bindingFor(command)).join(" ")} className={className} />;
+  const binding = bindingFor(command);
+  if (!binding) return unset ? <span className={cn("q-faint", className)}>{unset}</span> : null;
+  return <KeyCaps value={chordKeys(binding).join(" ")} className={className} />;
 }
 
 const isApple = isApplePlatform;

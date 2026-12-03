@@ -418,7 +418,9 @@ export type ResponseOf<T extends ClientRequest["type"]> = T extends "list_worktr
                 ? Extract<ResponseBody, { type: "agent_alert_settings" }>
                 : T extends "get_thread_lifecycle_settings" | "set_thread_lifecycle_settings"
                   ? Extract<ResponseBody, { type: "thread_lifecycle_settings" }>
-                  : ResponseOfRest<T>;
+                  : T extends "terminal_shells"
+                    ? Extract<ResponseBody, { type: "terminal_shells" }>
+                    : ResponseOfRest<T>;
 
 /**
  * Events that carry no durable position: `seq` is the daemon's current

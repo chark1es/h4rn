@@ -17,6 +17,7 @@ import {
 import type { H4rnClient } from "@/lib/client/client";
 import { H4rnRequestError } from "@/lib/client/errors";
 import { i18n } from "@/lib/i18n";
+import { leavesTerminal } from "./focus-controls";
 import type { TerminalQueryReply } from "./terminal-reply";
 import { registerTerminalQueryHooks, TerminalQueryTracker } from "./terminal-reply";
 import { isDarkTheme, terminalTheme } from "./theme";
@@ -30,14 +31,24 @@ export type TerminalStatus = {
   exit?: TerminalExit;
 };
 
+/** The executable and arguments a terminal opens with; `null` is the host default. */
+export type TerminalShellChoice = { path: string; args: string[] };
+
 export type TerminalControllerOptions = {
   client: H4rnClient;
   threadId: string | null;
   host: string;
   cwd: string;
   element: HTMLElement;
+  /** Shell to spawn; omitted or `null` opens the host default. */
+  shell?: TerminalShellChoice | null;
+  /** Id of the element that describes xterm's input (the way out of it). */
+  inputDescribedBy?: string;
   reducedMotion?: boolean;
   onStatus?: (status: TerminalStatus) => void;
+  /** The executable the daemon actually spawned, once the terminal opens. */
+  onShell?: (shell: string) => void;
+  /** A title the program set with an OSC sequence. */
   onTitle?: (title: string) => void;
   onDimensions?: (dimensions: { cols: number; rows: number }) => void;
 };
@@ -71,6 +82,7 @@ export class TerminalController {
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
   private onStatus: ((status: TerminalStatus) => void) | undefined;
+  private onShell: ((shell: string) => void) | undefined;
   private onTitle: ((title: string) => void) | undefined;
   private onDimensions: ((dimensions: { cols: number; rows: number }) => void) | undefined;
   private status: TerminalStatus = { phase: "opening" };
@@ -81,6 +93,7 @@ export class TerminalController {
     this.client = options.client;
     this.element = options.element;
     this.onStatus = options.onStatus;
+    this.onShell = options.onShell;
     this.onTitle = options.onTitle;
     this.onDimensions = options.onDimensions;
 
@@ -115,6 +128,10 @@ export class TerminalController {
     });
     this.term = term;
     term.open(options.element);
+    // xterm's input announces how to leave it (ADR-063).
+    if (options.inputDescribedBy) {
+      term.textarea?.setAttribute("aria-describedby", options.inputDescribedBy);
+    }
 
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -151,15 +168,15 @@ export class TerminalController {
         thread_id: options.threadId,
         host: options.host,
         cwd: options.cwd,
-        shell: null,
-        args: [],
+        shell: options.shell?.path ?? null,
+        args: options.shell?.args ?? [],
         cols,
         rows,
       });
       if (this.disposed) return;
       this.terminalId = opened.terminal.terminal_id;
       this.streamId = opened.terminal.stream_id;
-      this.onTitle?.(opened.terminal.shell);
+      this.onShell?.(opened.terminal.shell);
 
       const attached = await options.client.request({
         type: "terminal_attach",
@@ -281,6 +298,10 @@ export class TerminalController {
       }),
     );
     term.attachCustomKeyEventHandler((event) => {
+      // The way out of xterm, which keeps Tab and Shift+Tab for the shell:
+      // the app's "focus terminal controls" chord, or Shift+Tab while that
+      // has no chord.
+      if (leavesTerminal(event)) return false;
       if (event.type !== "keydown") return true;
       const modifier = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();

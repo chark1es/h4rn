@@ -531,7 +531,11 @@ rows: number | null,
  * and applies its own single-owner rule. While one such viewer is
  * attached the terminal keeps that legacy rule.
  */
-reply_positions_v2: boolean, } | { "type": "terminal_list", 
+reply_positions_v2: boolean, } | { "type": "terminal_shells", 
+/**
+ * Host to inspect; must be this daemon's host.
+ */
+host: HostId, } | { "type": "terminal_list", 
 /**
  * Filter to one thread, or every terminal when `None`.
  */

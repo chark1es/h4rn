@@ -545,7 +545,8 @@ pub enum ClientRequest {
     /// Open a PTY on `host` in `cwd`, optionally from a thread.
     ///
     /// `shell` defaults to the daemon user's `$SHELL` (or `%ComSpec%` /
-    /// `pwsh` on Windows); `args` are passed to it verbatim.
+    /// `pwsh` on Windows), which is the entry `TerminalShells` marks as
+    /// default; `args` are passed to it verbatim.
     TerminalOpen {
         /// Owning thread, when opened from one.
         #[serde(default)]
@@ -587,6 +588,11 @@ pub enum ClientRequest {
         /// attached the terminal keeps that legacy rule.
         #[serde(default)]
         reply_positions_v2: bool,
+    },
+    /// List the shells installed on `host`, default first.
+    TerminalShells {
+        /// Host to inspect; must be this daemon's host.
+        host: HostId,
     },
     /// List terminals owned by this daemon.
     TerminalList {
@@ -2143,6 +2149,7 @@ impl ClientRequest {
             Self::TerminalOpen { .. }
             | Self::TerminalAttach { .. }
             | Self::TerminalList { .. }
+            | Self::TerminalShells { .. }
             | Self::TerminalResize { .. }
             | Self::TerminalAck { .. }
             | Self::TerminalClose { .. } => Terminal,
@@ -2532,6 +2539,12 @@ mod tests {
                 Approve,
             ),
             (ClientRequest::TerminalList { thread_id: None }, Terminal),
+            (
+                ClientRequest::TerminalShells {
+                    host: HostId::new("h"),
+                },
+                Terminal,
+            ),
             (
                 ClientRequest::FsDelete {
                     host: HostId::new("h"),

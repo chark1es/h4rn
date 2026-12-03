@@ -150,6 +150,8 @@ pub struct DaemonBuilder {
     detect_title_agents: bool,
     /// Linear GraphQL endpoint; tests point it at a local server.
     linear_endpoint: Option<String>,
+    /// Replaces terminal shell detection; tests gate it.
+    shell_detector: Option<crate::terminal::ShellDetector>,
 }
 
 impl DaemonBuilder {
@@ -173,7 +175,14 @@ impl DaemonBuilder {
             text_generation: None,
             detect_title_agents: true,
             linear_endpoint: None,
+            shell_detector: None,
         }
+    }
+
+    /// Replaces how the terminal shell picker finds installed shells.
+    pub fn with_shell_detector(mut self, detector: crate::terminal::ShellDetector) -> Self {
+        self.shell_detector = Some(detector);
+        self
     }
 
     /// Overrides the detected local host id and display name.
@@ -380,10 +389,14 @@ impl DaemonBuilder {
                 );
             }
         }
-        let terminals = Arc::new(TerminalManager::new(
+        let mut terminals = TerminalManager::new(
             hosts.local_id(),
             Arc::new(FileAudit::new(&self.config.data_dir)),
-        ));
+        );
+        if let Some(detector) = self.shell_detector {
+            terminals = terminals.with_shell_detector(detector);
+        }
+        let terminals = Arc::new(terminals);
         let blobs = Arc::new(
             BlobStore::open(
                 self.config.blob_dir(),

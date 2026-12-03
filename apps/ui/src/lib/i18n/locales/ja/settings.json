@@ -175,9 +175,13 @@
     "holdCtrl": "Ctrl を押しながらキーを押してください。",
     "needsModifier": "ショートカットには Cmd または Ctrl とキーの組み合わせが必要です。",
     "alreadyUsed": "「{{command}}」で使用されています。",
+    "defaultTaken": "{{shortcut}} は「{{command}}」で使用中",
+    "notSet": "未設定",
     "pressNew": "新しいショートカットを押してください。Esc でキャンセルします。",
     "resetLabel": "{{command}} を {{shortcut}} にリセット",
     "resetTitle": "{{shortcut}} にリセット",
+    "resetLabelUnset": "{{command}} を既定値にリセット",
+    "resetTitleUnset": "既定値にリセット",
     "recordingLabel": "{{command}} のショートカットを記録中",
     "changeLabel": "{{command}} のショートカットを変更（現在は {{shortcut}}）",
     "pressKeys": "キーを押してください…"

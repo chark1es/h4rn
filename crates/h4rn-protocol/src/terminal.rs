@@ -59,6 +59,25 @@ pub struct TerminalInfo {
     pub exit: Option<TerminalExit>,
 }
 
+/// A shell the daemon found on its host, offered when opening a terminal.
+///
+/// The daemon reports the host default first (with `default` set), then every
+/// other shell it detected. A client opens one by passing `path` and `args` to
+/// `TerminalOpen`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TerminalShell {
+    /// Stable id for this entry on this host, such as `zsh` or `ubuntu-wsl`.
+    pub id: String,
+    /// Short display name, such as `zsh`, `PowerShell 7` or `Ubuntu (WSL)`.
+    pub name: String,
+    /// Executable to spawn.
+    pub path: String,
+    /// Arguments to pass to the executable.
+    pub args: Vec<String>,
+    /// Whether this is the shell `TerminalOpen` uses when `shell` is `None`.
+    pub default: bool,
+}
+
 /// How a terminal process ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TerminalExit {
