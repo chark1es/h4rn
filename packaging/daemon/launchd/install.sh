@@ -11,8 +11,9 @@
 # folder that agent used before stopping it, so the data always comes along:
 # `~/.local/share/h4rn` (even a symlink to another disk) moves to
 # `~/.local/share/rein` with a link left at the old path for a 1.x rollback,
-# and any other folder is kept as it is. Doing this in the daemon keeps one
-# copy of those rules.
+# and any other folder is kept as it is. With the old agent already removed,
+# the daemon still finds ~/.local/share/h4rn when it holds data. Doing this in
+# the daemon keeps one copy of those rules.
 set -euo pipefail
 
 # The binary is optional: when the first argument is a flag (or there is

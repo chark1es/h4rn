@@ -346,6 +346,7 @@ pub fn install(config: &Config, force: bool, explicit_data_dir: bool) -> Result<
         installed_service: home.as_deref().and_then(installed_service_data_dir),
         base: &crate::config::platform_data_dir(),
         home: home.as_deref(),
+        launchd: ServicePlatform::current() == ServicePlatform::Launchd,
     });
     let data_dir = absolute_path(&data_dir)?;
     crate::config::create_private_dir(&data_dir)?;
@@ -371,6 +372,9 @@ struct DataDirSources<'a> {
     /// The platform data directory (`<base>/rein` is the default).
     base: &'a Path,
     home: Option<&'a Path>,
+    /// Whether this is a macOS launch agent, whose 1.x installer kept its
+    /// data in `~/.local/share/h4rn`.
+    launchd: bool,
 }
 
 /// The data directory a new service runs with.
@@ -381,7 +385,11 @@ struct DataDirSources<'a> {
 /// name; a 1.x service that ran a custom folder keeps that folder, and so does
 /// a rein service being reinstalled. The folder 1.x's macOS `install.sh` launch
 /// agent used (`~/.local/share/h4rn`) was that installer's default, so it
-/// follows the move to `~/.local/share/rein` (ADR-066).
+/// follows the move to `~/.local/share/rein` (ADR-066). That folder is found
+/// even when no plist names it any more (1.x's agent was uninstalled first, or
+/// an earlier upgrade was interrupted after retiring it), as long as the
+/// platform folder holds no data: a launch agent never starts on an empty
+/// folder while the 1.x installer's one has data.
 fn install_data_dir(sources: DataDirSources<'_>) -> PathBuf {
     let DataDirSources {
         configured,
@@ -390,6 +398,7 @@ fn install_data_dir(sources: DataDirSources<'_>) -> PathBuf {
         installed_service,
         base,
         home,
+        launchd,
     } = sources;
     let new_default = base.join(crate::config::APP_DIR);
     let legacy_default = base.join(rein_protocol::legacy::LEGACY_APP_DIR);
@@ -422,6 +431,26 @@ fn install_data_dir(sources: DataDirSources<'_>) -> PathBuf {
             current.display()
         );
         return current;
+    }
+    if launchd && let Some(home) = home {
+        let (installer_legacy, installer_new) = crate::legacy::launchd_installer_dirs(home);
+        let installer = crate::legacy::peek_moved_dir(&installer_legacy, &installer_new);
+        if crate::legacy::has_data(&installer) {
+            let platform = crate::legacy::peek_default_data_dir(base);
+            if !crate::legacy::has_data(&platform) {
+                let resolved = crate::legacy::resolve_moved_dir(&installer_legacy, &installer_new);
+                println!(
+                    "Using {}, the data folder h4rn's launch agent used",
+                    resolved.display()
+                );
+                return resolved;
+            }
+            println!(
+                "Using {}; {} (h4rn's launch agent folder) is left as it is",
+                platform.display(),
+                installer.display()
+            );
+        }
     }
     crate::legacy::resolve_default_data_dir(base)
 }
@@ -4871,7 +4900,89 @@ mod tests {
             installed_service: None,
             base,
             home: None,
+            launchd: false,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_agent_finds_1x_installer_data_no_plist_names() {
+        // 1.3's `h4rnd service uninstall` removed its plist and kept the data.
+        let home = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let new_default = base.path().join("rein");
+        let (legacy, new) = crate::legacy::launchd_installer_dirs(home.path());
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("access_token"), "token").unwrap();
+        let launch_agent = || {
+            install_data_dir(DataDirSources {
+                home: Some(home.path()),
+                launchd: true,
+                ..sources(&new_default, base.path())
+            })
+        };
+
+        // Not a launch agent: the platform folder, as for any fresh install.
+        assert_eq!(
+            install_data_dir(DataDirSources {
+                home: Some(home.path()),
+                ..sources(&new_default, base.path())
+            }),
+            new_default
+        );
+        assert!(legacy.join("access_token").is_file());
+
+        // A launch agent finds it, with the usual move and rollback link.
+        assert_eq!(launch_agent(), new);
+        assert_eq!(
+            std::fs::read_to_string(new.join("access_token")).unwrap(),
+            "token"
+        );
+        assert!(crate::legacy::is_rollback_link(&legacy, &new));
+        // A retry (the agent was retired, the new one never written) finds
+        // the folder already moved.
+        assert_eq!(launch_agent(), new);
+
+        // An empty platform folder (a fresh 2.0 start) does not hide it.
+        std::fs::create_dir_all(&new_default).unwrap();
+        assert_eq!(launch_agent(), new);
+
+        // A platform folder with data wins and the other is left alone.
+        std::fs::write(new_default.join("access_token"), "platform").unwrap();
+        assert_eq!(launch_agent(), new_default);
+        assert!(new.join("access_token").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_launch_agent_uses_the_platform_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        // An empty 1.x installer folder is nothing to carry over.
+        let (legacy, _) = crate::legacy::launchd_installer_dirs(home.path());
+        std::fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(
+            install_data_dir(DataDirSources {
+                home: Some(home.path()),
+                launchd: true,
+                ..sources(&base.path().join("rein"), base.path())
+            }),
+            base.path().join("rein")
+        );
+        // 1.x data in the platform default moves there as usual.
+        let platform_legacy = base.path().join("h4rn");
+        std::fs::create_dir_all(&platform_legacy).unwrap();
+        std::fs::write(platform_legacy.join("access_token"), "token").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(
+            install_data_dir(DataDirSources {
+                home: Some(other.path()),
+                launchd: true,
+                ..sources(&base.path().join("rein"), base.path())
+            }),
+            base.path().join("rein")
+        );
+        assert!(base.path().join("rein").join("access_token").is_file());
     }
 
     #[test]

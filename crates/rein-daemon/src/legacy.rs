@@ -104,13 +104,28 @@ pub enum DirMigration {
 /// without changing anything on disk: `<base>/rein`, or `<base>/h4rn` while
 /// only that one exists.
 pub fn peek_default_data_dir(base: &Path) -> PathBuf {
-    let new = base.join(APP_DIR);
-    let legacy = base.join(LEGACY_APP_DIR);
-    if !exists(&new) && legacy_dir_exists(&legacy, &new) {
-        legacy
+    peek_moved_dir(&base.join(LEGACY_APP_DIR), &base.join(APP_DIR))
+}
+
+/// The folder [`resolve_moved_dir`] would use, without changing anything on
+/// disk: `legacy` while it holds 1.x data that has not moved yet, else `new`.
+pub fn peek_moved_dir(legacy: &Path, new: &Path) -> PathBuf {
+    let legacy_waits = legacy_dir_exists(legacy, new) && (!exists(new) || is_empty_dir(new));
+    if legacy_waits {
+        legacy.to_path_buf()
     } else {
-        new
+        new.to_path_buf()
     }
+}
+
+/// Whether `path` is a folder with something in it (following a symlink).
+pub fn has_data(path: &Path) -> bool {
+    std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Whether `path` is a real, empty folder (not a link).
+fn is_empty_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) && !has_data(path)
 }
 
 /// Resolves the default data directory under `base`, moving a 1.x directory
@@ -201,6 +216,12 @@ fn migrate_data_dir_with(
 ) -> DirMigration {
     if is_rollback_link(legacy, new) {
         return DirMigration::Nothing;
+    }
+    // An empty rein folder (an earlier start or install that found no data)
+    // must not hide 1.x data: it gives way. `remove_dir` only removes an
+    // empty folder, so nothing written meanwhile is lost.
+    if is_empty_dir(new) && has_data(legacy) {
+        let _ = std::fs::remove_dir(new);
     }
     if exists(new) {
         return if exists(legacy) {
@@ -427,6 +448,31 @@ mod tests {
         // A second start finds nothing left to move.
         assert_eq!(resolve_default_data_dir(base.path()), resolved);
         assert_eq!(peek_default_data_dir(base.path()), resolved);
+    }
+
+    #[test]
+    fn an_empty_new_dir_gives_way_to_1x_data() {
+        let base = tempfile::tempdir().unwrap();
+        let legacy = base.path().join("h4rn");
+        let new = base.path().join("rein");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(legacy.join("access_token"), "old").unwrap();
+        assert_eq!(peek_default_data_dir(base.path()), legacy);
+        assert_eq!(resolve_default_data_dir(base.path()), new);
+        assert_eq!(
+            std::fs::read_to_string(new.join("access_token")).unwrap(),
+            "old"
+        );
+        // Both empty: nothing to carry over, the rein folder stays.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(other.path().join("h4rn")).unwrap();
+        std::fs::create_dir_all(other.path().join("rein")).unwrap();
+        assert_eq!(
+            resolve_default_data_dir(other.path()),
+            other.path().join("rein")
+        );
+        assert!(other.path().join("h4rn").is_dir());
     }
 
     #[test]
