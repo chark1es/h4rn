@@ -21,6 +21,11 @@ All notable changes to h4rn are recorded here. The format follows
   (falling back to v8 routes and to passive quota headers when a route is missing), and plugin
   quota comes from `quota/fetch`. Reads are cached for a minute; Refresh asks again. Recent limit
   hits and the reset history moved here from Activity (ADR-063).
+- **Usage over time is a line chart.** The Activity chart draws one line per harness or model
+  instead of stacked bars, on one axis with hairline gridlines. Hovering (or focusing it and using
+  the arrow keys) shows a crosshair and every series' value for that day or hour; the table view
+  is unchanged. A paused thread's resume card (countdown, Fail over…, Resume now) now shows only in
+  its thread, where it wraps to fit the thread column, and no longer on the Usage page.
 - **Limits covers OpenCode Go, Antigravity and your other machines.** This machine now lists the
   OpenCode Go subscription (5-hour, weekly and monthly, read with the key OpenCode keeps) and the
   Antigravity account (each model family's 5-hour and weekly quota, such as "Gemini · 5-hour"; a

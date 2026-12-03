@@ -30,6 +30,7 @@ vi.mock("@/lib/store/appStore", () => ({
 vi.mock("@/lib/client/frames", () => ({ onUsageFrame: () => () => undefined }));
 
 const { UsagePage } = await import("./UsagePage");
+const { AutoResumeCards } = await import("./AutoResumeCard");
 const { UsageFooter } = await import("./UsageFooter");
 const { resetUsageStoreForTests, setView } = await import("./usageStore");
 
@@ -162,8 +163,18 @@ afterEach(async () => {
   await act(() => setLocalePreference("en"));
 });
 
+/**
+ * The page with the paused-thread card beside it: the card lives in the
+ * thread now, not on the Usage page, but its wording is checked here with
+ * the page's.
+ */
 async function renderPage() {
-  render(<UsagePage />);
+  render(
+    <>
+      <UsagePage />
+      <AutoResumeCards />
+    </>,
+  );
   await screen.findByText("Fix the parser", { exact: false });
   await screen.findAllByText(/claude|Claude/);
 }
@@ -175,6 +186,14 @@ async function showLimits() {
 }
 
 describe("the usage page in another language", () => {
+  it("leaves the paused-thread card to the thread", async () => {
+    render(<UsagePage />);
+    await screen.findAllByText(/claude|Claude/);
+    expect(screen.queryByText("Fix the parser is paused")).toBeNull();
+    await act(async () => setView("limits"));
+    expect(screen.queryByText("Fix the parser is paused")).toBeNull();
+  });
+
   it("keeps English as it was", async () => {
     await renderPage();
     expect(screen.getByRole("heading", { name: "Usage" })).toBeTruthy();

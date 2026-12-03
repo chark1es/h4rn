@@ -57,7 +57,9 @@
     "viewTable": "以表格查看",
     "viewChart": "以图表查看",
     "empty": "此时间范围内还没有计量的回合。",
-    "bar": "{{label}} · {{value}}",
+    "lineLabel": "用量随时间的变化；用方向键逐点查看",
+    "pointReadout": "{{label}}：{{values}}",
+    "pointValue": "{{name}} {{value}}",
     "hour": "小时",
     "day": "日期",
     "total": "合计"

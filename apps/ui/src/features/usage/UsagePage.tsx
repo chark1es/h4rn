@@ -24,9 +24,7 @@ import { navigate, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
 
 import { AccountLimits, AccountLimitsChecked, AccountLimitsRemoteNote } from "./AccountLimits";
-import { AutoResumeCards } from "./AutoResumeCard";
 import {
-  axisMoney,
   bucketLabel,
   bucketTotal,
   countdownPrecise,
@@ -38,6 +36,7 @@ import {
   seriesColor,
   tokenParts,
 } from "./presentation";
+import { UsageLineChart } from "./UsageLineChart";
 import {
   type ChartMetric,
   type GroupKey,
@@ -258,130 +257,6 @@ function MetricPicker() {
         </SegmentedControlItem>
       ))}
     </SegmentedControl>
-  );
-}
-
-function seriesValue(point: UsageBucketPoint, metric: ChartMetric): number {
-  return metric === "cost" ? point.totals.cost_micros / 1_000_000 : bucketTotal(point, metric);
-}
-
-/** Rounds up to 1, 2, 2.5 or 5 times a power of ten, so the axis reads 0 / 50k / 100k. */
-function niceCeil(value: number): number {
-  const power = 10 ** Math.floor(Math.log10(value));
-  const step = [1, 2, 2.5, 5, 10].find((candidate) => candidate * power >= value) ?? 10;
-  return step * power;
-}
-
-function UsageChart({ report, metric }: { report: UsageReport; metric: ChartMetric }) {
-  const { t } = useTranslation("usage");
-  const bucket = report.bucket;
-  const labels = report.buckets.map((point) => bucketLabel(point, bucket));
-  const totals = report.buckets.map((_, index) =>
-    report.series.reduce((sum, series) => {
-      const pointValue = series.points[index];
-      return sum + (pointValue ? seriesValue(pointValue, metric) : 0);
-    }, 0),
-  );
-  const max = niceCeil(Math.max(...totals, 1));
-  const ticks = [max, max / 2, 0];
-
-  if (report.buckets.length === 0) {
-    return (
-      <div className="q-empty" style={{ padding: "28px 0" }}>
-        <p className="m-0">{t("chart.empty")}</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="q-chart-wrap h-55">
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-end",
-          gap: 0,
-          height: "100%",
-          padding: "6px 0 24px 48px",
-          position: "relative",
-        }}
-      >
-        {ticks.map((tick) => (
-          <span
-            key={tick}
-            className="num"
-            style={{
-              position: "absolute",
-              left: 0,
-              bottom: `calc(24px + ${(tick / max) * 190}px)`,
-              width: 42,
-              textAlign: "right",
-              fontSize: 12,
-              color: "var(--fg-3)",
-              transform: "translateY(50%)",
-            }}
-          >
-            {metric === "cost" ? axisMoney(tick) : formatTokens(tick)}
-          </span>
-        ))}
-        {report.buckets.map((point, index) => {
-          const total = totals[index] ?? 0;
-          return (
-            <div
-              key={point.start}
-              style={{
-                flex: 1,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "flex-end",
-                height: "100%",
-                position: "relative",
-              }}
-              title={t("chart.bar", {
-                label: labels[index] ?? "",
-                value:
-                  metric === "cost" ? formatCost(point.totals.cost_micros) : formatTokens(total),
-              })}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "stretch",
-                  width: report.buckets.length > 24 ? 10 : 20,
-                  justifyContent: "flex-end",
-                }}
-              >
-                {[...report.series].reverse().map((series, reverseIndex) => {
-                  const seriesIndex = report.series.length - 1 - reverseIndex;
-                  const seriesPoint = series.points[index];
-                  const value = seriesPoint ? seriesValue(seriesPoint, metric) : 0;
-                  if (value <= 0) return null;
-                  return (
-                    <div
-                      key={series.key}
-                      style={{
-                        height: Math.max(1, (value / max) * 186),
-                        background: seriesColor(series.key, seriesIndex),
-                        borderRadius: reverseIndex === 0 ? "4px 4px 0 0" : 0,
-                      }}
-                    />
-                  );
-                })}
-              </div>
-              {index % 2 === 0 || index === report.buckets.length - 1 ? (
-                <span
-                  className="num"
-                  style={{ fontSize: 12, color: "var(--fg-3)", position: "absolute", bottom: -18 }}
-                >
-                  {labels[index]}
-                </span>
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
-    </div>
   );
 }
 
@@ -905,7 +780,6 @@ export function UsagePage() {
           )}
           {limits ? <AccountLimitsRemoteNote phone /> : null}
           <OfflineNote />
-          <AutoResumeCards compact />
           {limits ? (
             <>
               <AccountLimits phone />
@@ -924,7 +798,7 @@ export function UsagePage() {
                   <GroupPicker />
                   <MetricPicker />
                 </div>
-                {report ? <UsageChart report={report} metric={metric} /> : null}
+                {report ? <UsageLineChart report={report} metric={metric} /> : null}
                 {report ? <Legend report={report} /> : null}
                 {!report ? <EmptyOrError report={report} /> : null}
               </div>
@@ -956,7 +830,6 @@ export function UsagePage() {
             {limits ? <AccountLimitsChecked /> : context}
           </p>
           <OfflineNote />
-          <AutoResumeCards />
           {limits ? (
             <>
               <AccountLimits />
@@ -1000,7 +873,7 @@ export function UsagePage() {
                       {tableView ? (
                         <SeriesTable report={report} metric={metric} />
                       ) : (
-                        <UsageChart report={report} metric={metric} />
+                        <UsageLineChart report={report} metric={metric} />
                       )}
                     </>
                   ) : null}

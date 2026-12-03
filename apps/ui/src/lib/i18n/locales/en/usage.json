@@ -57,7 +57,9 @@
     "viewTable": "View as table",
     "viewChart": "View as chart",
     "empty": "No metered turns in this range yet.",
-    "bar": "{{label}} · {{value}}",
+    "lineLabel": "Usage over time; use the arrow keys to read each point",
+    "pointReadout": "{{label}}: {{values}}",
+    "pointValue": "{{name}} {{value}}",
     "hour": "Hour",
     "day": "Day",
     "total": "Total"

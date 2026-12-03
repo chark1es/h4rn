@@ -57,7 +57,9 @@
     "viewTable": "表で表示",
     "viewChart": "グラフで表示",
     "empty": "この期間に計測されたターンはまだありません。",
-    "bar": "{{label}} · {{value}}",
+    "lineLabel": "使用量の推移。矢印キーで各時点を読み上げます",
+    "pointReadout": "{{label}}：{{values}}",
+    "pointValue": "{{name}} {{value}}",
     "hour": "時間",
     "day": "日付",
     "total": "合計"

@@ -154,7 +154,9 @@ export function AutoResumeCards({
             <span className="q-warn">
               <ClockIcon className="q-icon s20" strokeWidth={1.5} aria-hidden />
             </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
+            {/* The text keeps room to read as sentences; in a narrow
+                thread column the countdown and actions wrap below it. */}
+            <div style={{ flex: "1 1 260px", minWidth: 0 }}>
               <div style={{ fontWeight: 600 }}>
                 {t("resume.paused", { title: thread?.title ?? schedule.thread_id })}
               </div>
@@ -182,7 +184,7 @@ export function AutoResumeCards({
                 {t("resume.untilAutoResume")}
               </div>
             </div>
-            <div style={{ display: "flex", gap: 6 }}>
+            <div style={{ display: "flex", gap: 6, marginLeft: "auto" }}>
               {failoverMenu}
               {cancel}
               {resume}
