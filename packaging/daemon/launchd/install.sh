@@ -15,8 +15,13 @@
 # copy of those rules.
 set -euo pipefail
 
-BINARY="${1:-/usr/local/bin/reind}"
-if [[ $# -gt 0 ]]; then shift; fi
+# The binary is optional: when the first argument is a flag (or there is
+# none), the default path is used and every argument goes to the daemon.
+BINARY=/usr/local/bin/reind
+if [[ $# -gt 0 && "$1" != -* ]]; then
+  BINARY="$1"
+  shift
+fi
 
 [[ -x "${BINARY}" ]] || {
   printf 'error: %s is not executable; pass the reind path as the first argument\n' "${BINARY}" >&2

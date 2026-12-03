@@ -164,6 +164,22 @@ FAKE_ARGS="${WORK}/args" HOME="${WORK}/home" \
 FAKE_ARGS="${WORK}/args" HOME="${WORK}/home" bash "${ROOT}/packaging/daemon/launchd/install.sh" "${fake}"
 [[ "$(cat "${WORK}/args")" == "$(printf 'service\ninstall')" ]] || fail "install.sh without options"
 [[ ! -e "${WORK}/home" ]] || fail "install.sh touched the home folder itself"
+# Only flags: the default binary path is used and every flag is passed on.
+# A copy whose default names the fake stands in for /usr/local/bin/reind.
+sed "s#^BINARY=/usr/local/bin/reind\$#BINARY='${fake}'#" \
+  "${ROOT}/packaging/daemon/launchd/install.sh" >"${WORK}/install-default.sh"
+grep -q "^BINARY='${fake}'$" "${WORK}/install-default.sh" || fail "install.sh default binary line moved"
+FAKE_ARGS="${WORK}/args" HOME="${WORK}/home" \
+  bash "${WORK}/install-default.sh" --data-dir "${WORK}/data dir" --force
+[[ "$(cat "${WORK}/args")" == "$(printf 'service\ninstall\n--data-dir\n%s\n--force' "${WORK}/data dir")" ]] ||
+  fail "install.sh with only flags: $(cat "${WORK}/args")"
+if [[ ! -e /usr/local/bin/reind ]]; then
+  if err="$(bash "${ROOT}/packaging/daemon/launchd/install.sh" --force 2>&1)"; then
+    fail "install.sh with only flags ran without a binary"
+  fi
+  [[ "${err}" == *"/usr/local/bin/reind is not executable"* ]] ||
+    fail "install.sh with only flags did not look for the default binary: ${err}"
+fi
 if bash "${ROOT}/packaging/daemon/launchd/install.sh" "${WORK}/missing" 2>/dev/null; then
   fail "install.sh accepted a missing binary"
 fi
