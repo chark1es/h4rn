@@ -3429,8 +3429,9 @@ with no allowance and that listing's label, and its cooldown is that
 listing's. Only an enabled credential's quota may come from an older reading,
 and only from a reading of the account the listing names: an older reading
 whose identity is a peer of the listing's (the credential was signed in to
-another account since) is replaced by the listing's own reading before
-folding, so when the new account's quota request failed the row shows the new
+another account since), or where only one of the two names an account at all
+(nothing then shows it is the same account), is replaced by the listing's own
+reading before folding, so when the new account's quota request failed the row shows the new
 account with that error and no windows, never the previous account's
 allowance. Then accounts with one identity fold into the first
 occurrence: a Codex identity without a workspace adopts the only workspace seen
@@ -3551,13 +3552,18 @@ read keeps the last install found (or, with none, shows the "could not be
 started" row and caches nothing), and the host inventory keeps the harness
 listed unless an earlier detection found it missing — at startup and when
 Settings → Harnesses lists versions alike, the latter showing the last
-version found and asking again after 30 s rather than caching the listing
-for three hours. The read itself then has its own
+version found (or, with none, "installed, version unknown" via
+`HarnessVersionInfo.version_timed_out`) and asking again after 30 s rather
+than caching the listing for three hours. The read itself then has its own
 30 s backstop. When the page's client is replaced (a machine switch, sign-in
 or pairing), the Limits report, its freshness, capability and settings are
 forgotten, and answers or frames from the old client are dropped. A proxy
 `ProfilesChanged` frame forgets the report's freshness and, while the Limits
-view is on screen, reads it again. A row in a stale section shows its own
+view is on screen, reads it again; so does a transport reconnect. A report
+larger than one paired-session frame (512 KiB) is not trimmed: the daemon's
+writer already splits every text frame on a paired connection into 192 KiB
+chunks that the client reassembles, which a regression test checks with three
+machines' snapshots at Connect's caps. A row in a stale section shows its own
 reading's age whenever it differs from the section's by more than a minute.
 
 The Connect note shows `unreachable` and `unsupported` always (only a daemon
