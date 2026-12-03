@@ -2688,8 +2688,10 @@ async fn a_working_update_is_deduped_and_goes_to_android_only() {
         vec![
             "body",
             "count",
-            "rein_alert",
+            // Sent beside `rein_alert` for a 1.x phone app (ADR-066).
+            "h4rn_alert",
             "project",
+            "rein_alert",
             "state",
             "thread_id",
             "thread_title",
