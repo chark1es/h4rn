@@ -366,13 +366,75 @@ fn install_data_dir(configured: &Path, legacy_service_dir: Option<PathBuf>) -> P
 }
 
 /// Stops and removes h4rn 1.x's service, returning the data directory it ran
-/// with when it named one. Windows' install script removes the legacy task.
+/// with when it named one. Windows' install script removes the legacy task
+/// after the new one is registered; here its action is only read.
 fn retire_legacy_service() -> Result<Option<PathBuf>> {
     match ServicePlatform::current() {
         ServicePlatform::Systemd => retire_legacy_systemd(),
         ServicePlatform::Launchd => retire_legacy_launchd(),
-        ServicePlatform::Windows => Ok(None),
+        ServicePlatform::Windows => legacy_windows_data_dir_with(
+            &windows_task_name(),
+            command_available("powershell"),
+            &|spec| run_capture_allow_failure(spec).map(CommandOutput::from_process),
+        ),
     }
+}
+
+/// The data directory h4rn 1.x's scheduled task passes to its daemon, if any.
+///
+/// The install script removes that task, so its action is read first: a task
+/// registered with `--data-dir D:\h4rn-data` must hand that folder to the new
+/// one. An installed task whose action cannot be read fails closed, before
+/// anything is registered or removed (ADR-066).
+pub(crate) fn legacy_windows_data_dir_with(
+    task: &str,
+    powershell_available: bool,
+    run: CommandRunner<'_>,
+) -> Result<Option<PathBuf>> {
+    if !powershell_available {
+        // `install_windows` stops on the missing PowerShell before it can
+        // remove anything.
+        return Ok(None);
+    }
+    for legacy in legacy_windows_tasks_for(task) {
+        let refusal = |problem: String| {
+            anyhow::anyhow!(
+                "{problem}, so it was left in place and nothing was installed. Check which data \
+                 folder its action passes in Task Scheduler, remove it with `reind service \
+                 uninstall`, then run `reind service install --data-dir <that folder>`"
+            )
+        };
+        let status = run(&windows_status_command(&legacy)).map_err(|error| {
+            refusal(format!(
+                "the status of h4rn's scheduled task {legacy} could not be read ({error})"
+            ))
+        })?;
+        if !status.success {
+            return Err(refusal(format!(
+                "the status of h4rn's scheduled task {legacy} could not be read"
+            )));
+        }
+        if !parse_windows_task_state(&status.text()).installed {
+            continue;
+        }
+        let output = run(&windows_task_executable_command(&legacy)).map_err(|error| {
+            refusal(format!(
+                "the action of h4rn's scheduled task {legacy} could not be read ({error})"
+            ))
+        })?;
+        if !output.success {
+            return Err(refusal(format!(
+                "the action of h4rn's scheduled task {legacy} could not be read"
+            )));
+        }
+        let Some(action) = windows_task_action(&output.text()) else {
+            return Err(refusal(format!(
+                "the action of h4rn's scheduled task {legacy} could not be parsed"
+            )));
+        };
+        return Ok(task_data_dir(&action.arguments));
+    }
+    Ok(None)
 }
 
 fn retire_legacy_systemd() -> Result<Option<PathBuf>> {
@@ -4697,6 +4759,94 @@ mod tests {
             install_data_dir(&new_default, Some(PathBuf::from("/srv/h4rn-data"))),
             PathBuf::from("/srv/h4rn-data")
         );
+    }
+
+    /// A runner for `reind service install`'s look at 1.x's tasks: `tasks`
+    /// maps installed task names to their `Execute<TAB>Arguments` output.
+    fn legacy_task_runner(
+        tasks: Vec<(&'static str, std::result::Result<String, &'static str>)>,
+    ) -> impl Fn(&CommandSpec) -> Result<CommandOutput> {
+        move |spec: &CommandSpec| -> Result<CommandOutput> {
+            let shown = spec.display();
+            let task = tasks
+                .iter()
+                .find(|(name, _)| shown.contains(&format!("'{name}'")));
+            if spec.args.iter().any(|arg| arg.contains("State=")) {
+                return Ok(ok_output(if task.is_some() {
+                    "State=Ready\n"
+                } else {
+                    "State=missing\n"
+                }));
+            }
+            if spec.args.iter().any(|arg| arg.contains("Actions")) {
+                return match task {
+                    Some((_, Ok(action))) => Ok(ok_output(action)),
+                    Some((_, Err(problem))) => Err(anyhow::anyhow!(*problem)),
+                    None => Ok(ok_output("")),
+                };
+            }
+            panic!("reading 1.x's task must not change anything: {shown}");
+        }
+    }
+
+    #[test]
+    fn service_install_keeps_a_1x_tasks_custom_data_dir() {
+        // 1.3's install script registered `h4rnd.exe --data-dir <dir> serve`;
+        // later 1.x launchers name it as `$d = '<dir>'`.
+        let direct = "C:\\h4rn\\h4rnd.exe\t--data-dir \"D:\\h4rn data\" serve".to_owned();
+        let run = legacy_task_runner(vec![("h4rn-alice", Ok(direct))]);
+        let kept = legacy_windows_data_dir_with("rein-alice", true, &run).unwrap();
+        assert_eq!(kept, Some(PathBuf::from("D:\\h4rn data")));
+        // The new task gets it, unless an explicit --data-dir says otherwise.
+        let new_default = crate::config::platform_data_dir().join("rein");
+        assert_eq!(
+            install_data_dir(&new_default, kept.clone()),
+            PathBuf::from("D:\\h4rn data")
+        );
+        assert_eq!(
+            install_data_dir(Path::new("E:\\chosen"), kept),
+            PathBuf::from("E:\\chosen")
+        );
+
+        let launcher = "powershell.exe\t-Command $b = 'C:\\h4rn\\h4rnd.exe'; \
+                        $d = 'D:\\ReinData'; serve"
+            .to_owned();
+        let run = legacy_task_runner(vec![("h4rn", Ok(launcher))]);
+        assert_eq!(
+            legacy_windows_data_dir_with("rein-alice", true, &run).unwrap(),
+            Some(PathBuf::from("D:\\ReinData"))
+        );
+    }
+
+    #[test]
+    fn service_install_uses_the_default_for_a_1x_task_without_a_data_dir() {
+        let run = legacy_task_runner(vec![(
+            "h4rn-alice",
+            Ok("C:\\h4rn\\h4rnd.exe\tserve".to_owned()),
+        )]);
+        assert_eq!(
+            legacy_windows_data_dir_with("rein-alice", true, &run).unwrap(),
+            None
+        );
+        // No 1.x task at all.
+        let run = legacy_task_runner(Vec::new());
+        assert_eq!(
+            legacy_windows_data_dir_with("rein-alice", true, &run).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn service_install_refuses_when_a_1x_tasks_action_is_unreadable() {
+        let run = legacy_task_runner(vec![("h4rn-alice", Err("PowerShell is not responding"))]);
+        let error = legacy_windows_data_dir_with("rein-alice", true, &run)
+            .expect_err("an unreadable action must not be replaced blind")
+            .to_string();
+        assert!(error.contains("h4rn-alice"), "{error}");
+        assert!(error.contains("left in place"), "{error}");
+
+        let run = legacy_task_runner(vec![("h4rn-alice", Ok("\t".to_owned()))]);
+        assert!(legacy_windows_data_dir_with("rein-alice", true, &run).is_err());
     }
 
     #[test]
