@@ -21,7 +21,8 @@ set up with h4rn carries over on its own (ADR-066):
   `reind service install` replaces the h4rn background service instead of running a second one.
 - **Pairings, tokens and sessions** stay valid: the names that are part of signatures and stored
   tokens did not change, and a 2.0 app, daemon or relay works with 1.3 ones in either direction.
-  `h4rn://` pairing links and QR codes still open.
+  `h4rn://` pairing links and QR codes still open. In a browser, signing out while rein is still
+  moving h4rn's saved sign-in (on slow storage) stays signed out after a reload.
 - **Clones, worktrees and branches** made under `~/h4rn` and `h4rn/` stay manageable; new ones use
   `~/rein` and `rein/`.
 - **Relay.** No database change, and the compose files keep an h4rn deployment on its database

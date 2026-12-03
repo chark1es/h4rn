@@ -67,6 +67,13 @@ const LEGACY_DB_TIMEOUT_MS = 1500;
 let legacyTimeoutMs = LEGACY_DB_TIMEOUT_MS;
 
 const memory = new Map<string, string>();
+/**
+ * Per key, how many explicit writes and deletes this page load has started.
+ * A write that prepared its value under an older generation was superseded
+ * and must not land: otherwise a carry-over or `setSecret` that finishes
+ * after a sign-out would bring the credential back.
+ */
+const generations = new Map<string, number>();
 let prepared: Promise<void> | null = null;
 let webDb: Promise<IDBDatabase | null> | null = null;
 let webKey: Promise<CryptoKey | null> | null = null;
@@ -111,7 +118,10 @@ export function forgetSecret(key: string): void {
 export async function getSecret(key: string): Promise<string | null> {
   await prepareSecrets();
   if (memory.has(key)) return memory.get(key) ?? null;
+  const since = generation(key);
   const value = await readCarryingOver(key);
+  // A write or delete made during the read is newer than what was read.
+  if (generation(key) !== since) return memory.get(key) ?? null;
   if (value !== null) memory.set(key, value);
   return value;
 }
@@ -145,6 +155,7 @@ export function prepareSecrets(): Promise<void> {
 /** Clears the in-memory cache between tests. */
 export function resetSecretStoreForTests(): void {
   memory.clear();
+  generations.clear();
   prepared = null;
   webDb = null;
   webKey = null;
@@ -239,12 +250,15 @@ async function readBackend(key: string): Promise<string | null> {
  * after that write succeeded (ADR-066).
  */
 async function readCarryingOver(key: string): Promise<string | null> {
+  const since = generation(key);
   const value = await readBackend(key);
   if (value !== null || secretShell() === "web") return value;
   const legacy = legacySlot(key);
   if (legacy === null) return null;
   const old = await readSlot(legacy);
   if (old === null) return null;
+  // Written or cleared while the old entry was read: the copy is stale.
+  if (generation(key) !== since) return null;
   if (await writeSlot(currentSlot(key), old)) await deleteSlot(legacy);
   return old;
 }
@@ -298,7 +312,21 @@ async function deleteSlot(slot: Slot): Promise<void> {
   }
 }
 
+/** The number of explicit writes and deletes of `key` started so far. */
+function generation(key: string): number {
+  return generations.get(key) ?? 0;
+}
+
+/** Starts a new explicit write or delete of `key`; returns its generation. */
+function nextGeneration(key: string): number {
+  const next = generation(key) + 1;
+  generations.set(key, next);
+  return next;
+}
+
 async function persist(key: string, value: string): Promise<void> {
+  // Synchronously, before any await, so a later delete supersedes this write.
+  const own = nextGeneration(key);
   if (secretShell() !== "web") {
     // The cache still serves this page load; a keychain that rejects a write
     // must not make the caller believe a credential is durable.
@@ -306,13 +334,17 @@ async function persist(key: string, value: string): Promise<void> {
     return;
   }
   try {
-    await writeWebSecret(key, value);
+    await writeWebSecret(key, value, () => generation(key) === own);
   } catch {
     // Same as above.
   }
 }
 
 async function erase(key: string): Promise<void> {
+  // Before any await: every write prepared earlier is now superseded, and one
+  // whose transaction already opened commits before this delete's (IndexedDB
+  // runs overlapping read-write transactions in the order they were created).
+  nextGeneration(key);
   if (secretShell() !== "web") {
     await deleteSlot(currentSlot(key));
     // A 1.x copy that was never carried over must not come back.
@@ -752,15 +784,24 @@ async function moveLegacyWebSecrets(live: () => boolean): Promise<void> {
         if (!live()) return;
         const name = currentKey(oldName);
         if (name === null || done.has(oldName)) continue;
-        // A rein record loaded from the rein database is already durable.
-        if (memory.has(name)) {
+        // A rein record loaded from the rein database is already durable, and
+        // one written or cleared since this page loaded is newer than 1.x's.
+        const since = generation(name);
+        if (memory.has(name) || since > 0) {
           done.add(oldName);
           continue;
         }
         memory.set(name, value);
         try {
-          await writeWebSecret(name, value);
-          done.add(oldName);
+          // Lands only while start is still waiting and nothing wrote or
+          // cleared the key meanwhile; checked again right before the write
+          // transaction opens, after the encryption it awaited.
+          if (await writeWebSecret(name, value, () => live() && generation(name) === since)) {
+            done.add(oldName);
+          } else if (generation(name) !== since) {
+            // A newer write or a sign-out owns the key now.
+            done.add(oldName);
+          }
         } catch {
           // Stays in h4rn-secrets for the next start.
         }
@@ -783,8 +824,19 @@ async function readWebSecret(key: string): Promise<string | null> {
   return memory.get(key) ?? null;
 }
 
-/** Commits one encrypted record; throws when it could not be stored durably. */
-async function writeWebSecret(key: string, value: string): Promise<void> {
+/**
+ * Commits one encrypted record; throws when it could not be stored durably.
+ *
+ * `current` is asked once more right before the write transaction opens, with
+ * no await in between; false there means the write was superseded, and it
+ * resolves false without writing. Anything that supersedes it later creates
+ * its own transaction afterwards, so it runs after this one.
+ */
+async function writeWebSecret(
+  key: string,
+  value: string,
+  current: () => boolean,
+): Promise<boolean> {
   const database = await openWebDatabase();
   const cryptoApi = browserCrypto();
   if (!database || !cryptoApi?.subtle) {
@@ -798,9 +850,11 @@ async function writeWebSecret(key: string, value: string): Promise<void> {
     wrapping,
     new TextEncoder().encode(value),
   );
+  if (!current()) return false;
   const transaction = database.transaction(RECORD_STORE, "readwrite");
   transaction.objectStore(RECORD_STORE).put({ key, iv, data } satisfies StoredRecord);
   await transactionDone(transaction);
+  return true;
 }
 
 async function deleteWebSecret(key: string): Promise<void> {

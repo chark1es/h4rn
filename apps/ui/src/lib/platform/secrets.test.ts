@@ -456,6 +456,93 @@ describe("browser secrets h4rn 1.x stored", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
 
+  /** Holds the next AES-GCM encryption until the returned release is called. */
+  function holdNextEncryption(): () => void {
+    const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(crypto.subtle, "encrypt").mockImplementationOnce(
+      async (...args: Parameters<SubtleCrypto["encrypt"]>) => {
+        await gate;
+        return encrypt(...args);
+      },
+    );
+    return release;
+  }
+
+  const reinRecords = () => [...(idb.rows("rein-secrets", "records")?.keys() ?? [])].sort();
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it("a move still writing when the person signs out cannot bring the session back", async () => {
+    setLegacyDatabaseTimeoutForTests(50);
+    await seedLegacyWebStore(idb, { "h4rn.remote.credentials": "legacy-refresh" });
+    // Slow storage: the copy is still being prepared when start stops waiting.
+    const release = holdNextEncryption();
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBe("legacy-refresh");
+
+    await deleteSecret("rein.remote.credentials");
+    // The copy finishes after the sign-out; it must not land.
+    release();
+    await settle();
+    expect(reinRecords()).toEqual([]);
+
+    resetSecretStoreForTests();
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBeNull();
+  });
+
+  it("a move that finishes after start-up waits for the next start, and a sign-out still holds", async () => {
+    setLegacyDatabaseTimeoutForTests(50);
+    await seedLegacyWebStore(idb, { "h4rn.remote.credentials": "legacy-refresh" });
+    const release = holdNextEncryption();
+    await prepareSecrets();
+    // The copy finishes after start stopped waiting, before any sign-out.
+    release();
+    await settle();
+    // It was abandoned at the deadline, so the 1.x record stays for the next start.
+    expect(reinRecords()).toEqual([]);
+    expect(legacyRecords()).toEqual(["h4rn.remote.credentials"]);
+    expect(peekSecret("rein.remote.credentials")).toBe("legacy-refresh");
+
+    await deleteSecret("rein.remote.credentials");
+    await settle();
+    resetSecretStoreForTests();
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBeNull();
+    expect(reinRecords()).toEqual([]);
+    expect(legacyRecords()).toEqual([]);
+  });
+
+  it("a move that finishes in time carries over and later reloads keep it", async () => {
+    await seedLegacyWebStore(idb, { "h4rn.remote.credentials": "legacy-refresh" });
+    const release = holdNextEncryption();
+    const started = prepareSecrets();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    release();
+    await started;
+    expect(reinRecords()).toEqual(["rein.remote.credentials"]);
+    expect(legacyRecords()).toEqual([]);
+  });
+
+  it("a sign-out right after a write is never undone by that write", async () => {
+    await prepareSecrets();
+    const release = holdNextEncryption();
+    const write = setSecret("rein.remote.credentials", "fresh-refresh");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await deleteSecret("rein.remote.credentials");
+    release();
+    await write;
+    await settle();
+    expect(reinRecords()).toEqual([]);
+
+    resetSecretStoreForTests();
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBeNull();
+  });
+
   it("clearing a secret also drops 1.x Web Storage copies", async () => {
     await prepareSecrets();
     window.localStorage.setItem("h4rn.remote.credentials", "stale");
