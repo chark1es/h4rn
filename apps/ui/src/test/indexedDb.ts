@@ -47,13 +47,18 @@ export function fakeIndexedDb(): FakeIndexedDb {
         onerror: null as (() => void) | null,
         onabort: null as (() => void) | null,
         objectStore(requested: string) {
-          if (requested !== storeName) throw new Error(`store ${requested} not in transaction`);
+          if (requested !== storeName) {
+            // i18n-ignore-next-line: a test fake's own error, never shown to a person
+            throw new Error(`store ${requested} not in transaction`);
+          }
           const store = database.stores.get(requested);
+          // i18n-ignore-next-line: a test fake's own error, never shown to a person
           if (!store) throw new Error(`no store ${requested}`);
           const run = (work: () => unknown, write: boolean) => {
             const req = request();
             pending.push(() => {
               if (write && (mode !== "readwrite" || failing.has(`${name}/${requested}`))) {
+                // i18n-ignore-next-line: a test fake's own error, never shown to a person
                 req.error = new Error("write refused");
                 tx.error = req.error;
                 req.onerror?.();
