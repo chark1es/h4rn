@@ -17,6 +17,30 @@ LABEL="dev.rein.reind"
   exit 1
 }
 
+# h4rn 1.x's launch agent (ADR-066). Stop it first so two daemons never share
+# the port, then carry its data and log folders over to the rein names. The
+# old data path is left as a link, so a daemon rolled back to 1.x still finds
+# its data. An existing rein folder is never overwritten. `reind service
+# install` does the same.
+LEGACY_LABEL="dev.h4rn.h4rnd"
+DATA_DIR="${HOME}/.local/share/rein"
+LEGACY_DATA_DIR="${HOME}/.local/share/h4rn"
+LEGACY_LOG_DIR="${HOME}/Library/Logs/h4rn"
+if [[ -f "${PLIST_DIR}/${LEGACY_LABEL}.plist" ]]; then
+  launchctl bootout "gui/$(id -u)/${LEGACY_LABEL}" 2>/dev/null || true
+  rm -f "${PLIST_DIR}/${LEGACY_LABEL}.plist"
+  printf 'stopped h4rn launch agent %s\n' "${LEGACY_LABEL}"
+fi
+if [[ -d "${LEGACY_DATA_DIR}" && ! -L "${LEGACY_DATA_DIR}" && ! -e "${DATA_DIR}" ]]; then
+  mkdir -p "$(dirname "${DATA_DIR}")"
+  mv "${LEGACY_DATA_DIR}" "${DATA_DIR}"
+  ln -s "${DATA_DIR}" "${LEGACY_DATA_DIR}"
+  printf 'moved %s to %s\n' "${LEGACY_DATA_DIR}" "${DATA_DIR}"
+fi
+if [[ -d "${LEGACY_LOG_DIR}" && ! -e "${LOG_DIR}" ]]; then
+  mv "${LEGACY_LOG_DIR}" "${LOG_DIR}"
+fi
+
 mkdir -p "${PLIST_DIR}" "${LOG_DIR}"
 sed -e "s|__HOME__|${HOME}|g" \
   -e "s|/usr/local/bin/reind|${BINARY}|g" \

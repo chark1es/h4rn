@@ -328,7 +328,11 @@ pub fn install(config: &Config, force: bool) -> Result<()> {
     // h4rn 1.x's service goes first, so its daemon has stopped (and released
     // the port and its data folder) before this one starts (ADR-066).
     let legacy_data_dir = retire_legacy_service()?;
-    let data_dir = install_data_dir(&config.data_dir, legacy_data_dir);
+    let data_dir = install_data_dir(
+        &config.data_dir,
+        legacy_data_dir,
+        home_dir().ok().as_deref(),
+    );
     let data_dir = absolute_path(&data_dir)?;
     crate::config::create_private_dir(&data_dir)?;
 
@@ -344,8 +348,14 @@ pub fn install(config: &Config, force: bool) -> Result<()> {
 ///
 /// An explicit one is kept. The default one is resolved again now that a 1.x
 /// daemon may have stopped, so its folder can move to the rein name; a 1.x
-/// service that ran a custom folder keeps that folder.
-fn install_data_dir(configured: &Path, legacy_service_dir: Option<PathBuf>) -> PathBuf {
+/// service that ran a custom folder keeps that folder. The folder 1.x's macOS
+/// `install.sh` launch agent used (`~/.local/share/h4rn`) was that installer's
+/// default, so it follows the move to `~/.local/share/rein` (ADR-066).
+fn install_data_dir(
+    configured: &Path,
+    legacy_service_dir: Option<PathBuf>,
+    home: Option<&Path>,
+) -> PathBuf {
     let base = crate::config::platform_data_dir();
     let new_default = base.join(crate::config::APP_DIR);
     let legacy_default = base.join(rein_protocol::legacy::LEGACY_APP_DIR);
@@ -356,6 +366,18 @@ fn install_data_dir(configured: &Path, legacy_service_dir: Option<PathBuf>) -> P
         && custom != new_default
         && custom != legacy_default
     {
+        if let Some((installer_legacy, installer_new)) =
+            home.map(crate::legacy::launchd_installer_dirs)
+            && custom == installer_legacy
+        {
+            let resolved = crate::legacy::resolve_moved_dir(&installer_legacy, &installer_new);
+            println!(
+                "Using {} for h4rn's launch agent data folder {}",
+                resolved.display(),
+                installer_legacy.display()
+            );
+            return resolved;
+        }
         println!(
             "Keeping the data directory the h4rn service used: {}",
             custom.display()
@@ -4751,12 +4773,12 @@ mod tests {
         let new_default = base.join("rein");
         // An explicit custom folder always wins.
         assert_eq!(
-            install_data_dir(Path::new("/srv/custom"), Some(legacy_default.clone())),
+            install_data_dir(Path::new("/srv/custom"), Some(legacy_default.clone()), None),
             PathBuf::from("/srv/custom")
         );
         // A 1.x service's custom folder is kept.
         assert_eq!(
-            install_data_dir(&new_default, Some(PathBuf::from("/srv/h4rn-data"))),
+            install_data_dir(&new_default, Some(PathBuf::from("/srv/h4rn-data")), None),
             PathBuf::from("/srv/h4rn-data")
         );
     }
@@ -4800,11 +4822,11 @@ mod tests {
         // The new task gets it, unless an explicit --data-dir says otherwise.
         let new_default = crate::config::platform_data_dir().join("rein");
         assert_eq!(
-            install_data_dir(&new_default, kept.clone()),
+            install_data_dir(&new_default, kept.clone(), None),
             PathBuf::from("D:\\h4rn data")
         );
         assert_eq!(
-            install_data_dir(Path::new("E:\\chosen"), kept),
+            install_data_dir(Path::new("E:\\chosen"), kept, None),
             PathBuf::from("E:\\chosen")
         );
 
@@ -4847,6 +4869,31 @@ mod tests {
 
         let run = legacy_task_runner(vec![("h4rn-alice", Ok("\t".to_owned()))]);
         assert!(legacy_windows_data_dir_with("rein-alice", true, &run).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_1x_install_sh_launch_agent_folder_follows_the_move() {
+        // h4rn 1.x's install.sh named ~/.local/share/h4rn in its plist.
+        let home = tempfile::tempdir().unwrap();
+        let (legacy, new) = crate::legacy::launchd_installer_dirs(home.path());
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("access_token"), "token").unwrap();
+        let new_default = crate::config::platform_data_dir().join("rein");
+
+        let resolved = install_data_dir(&new_default, Some(legacy.clone()), Some(home.path()));
+        assert_eq!(resolved, new);
+        assert_eq!(
+            std::fs::read_to_string(new.join("access_token")).unwrap(),
+            "token"
+        );
+        // The same rollback link as the default folder's move.
+        assert!(crate::legacy::is_rollback_link(&legacy, &new));
+        // An explicit --data-dir still wins.
+        assert_eq!(
+            install_data_dir(Path::new("/srv/chosen"), Some(legacy), Some(home.path())),
+            PathBuf::from("/srv/chosen")
+        );
     }
 
     #[test]

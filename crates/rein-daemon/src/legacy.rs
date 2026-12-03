@@ -119,8 +119,21 @@ pub fn peek_default_data_dir(base: &Path) -> PathBuf {
 /// Returns the directory to use. Never runs two directories at once: when
 /// the legacy one cannot be moved it is used as it is.
 pub fn resolve_default_data_dir(base: &Path) -> PathBuf {
-    let new = base.join(APP_DIR);
-    let legacy = base.join(LEGACY_APP_DIR);
+    resolve_moved_dir(&base.join(LEGACY_APP_DIR), &base.join(APP_DIR))
+}
+
+/// The folder h4rn 1.x's macOS `install.sh` launch agent kept its data in,
+/// and the one rein's uses: `~/.local/share/h4rn` and `~/.local/share/rein`.
+pub fn launchd_installer_dirs(home: &Path) -> (PathBuf, PathBuf) {
+    let share = home.join(".local").join("share");
+    (share.join(LEGACY_APP_DIR), share.join(APP_DIR))
+}
+
+/// Uses `new`, moving `legacy` there first when that is safe (see
+/// [`migrate_data_dir`]), and logs what happened.
+pub fn resolve_moved_dir(legacy: &Path, new: &Path) -> PathBuf {
+    let new = new.to_path_buf();
+    let legacy = legacy.to_path_buf();
     match migrate_data_dir(&legacy, &new) {
         DirMigration::Nothing => new,
         DirMigration::BothExist => {
