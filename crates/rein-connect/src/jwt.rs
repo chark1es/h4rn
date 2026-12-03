@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::{Keystore, b64, b64_decode};
 use crate::error::{AppError, Result};
 
-/// JWT issuer claim. Not a URL: the token never leaves this relay.
-pub const TOKEN_ISSUER: &str = "rein-connect";
-/// JWT audience claim.
-pub const TOKEN_AUDIENCE: &str = "rein";
+/// JWT issuer claim. Not a URL: the token never leaves this relay. Part of
+/// every issued token, so it keeps its pre-rename value (ADR-066).
+pub const TOKEN_ISSUER: &str = rein_protocol::legacy::LEGACY_TOKEN_ISSUER;
+/// JWT audience claim. Kept for the same reason as [`TOKEN_ISSUER`].
+pub const TOKEN_AUDIENCE: &str = rein_protocol::legacy::LEGACY_TOKEN_AUDIENCE;
 
 /// Access-token claims.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

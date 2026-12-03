@@ -341,7 +341,10 @@ impl ProjectService {
 
     /// Refuses the chats folder as a project or a clone's destination.
     fn refuse_chats_root(&self, path: &Path) -> Result<(), ProtoError> {
-        if same_folder(path, &self.chats_root()) {
+        // Chats a 1.x daemon made live under `~/h4rn/chats` (ADR-066).
+        let legacy =
+            crate::chats::chats_root(&self.home.join(rein_protocol::legacy::LEGACY_APP_DIR));
+        if same_folder(path, &self.chats_root()) || same_folder(path, &legacy) {
             return Err(invalid(
                 format!("{} is where rein keeps chats", path.display()),
                 "Choose another folder. Chats are listed in the sidebar's Chats group.",
@@ -1966,6 +1969,37 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.message.contains("keeps chats"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn the_chats_folder_a_1x_daemon_used_is_never_a_project() {
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let legacy = home.path().join("h4rn/chats");
+        std::fs::create_dir_all(legacy.join("plan-a-trip")).unwrap();
+        let projects = service(data.path(), home.path());
+        let error = projects
+            .add(
+                ProjectSource::Existing {
+                    path: legacy.display().to_string(),
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("keeps chats"), "{error:?}");
+        // Projects a 1.x daemon cloned under `~/h4rn` stay ordinary projects.
+        let clone = home.path().join("h4rn/api");
+        std::fs::create_dir_all(&clone).unwrap();
+        projects
+            .add(
+                ProjectSource::Existing {
+                    path: clone.display().to_string(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

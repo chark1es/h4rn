@@ -112,9 +112,18 @@ impl ProviderConfig {
     /// Exact match, plus the relay callback. OrbitID's TS build matches
     /// exactly (quirk 19), so the deployment must register the concrete
     /// loopback port and the mobile deep link.
+    ///
+    /// An app redirect listed under the pre-rename `h4rn://` scheme also
+    /// allows the same `rein://` redirect, and the reverse, so a provider
+    /// configured for 1.x keeps working for 2.x apps (ADR-066). The identity
+    /// provider's own client must still list the redirect the app sends.
     pub fn allows_redirect(&self, redirect_uri: &str, public_base_url: &str) -> bool {
+        let wanted = rein_protocol::legacy::with_current_scheme(redirect_uri);
         redirect_uri == self.relay_callback(public_base_url)
-            || self.redirect_uris.iter().any(|uri| uri == redirect_uri)
+            || self
+                .redirect_uris
+                .iter()
+                .any(|uri| rein_protocol::legacy::with_current_scheme(uri) == wanted)
     }
 }
 
@@ -309,16 +318,24 @@ impl fmt::Debug for Config {
     }
 }
 
+/// The working-directory config file name before the rename (ADR-066).
+const LEGACY_CONFIG_FILE: &str = "h4rn-connect.toml";
+
 impl Config {
     /// Loads configuration from an explicit TOML path, `REIN_CONNECT_CONFIG`,
     /// `./rein-connect.toml` when present, and environment overrides.
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
         let path = explicit
             .map(Path::to_path_buf)
-            .or_else(|| std::env::var_os("REIN_CONNECT_CONFIG").map(PathBuf::from))
+            .or_else(|| rein_protocol::legacy::env_var_os("REIN_CONNECT_CONFIG").map(PathBuf::from))
             .or_else(|| {
-                let candidate = PathBuf::from("rein-connect.toml");
-                candidate.is_file().then_some(candidate)
+                // A 1.x deployment's file keeps working until it is renamed.
+                [
+                    PathBuf::from("rein-connect.toml"),
+                    PathBuf::from(LEGACY_CONFIG_FILE),
+                ]
+                .into_iter()
+                .find(|candidate| candidate.is_file())
             });
 
         let mut config = match path {
@@ -637,8 +654,10 @@ impl Config {
     }
 }
 
+/// A `REIN_CONNECT_*` setting, falling back to its pre-rename `H4RN_CONNECT_*`
+/// name so an existing deployment keeps its configuration (ADR-066).
 fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
+    rein_protocol::legacy::env_var(name).filter(|value| !value.is_empty())
 }
 
 fn split_list(value: &str) -> Vec<String> {
@@ -720,6 +739,27 @@ mod tests {
     }
 
     #[test]
+    fn a_1x_deployment_s_variables_still_configure_the_relay() {
+        // SAFETY: this is the only test that touches these variables.
+        unsafe {
+            std::env::set_var("H4RN_CONNECT_GUEST_ANSWER_TIMEOUT_SECS", "77");
+            std::env::set_var("H4RN_CONNECT_PAIRING_ATTEMPTS", "3");
+            std::env::set_var("REIN_CONNECT_PAIRING_ATTEMPTS", "4");
+        }
+        let mut config = base();
+        let applied = config.apply_env();
+        unsafe {
+            std::env::remove_var("H4RN_CONNECT_GUEST_ANSWER_TIMEOUT_SECS");
+            std::env::remove_var("H4RN_CONNECT_PAIRING_ATTEMPTS");
+            std::env::remove_var("REIN_CONNECT_PAIRING_ATTEMPTS");
+        }
+        applied.expect("apply env");
+        assert_eq!(config.guest_answer_timeout_secs, 77);
+        // The new name wins when both are set.
+        assert_eq!(config.rate_limits.pairing_attempts, 4);
+    }
+
+    #[test]
     fn normalises_public_url_and_issuer() {
         let mut config = base();
         config.public_base_url = "http://localhost:8787/".to_string();
@@ -789,5 +829,25 @@ mod tests {
             "https://connect.example.com"
         ));
         assert!(!provider.allows_redirect("https://evil.test/cb", "https://connect.example.com"));
+    }
+
+    #[test]
+    fn a_provider_configured_for_1x_also_allows_the_rein_redirect() {
+        let mut provider = ProviderConfig {
+            id: "orbitid".to_string(),
+            display_name: "OrbitID".to_string(),
+            issuer: "https://auth.example.com".to_string(),
+            client_id: "oa_x".to_string(),
+            client_secret: None,
+            scopes: Vec::new(),
+            redirect_uris: vec!["h4rn://callback".to_string()],
+            device_grant: true,
+        };
+        let base = "https://connect.example.com";
+        assert!(provider.allows_redirect("rein://callback", base));
+        assert!(provider.allows_redirect("h4rn://callback", base));
+        assert!(!provider.allows_redirect("rein://elsewhere", base));
+        provider.redirect_uris = vec!["rein://callback".to_string()];
+        assert!(provider.allows_redirect("h4rn://callback", base));
     }
 }

@@ -24,8 +24,9 @@ use x25519_dalek::{PublicKey, StaticSecret};
 /// Length of every key and token in the transport.
 pub const KEY_LEN: usize = 32;
 
-/// Prefix of the encoded identity string.
-const ENCODED_PREFIX: &str = "rein-id-1";
+/// Prefix of the encoded identity string. Every paired client stores one,
+/// so it keeps its pre-rename value (ADR-066).
+const ENCODED_PREFIX: &str = rein_protocol::legacy::LEGACY_IDENTITY_PREFIX;
 
 /// Errors from key generation, storage and parsing.
 #[derive(Debug, Error)]
@@ -330,11 +331,12 @@ impl KeyStore for FileKeyStore {
     }
 }
 
-/// Prefix of an encrypted secret file.
-const ENCRYPTED_PREFIX: &str = "rein-encv1";
+/// Prefix of an encrypted secret file. A stored format (ADR-066).
+const ENCRYPTED_PREFIX: &str = rein_protocol::legacy::LEGACY_ENCRYPTED_PREFIX;
 
-/// Associated data binding ciphertext to the rein secret-file format.
-const SECRET_AAD: &[u8] = b"rein-secret-v1";
+/// Associated data binding ciphertext to the secret-file format. AEAD input,
+/// so it keeps its pre-rename value (ADR-066).
+const SECRET_AAD: &[u8] = rein_protocol::legacy::LEGACY_SECRET_AAD;
 
 /// A `0600` file store encrypted with ChaCha20-Poly1305.
 ///

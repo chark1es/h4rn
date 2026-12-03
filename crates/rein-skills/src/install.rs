@@ -191,10 +191,16 @@ pub fn skill_dir_name(name: &str) -> Result<String, SkillError> {
 }
 
 /// Reads the marker beside a skill, if present.
+///
+/// A skill installed before the rename carries the legacy marker name; it is
+/// read the same way, and the next marker write replaces it (ADR-066).
 pub fn read_marker(directory: &Path) -> Option<ManagedMarker> {
-    let path = directory.join(MARKER_FILE);
-    let bytes = std::fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    [MARKER_FILE, rein_protocol::legacy::LEGACY_SKILL_MARKER_FILE]
+        .into_iter()
+        .find_map(|name| {
+            let bytes = std::fs::read(directory.join(name)).ok()?;
+            serde_json::from_slice(&bytes).ok()
+        })
 }
 
 /// Installs a bundle for one harness under `root`.
@@ -278,6 +284,12 @@ pub fn install_bundle(
 fn write_marker(directory: &Path, marker: &ManagedMarker) -> Result<(), SkillError> {
     let bytes = serde_json::to_vec_pretty(marker)?;
     std::fs::write(directory.join(MARKER_FILE), bytes)?;
+    // The new marker is on disk; only now does the pre-rename one go.
+    match std::fs::remove_file(directory.join(rein_protocol::legacy::LEGACY_SKILL_MARKER_FILE)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     Ok(())
 }
 
@@ -408,7 +420,10 @@ pub fn scan_root(root: &Path, harness: HarnessKind) -> Result<Vec<InstalledSkill
         }
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with(".rein-tmp-") || !path.join(SKILL_FILE).is_file() {
+        if name.starts_with(".rein-tmp-")
+            || name.starts_with(rein_protocol::legacy::LEGACY_SKILL_STAGING_PREFIX)
+            || !path.join(SKILL_FILE).is_file()
+        {
             continue;
         }
         let marker = read_marker(&path);
@@ -543,6 +558,55 @@ mod tests {
         assert_eq!(
             marker.harnesses,
             vec![HarnessKind::Codex, HarnessKind::Antigravity]
+        );
+    }
+
+    #[test]
+    fn a_skill_installed_before_the_rename_stays_managed_and_moves_to_the_new_marker() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let one = make_bundle(source.path(), "demo", "one");
+        let two = make_bundle(source.path(), "demo", "two");
+        let installed = install_bundle(root.path(), HarnessKind::Codex, "sk_1", &one).unwrap();
+        // Rewrite the copy the way a 1.x daemon left it.
+        std::fs::rename(
+            installed.path.join(MARKER_FILE),
+            installed.path.join(".h4rn-managed"),
+        )
+        .unwrap();
+        let marker = read_marker(&installed.path).expect("the legacy marker is read");
+        assert_eq!(marker.skill_id, "sk_1");
+        // The legacy marker does not count as a bundle file.
+        assert_eq!(
+            read_bundle(&installed.path).unwrap().version(),
+            one.version()
+        );
+
+        let upgraded = install_bundle(root.path(), HarnessKind::Codex, "sk_1", &two).unwrap();
+        assert!(upgraded.path.join(MARKER_FILE).is_file());
+        assert!(!upgraded.path.join(".h4rn-managed").exists());
+        assert_eq!(read_marker(&upgraded.path).unwrap().version, two.version());
+
+        // Adding a harness to an unchanged legacy copy also replaces the marker.
+        std::fs::rename(
+            upgraded.path.join(MARKER_FILE),
+            upgraded.path.join(".h4rn-managed"),
+        )
+        .unwrap();
+        install_bundle(root.path(), HarnessKind::Antigravity, "sk_1", &two).unwrap();
+        assert!(upgraded.path.join(MARKER_FILE).is_file());
+        assert!(!upgraded.path.join(".h4rn-managed").exists());
+
+        let outcome = uninstall_bundle(root.path(), HarnessKind::Codex, "sk_1").unwrap();
+        assert!(outcome.found);
+    }
+
+    #[test]
+    fn version_ids_keep_the_pre_rename_manifest_format() {
+        // Changing the format would change every stored version id.
+        assert_eq!(
+            rein_protocol::legacy::LEGACY_SKILL_MANIFEST_FORMAT,
+            "h4rn-skill-manifest-v1"
         );
     }
 

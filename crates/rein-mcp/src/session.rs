@@ -368,7 +368,11 @@ fn random_session_id() -> String {
 fn random_token() -> String {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
-    format!("rein_mcp_{}", hex::encode(bytes))
+    format!(
+        "{}{}",
+        rein_protocol::legacy::LEGACY_MCP_SESSION_TOKEN_PREFIX,
+        hex::encode(bytes)
+    )
 }
 
 /// Extracts a values object from a JSON-RPC params field, tolerating `null`.
@@ -392,7 +396,7 @@ mod tests {
     fn tokens_authorise_and_revoke() {
         let registry = McpSessionRegistry::new();
         let issued = registry.issue(scope());
-        assert!(issued.token.starts_with("rein_mcp_"));
+        assert!(issued.token.starts_with("h4rn_mcp_"));
         assert!(issued.token.len() > 50);
         let authorized = registry.authorize(&issued.token).expect("live token");
         assert_eq!(authorized.scope.harness, HarnessKind::Codex);

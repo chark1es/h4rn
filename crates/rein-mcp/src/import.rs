@@ -529,6 +529,31 @@ mod tests {
     }
 
     #[test]
+    fn the_hub_s_own_entries_are_never_imported_under_either_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(
+            home.join(".claude.json"),
+            serde_json::json!({
+                "mcpServers": {
+                    "h4rn": {"type": "http", "url": "http://127.0.0.1:47800/mcp"},
+                    "rein": {"type": "http", "url": "http://127.0.0.1:47800/mcp"},
+                    "files": {"command": "node", "args": ["server.js"]}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let scan = read_native(HarnessKind::ClaudeCode, None, home).unwrap();
+        let names: Vec<&str> = scan
+            .servers
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["files"]);
+    }
+
+    #[test]
     fn codex_toml_is_read() {
         let dir = tempfile::tempdir().unwrap();
         let codex = dir.path().join(".codex");

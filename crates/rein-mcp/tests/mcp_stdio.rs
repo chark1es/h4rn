@@ -137,7 +137,7 @@ async fn missing_or_wrong_tokens_are_rejected() {
     let forged = fixture
         .client
         .post(&fixture.url)
-        .bearer_auth("rein_mcp_not-a-real-token")
+        .bearer_auth("h4rn_mcp_not-a-real-token")
         .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
         .send()
         .await

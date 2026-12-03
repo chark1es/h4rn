@@ -2630,7 +2630,13 @@ pub fn branch_exists(repo: &Path, branch: &str) -> bool {
 pub fn rein_branches(repo: &Path) -> Result<HashSet<String>, String> {
     let (out, stderr) = run_capture_with_timeout(
         repo,
-        ["for-each-ref", "--format=%(refname)", "refs/heads/rein/"],
+        [
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/rein/",
+            // Branches a 1.x daemon created (ADR-066).
+            "refs/heads/h4rn/",
+        ],
         OBSERVATION_GIT_TIMEOUT,
     )?;
     if !stderr.is_empty() {

@@ -12,8 +12,9 @@
 //! logical session id through the prologue, and the resume token travels
 //! inside the encrypted payload ([`crate::wire::Control::Open`]).
 //!
-//! The prologue is `b"rein-transport/1" || session_id`, identical on both
-//! sides, so a handshake cannot be replayed onto a different logical session.
+//! The prologue is `LEGACY_TRANSPORT_PROLOGUE || session_id` (the
+//! pre-rename prefix, ADR-066), identical on both sides, so a handshake
+//! cannot be replayed onto a different logical session.
 
 use snow::{Builder, HandshakeState, TransportState};
 
@@ -26,8 +27,9 @@ pub const PATTERN: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 /// Noise pattern for a LAN/Tailscale pairing that has no prior allowlist entry.
 pub const PATTERN_PSK: &str = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
 
-/// Domain separator for the handshake prologue.
-pub const PROLOGUE_PREFIX: &[u8] = b"rein-transport/1";
+/// Domain separator for the handshake prologue. Handshake hash input, so it
+/// keeps its pre-rename value for good (ADR-066).
+pub const PROLOGUE_PREFIX: &[u8] = rein_protocol::legacy::LEGACY_TRANSPORT_PROLOGUE;
 
 /// Location of the pairing PSK in `IKpsk2`.
 const PSK_LOCATION: u8 = 2;

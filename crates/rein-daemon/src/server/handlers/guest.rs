@@ -445,7 +445,7 @@ mod tests {
         let cookie = page
             .set_cookie
             .expect("binding cookie")
-            .strip_prefix("rein_guest=")
+            .strip_prefix("h4rn_guest=")
             .and_then(|rest| rest.split(';').next())
             .expect("cookie value")
             .to_owned();

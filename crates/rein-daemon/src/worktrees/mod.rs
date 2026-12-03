@@ -2509,7 +2509,7 @@ fn preflight(
         }
         if entry.owned
             && let Some(name) = &entry.branch
-            && name.starts_with("rein/")
+            && rein_protocol::legacy::has_managed_branch_prefix(name, "rein/")
         {
             branch = verified_branch(&repo, name)?;
         }
@@ -2639,7 +2639,7 @@ fn execute(
     let mut branch_failure = None;
     if entry.owned
         && let Some(branch) = &entry.branch
-        && branch.starts_with("rein/")
+        && rein_protocol::legacy::has_managed_branch_prefix(branch, "rein/")
     {
         // The checkout is gone (or was never there), so every failure from
         // here on is a left-behind branch, timeouts included.

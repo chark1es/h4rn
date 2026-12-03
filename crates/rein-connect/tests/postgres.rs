@@ -1257,7 +1257,7 @@ fn fake_guest_answer(
         .iter()
         .find(|(name, _)| name == "cookie")
         .map(|(_, value)| value.clone());
-    let bound = cookie.as_deref() == Some(format!("rein_guest={binding}").as_str());
+    let bound = cookie.as_deref() == Some(format!("h4rn_guest={binding}").as_str());
     // A relayed daemon scopes its cookie to the public prefix it was told
     // about, so Connect can check the path exactly.
     let prefix = request
@@ -1265,7 +1265,7 @@ fn fake_guest_answer(
         .clone()
         .unwrap_or_else(|| format!("/guest/{token}"));
     let set_cookie =
-        format!("rein_guest={binding}; Path={prefix}; HttpOnly; Secure; SameSite=Strict");
+        format!("h4rn_guest={binding}; Path={prefix}; HttpOnly; Secure; SameSite=Strict");
     let page = |state: &str| {
         format!("<html><body data-state=\"{state}\">daemon page</body></html>").into_bytes()
     };

@@ -49,7 +49,7 @@ pub const GUEST_MAX_EXCHANGE_BYTES: usize = GUEST_MAX_PENDING_BYTES as usize + 1
 pub const GUEST_CHUNK_BYTES: usize = 512 * 1024;
 
 /// Name of the cookie that binds a link to its first browser.
-pub const GUEST_COOKIE: &str = "rein_guest";
+pub const GUEST_COOKIE: &str = crate::legacy::LEGACY_GUEST_COOKIE;
 
 /// The fixed guest page.
 ///
@@ -290,7 +290,7 @@ mod tests {
         let page = guest_page_html("active");
         assert!(page.contains("data-state=\"active\""));
         assert!(!page.contains("__STATE__"));
-        assert!(!page.contains("rein_guest="));
+        assert!(!page.contains("h4rn_guest="));
     }
 
     #[test]

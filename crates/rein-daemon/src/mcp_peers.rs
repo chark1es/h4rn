@@ -20,7 +20,7 @@
 //! Wire shape on the owner's `/secure-mcp` route, after the Noise handshake:
 //!
 //! ```text
-//! B -> A   {"rein_mcp_grants": "rein-mcp-grants-1"}
+//! B -> A   {LEGACY_MCP_GRANTS_KEY: LEGACY_MCP_GRANTS_HANDSHAKE}
 //! A -> B   {"grants": [{"server": "github", "policy": {..}}]}      (a full snapshot, repeated on every change)
 //! ```
 
@@ -48,7 +48,7 @@ use crate::mcp::{TransportMcpTunnel, TunnelConnection};
 use crate::remote::{DeviceRegistry, PeerRelayConnector, RelayDialer, Role};
 
 /// Marker for the grant-discovery handshake on `/secure-mcp`.
-pub(crate) const GRANTS_HANDSHAKE: &str = "rein-mcp-grants-1";
+pub(crate) const GRANTS_HANDSHAKE: &str = rein_protocol::legacy::LEGACY_MCP_GRANTS_HANDSHAKE;
 
 /// How long B waits for the owner while establishing a grants session.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -698,7 +698,7 @@ async fn follow(
     let mut client = establish(paths.clone(), identity, peer.noise_public).await?;
     client
         .send(AppFrame::text(
-            json!({ "rein_mcp_grants": GRANTS_HANDSHAKE }).to_string(),
+            json!({ rein_protocol::legacy::LEGACY_MCP_GRANTS_KEY: GRANTS_HANDSHAKE }).to_string(),
         ))
         .await
         .map_err(|error| error.to_string())?;

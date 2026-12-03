@@ -88,7 +88,15 @@ impl PushAlert {
     /// path or credential (ADR-051, ADR-054).
     pub fn data(&self) -> BTreeMap<String, String> {
         let mut data = BTreeMap::from([
-            ("rein_alert".to_string(), "agent".to_string()),
+            (
+                rein_protocol::legacy::ALERT_FIELD.to_string(),
+                "agent".to_string(),
+            ),
+            // A 1.x phone only recognises the pre-rename marker (ADR-066).
+            (
+                rein_protocol::legacy::LEGACY_ALERT_FIELD.to_string(),
+                "agent".to_string(),
+            ),
             ("state".to_string(), self.state.as_str().to_string()),
             ("thread_id".to_string(), self.thread_id.clone()),
             ("title".to_string(), self.title.clone()),
@@ -1095,6 +1103,7 @@ mod tests {
             vec![
                 "body",
                 "count",
+                "h4rn_alert",
                 "project",
                 "rein_alert",
                 "state",
@@ -1104,6 +1113,7 @@ mod tests {
             ]
         );
         assert_eq!(data["rein_alert"], "agent");
+        assert_eq!(data["h4rn_alert"], "agent", "a 1.x phone reads this one");
         assert_eq!(data["state"], "completed");
         assert_eq!(data["project"], "proj");
         assert_eq!(data["thread_title"], "one");

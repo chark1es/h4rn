@@ -73,7 +73,7 @@ pub struct GuestHttpInput {
     /// The binding cookie is scoped to this path, so a relay-prefixed link
     /// (`/guest/<machine>/<token>`) keeps its cookie.
     pub public_prefix: Option<String>,
-    /// Value of the `rein_guest` cookie, when the browser sent one.
+    /// Value of the guest binding cookie, when the browser sent one.
     pub cookie: Option<String>,
     /// `Content-Type`, for the JSON requirement on submissions.
     pub content_type: Option<String>,
@@ -3401,7 +3401,7 @@ mod tests {
     fn the_page_never_contains_a_token() {
         let page = guest_page_html("active");
         assert!(page.contains("__STATE__") || page.contains("active"));
-        assert!(!page.contains("rein_guest="));
+        assert!(!page.contains("h4rn_guest="));
     }
 
     fn file_change_tool() -> rein_protocol::ToolCall {

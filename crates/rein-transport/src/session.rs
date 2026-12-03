@@ -84,7 +84,8 @@ impl ResumeTicket {
     /// Serialises the ticket for persistence.
     pub fn encode(&self) -> String {
         format!(
-            "rein-resume-1:{}:{}",
+            "{}:{}:{}",
+            rein_protocol::legacy::LEGACY_RESUME_PREFIX,
             hex::encode(self.session_id),
             hex::encode(self.token)
         )
@@ -93,7 +94,7 @@ impl ResumeTicket {
     /// Parses [`Self::encode`] output.
     pub fn decode(value: &str) -> Result<Self, SessionError> {
         let mut parts = value.trim().split(':');
-        if parts.next() != Some("rein-resume-1") {
+        if parts.next() != Some(rein_protocol::legacy::LEGACY_RESUME_PREFIX) {
             return Err(SessionError::BadTicket);
         }
         let session = parts.next().ok_or(SessionError::BadTicket)?;

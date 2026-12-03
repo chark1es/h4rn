@@ -287,7 +287,7 @@ mod tests {
         store.put("mcp/srv/env/TOKEN", "ghp_very_secret").unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("ghp_very_secret"));
-        assert!(raw.starts_with("rein-encv1:"));
+        assert!(raw.starts_with("h4rn-encv1:"));
         // Re-opening reads the same value.
         let reopened = EncryptedFileSecretStore::open(&path).unwrap();
         assert_eq!(

@@ -27,8 +27,9 @@ pub const MAX_BUNDLE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Hard cap on the number of files.
 pub const MAX_FILES: usize = 512;
-/// Canonical manifest format tag; changing it changes every version id.
-const MANIFEST_FORMAT: &str = "rein-skill-manifest-v1";
+/// Canonical manifest format tag; changing it changes every version id, so
+/// it keeps its pre-rename value (ADR-066).
+const MANIFEST_FORMAT: &str = rein_protocol::legacy::LEGACY_SKILL_MANIFEST_FORMAT;
 
 /// A version's files and manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,7 +183,11 @@ fn walk(
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name == MARKER_FILE || name == ".git" || name == ".DS_Store" {
+        if name == MARKER_FILE
+            || name == rein_protocol::legacy::LEGACY_SKILL_MARKER_FILE
+            || name == ".git"
+            || name == ".DS_Store"
+        {
             continue;
         }
         let file_type = entry.file_type()?;

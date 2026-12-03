@@ -345,7 +345,7 @@ async fn a_fake_session_receives_a_token_bound_to_its_thread() {
         .find(|injection| injection.endpoint.as_deref() == Some(daemon.mcp_url().as_str()))
         .expect("the daemon injected its own hub endpoint");
     let token = injection.token.as_deref().expect("a session token");
-    assert!(token.starts_with("rein_mcp_"));
+    assert!(token.starts_with("h4rn_mcp_"));
     assert!(!token.is_empty(), "the token must not be blank");
 
     let client = http();
@@ -689,7 +689,7 @@ async fn oauth_pkce_grants_the_approved_level_and_stores_hashes() {
         "read_only",
     )
     .await;
-    assert!(read_token.starts_with("rein_at_"));
+    assert!(read_token.starts_with("h4rn_at_"));
     let tools = list_tools(&client, &daemon.outside_url(), &read_token).await;
     assert!(tools.contains(&"list_projects".to_owned()));
     assert!(!tools.contains(&"start_thread".to_owned()));
@@ -2549,7 +2549,7 @@ async fn a_garbage_token_does_not_wait_on_an_admitted_rpc() {
         .expect("the request was never admitted");
 
     // Not a token any sign-in issued, built here rather than committed.
-    let garbage = format!("rein_at_{}", "garbage-value");
+    let garbage = format!("h4rn_at_{}", "garbage-value");
     let answered = tokio::time::timeout(
         Duration::from_secs(1),
         daemon.outside.revoke_token(&garbage),
@@ -3168,9 +3168,9 @@ async fn the_mcp_endpoint_refuses_another_site_and_json_rpc_batches() {
 
 #[tokio::test]
 async fn get_thread_redacts_rein_and_forge_credentials() {
-    let access_placeholder = format!("{}{}", "rein_at_", "TESTVALUE0123456789");
+    let access_placeholder = format!("{}{}", "h4rn_at_", "TESTVALUE0123456789");
     let forge_placeholder = format!("{}{}", "ghp_", "TESTVALUE0123456789");
-    let hub_placeholder = format!("{}{}", "rein_mcp_", "TESTVALUE0123456789");
+    let hub_placeholder = format!("{}{}", "h4rn_mcp_", "TESTVALUE0123456789");
     let text = format!("here they are: {access_placeholder} {forge_placeholder} {hub_placeholder}");
     let daemon = boot_with(
         FakeHarness::with_events(vec![
@@ -4603,7 +4603,7 @@ async fn a_wildcard_primary_bind_serves_mcp_to_loopback_only() {
     ] {
         let response = client
             .post(format!("{base}{path}"))
-            .bearer_auth("rein_at_unknown")
+            .bearer_auth("h4rn_at_unknown")
             .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}}))
             .send()
             .await
@@ -4629,7 +4629,7 @@ async fn a_wildcard_primary_bind_serves_mcp_to_loopback_only() {
     assert_eq!(response.status(), StatusCode::OK);
     let response = http()
         .post(loopback.mcp_url())
-        .bearer_auth("rein_at_unknown")
+        .bearer_auth("h4rn_at_unknown")
         .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}}))
         .send()
         .await

@@ -1006,20 +1006,36 @@ async fn upgrade_inner(
     let proof = query
         .proof
         .clone()
-        .or_else(|| header(&headers, "x-rein-proof"))
+        .or_else(|| {
+            crate::api::proof_header(
+                &headers,
+                rein_protocol::legacy::PROOF_HEADER,
+                rein_protocol::legacy::LEGACY_PROOF_HEADER,
+            )
+        })
         .ok_or_else(|| AppError::unauthorized("proof_required", "the relay needs a DPoP proof"))?;
     let timestamp = match query.timestamp {
         Some(timestamp) => timestamp,
-        None => header(&headers, "x-rein-timestamp")
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| {
-                AppError::unauthorized("proof_required", "the relay needs a proof timestamp")
-            })?,
+        None => crate::api::proof_header(
+            &headers,
+            rein_protocol::legacy::TIMESTAMP_HEADER,
+            rein_protocol::legacy::LEGACY_TIMESTAMP_HEADER,
+        )
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| {
+            AppError::unauthorized("proof_required", "the relay needs a proof timestamp")
+        })?,
     };
     let nonce = query
         .nonce
         .clone()
-        .or_else(|| header(&headers, "x-rein-nonce"))
+        .or_else(|| {
+            crate::api::proof_header(
+                &headers,
+                rein_protocol::legacy::NONCE_HEADER,
+                rein_protocol::legacy::LEGACY_NONCE_HEADER,
+            )
+        })
         .ok_or_else(|| AppError::unauthorized("proof_required", "the relay needs a proof nonce"))?;
 
     let claims = crate::jwt::verify_access_token(&state.keystore, &token, Utc::now())?;
@@ -1556,13 +1572,6 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .map(ToOwned::to_owned)
-}
-
-fn header(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
         .map(ToOwned::to_owned)
 }
 

@@ -192,7 +192,14 @@ pub const APNS_MAX_PAYLOAD_BYTES: usize = 4096;
 /// The record keys every iOS payload carries (ADR-052).
 ///
 /// `title` and `body` are not repeated: they are the alert itself.
-pub const IOS_CUSTOM_FIELDS: &[&str] = &["rein_alert", "state", "thread_id", "count"];
+pub const IOS_CUSTOM_FIELDS: &[&str] = &[
+    rein_protocol::legacy::ALERT_FIELD,
+    // A 1.x phone's extension only recognises the pre-rename marker (ADR-066).
+    rein_protocol::legacy::LEGACY_ALERT_FIELD,
+    "state",
+    "thread_id",
+    "count",
+];
 
 /// The keys the iOS extension words an alert from (ADR-054, ADR-055).
 ///
@@ -501,6 +508,7 @@ mod tests {
             package_name: Some("dev.rein.app"),
             data: BTreeMap::from([
                 ("rein_alert".to_string(), "agent".to_string()),
+                ("h4rn_alert".to_string(), "agent".to_string()),
                 ("state".to_string(), "approval".to_string()),
                 ("thread_id".to_string(), "th_one".to_string()),
                 ("title".to_string(), "Fix the thing".to_string()),
@@ -520,6 +528,7 @@ mod tests {
             package_name: None,
             data: BTreeMap::from([
                 ("rein_alert".to_string(), "agent".to_string()),
+                ("h4rn_alert".to_string(), "agent".to_string()),
                 ("state".to_string(), "completed".to_string()),
                 ("thread_id".to_string(), String::new()),
                 (
@@ -585,6 +594,7 @@ mod tests {
         assert_eq!(payload["count"], "1");
         assert_eq!(payload["state"], "approval");
         assert_eq!(payload["rein_alert"], "agent");
+        assert_eq!(payload["h4rn_alert"], "agent");
         assert_eq!(payload["project"], "rein");
         assert_eq!(payload["thread_title"], "Fix the thing");
         // The title and body are not duplicated as custom data.

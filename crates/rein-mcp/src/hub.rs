@@ -624,8 +624,14 @@ impl McpHub {
     /// Adds or updates a server.
     pub async fn upsert(&self, input: McpServerInput) -> Result<McpServerView, HubError> {
         let name = names::normalise_server_name(&input.name);
-        names::validate_server_name(&name)?;
         let existing = self.registry.get(&name).await?;
+        match names::validate_server_name(&name) {
+            Ok(()) => {}
+            // 1.x allowed a server named `rein`; one saved then stays
+            // editable under its name (ADR-066). New ones are refused.
+            Err(names::NameError::Reserved(_)) if existing.is_some() => {}
+            Err(error) => return Err(error.into()),
+        }
         let now = Utc::now();
         let record = if let Some(existing) = &existing {
             ServerRecord {
@@ -1472,6 +1478,9 @@ fn required_url(url: &str) -> Result<String, HubError> {
     Ok(trimmed.to_owned())
 }
 
+/// The resource link prefix a 1.x hub handed out.
+const LEGACY_RESOURCE_SCHEME: &str = "h4rn-resource://";
+
 /// Encodes an upstream resource URI so it is unambiguous in the flat list.
 pub fn encode_resource_uri(server: &str, uri: &str) -> String {
     format!("rein-resource://{server}/{}", hex::encode(uri))
@@ -1479,7 +1488,10 @@ pub fn encode_resource_uri(server: &str, uri: &str) -> String {
 
 /// Reverses [`encode_resource_uri`].
 pub fn decode_resource_uri(qualified: &str) -> Option<(String, String)> {
-    let rest = qualified.strip_prefix("rein-resource://")?;
+    // A resource link an agent got from a 1.x hub keeps resolving (ADR-066).
+    let rest = qualified
+        .strip_prefix("rein-resource://")
+        .or_else(|| qualified.strip_prefix(LEGACY_RESOURCE_SCHEME))?;
     let (server, encoded) = rest.split_once('/')?;
     let uri = String::from_utf8(hex::decode(encoded).ok()?).ok()?;
     Some((server.to_owned(), uri))
@@ -1690,6 +1702,12 @@ mod tests {
             Some(("files".into(), uri.into()))
         );
         assert_eq!(decode_resource_uri("file:///tmp/x"), None);
+        // A link a 1.x hub handed out still resolves.
+        let legacy = encoded.replacen("rein-resource://", "h4rn-resource://", 1);
+        assert_eq!(
+            decode_resource_uri(&legacy),
+            Some(("files".into(), uri.into()))
+        );
     }
 
     #[test]

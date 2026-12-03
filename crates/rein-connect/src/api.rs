@@ -259,14 +259,21 @@ fn cors_layer(config: &Config) -> Option<CorsLayer> {
                 AUTHORIZATION,
                 CONTENT_TYPE,
                 ORIGIN,
-                HeaderName::from_static("x-rein-proof"),
-                HeaderName::from_static("x-rein-timestamp"),
-                HeaderName::from_static("x-rein-nonce"),
+                HeaderName::from_static(rein_protocol::legacy::PROOF_HEADER),
+                HeaderName::from_static(rein_protocol::legacy::TIMESTAMP_HEADER),
+                HeaderName::from_static(rein_protocol::legacy::NONCE_HEADER),
+                // 1.x apps send the pre-rename names (ADR-066).
+                HeaderName::from_static(rein_protocol::legacy::LEGACY_PROOF_HEADER),
+                HeaderName::from_static(rein_protocol::legacy::LEGACY_TIMESTAMP_HEADER),
+                HeaderName::from_static(rein_protocol::legacy::LEGACY_NONCE_HEADER),
             ])
             // The machine list's filter marker tells the client whether an
             // older relay ignored `?linked=true`; a browser cannot read it
             // without being allowed to see it cross-origin.
-            .expose_headers([HeaderName::from_static(MACHINES_FILTER_HEADER)]),
+            .expose_headers([
+                HeaderName::from_static(MACHINES_FILTER_HEADER),
+                HeaderName::from_static(rein_protocol::legacy::LEGACY_MACHINES_FILTER_HEADER),
+            ]),
     )
 }
 
@@ -361,15 +368,25 @@ impl FromRequestParts<AppState> for Authed {
         let token = bearer(&parts.headers).ok_or_else(|| {
             AppError::unauthorized("token_required", "an access token is required")
         })?;
-        let proof = header(&parts.headers, "x-rein-proof")
-            .ok_or_else(|| AppError::unauthorized("proof_required", "a DPoP proof is required"))?;
-        let timestamp: i64 = header(&parts.headers, "x-rein-timestamp")
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| {
-                AppError::unauthorized("proof_required", "a proof timestamp is required")
-            })?;
-        let nonce = header(&parts.headers, "x-rein-nonce")
-            .ok_or_else(|| AppError::unauthorized("proof_required", "a proof nonce is required"))?;
+        let proof = proof_header(
+            &parts.headers,
+            rein_protocol::legacy::PROOF_HEADER,
+            rein_protocol::legacy::LEGACY_PROOF_HEADER,
+        )
+        .ok_or_else(|| AppError::unauthorized("proof_required", "a DPoP proof is required"))?;
+        let timestamp: i64 = proof_header(
+            &parts.headers,
+            rein_protocol::legacy::TIMESTAMP_HEADER,
+            rein_protocol::legacy::LEGACY_TIMESTAMP_HEADER,
+        )
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| AppError::unauthorized("proof_required", "a proof timestamp is required"))?;
+        let nonce = proof_header(
+            &parts.headers,
+            rein_protocol::legacy::NONCE_HEADER,
+            rein_protocol::legacy::LEGACY_NONCE_HEADER,
+        )
+        .ok_or_else(|| AppError::unauthorized("proof_required", "a proof nonce is required"))?;
 
         let claims = crate::jwt::verify_access_token(&state.keystore, &token, Utc::now())?;
         let Authenticated {
@@ -456,6 +473,12 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
         .get(name)
         .and_then(|value| value.to_str().ok())
         .map(ToOwned::to_owned)
+}
+
+/// A DPoP header by its rein name, else by the name 1.x clients send
+/// (ADR-066). The header name is not part of the signed proof.
+pub(crate) fn proof_header(headers: &HeaderMap, name: &str, legacy: &str) -> Option<String> {
+    header(headers, name).or_else(|| header(headers, legacy))
 }
 
 fn user_agent(headers: &HeaderMap) -> Option<String> {
@@ -1426,13 +1449,18 @@ struct MachineListQuery {
 /// account. A client cannot tell that answer from a filtered one by the body
 /// alone, so a relay that honours the filter says so; its absence means the
 /// list is the whole account, not this device's links.
-const MACHINES_FILTER_HEADER: &str = "x-rein-machine-filter";
+const MACHINES_FILTER_HEADER: &str = rein_protocol::legacy::MACHINES_FILTER_HEADER;
 
 fn machine_list_headers(linked: bool) -> HeaderMap {
     let mut headers = HeaderMap::new();
     if linked {
         headers.insert(
             HeaderName::from_static(MACHINES_FILTER_HEADER),
+            HeaderValue::from_static("linked"),
+        );
+        // A 1.x app only knows the pre-rename marker (ADR-066).
+        headers.insert(
+            HeaderName::from_static(rein_protocol::legacy::LEGACY_MACHINES_FILTER_HEADER),
             HeaderValue::from_static("linked"),
         );
     }
@@ -2102,7 +2130,11 @@ fn validate_skill_entry(entry: &SkillSyncEntry) -> Result<()> {
 }
 
 fn skill_aad(user_id: Uuid, skill_id: &str, version: &str) -> Vec<u8> {
-    format!("rein-connect/skills/{user_id}/{skill_id}/{version}").into_bytes()
+    format!(
+        "{}{user_id}/{skill_id}/{version}",
+        rein_protocol::legacy::LEGACY_CONNECT_SKILL_AAD_PREFIX
+    )
+    .into_bytes()
 }
 
 fn skill_etag(
@@ -2296,7 +2328,7 @@ async fn guest_page(
     Ok(guest_page_response(cookie, state))
 }
 
-/// The value of the browser's `rein_guest` cookie, if it has one.
+/// The value of the browser's guest binding cookie, if it has one.
 ///
 /// Only the guest cookie is forwarded to the daemon; every other cookie in the
 /// request stays on Connect's origin. One parser serves both the page request
@@ -3205,7 +3237,7 @@ fn forwarded_guest_headers(
     forwarded
 }
 
-/// The `rein_guest` cookie from a request, ignoring every other cookie.
+/// The guest binding cookie from a request, ignoring every other cookie.
 fn guest_only_cookie(headers: &HeaderMap) -> Option<String> {
     guest_cookie_value(headers).map(|value| format!("{}={value}", rein_protocol::GUEST_COOKIE))
 }
@@ -3323,6 +3355,38 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("linked")
         );
+        assert_eq!(
+            machine_list_headers(true)
+                .get("x-h4rn-machine-filter")
+                .and_then(|value| value.to_str().ok()),
+            Some("linked"),
+            "a 1.x app reads the pre-rename marker"
+        );
+    }
+
+    #[test]
+    fn proof_headers_are_read_under_either_name() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-h4rn-proof", HeaderValue::from_static("old"));
+        assert_eq!(
+            proof_header(
+                &headers,
+                rein_protocol::legacy::PROOF_HEADER,
+                rein_protocol::legacy::LEGACY_PROOF_HEADER
+            )
+            .as_deref(),
+            Some("old")
+        );
+        headers.insert("x-rein-proof", HeaderValue::from_static("new"));
+        assert_eq!(
+            proof_header(
+                &headers,
+                rein_protocol::legacy::PROOF_HEADER,
+                rein_protocol::legacy::LEGACY_PROOF_HEADER
+            )
+            .as_deref(),
+            Some("new")
+        );
     }
 
     #[test]
@@ -3370,7 +3434,7 @@ mod tests {
                 // cookie here; Connect must not emit both.
                 (
                     "set-cookie".into(),
-                    "rein_guest=binding_1; HttpOnly; Secure; SameSite=Strict; Path=/guest/machine_1/token"
+                    "h4rn_guest=binding_1; HttpOnly; Secure; SameSite=Strict; Path=/guest/machine_1/token"
                         .into(),
                 ),
             ],
@@ -3378,7 +3442,7 @@ mod tests {
             // The daemon scopes its own cookie to the public prefix the relay
             // told it about, so Connect can check it exactly.
             set_cookie: Some(
-                "rein_guest=binding_1; HttpOnly; Secure; SameSite=Strict; Path=/guest/machine_1/token; Max-Age=86400"
+                "h4rn_guest=binding_1; HttpOnly; Secure; SameSite=Strict; Path=/guest/machine_1/token; Max-Age=86400"
                     .into(),
             ),
         };
@@ -3426,7 +3490,7 @@ mod tests {
     fn only_a_complete_binding_cookie_is_rebuilt() {
         let prefix = "/guest/machine_1/token";
         let good = rebuild_guest_cookie(
-            "rein_guest=binding_1; HttpOnly; Secure; SameSite=Strict; Path=/guest/machine_1/token",
+            "h4rn_guest=binding_1; HttpOnly; Secure; SameSite=Strict; Path=/guest/machine_1/token",
             prefix,
             true,
         );
@@ -3438,19 +3502,19 @@ mod tests {
             ),
             (
                 "the daemon's internal path",
-                "rein_guest=1; HttpOnly; Secure; SameSite=Strict; Path=/guest/token",
+                "h4rn_guest=1; HttpOnly; Secure; SameSite=Strict; Path=/guest/token",
             ),
             (
                 "a missing HttpOnly",
-                "rein_guest=1; Secure; SameSite=Strict; Path=/guest/machine_1/token",
+                "h4rn_guest=1; Secure; SameSite=Strict; Path=/guest/machine_1/token",
             ),
             (
                 "a missing Secure",
-                "rein_guest=1; HttpOnly; SameSite=Strict; Path=/guest/machine_1/token",
+                "h4rn_guest=1; HttpOnly; SameSite=Strict; Path=/guest/machine_1/token",
             ),
             (
                 "a lax SameSite",
-                "rein_guest=1; HttpOnly; Secure; SameSite=Lax; Path=/guest/machine_1/token",
+                "h4rn_guest=1; HttpOnly; Secure; SameSite=Lax; Path=/guest/machine_1/token",
             ),
         ] {
             assert!(
@@ -3465,7 +3529,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(
             axum::http::header::COOKIE,
-            HeaderValue::from_static("rein_session=secret; rein_guest=guest_1"),
+            HeaderValue::from_static("connect_session=secret; h4rn_guest=guest_1"),
         );
         headers.insert(
             axum::http::header::CONTENT_TYPE,
@@ -3477,7 +3541,7 @@ mod tests {
                 .iter()
                 .find(|(name, _)| name == "cookie")
                 .map(|(_, value)| value.as_str()),
-            Some("rein_guest=guest_1")
+            Some("h4rn_guest=guest_1")
         );
         assert!(
             forwarded.iter().all(|(_, value)| !value.contains("secret")),
@@ -3996,7 +4060,7 @@ mod tests {
                 .iter()
                 .find(|(name, _)| name == "cookie")
                 .map(|(_, value)| value.as_str()),
-            Some("rein_guest=binding_value"),
+            Some("h4rn_guest=binding_value"),
             "a bound browser's cookie was not forwarded with the page request"
         );
         let fresh = page_request("req_2", Uuid::nil(), "token_abc", None);
@@ -4011,7 +4075,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(
             axum::http::header::COOKIE,
-            HeaderValue::from_static("session=secret; rein_guest=binding_value"),
+            HeaderValue::from_static("session=secret; h4rn_guest=binding_value"),
         );
         assert_eq!(
             guest_binding_cookie(&headers).as_deref(),
@@ -4031,11 +4095,11 @@ mod tests {
     #[test]
     fn the_link_scoped_guest_cookie_wins_over_a_broader_duplicate() {
         // Browsers list the longest matching path first, so the link's own
-        // binding comes before any broader `rein_guest` cookie.
+        // binding comes before any broader guest binding cookie.
         let mut headers = HeaderMap::new();
         headers.insert(
             axum::http::header::COOKIE,
-            HeaderValue::from_static("rein_guest=link_binding; session=x; rein_guest=broader"),
+            HeaderValue::from_static("h4rn_guest=link_binding; session=x; h4rn_guest=broader"),
         );
         assert_eq!(
             guest_binding_cookie(&headers).as_deref(),
@@ -4043,7 +4107,7 @@ mod tests {
         );
         assert_eq!(
             guest_only_cookie(&headers).as_deref(),
-            Some("rein_guest=link_binding")
+            Some("h4rn_guest=link_binding")
         );
     }
 }

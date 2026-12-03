@@ -822,10 +822,11 @@ impl PairingPayload {
         format!("rein://pair?{}", query.finish())
     }
 
-    /// Parses an `rein://pair?...` string.
+    /// Parses a `rein://pair?...` string. The `h4rn://pair?...` links and QR
+    /// codes 1.x relays and daemons printed parse the same way (ADR-066).
     pub fn parse(value: &str) -> Result<Self, PairingPayloadError> {
         let url = url::Url::parse(value).map_err(|_| PairingPayloadError::InvalidUrl)?;
-        if url.scheme() != "rein" || url.host_str() != Some("pair") {
+        if !crate::legacy::is_app_scheme(url.scheme()) || url.host_str() != Some("pair") {
             return Err(PairingPayloadError::InvalidScheme);
         }
         let mut params: BTreeMap<String, String> = BTreeMap::new();
@@ -1324,6 +1325,9 @@ mod tests {
         assert!(url.starts_with("rein://pair?c=https%3A%2F%2Fconnect.example.com&"));
         let parsed = PairingPayload::parse(&url).unwrap();
         assert_eq!(parsed, payload);
+        // A link a 1.x relay printed still pairs.
+        let legacy = url.replacen("rein://", "h4rn://", 1);
+        assert_eq!(PairingPayload::parse(&legacy).unwrap(), payload);
     }
 
     #[test]

@@ -343,7 +343,7 @@ impl Browser {
     async fn get(&self, suffix: &str) -> (reqwest::StatusCode, Option<String>, Vec<u8>) {
         let mut request = self.client.get(format!("{}{suffix}", self.base));
         if let Some(cookie) = &self.cookie {
-            request = request.header("cookie", format!("rein_guest={cookie}"));
+            request = request.header("cookie", format!("h4rn_guest={cookie}"));
         }
         let response = request.send().await.expect("guest GET");
         let status = response.status();
@@ -355,7 +355,7 @@ impl Browser {
                 value
                     .split(';')
                     .next()
-                    .and_then(|pair| pair.strip_prefix("rein_guest="))
+                    .and_then(|pair| pair.strip_prefix("h4rn_guest="))
                     .map(str::to_owned)
             });
         let body = response.bytes().await.expect("body").to_vec();
@@ -368,7 +368,7 @@ impl Browser {
             .post(format!("{}{suffix}", self.base))
             .json(body);
         if let Some(cookie) = &self.cookie {
-            request = request.header("cookie", format!("rein_guest={cookie}"));
+            request = request.header("cookie", format!("h4rn_guest={cookie}"));
         }
         let response = request.send().await.expect("guest POST");
         let status = response.status().as_u16();
@@ -1100,7 +1100,7 @@ async fn a_cross_origin_or_form_post_is_refused() {
         .header("origin", "https://evil.example")
         .header(
             "cookie",
-            format!("rein_guest={}", browser.cookie.clone().unwrap()),
+            format!("h4rn_guest={}", browser.cookie.clone().unwrap()),
         )
         .json(&message)
         .send()
@@ -1113,7 +1113,7 @@ async fn a_cross_origin_or_form_post_is_refused() {
         .post(format!("{}{prefix}/messages", base))
         .header(
             "cookie",
-            format!("rein_guest={}", browser.cookie.clone().unwrap()),
+            format!("h4rn_guest={}", browser.cookie.clone().unwrap()),
         )
         .form(&[("text", "a form")])
         .send()
@@ -1796,7 +1796,7 @@ async fn a_full_pending_budget_refuses_an_upload_before_its_body_is_buffered() {
     let cookie = browser.cookie.clone().expect("binding cookie");
     let mut stream = TcpStream::connect(daemon.addr).await.expect("connect");
     let headers = format!(
-        "POST /guest/{token}/messages HTTP/1.1\r\nHost: {}\r\nCookie: rein_guest={cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "POST /guest/{token}/messages HTTP/1.1\r\nHost: {}\r\nCookie: h4rn_guest={cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         daemon.addr,
         10 * 1024 * 1024
     );
@@ -1844,7 +1844,7 @@ async fn a_submission_survives_the_browser_disconnecting_mid_write() {
         .pause_next_submit(rein_daemon::guest::SubmitPhase::AfterReserve);
     let mut stream = TcpStream::connect(daemon.addr).await.expect("connect");
     let request = format!(
-        "POST /guest/{token}/messages HTTP/1.1\r\nHost: {}\r\nCookie: rein_guest={cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /guest/{token}/messages HTTP/1.1\r\nHost: {}\r\nCookie: h4rn_guest={cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         daemon.addr,
         body.len()
     );
@@ -2000,7 +2000,7 @@ async fn a_relay_prefix_scopes_the_cookie_and_works_twice() {
     assert!(cookie.contains("SameSite=Strict"), "{cookie}");
     assert!(cookie.contains("Secure"), "{cookie}");
     let value = cookie
-        .strip_prefix("rein_guest=")
+        .strip_prefix("h4rn_guest=")
         .and_then(|rest| rest.split(';').next())
         .expect("cookie value")
         .to_owned();

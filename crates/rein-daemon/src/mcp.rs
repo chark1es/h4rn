@@ -51,7 +51,8 @@ use crate::remote::{RemoteAudit, SessionOrigin};
 use crate::threads::{McpSession, McpSessionProvider};
 
 /// Version marker for the internal tunnel handshake.
-const TUNNEL_HANDSHAKE: &str = "rein-mcp-tunnel-1";
+/// Kept from before the rename: a 1.x peer expects it (ADR-066).
+const TUNNEL_HANDSHAKE: &str = rein_protocol::legacy::LEGACY_MCP_TUNNEL_HANDSHAKE;
 
 /// Maps a failed outside-agent revocation to the protocol.
 ///
@@ -552,7 +553,11 @@ impl McpService {
             let _ = sender.send(AppFrame::text(error.response(Value::Null).to_string()));
             return;
         };
-        if value.get("rein_mcp_grants").and_then(Value::as_str) == Some(GRANTS_HANDSHAKE) {
+        if value
+            .get(rein_protocol::legacy::LEGACY_MCP_GRANTS_KEY)
+            .and_then(Value::as_str)
+            == Some(GRANTS_HANDSHAKE)
+        {
             let registry = self.devices();
             let verified = machine.clone();
             serve_grants(
@@ -569,7 +574,11 @@ impl McpService {
             .await;
             return;
         }
-        if value.get("rein_mcp_tunnel").and_then(Value::as_str) != Some(TUNNEL_HANDSHAKE) {
+        if value
+            .get(rein_protocol::legacy::LEGACY_MCP_TUNNEL_KEY)
+            .and_then(Value::as_str)
+            != Some(TUNNEL_HANDSHAKE)
+        {
             return;
         }
         let Some(server) = value.get("server").and_then(Value::as_str) else {
@@ -1121,7 +1130,7 @@ mod tunnel {
             .map_err(UpstreamError::Unavailable)?;
 
             let handshake = json!({
-                "rein_mcp_tunnel": TUNNEL_HANDSHAKE,
+                rein_protocol::legacy::LEGACY_MCP_TUNNEL_KEY: TUNNEL_HANDSHAKE,
                 "server": server,
                 "machine": self.connection.machine.as_str(),
                 "device_id": self.connection.device_id,

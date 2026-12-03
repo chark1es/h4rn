@@ -51,7 +51,11 @@ pub fn validate_server_name(name: &str) -> Result<(), NameError> {
     if trimmed.contains(SEPARATOR) {
         return Err(NameError::ContainsSeparator);
     }
-    if trimmed.eq_ignore_ascii_case(super::HUB_SERVER_NAME) {
+    // The pre-rename hub name stays reserved: agents' configs and thread
+    // history from 1.x still name the hub's own tools with it (ADR-066).
+    if trimmed.eq_ignore_ascii_case(super::HUB_SERVER_NAME)
+        || trimmed.eq_ignore_ascii_case(rein_protocol::legacy::LEGACY_MCP_SERVER_NAME)
+    {
         return Err(NameError::Reserved(trimmed.to_owned()));
     }
     let mut chars = trimmed.chars();
@@ -145,7 +149,11 @@ mod tests {
         );
         assert_eq!(
             validate_server_name("rein"),
-            Err(NameError::Reserved("rein".into()))
+            Err(NameError::Reserved("rein".into())),
+        );
+        assert_eq!(
+            validate_server_name("h4rn"),
+            Err(NameError::Reserved("h4rn".into()))
         );
         assert_eq!(validate_server_name("-bad"), Err(NameError::Invalid));
         assert_eq!(validate_server_name("bad space"), Err(NameError::Invalid));

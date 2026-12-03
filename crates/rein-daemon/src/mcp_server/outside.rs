@@ -1034,7 +1034,9 @@ fn recent_messages(events: &[rein_protocol::Event], limit: usize) -> Vec<Message
 /// without a client ever choosing the wrong handler: harness tokens stay on
 /// the hub, OAuth tokens reach the outside tool set.
 pub fn is_outside_request(headers: &HeaderMap) -> bool {
-    bearer_token(headers).is_some_and(|token| token.starts_with("rein_at_"))
+    bearer_token(headers).is_some_and(|token| {
+        token.starts_with(rein_protocol::legacy::LEGACY_OAUTH_ACCESS_TOKEN_PREFIX)
+    })
 }
 
 pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {

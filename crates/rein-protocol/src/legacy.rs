@@ -1,0 +1,308 @@
+//! Names left over from before the rename to rein (ADR-066).
+//!
+//! rein was called h4rn up to 1.3. Installs, pairings, tokens and settings
+//! made by h4rn carry over, and the desktop app, daemons, phone and relay
+//! update at different times, so a few of the old names stay. Every one of
+//! them lives in this module, and each says which kind it is:
+//!
+//! - **Permanent.** Part of a signature, MAC or hash input, or of a stored
+//!   token or file format. Changing it would invalidate existing pairings,
+//!   tokens, sessions or encrypted files, so it keeps the old value for good.
+//! - **Accepted.** Still read, so an older peer or a value an older version
+//!   stored keeps working. New code writes the rein name. The ADR-066 table
+//!   says when each fallback can be removed.
+//! - **Sent.** Still sent beside, or instead of, the rein name, because an
+//!   older peer only understands the old one.
+
+use std::ffi::OsString;
+
+/// The product's former name, for messages that mention it.
+pub const LEGACY_NAME: &str = "h4rn";
+
+// ---------------------------------------------------------------------------
+// Environment variables (accepted)
+// ---------------------------------------------------------------------------
+
+/// Prefix of every rein environment variable.
+pub const ENV_PREFIX: &str = "REIN_";
+
+/// Prefix the same variables had before the rename. Accepted.
+pub const LEGACY_ENV_PREFIX: &str = "H4RN_";
+
+/// The pre-rename name of a `REIN_*` variable, if it has one.
+pub fn legacy_env_name(name: &str) -> Option<String> {
+    name.strip_prefix(ENV_PREFIX)
+        .map(|rest| format!("{LEGACY_ENV_PREFIX}{rest}"))
+}
+
+/// Reads a `REIN_*` variable, falling back to its `H4RN_*` name when unset.
+pub fn env_var_os(name: &str) -> Option<OsString> {
+    std::env::var_os(name).or_else(|| legacy_env_name(name).and_then(std::env::var_os))
+}
+
+/// [`env_var_os`] as UTF-8; a value that is not UTF-8 reads as unset.
+pub fn env_var(name: &str) -> Option<String> {
+    env_var_os(name).and_then(|value| value.into_string().ok())
+}
+
+/// Pairs of (legacy, rein) names for every `H4RN_*` variable that is set
+/// while its `REIN_*` counterpart is not.
+pub fn legacy_env_to_promote() -> Vec<(OsString, OsString)> {
+    let mut pairs = Vec::new();
+    for (key, _) in std::env::vars_os() {
+        let Some(name) = key.to_str() else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix(LEGACY_ENV_PREFIX) else {
+            continue;
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        let new = OsString::from(format!("{ENV_PREFIX}{rest}"));
+        if std::env::var_os(&new).is_none() {
+            pairs.push((key.clone(), new));
+        }
+    }
+    pairs.sort();
+    pairs
+}
+
+/// Copies every set `H4RN_*` variable to its unset `REIN_*` name.
+///
+/// A process calls this once, first thing in `main`, so every later read of a
+/// `REIN_*` variable (clap's `env`, `option_env`-free runtime reads, child
+/// processes) sees a value set under the old name. A `REIN_*` value always
+/// wins. Returns the legacy names that were copied, so the caller can log one
+/// deprecation warning per name once logging is up (names only, never
+/// values).
+///
+/// # Safety
+///
+/// Mutates the process environment: call it before any other thread exists
+/// (`std::env::set_var`'s contract).
+pub unsafe fn promote_legacy_env() -> Vec<String> {
+    let mut promoted = Vec::new();
+    for (legacy, new) in legacy_env_to_promote() {
+        if let Some(value) = std::env::var_os(&legacy) {
+            // SAFETY: the caller guarantees no other thread exists yet.
+            unsafe { std::env::set_var(&new, value) };
+            promoted.push(legacy.to_string_lossy().into_owned());
+        }
+    }
+    promoted
+}
+
+/// The log line for a promoted variable. Names only, never the value.
+pub fn env_deprecation_message(legacy: &str) -> String {
+    let new = legacy
+        .strip_prefix(LEGACY_ENV_PREFIX)
+        .map(|rest| format!("{ENV_PREFIX}{rest}"))
+        .unwrap_or_else(|| legacy.to_owned());
+    format!(
+        "{legacy} is deprecated; rename it to {new} (rein reads {legacy} only while {new} is unset)"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Deep links (accepted)
+// ---------------------------------------------------------------------------
+
+/// The app's URL scheme.
+pub const SCHEME: &str = "rein";
+
+/// The scheme h4rn 1.x registered and printed in pairing links, QR codes and
+/// the OAuth redirect (`h4rn://pair`, `h4rn://connect`, `h4rn://callback`).
+/// Still registered and accepted.
+pub const LEGACY_SCHEME: &str = "h4rn";
+
+/// Whether `scheme` (without `://`) is one of the app's schemes.
+pub fn is_app_scheme(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case(SCHEME) || scheme.eq_ignore_ascii_case(LEGACY_SCHEME)
+}
+
+/// The same link with the rein scheme when it used the legacy one.
+pub fn with_current_scheme(link: &str) -> std::borrow::Cow<'_, str> {
+    let prefix = format!("{LEGACY_SCHEME}://");
+    match link.get(..prefix.len()) {
+        Some(head) if head.eq_ignore_ascii_case(&prefix) => {
+            std::borrow::Cow::Owned(format!("{SCHEME}://{}", &link[prefix.len()..]))
+        }
+        _ => std::borrow::Cow::Borrowed(link),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP headers between the app, daemons and relay (accepted and sent)
+// ---------------------------------------------------------------------------
+
+/// DPoP proof header.
+pub const PROOF_HEADER: &str = "x-rein-proof";
+/// DPoP proof timestamp header.
+pub const TIMESTAMP_HEADER: &str = "x-rein-timestamp";
+/// DPoP proof nonce header.
+pub const NONCE_HEADER: &str = "x-rein-nonce";
+/// The relay's machine-list filter marker.
+pub const MACHINES_FILTER_HEADER: &str = "x-rein-machine-filter";
+
+/// The proof header a 1.x relay requires. Accepted and sent: a relay accepts
+/// both names, and senders keep sending this one because a relay's version
+/// is not known up front (a browser cannot send `x-rein-*` to a 1.x relay at
+/// all; its CORS preflight only allows `x-h4rn-*`).
+pub const LEGACY_PROOF_HEADER: &str = "x-h4rn-proof";
+/// See [`LEGACY_PROOF_HEADER`].
+pub const LEGACY_TIMESTAMP_HEADER: &str = "x-h4rn-timestamp";
+/// See [`LEGACY_PROOF_HEADER`].
+pub const LEGACY_NONCE_HEADER: &str = "x-h4rn-nonce";
+/// The machine-list filter marker a 1.x relay sends. Accepted, and sent
+/// beside the new one so a 1.x app still sees a filtered list as filtered.
+pub const LEGACY_MACHINES_FILTER_HEADER: &str = "x-h4rn-machine-filter";
+
+// ---------------------------------------------------------------------------
+// Push payloads (accepted and sent)
+// ---------------------------------------------------------------------------
+
+/// The data key that marks a push as an agent alert.
+pub const ALERT_FIELD: &str = "rein_alert";
+
+/// The same marker as 1.x phones read it. The relay sends both keys, and the
+/// phone accepts either, so any relay and phone version pair works.
+pub const LEGACY_ALERT_FIELD: &str = "h4rn_alert";
+
+// ---------------------------------------------------------------------------
+// Signature, MAC and hash inputs; stored token formats (permanent)
+// ---------------------------------------------------------------------------
+
+/// DPoP proof domain separator: the first line of every signed proof.
+pub const LEGACY_DPOP_DOMAIN: &str = "h4rn-dpop-v1";
+
+/// Noise handshake prologue prefix of the encrypted transport.
+pub const LEGACY_TRANSPORT_PROLOGUE: &[u8] = b"h4rn-transport/1";
+
+/// BLAKE3 derive-key context of the pairing short authentication string.
+pub const LEGACY_SAS_CONTEXT: &str = "h4rn pairing short authentication string v1";
+
+/// Prefix of an encoded device identity, stored by every paired client.
+pub const LEGACY_IDENTITY_PREFIX: &str = "h4rn-id-1";
+
+/// Prefix of an encrypted secret file (`<prefix>:<nonce>:<ciphertext>`).
+pub const LEGACY_ENCRYPTED_PREFIX: &str = "h4rn-encv1";
+
+/// AEAD associated data of an encrypted secret file.
+pub const LEGACY_SECRET_AAD: &[u8] = b"h4rn-secret-v1";
+
+/// Prefix of a stored transport resume ticket.
+pub const LEGACY_RESUME_PREFIX: &str = "h4rn-resume-1";
+
+/// The relay's pairing-secret hash domain.
+pub const LEGACY_CONNECT_PAIRING_SECRET_DOMAIN: &[u8] = b"h4rn-connect/pairing-secret/v1\0";
+/// The relay's refresh-token hash domain.
+pub const LEGACY_CONNECT_REFRESH_DOMAIN: &[u8] = b"h4rn-connect/refresh-token/v1\0";
+/// The relay's envelope encryption associated data.
+pub const LEGACY_CONNECT_ENVELOPE_AAD: &[u8] = b"h4rn-connect/envelope/v1\0";
+/// The relay's pairing-code hash domain.
+pub const LEGACY_CONNECT_PAIRING_CODE_DOMAIN: &[u8] = b"h4rn-connect/pairing-code/v1\0";
+/// Prefix of the associated data that binds a stored skill bundle.
+pub const LEGACY_CONNECT_SKILL_AAD_PREFIX: &str = "h4rn-connect/skills/";
+
+/// `iss` of every relay access token; checked on every request.
+pub const LEGACY_TOKEN_ISSUER: &str = "h4rn-connect";
+/// `aud` of every relay access token; checked on every request.
+pub const LEGACY_TOKEN_AUDIENCE: &str = "h4rn";
+
+/// The daemon's OAuth access-token prefix, stored by outside MCP clients.
+pub const LEGACY_OAUTH_ACCESS_TOKEN_PREFIX: &str = "h4rn_at_";
+/// The daemon's OAuth refresh-token prefix, stored by outside MCP clients.
+pub const LEGACY_OAUTH_REFRESH_TOKEN_PREFIX: &str = "h4rn_rt_";
+/// The daemon's OAuth authorization-code prefix.
+pub const LEGACY_OAUTH_CODE_PREFIX: &str = "h4rn_code_";
+/// The daemon's OAuth pending-authorization id prefix.
+pub const LEGACY_OAUTH_AUTH_PREFIX: &str = "h4rn_auth_";
+/// The daemon's OAuth dynamic client id prefix, stored by outside clients.
+pub const LEGACY_OAUTH_CLIENT_PREFIX: &str = "h4rn_client_";
+/// The MCP hub's session-token prefix.
+pub const LEGACY_MCP_SESSION_TOKEN_PREFIX: &str = "h4rn_mcp_";
+
+/// The guest-link binding cookie. The daemon sets it and the relay only
+/// forwards a cookie of exactly this name, so a 1.x daemon behind a 2.x
+/// relay (and the reverse) needs the old name on both sides.
+pub const LEGACY_GUEST_COOKIE: &str = "h4rn_guest";
+
+/// The handshake two daemons exchange to open an MCP tunnel.
+pub const LEGACY_MCP_TUNNEL_HANDSHAKE: &str = "h4rn-mcp-tunnel-1";
+/// The JSON key that carries [`LEGACY_MCP_TUNNEL_HANDSHAKE`].
+pub const LEGACY_MCP_TUNNEL_KEY: &str = "h4rn_mcp_tunnel";
+/// The handshake two daemons exchange to share MCP grants.
+pub const LEGACY_MCP_GRANTS_HANDSHAKE: &str = "h4rn-mcp-grants-1";
+/// The JSON key that carries [`LEGACY_MCP_GRANTS_HANDSHAKE`].
+pub const LEGACY_MCP_GRANTS_KEY: &str = "h4rn_mcp_grants";
+
+/// The `format` written into an installed skill's manifest.
+pub const LEGACY_SKILL_MANIFEST_FORMAT: &str = "h4rn-skill-manifest-v1";
+
+// ---------------------------------------------------------------------------
+// Names a 1.x daemon wrote to disk or to other tools (accepted)
+// ---------------------------------------------------------------------------
+
+/// The MCP hub's server name, and with `__` the prefix of its tool names, as
+/// written into agents' configs and stored in thread history.
+pub const LEGACY_MCP_SERVER_NAME: &str = "h4rn";
+
+/// The default branch prefix of worktrees and sub-agent branches.
+pub const LEGACY_BRANCH_PREFIX: &str = "h4rn/";
+
+/// The managed projects root under the home directory (`~/h4rn`), and the
+/// daemon's data directory name under the platform data directory.
+pub const LEGACY_APP_DIR: &str = "h4rn";
+
+/// The marker file of a skill the daemon installed.
+pub const LEGACY_SKILL_MARKER_FILE: &str = ".h4rn-managed";
+
+/// The prefix of a skill install's staging directory, left behind when an
+/// install was interrupted.
+pub const LEGACY_SKILL_STAGING_PREFIX: &str = ".h4rn-tmp-";
+
+/// The daemon binary's former name.
+pub const LEGACY_DAEMON_BINARY: &str = "h4rnd";
+
+/// Whether `branch` sits under rein's or h4rn's default branch prefix.
+pub fn has_managed_branch_prefix(branch: &str, prefix: &str) -> bool {
+    branch.starts_with(prefix) || branch.starts_with(LEGACY_BRANCH_PREFIX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_env_names_map_one_to_one() {
+        assert_eq!(
+            legacy_env_name("REIN_DATA_DIR").as_deref(),
+            Some("H4RN_DATA_DIR")
+        );
+        assert_eq!(legacy_env_name("PATH"), None);
+        let message = env_deprecation_message("H4RN_BIND");
+        assert!(message.contains("H4RN_BIND") && message.contains("REIN_BIND"));
+    }
+
+    #[test]
+    fn app_schemes_cover_both_names() {
+        assert!(is_app_scheme("rein"));
+        assert!(is_app_scheme("h4rn"));
+        assert!(is_app_scheme("H4RN"));
+        assert!(!is_app_scheme("https"));
+        assert_eq!(with_current_scheme("h4rn://pair?x=1"), "rein://pair?x=1");
+        assert_eq!(with_current_scheme("rein://pair?x=1"), "rein://pair?x=1");
+        assert_eq!(
+            with_current_scheme("https://h4rn.example"),
+            "https://h4rn.example"
+        );
+    }
+
+    #[test]
+    fn branch_prefix_accepts_the_legacy_one() {
+        assert!(has_managed_branch_prefix("rein/sa-1", "rein/"));
+        assert!(has_managed_branch_prefix("h4rn/sa-1", "rein/"));
+        assert!(!has_managed_branch_prefix("feature/x", "rein/"));
+    }
+}

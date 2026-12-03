@@ -774,7 +774,7 @@ async fn open_grants(rig: &TunnelRig) -> Result<Value, String> {
                     sent = true;
                     client
                         .send(rein_transport::AppFrame::text(
-                            json!({"rein_mcp_grants": "rein-mcp-grants-1"}).to_string(),
+                            json!({"h4rn_mcp_grants": "h4rn-mcp-grants-1"}).to_string(),
                         ))
                         .await
                         .map_err(|e| e.to_string())?;

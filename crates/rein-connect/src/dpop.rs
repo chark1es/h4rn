@@ -18,8 +18,9 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use crate::crypto::b64_decode;
 use crate::error::{AppError, Result};
 
-/// Domain separation for proof signatures.
-const PROOF_DOMAIN: &str = "rein-dpop-v1";
+/// Domain separation for proof signatures. Signature input: keeps its
+/// pre-rename value for good (ADR-066).
+const PROOF_DOMAIN: &str = rein_protocol::legacy::LEGACY_DPOP_DOMAIN;
 
 /// The exact string a device signs.
 ///

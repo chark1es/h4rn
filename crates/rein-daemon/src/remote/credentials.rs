@@ -104,7 +104,7 @@ mod tests {
         let credentials = credentials();
         credentials.save(dir.path()).unwrap();
         let raw = std::fs::read_to_string(dir.path().join(CREDENTIALS_FILE)).unwrap();
-        assert!(raw.starts_with("rein-encv1:"));
+        assert!(raw.starts_with("h4rn-encv1:"));
         assert!(!raw.contains("refresh"));
         assert_eq!(
             Credentials::load(dir.path()).unwrap().as_ref(),

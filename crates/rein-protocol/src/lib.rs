@@ -42,6 +42,7 @@ mod harness;
 mod ids;
 pub mod import;
 pub mod issues;
+pub mod legacy;
 pub mod mcp;
 mod notifications;
 pub mod projects;

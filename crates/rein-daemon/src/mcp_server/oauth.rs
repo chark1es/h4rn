@@ -644,7 +644,11 @@ impl OAuthStore {
             )));
         }
         let client = ClientRecord {
-            client_id: format!("rein_client_{}", random_hex()),
+            client_id: format!(
+                "{}{}",
+                rein_protocol::legacy::LEGACY_OAUTH_CLIENT_PREFIX,
+                random_hex()
+            ),
             name,
             redirect_uris: admitted,
             created_at: now,
@@ -743,7 +747,11 @@ impl OAuthStore {
             )));
         }
         let pending = PendingRecord {
-            id: format!("rein_auth_{}", random_hex()),
+            id: format!(
+                "{}{}",
+                rein_protocol::legacy::LEGACY_OAUTH_AUTH_PREFIX,
+                random_hex()
+            ),
             client_id: client.client_id,
             redirect_uri: redirect_uri.to_owned(),
             redirect_origin,
@@ -840,7 +848,11 @@ impl OAuthStore {
             ));
         }
         let pending = guard.file.pending[index].clone();
-        let code = format!("rein_code_{}", random_hex());
+        let code = format!(
+            "{}{}",
+            rein_protocol::legacy::LEGACY_OAUTH_CODE_PREFIX,
+            random_hex()
+        );
         guard.file.codes.push(CodeRecord {
             hash: digest(&code),
             client_id: pending.client_id.clone(),
@@ -1690,8 +1702,16 @@ fn issue_pair(
             level
         }
     };
-    let access_token = format!("rein_at_{}", random_hex());
-    let refresh_token = format!("rein_rt_{}", random_hex());
+    let access_token = format!(
+        "{}{}",
+        rein_protocol::legacy::LEGACY_OAUTH_ACCESS_TOKEN_PREFIX,
+        random_hex()
+    );
+    let refresh_token = format!(
+        "{}{}",
+        rein_protocol::legacy::LEGACY_OAUTH_REFRESH_TOKEN_PREFIX,
+        random_hex()
+    );
     let access_expires = family_deadline(file, &family, family_level, now, ACCESS_TTL);
     let refresh_expires = family_deadline(file, &family, family_level, now, REFRESH_TTL);
     file.tokens.push(TokenRecord {
@@ -2407,7 +2427,7 @@ mod tests {
     #[test]
     fn a_corrupt_store_logs_no_credential_from_inside_it() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let planted = format!("{}{}", "rein_at_", "QUARANTINEDTESTVALUE");
+        let planted = format!("{}{}", "h4rn_at_", "QUARANTINEDTESTVALUE");
         let content = format!("{{ \"tokens\": [ \"{planted}\"");
         std::fs::write(dir.path().join(FILE), content).expect("write");
         let capture = Captured::default();
@@ -2564,14 +2584,14 @@ mod tests {
         let redirect = store
             .approve(&pending.id, OutsideAgentLevel::ReadOnly)
             .expect("approve");
-        assert!(redirect.location.contains("rein_code_"));
+        assert!(redirect.location.contains("h4rn_code_"));
         // The waiting page can still follow the answer while the daemon runs.
         let outcome = store.approval_outcome(&pending.id).expect("outcome");
         assert_eq!(outcome.location, redirect.location);
 
         let raw = std::fs::read_to_string(dir.path().join(FILE)).expect("file");
         assert!(
-            !raw.contains("rein_code_"),
+            !raw.contains("h4rn_code_"),
             "the store wrote a live authorization code"
         );
 

@@ -40,7 +40,7 @@ pub const SAS_DIGITS: usize = 12;
 /// in real time (an attacker generating key pairs until two strings collide),
 /// 40 bits cannot.
 pub fn short_auth_string(client_public: &[u8; KEY_LEN], daemon_public: &[u8; KEY_LEN]) -> String {
-    let mut hasher = blake3::Hasher::new_derive_key("rein pairing short authentication string v1");
+    let mut hasher = blake3::Hasher::new_derive_key(rein_protocol::legacy::LEGACY_SAS_CONTEXT);
     hasher.update(client_public);
     hasher.update(daemon_public);
     let mut bytes = [0u8; 8];
@@ -125,6 +125,8 @@ impl PairingPayload {
     /// Decodes a payload, rejecting anything that is not a complete pairing URI.
     pub fn decode(value: &str) -> Result<Self, KeyStoreError> {
         let value = value.trim();
+        // A QR code or link a 1.x daemon printed uses the pre-rename scheme.
+        let value = rein_protocol::legacy::with_current_scheme(value);
         let rest = value
             .strip_prefix(SCHEME)
             .and_then(|rest| rest.strip_prefix('?'))
@@ -280,6 +282,21 @@ mod tests {
         ] {
             assert!(PairingPayload::decode(bad).is_err(), "accepted {bad}");
         }
+    }
+
+    #[test]
+    fn a_pairing_uri_a_1x_daemon_printed_still_decodes() {
+        let payload = PairingPayload::new(
+            "192.168.1.20:47800",
+            Vec::new(),
+            [7u8; KEY_LEN],
+            [9u8; KEY_LEN],
+            Some("desk".into()),
+        );
+        let encoded = payload.encode();
+        assert!(encoded.starts_with("rein://pair?"));
+        let legacy = encoded.replacen("rein://", "h4rn://", 1);
+        assert_eq!(PairingPayload::decode(&legacy).unwrap(), payload);
     }
 
     #[test]

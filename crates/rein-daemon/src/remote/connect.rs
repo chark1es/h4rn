@@ -753,7 +753,8 @@ impl ConnectClient {
         let timestamp = Utc::now().timestamp();
         let nonce = random_nonce();
         let canonical = format!(
-            "rein-dpop-v1\n{}\n{}\n{timestamp}\n{nonce}",
+            "{}\n{}\n{}\n{timestamp}\n{nonce}",
+            rein_protocol::legacy::LEGACY_DPOP_DOMAIN,
             method.as_str().to_ascii_uppercase(),
             path
         );
@@ -774,9 +775,13 @@ impl ConnectClient {
             .http
             .request(method, format!("{base}{path}"))
             .bearer_auth(access_token)
-            .header("x-rein-proof", proof)
-            .header("x-rein-timestamp", timestamp.to_string())
-            .header("x-rein-nonce", nonce);
+            .header(rein_protocol::legacy::PROOF_HEADER, &proof)
+            .header(rein_protocol::legacy::TIMESTAMP_HEADER, timestamp.to_string())
+            .header(rein_protocol::legacy::NONCE_HEADER, &nonce)
+            // A 1.x relay reads only the pre-rename names (ADR-066).
+            .header(rein_protocol::legacy::LEGACY_PROOF_HEADER, proof)
+            .header(rein_protocol::legacy::LEGACY_TIMESTAMP_HEADER, timestamp.to_string())
+            .header(rein_protocol::legacy::LEGACY_NONCE_HEADER, nonce);
         if let Some(body) = body {
             request = request
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -1004,7 +1009,10 @@ mod tests {
         )
         .unwrap();
         let (signature, timestamp, nonce) = client.proof_headers(&Method::GET, "/v1/me");
-        let canonical = format!("rein-dpop-v1\nGET\n/v1/me\n{timestamp}\n{nonce}");
+        let canonical = format!(
+            "{}\nGET\n/v1/me\n{timestamp}\n{nonce}",
+            rein_protocol::legacy::LEGACY_DPOP_DOMAIN
+        );
         let bytes = URL_SAFE_NO_PAD.decode(signature).unwrap();
         let signature: [u8; 64] = bytes.try_into().unwrap();
         DeviceIdentity::verify(&identity.public(), canonical.as_bytes(), &signature).unwrap();
@@ -1301,6 +1309,9 @@ mod tests {
         let pushed = current.received_requests().await.unwrap();
         assert!(pushed.iter().any(|request| {
             request.headers.contains_key("x-rein-proof")
+                // A 1.x relay reads only the pre-rename names (ADR-066).
+                && request.headers.contains_key("x-h4rn-proof")
+                && request.headers.contains_key("x-h4rn-nonce")
                 && request.method == wiremock::http::Method::PUT
         }));
     }

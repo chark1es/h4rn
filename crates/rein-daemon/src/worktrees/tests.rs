@@ -1316,6 +1316,25 @@ fn a_git_call_that_outlives_its_deadline_is_killed() {
 }
 
 #[test]
+fn branches_a_1x_daemon_created_are_still_owned_and_deleted() {
+    let fixture = Fixture::new();
+    let data = fixture.data_dir();
+    let legacy = fixture.add_worktree("sa-legacy", "h4rn/sa-legacy");
+    let mut own = entry(&legacy, &fixture.repo, Some("h4rn/sa-legacy"), true);
+    own.subagent_id = Some(SubagentId::new("sa_legacy"));
+    run(&fixture.repo, &["branch", "h4rn/sa-listed"]);
+    let branches = git::rein_branches(&fixture.repo).expect("branches");
+    assert!(branches.contains("h4rn/sa-legacy") && branches.contains("h4rn/sa-listed"));
+
+    assert!(matches!(
+        clear_one(&own, false, &data),
+        Ok(ClearOne::Removed)
+    ));
+    assert!(!legacy.exists());
+    assert!(!git::branch_exists(&fixture.repo, "h4rn/sa-legacy"));
+}
+
+#[test]
 fn a_tag_does_not_hide_a_branch_with_the_same_name() {
     let fixture = Fixture::new();
     run(&fixture.repo, &["branch", "rein/sa-x"]);

@@ -15,13 +15,14 @@ use std::sync::RwLock;
 
 use crate::auth::TokenStore;
 
-/// Prefixes of every credential rein itself mints.
+/// Prefixes of every credential rein itself mints. They keep their
+/// pre-rename values: outside clients and agents store these tokens (ADR-066).
 const REIN_TOKEN_PREFIXES: [&str; 5] = [
-    "rein_at_",
-    "rein_rt_",
-    "rein_code_",
-    "rein_auth_",
-    "rein_mcp_",
+    rein_protocol::legacy::LEGACY_OAUTH_ACCESS_TOKEN_PREFIX,
+    rein_protocol::legacy::LEGACY_OAUTH_REFRESH_TOKEN_PREFIX,
+    rein_protocol::legacy::LEGACY_OAUTH_CODE_PREFIX,
+    rein_protocol::legacy::LEGACY_OAUTH_AUTH_PREFIX,
+    rein_protocol::legacy::LEGACY_MCP_SESSION_TOKEN_PREFIX,
 ];
 
 /// Removes credential-shaped values from text an outside agent may read.

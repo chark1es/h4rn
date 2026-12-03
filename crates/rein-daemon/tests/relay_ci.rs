@@ -1290,7 +1290,7 @@ async fn a_connect_guest_link_binds_the_first_browser_and_refuses_the_second() {
         .and_then(|value| value.to_str().ok())
         .expect("the relayed page-load cookie")
         .to_owned();
-    assert!(cookie.starts_with("rein_guest="), "{cookie}");
+    assert!(cookie.starts_with("h4rn_guest="), "{cookie}");
     assert!(cookie.contains("HttpOnly"), "{cookie}");
     assert!(cookie.contains("SameSite=Strict"), "{cookie}");
     assert!(

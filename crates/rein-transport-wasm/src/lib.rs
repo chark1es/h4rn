@@ -321,7 +321,8 @@ pub fn connect_proof(
     }
     let identity = DeviceIdentity::decode(identity).map_err(js_error)?;
     let canonical = format!(
-        "rein-dpop-v1\n{}\n{}\n{timestamp}\n{nonce}",
+        "{}\n{}\n{}\n{timestamp}\n{nonce}",
+        rein_protocol::legacy::LEGACY_DPOP_DOMAIN,
         method.to_ascii_uppercase(),
         path
     );

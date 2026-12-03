@@ -16,12 +16,13 @@ use subtle::ConstantTimeEq as _;
 
 use crate::error::{AppError, Result};
 
-/// Domain separation for pairing secrets.
-const PAIRING_DOMAIN: &[u8] = b"rein-connect/pairing-secret/v1\0";
-/// Domain separation for refresh tokens.
-const REFRESH_DOMAIN: &[u8] = b"rein-connect/refresh-token/v1\0";
-/// Associated data for envelope encryption.
-const ENVELOPE_AAD: &[u8] = b"rein-connect/envelope/v1\0";
+/// Domain separation for pairing secrets. Hash input: keeps its pre-rename
+/// value for good (ADR-066).
+const PAIRING_DOMAIN: &[u8] = rein_protocol::legacy::LEGACY_CONNECT_PAIRING_SECRET_DOMAIN;
+/// Domain separation for refresh tokens. Hash input (ADR-066).
+const REFRESH_DOMAIN: &[u8] = rein_protocol::legacy::LEGACY_CONNECT_REFRESH_DOMAIN;
+/// Associated data for envelope encryption. AEAD input (ADR-066).
+const ENVELOPE_AAD: &[u8] = rein_protocol::legacy::LEGACY_CONNECT_ENVELOPE_AAD;
 
 /// Fills `len` bytes from the OS RNG.
 pub fn random_bytes(len: usize) -> Vec<u8> {
@@ -107,7 +108,7 @@ pub fn generate_short_code() -> String {
 /// limits are. The hash keeps a database read from yielding live codes.
 pub fn hash_pairing_code(code: &str) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"rein-connect/pairing-code/v1\0");
+    hasher.update(rein_protocol::legacy::LEGACY_CONNECT_PAIRING_CODE_DOMAIN);
     hasher.update(code.as_bytes());
     hasher.finalize().to_hex().to_string()
 }

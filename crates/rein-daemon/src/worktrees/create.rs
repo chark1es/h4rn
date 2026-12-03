@@ -871,6 +871,10 @@ fn worktree_gitdir(checkout: &Path) -> Option<PathBuf> {
 /// The name of the marker a create writes into its registration's admin dir.
 const OWNER_MARKER: &str = "rein-owner";
 
+/// The same marker as a 1.x daemon named it; read so a create it left
+/// half-done is still recognised (ADR-066).
+const LEGACY_OWNER_MARKER: &str = "h4rn-owner";
+
 /// Writes this create's ownership token into `admin`.
 ///
 /// The admin dir belongs to this registration, so the marker goes with it when
@@ -893,6 +897,7 @@ fn mark_registration(admin: &Path, owner: &str) -> bool {
 /// The token [`mark_registration`] wrote into `admin`.
 fn registration_owner(admin: &Path) -> Option<String> {
     std::fs::read_to_string(admin.join(OWNER_MARKER))
+        .or_else(|_| std::fs::read_to_string(admin.join(LEGACY_OWNER_MARKER)))
         .ok()
         .map(|owner| owner.trim().to_owned())
         .filter(|owner| !owner.is_empty())
