@@ -37,7 +37,7 @@ const HARNESSES: HarnessKind[] = ["claude_code", "codex", "opencode", "antigravi
  * harness: an ACP thread's model (an id only that configured agent knows)
  * means nothing to Claude Code, so a child on another harness gets `null` and
  * starts on that harness's own default as it listed it (its `default` alias),
- * following the list until the person picks; never a model h4rn names.
+ * following the list until the person picks; never a model rein names.
  */
 export function inheritedModel(
   parent: { harness: HarnessKind; model: string },

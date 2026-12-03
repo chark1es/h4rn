@@ -12,7 +12,7 @@ import { pushToast } from "@/lib/toast";
 
 import { readyVersion } from "./appUpdateLogic";
 
-const AUTO_KEY = "h4rn.update.auto";
+const AUTO_KEY = "rein.update.auto";
 
 export type AppUpdateView = {
   /** The shell can update itself here (desktop only). */

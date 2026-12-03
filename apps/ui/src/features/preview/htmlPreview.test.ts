@@ -223,7 +223,7 @@ describe("HTML preview document", () => {
     // A fragment scrolls inside the page rather than opening a new tab.
     expect(built.srcdoc).toContain('<a href="#top">Top</a>');
     expect(built.srcdoc).toContain('var token="t1"');
-    expect(built.srcdoc).toContain("h4rn:preview-open");
+    expect(built.srcdoc).toContain("rein:preview-open");
     expect(built.token).toBe("t1");
   });
 
@@ -252,7 +252,7 @@ describe("HTML preview document", () => {
     // The bridge is appended, never spliced into the script's string.
     expect(built.srcdoc).toContain(`const close = "</body>";`);
     expect(built.srcdoc).toContain(`const close = "</body>";</script>`);
-    expect(built.srcdoc.indexOf("h4rn:preview-open")).toBeGreaterThan(
+    expect(built.srcdoc.indexOf("rein:preview-open")).toBeGreaterThan(
       built.srcdoc.indexOf(`const close = "</body>";`),
     );
   });
@@ -305,13 +305,13 @@ describe("HTML preview document", () => {
         <script src="plain.js"></script>`,
       docPath: "index.html",
       assets: {
-        "data.json": { kind: "text" as const, text: `{"name":"h4rn"}` },
+        "data.json": { kind: "text" as const, text: `{"name":"rein"}` },
         "map.json": { kind: "text" as const, text: `{"imports":{}}` },
         "plain.js": { kind: "text" as const, text: `run()` },
       },
       token: "t1",
     });
-    expect(built.srcdoc).toContain('<script type="application/ld+json">{"name":"h4rn"}</script>');
+    expect(built.srcdoc).toContain('<script type="application/ld+json">{"name":"rein"}</script>');
     expect(built.srcdoc).toContain('<script type="importmap">{"imports":{}}</script>');
     expect(built.srcdoc).toContain("<script>run()</script>");
   });
@@ -598,7 +598,7 @@ describe("HTML preview links", () => {
     expect(previewOpenRequest("http://example.com")?.host).toBe("example.com");
     expect(previewOpenRequest("javascript:alert(1)")).toBeNull();
     expect(previewOpenRequest("file:///etc/passwd")).toBeNull();
-    expect(previewOpenRequest("h4rn-preview://localhost/token")).toBeNull();
+    expect(previewOpenRequest("rein-preview://localhost/token")).toBeNull();
     expect(previewOpenRequest("not a url")).toBeNull();
     expect(previewOpenRequest(42)).toBeNull();
     expect(previewOpenRequest(null)).toBeNull();

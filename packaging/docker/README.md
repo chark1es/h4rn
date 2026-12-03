@@ -1,4 +1,4 @@
-# h4rn-connect image
+# rein-connect image
 
 The relay image is built from `deploy/Dockerfile` and published to GHCR by
 `.github/workflows/release.yml` on tags. CI builds each architecture on a
@@ -10,8 +10,8 @@ architecture runs under QEMU, which is slow):
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
   -f deploy/Dockerfile \
-  -t ghcr.io/chark1es/h4rn-connect:<version> \
-  -t ghcr.io/chark1es/h4rn-connect:latest \
+  -t ghcr.io/chark1es/rein-connect:<version> \
+  -t ghcr.io/chark1es/rein-connect:latest \
   --push .
 ```
 

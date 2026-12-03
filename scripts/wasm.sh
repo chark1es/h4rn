@@ -53,20 +53,20 @@ if [ "$cli" != "$WASM_BINDGEN_CLI_VERSION" ]; then
   exit 1
 fi
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/h4rn-wasm.XXXXXX")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/rein-wasm.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 # RUSTFLAGS replaces `.cargo/config.toml`'s target rustflags, so the getrandom
 # backend cfg is repeated here.
-export RUSTFLAGS="--cfg getrandom_backend=\"wasm_js\" --remap-path-prefix=${cargo_home}=/cargo --remap-path-prefix=${root}=/h4rn"
+export RUSTFLAGS="--cfg getrandom_backend=\"wasm_js\" --remap-path-prefix=${cargo_home}=/cargo --remap-path-prefix=${root}=/rein"
 export CARGO_TARGET_DIR="$work/target"
 
-cargo build --release --locked --target wasm32-unknown-unknown -p h4rn-transport-wasm
-wasm-bindgen "$work/target/wasm32-unknown-unknown/release/h4rn_transport_wasm.wasm" \
-  --out-dir "$work/out" --out-name h4rn_transport_wasm --target web
+cargo build --release --locked --target wasm32-unknown-unknown -p rein-transport-wasm
+wasm-bindgen "$work/target/wasm32-unknown-unknown/release/rein_transport_wasm.wasm" \
+  --out-dir "$work/out" --out-name rein_transport_wasm --target web
 
-built=(h4rn_transport_wasm_bg.wasm h4rn_transport_wasm_bg.wasm.d.ts h4rn_transport_wasm.d.ts h4rn_transport_wasm.js)
+built=(rein_transport_wasm_bg.wasm rein_transport_wasm_bg.wasm.d.ts rein_transport_wasm.d.ts rein_transport_wasm.js)
 
 if [ "$mode" = "build" ]; then
   for file in "${built[@]}"; do
@@ -85,7 +85,7 @@ for file in "${built[@]}"; do
 done
 if [ "$stale" -ne 0 ]; then
   echo >&2
-  echo "error: the committed wasm does not match crates/h4rn-transport-wasm." >&2
+  echo "error: the committed wasm does not match crates/rein-transport-wasm." >&2
   echo "Run 'scripts/wasm.sh build' and commit the result." >&2
   exit 1
 fi

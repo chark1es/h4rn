@@ -32,14 +32,14 @@ sha() {
 
 # Distinct contents, so every checksum differs.
 for name in \
-  "h4rn_${VERSION}_x64_en-US.msi" \
-  "h4rn_${VERSION}_x64-setup.exe" \
-  "h4rn_${VERSION}_aarch64.dmg" \
-  "h4rn_${VERSION}_x64.dmg" \
-  "h4rn_${VERSION}_amd64.deb" \
-  "h4rn_${VERSION}_amd64.AppImage" \
-  "h4rn_aarch64.app.tar.gz" \
-  "h4rn_x64.app.tar.gz"; do
+  "rein_${VERSION}_x64_en-US.msi" \
+  "rein_${VERSION}_x64-setup.exe" \
+  "rein_${VERSION}_aarch64.dmg" \
+  "rein_${VERSION}_x64.dmg" \
+  "rein_${VERSION}_amd64.deb" \
+  "rein_${VERSION}_amd64.AppImage" \
+  "rein_aarch64.app.tar.gz" \
+  "rein_x64.app.tar.gz"; do
   printf '%s\n' "${name}" >"${DIST}/${name}"
 done
 
@@ -47,48 +47,48 @@ done
 bash "${ROOT}/packaging/scripts/update-manifests.sh" \
   --version "${VERSION}" --dist "${DIST}" --out "${WORK}/out" >/dev/null
 
-cask="${WORK}/out/homebrew/h4rn.rb"
+cask="${WORK}/out/homebrew/rein.rb"
 grep -q 'arch arm: "aarch64", intel: "x64"' "${cask}" || fail "cask has no arch mapping"
 grep -q "version \"${VERSION}\"" "${cask}" || fail "cask version"
-grep -q "arm:   \"$(sha "${DIST}/h4rn_${VERSION}_aarch64.dmg")\"" "${cask}" || fail "cask arm sha256"
-grep -q "intel: \"$(sha "${DIST}/h4rn_${VERSION}_x64.dmg")\"" "${cask}" || fail "cask intel sha256"
+grep -q "arm:   \"$(sha "${DIST}/rein_${VERSION}_aarch64.dmg")\"" "${cask}" || fail "cask arm sha256"
+grep -q "intel: \"$(sha "${DIST}/rein_${VERSION}_x64.dmg")\"" "${cask}" || fail "cask intel sha256"
 # The cask URL, expanded for each arch, must name the DMGs the release ships.
 for arch in aarch64 x64; do
-  [[ -f "${DIST}/h4rn_${VERSION}_${arch}.dmg" ]] || fail "no ${arch} DMG"
+  [[ -f "${DIST}/rein_${VERSION}_${arch}.dmg" ]] || fail "no ${arch} DMG"
 done
-grep -q 'h4rn_#{version}_#{arch}.dmg' "${cask}" || fail "cask URL pattern"
+grep -q 'rein_#{version}_#{arch}.dmg' "${cask}" || fail "cask URL pattern"
 if command -v ruby >/dev/null 2>&1; then
   ruby -c "${cask}" >/dev/null || fail "cask is not valid Ruby"
 fi
 
-installer="${WORK}/out/winget/manifests/h/H4rn/h4rn/${VERSION}/H4rn.h4rn.installer.yaml"
-grep -q "h4rn_${VERSION}_x64_en-US.msi" "${installer}" || fail "winget MSI URL"
-grep -q "$(sha "${DIST}/h4rn_${VERSION}_x64_en-US.msi")" "${installer}" || fail "winget MSI sha256"
-grep -q "$(sha "${DIST}/h4rn_${VERSION}_amd64.deb")" "${WORK}/out/aur/PKGBUILD" || fail "AUR deb sha256"
+installer="${WORK}/out/winget/manifests/h/Rein/rein/${VERSION}/Rein.rein.installer.yaml"
+grep -q "rein_${VERSION}_x64_en-US.msi" "${installer}" || fail "winget MSI URL"
+grep -q "$(sha "${DIST}/rein_${VERSION}_x64_en-US.msi")" "${installer}" || fail "winget MSI sha256"
+grep -q "$(sha "${DIST}/rein_${VERSION}_amd64.deb")" "${WORK}/out/aur/PKGBUILD" || fail "AUR deb sha256"
 if grep -rqE '__[A-Z][A-Z0-9_]*__' "${WORK}/out"; then
   fail "unfilled placeholder in the rendered manifests"
 fi
 
 # A missing architecture must fail, not render half a cask.
-mv "${DIST}/h4rn_${VERSION}_x64.dmg" "${WORK}/x64.dmg"
+mv "${DIST}/rein_${VERSION}_x64.dmg" "${WORK}/x64.dmg"
 if bash "${ROOT}/packaging/scripts/update-manifests.sh" \
   --version "${VERSION}" --dist "${DIST}" --out "${WORK}/out2" >/dev/null 2>&1; then
   fail "update-manifests.sh accepted a release without the x64 DMG"
 fi
-mv "${WORK}/x64.dmg" "${DIST}/h4rn_${VERSION}_x64.dmg"
+mv "${WORK}/x64.dmg" "${DIST}/rein_${VERSION}_x64.dmg"
 
 # --- updater manifest -------------------------------------------------------
 for bundle in \
-  "h4rn_${VERSION}_x64_en-US.msi" \
-  "h4rn_${VERSION}_x64-setup.exe" \
-  "h4rn_${VERSION}_amd64.deb" \
-  "h4rn_${VERSION}_amd64.AppImage" \
-  "h4rn_aarch64.app.tar.gz" \
-  "h4rn_x64.app.tar.gz"; do
+  "rein_${VERSION}_x64_en-US.msi" \
+  "rein_${VERSION}_x64-setup.exe" \
+  "rein_${VERSION}_amd64.deb" \
+  "rein_${VERSION}_amd64.AppImage" \
+  "rein_aarch64.app.tar.gz" \
+  "rein_x64.app.tar.gz"; do
   printf 'sig-of-%s' "${bundle}" >"${DIST}/${bundle}.sig"
 done
 
-base="https://github.com/chark1es/h4rn/releases/download/v${VERSION}"
+base="https://github.com/chark1es/rein/releases/download/v${VERSION}"
 bash "${ROOT}/packaging/scripts/generate-latest-json.sh" \
   --version "${VERSION}" --dist "${DIST}" --base-url "${base}" \
   --out "${WORK}/latest.json" >/dev/null
@@ -102,16 +102,16 @@ manifest = json.load(open(path, encoding="utf-8"))
 assert manifest["version"] == version, manifest["version"]
 assert manifest["pub_date"].endswith("Z"), manifest["pub_date"]
 expected = {
-    "darwin-aarch64": "h4rn_aarch64.app.tar.gz",
-    "darwin-aarch64-app": "h4rn_aarch64.app.tar.gz",
-    "darwin-x86_64": "h4rn_x64.app.tar.gz",
-    "darwin-x86_64-app": "h4rn_x64.app.tar.gz",
-    "windows-x86_64": f"h4rn_{version}_x64_en-US.msi",
-    "windows-x86_64-msi": f"h4rn_{version}_x64_en-US.msi",
-    "windows-x86_64-nsis": f"h4rn_{version}_x64-setup.exe",
-    "linux-x86_64": f"h4rn_{version}_amd64.AppImage",
-    "linux-x86_64-appimage": f"h4rn_{version}_amd64.AppImage",
-    "linux-x86_64-deb": f"h4rn_{version}_amd64.deb",
+    "darwin-aarch64": "rein_aarch64.app.tar.gz",
+    "darwin-aarch64-app": "rein_aarch64.app.tar.gz",
+    "darwin-x86_64": "rein_x64.app.tar.gz",
+    "darwin-x86_64-app": "rein_x64.app.tar.gz",
+    "windows-x86_64": f"rein_{version}_x64_en-US.msi",
+    "windows-x86_64-msi": f"rein_{version}_x64_en-US.msi",
+    "windows-x86_64-nsis": f"rein_{version}_x64-setup.exe",
+    "linux-x86_64": f"rein_{version}_amd64.AppImage",
+    "linux-x86_64-appimage": f"rein_{version}_amd64.AppImage",
+    "linux-x86_64-deb": f"rein_{version}_amd64.deb",
 }
 platforms = manifest["platforms"]
 assert set(platforms) == set(expected), sorted(platforms)
@@ -121,7 +121,7 @@ for key, bundle in expected.items():
 PY
 
 # Losing one macOS job's signature must fail the publish step.
-rm "${DIST}/h4rn_x64.app.tar.gz.sig"
+rm "${DIST}/rein_x64.app.tar.gz.sig"
 if bash "${ROOT}/packaging/scripts/generate-latest-json.sh" \
   --version "${VERSION}" --dist "${DIST}" --base-url "${base}" \
   --out "${WORK}/latest2.json" >/dev/null 2>&1; then

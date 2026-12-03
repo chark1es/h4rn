@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TrackedWorktree } from "@/gen";
-import type { H4rnClient } from "@/lib/client/client";
-import { H4rnRequestError } from "@/lib/client/errors";
+import type { ReinClient } from "@/lib/client/client";
+import { ReinRequestError } from "@/lib/client/errors";
 
 /**
  * Two clients, so a test can prove that rows read through one are never used
@@ -47,14 +47,14 @@ import {
 } from "./worktreeStore";
 
 const request = harness.clientA.request;
-const clientA = harness.clientA as unknown as H4rnClient;
-const clientB = harness.clientB as unknown as H4rnClient;
+const clientA = harness.clientA as unknown as ReinClient;
+const clientB = harness.clientB as unknown as ReinClient;
 
 function row(overrides: Partial<TrackedWorktree> = {}): TrackedWorktree {
   return {
     path: "/data/subagents/aa/worktree",
     repo: "/code/api",
-    branch: "h4rn/sa-aa",
+    branch: "rein/sa-aa",
     origin: "subagent",
     status: "settled",
     exists: true,
@@ -98,12 +98,12 @@ describe("worktree store", () => {
   it("loads and saves this machine's worktree settings", async () => {
     request.mockResolvedValueOnce({
       type: "worktree_settings",
-      settings: { location: "~/worktrees", branch_prefix: "h4rn/" },
+      settings: { location: "~/worktrees", branch_prefix: "rein/" },
     });
     await loadWorktreeSettings();
     expect(getWorktreeState().settings).toEqual({
       location: "~/worktrees",
-      branch_prefix: "h4rn/",
+      branch_prefix: "rein/",
     });
     expect(getWorktreeState().settingsSource).toBe(clientA);
     expect(request).toHaveBeenLastCalledWith(
@@ -123,7 +123,7 @@ describe("worktree store", () => {
   it("refuses to save settings through a replaced client", async () => {
     request.mockResolvedValueOnce({
       type: "worktree_settings",
-      settings: { location: null, branch_prefix: "h4rn/" },
+      settings: { location: null, branch_prefix: "rein/" },
     });
     await loadWorktreeSettings();
     harness.current.value = harness.clientB;
@@ -309,7 +309,7 @@ describe("worktree store", () => {
     const state = getWorktreeState();
     expect(state.rows).toEqual([]);
     expect(state.error).not.toBeNull();
-    expect(state.source).toBe(harness.clientB as unknown as H4rnClient);
+    expect(state.source).toBe(harness.clientB as unknown as ReinClient);
   });
 
   it("discards a clear response from a client that was replaced", async () => {
@@ -385,7 +385,7 @@ describe("worktree store", () => {
     request.mockResolvedValueOnce({ type: "worktrees", worktrees: [row()] });
     await loadWorktrees();
     request.mockRejectedValueOnce(
-      new H4rnRequestError({
+      new ReinRequestError({
         code: "forbidden",
         message: "Clearing worktrees needs admin access.",
         hint: "Ask the host owner.",
@@ -429,11 +429,11 @@ describe("forceCanFix", () => {
   it("offers a forced retry only for work force can discard", () => {
     expect(forceCanFix("has uncommitted changes")).toBe(true);
     expect(forceCanFix("could not check for uncommitted changes")).toBe(true);
-    expect(forceCanFix("branch h4rn/sa-x has unmerged commits")).toBe(true);
-    expect(forceCanFix("checkout is no longer on h4rn/sa-x")).toBe(true);
+    expect(forceCanFix("branch rein/sa-x has unmerged commits")).toBe(true);
+    expect(forceCanFix("checkout is no longer on rein/sa-x")).toBe(true);
     expect(forceCanFix("detached HEAD has commits on no branch")).toBe(true);
     expect(forceCanFix("could not check for nested checkouts")).toBe(false);
-    expect(forceCanFix("branch h4rn/sa-x changed during the clear")).toBe(true);
+    expect(forceCanFix("branch rein/sa-x changed during the clear")).toBe(true);
     expect(forceCanFix("contains submodules")).toBe(true);
     expect(forceCanFix("could not read the registration's HEAD")).toBe(true);
     expect(forceCanFix("has files hidden from git status")).toBe(true);
@@ -443,23 +443,23 @@ describe("forceCanFix", () => {
     for (const blocked of [
       "in use by Fix it",
       "not tracked",
-      "checkout removed, but branch h4rn/sa-x could not be deleted: busy",
+      "checkout removed, but branch rein/sa-x could not be deleted: busy",
       "contains another worktree at /code/api/.claude/worktrees/child",
       "contains another git checkout at /code/api/vendor/lib",
-      "checkout removed, but branch h4rn/sa-x could not be checked: fatal: bad ref",
+      "checkout removed, but branch rein/sa-x could not be checked: fatal: bad ref",
       "is the repository's main worktree",
       "is locked; unlock it first",
       "its repository could not be found",
       "git timed out after 30s",
       "registration left in place: fatal: not a working tree",
-      "branch h4rn/sa-sym is a symbolic ref",
-      "checkout removed, but branch h4rn/sa-x was left in place",
-      "branch h4rn/sa-x could not be checked: warning: ignoring broken ref",
+      "branch rein/sa-sym is a symbolic ref",
+      "checkout removed, but branch rein/sa-x was left in place",
+      "branch rein/sa-x could not be checked: warning: ignoring broken ref",
       "the checkout was recreated during the clear",
       "not a registered worktree",
       "is a thread workspace",
       "could not read every worktree registration",
-      "checkout removed, but branch h4rn/sa-x could not be checked: the worktree list is incomplete",
+      "checkout removed, but branch rein/sa-x could not be checked: the worktree list is incomplete",
     ]) {
       expect(forceCanFix(blocked), blocked).toBe(false);
     }
@@ -560,7 +560,7 @@ describe("removeDescription", () => {
     expect(unowned).toContain("Uncommitted changes are skipped.");
     expect(unowned).not.toContain("unmerged work");
 
-    const owned = removeDescription(row({ owned: true, branch: "h4rn/sa-aa" }));
+    const owned = removeDescription(row({ owned: true, branch: "rein/sa-aa" }));
     expect(owned).toContain("Uncommitted changes or unmerged work are skipped.");
   });
 

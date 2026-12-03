@@ -80,13 +80,13 @@
       "none": "No hosts yet. Run <code>{{command}}</code> on a machine."
     },
     "disconnect": "Disconnect from {{name}}",
-    "signIn": "Sign in to h4rn-connect…",
+    "signIn": "Sign in to rein-connect…",
     "pair": "Pair a device…",
     "manage": "Manage hosts",
     "toasts": {
       "machineGone": "That machine is no longer available.",
       "selectFailed": "Could not select that machine.",
-      "switchedOff": "{{name}} is disabled, so h4rn disconnected from it.",
+      "switchedOff": "{{name}} is disabled, so rein disconnected from it.",
       "machineOff": "{{name}} is disabled. Enable it in Settings → Hosts & devices to connect."
     },
     "errors": {
@@ -193,8 +193,8 @@
     "autoSettle": "Auto-settle behavior",
     "autoSettleFollow": "Follow settings",
     "autoSettleNever": "Never",
-    "updateDaemon": "Update h4rn on this machine to set auto-settle per thread and to move threads.",
-    "updateDaemonArrange": "Update h4rn on this machine to drag and reorder threads.",
+    "updateDaemon": "Update rein on this machine to set auto-settle per thread and to move threads.",
+    "updateDaemonArrange": "Update rein on this machine to drag and reorder threads.",
     "snoozeCustom": "Custom…",
     "moveUp": "Move up",
     "moveDown": "Move down",

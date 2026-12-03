@@ -1,9 +1,9 @@
 # Skills
 
 A skill is a directory with a `SKILL.md` entry point plus any references,
-scripts and assets the model should read. h4rn keeps one registry per user,
+scripts and assets the model should read. rein keeps one registry per user,
 installs each skill into the harnesses the user chooses, and syncs the same
-content-addressed versions between machines through `h4rn-connect`. The design
+content-addressed versions between machines through `rein-connect`. The design
 is recorded in [ADR-034](decisions.md#adr-034-skills-are-content-addressed-bundles-installed-as-marked-copies)
 and [ADR-035](decisions.md#adr-035-connect-is-a-sync-mailbox-the-registry-decides-causality).
 
@@ -13,7 +13,7 @@ and [ADR-035](decisions.md#adr-035-connect-is-a-sync-mailbox-the-registry-decide
 `description`; when `name` is absent the directory name is used. Everything in
 the directory is part of the bundle except:
 
-- `.h4rn-managed`, the ownership marker;
+- `.rein-managed`, the ownership marker;
 - `.git` and `.DS_Store`;
 - symlinks, which are skipped with a warning because they can point outside the
   selected directory.
@@ -53,11 +53,11 @@ leave room for an instructions-file fallback later, but none is needed today.
 ## Installing and ownership
 
 An install copies the bundle to `<user-root>/<skill-dir-name>` and writes
-`.h4rn-managed` beside it:
+`.rein-managed` beside it:
 
 ```json
 {
-  "managed_by": "h4rn",
+  "managed_by": "rein",
   "skill_id": "sk_…",
   "skill_name": "release-notes",
   "version": "…",
@@ -72,7 +72,7 @@ owners and removing one harness keeps the copy for the other.
 
 Ownership rules:
 
-- A directory without a marker is **user-owned**. h4rn never overwrites,
+- A directory without a marker is **user-owned**. rein never overwrites,
   updates or removes it; enabling the skill reports a conflict-style error
   naming the path.
 - Updating a skill replaces only managed copies and keeps the marker's harness
@@ -130,7 +130,7 @@ Import conflicts and sync conflicts use the same table and the same screen.
 
 ## Sync through connect
 
-The daemon is the authority; `h4rn-connect` is a per-user mailbox. A push sends
+The daemon is the authority; `rein-connect` is a per-user mailbox. A push sends
 every local entry (including tombstones) with a version vector keyed by the
 registry's stable machine id. The vector's clock is the registry's monotonic
 revision, so two machines cannot reuse the same counter.
@@ -172,12 +172,12 @@ registry and sync again.
 ### Offline and signed-out
 
 `SkillsSyncNow` always returns a status. When the daemon has no connect session
-the state is `Offline` with a hint to run `h4rnd login --connect`. Registry and
+the state is `Offline` with a hint to run `reind login --connect`. Registry and
 installed copies still work locally.
 
 ## Wire protocol
 
-Requests are the `skills_*` family in `h4rn-protocol`:
+Requests are the `skills_*` family in `rein-protocol`:
 
 - `SkillsList` returns the registry, per-harness install state and availability.
 - `SkillsAdd`, `SkillsUpdate`, `SkillsRemove` mutate the registry and managed
@@ -196,7 +196,7 @@ re-lists skills after `SkillsChanged`, and the registry itself is the durable
 state.
 
 The TypeScript bindings are generated from the Rust types by
-`cargo test -p h4rn-protocol --test bindings`; do not hand-edit
+`cargo test -p rein-protocol --test bindings`; do not hand-edit
 `apps/ui/src/gen`.
 
 ## Testing
@@ -209,7 +209,7 @@ conflicts, diffing, the secret scanner and sync vector behaviour.
 Two integration tests are ignored by default:
 
 ```text
-cargo test -p h4rn-skills --test claude_pickup -- --ignored --nocapture
+cargo test -p rein-skills --test claude_pickup -- --ignored --nocapture
 ./scripts/test-connect.sh
 ```
 

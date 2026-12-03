@@ -1,7 +1,7 @@
 import Foundation
 import UserNotifications
 
-/// Words each h4rn alert in the phone's language before iOS shows it (ADR-055).
+/// Words each rein alert in the phone's language before iOS shows it (ADR-055).
 ///
 /// Connect's APNs alert carries English words in `aps.alert` and the facts as
 /// custom keys, with `mutable-content` set so iOS runs this extension first.

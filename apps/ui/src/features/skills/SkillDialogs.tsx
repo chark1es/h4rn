@@ -350,8 +350,8 @@ type ImportProblem =
   | { kind: "partial" };
 
 /**
- * Brings skills a harness already has into h4rn. New skills join the
- * registry (and so the h4rn-connect sync); with "Manage" on, h4rn also takes
+ * Brings skills a harness already has into rein. New skills join the
+ * registry (and so the rein-connect sync); with "Manage" on, rein also takes
  * over each folder so a newer version from another machine replaces it.
  */
 export function SkillImportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {

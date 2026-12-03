@@ -107,7 +107,7 @@
     "title": "Límites alcanzados recientemente",
     "settings": "Ajustes de reanudación automática",
     "unavailable": "Los límites no están disponibles ahora mismo. {{detail}}",
-    "none": "No se ha observado ningún límite. h4rn los lee del harness o del proxy cuando aparecen.",
+    "none": "No se ha observado ningún límite. rein los lee del harness o del proxy cuando aparecen.",
     "account": "cuenta",
     "limited": "Limitado",
     "limitedAt": "Limitado · {{percent}}",
@@ -235,7 +235,7 @@
   "error": {
     "hint": "Prueba un periodo más amplio o actualiza."
   },
-  "footnote": "h4rn cuenta el uso por sí mismo; si falta un precio se muestra «—» en lugar de 0,00 $. Los costes son estimaciones, no facturación.",
+  "footnote": "rein cuenta el uso por sí mismo; si falta un precio se muestra «—» en lugar de 0,00 $. Los costes son estimaciones, no facturación.",
   "time": {
     "now": "ahora",
     "unknown": "desconocido"

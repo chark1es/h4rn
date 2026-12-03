@@ -39,7 +39,7 @@
     "ignored": "被忽略的文件保持原样：{{paths}}。恢复操作从不回退它们。",
     "ignoredMore_other": "另外 {{count, number}} 个",
     "method": {
-      "handoff": "这条消息无法在原会话中删除，所以 h4rn 会通过交接开始一个新会话。",
+      "handoff": "这条消息无法在原会话中删除，所以 rein 会通过交接开始一个新会话。",
       "native": "{{harness}} 会从自己的历史中删除这条消息及之后的每个回合。",
       "unsupported": "{{harness}} 无法回退这个对话。"
     },
@@ -186,7 +186,7 @@
     "description": "一个对话，一个浏览器，无需账号。链接在 24 小时后过期，访客写的每条消息都需要你确认。",
     "copyFallback": {
       "title": "请从上方的输入框复制链接。",
-      "description": "这个浏览器不允许 h4rn 写入剪贴板。"
+      "description": "这个浏览器不允许 rein 写入剪贴板。"
     },
     "off": {
       "title": "访客链接已关闭。",
@@ -370,7 +370,7 @@
     },
     "import": {
       "title": "从 harness 导入",
-      "description": "h4rn 会读取 harness 自己的文件并显示预览。在你导入之前不会写入任何内容，冲突需要明确选择。",
+      "description": "rein 会读取 harness 自己的文件并显示预览。在你导入之前不会写入任何内容，冲突需要明确选择。",
       "read": "读取配置",
       "reading": "正在读取…",
       "noFiles": "未找到配置文件",
@@ -380,7 +380,7 @@
       "importOne": "导入 {{name}}",
       "alreadyAdded": "已添加",
       "conflictTitle": "{{name}} 已存在",
-      "conflictBody": "h4rn 中这个名称的配置不同。请选择保留哪一个。",
+      "conflictBody": "rein 中这个名称的配置不同。请选择保留哪一个。",
       "resolutionFor": "{{name}} 的处理方式",
       "keepMine": "保留我的",
       "useTheirs": "使用对方的",
@@ -444,7 +444,7 @@
     }
   },
   "skills": {
-    "secretRefusal": "h4rn 会扫描技能中的每个文件，并拒绝包含凭据的技能包。请移除密钥（或在运行时从环境变量读取），然后重新添加。",
+    "secretRefusal": "rein 会扫描技能中的每个文件，并拒绝包含凭据的技能包。请移除密钥（或在运行时从环境变量读取），然后重新添加。",
     "source": {
       "folder": "文件夹 · {{path}}",
       "git": "Git · {{url}}",
@@ -454,7 +454,7 @@
     },
     "add": {
       "title": "添加技能",
-      "description": "h4rn 会把技能包复制到每个 harness 的技能目录中，并保留注册表记录。原始文件夹不会被修改。",
+      "description": "rein 会把技能包复制到每个 harness 的技能目录中，并保留注册表记录。原始文件夹不会被修改。",
       "source": "来源",
       "sourceLabel": "技能来源",
       "folder": "文件夹",
@@ -478,15 +478,15 @@
     },
     "import": {
       "title": "这台机器上已有的技能",
-      "description": "h4rn 已扫描每个 harness 的技能文件夹。添加技能会把它放进你的注册表，并通过 h4rn-connect 同步到你的其他机器。",
+      "description": "rein 已扫描每个 harness 的技能文件夹。添加技能会把它放进你的注册表，并通过 rein-connect 同步到你的其他机器。",
       "kinds": {
         "new": "新",
-        "unmanaged": "已在 h4rn 中，未托管",
+        "unmanaged": "已在 rein 中，未托管",
         "managed": "已托管",
         "conflict": "冲突"
       },
-      "manageTitle": "让 h4rn 管理这些文件夹",
-      "manageBody": "h4rn 会把每个文件夹标记为由自己管理，但不会更改技能的文件。之后从另一台机器同步来的新版本会替换它，在 h4rn 中移除技能也会删除该文件夹。关闭时，文件夹仍归你所有，只同步注册表中的副本。",
+      "manageTitle": "让 rein 管理这些文件夹",
+      "manageBody": "rein 会把每个文件夹标记为由自己管理，但不会更改技能的文件。之后从另一台机器同步来的新版本会替换它，在 rein 中移除技能也会删除该文件夹。关闭时，文件夹仍归你所有，只同步注册表中的副本。",
       "found": "已找到",
       "scanning": "正在扫描…",
       "summary": "{{pending, number}} 个待引入 · {{handled, number}} 个已处理",
@@ -531,7 +531,7 @@
         "modified": "修改"
       },
       "removeTitle": "移除 {{name}}？",
-      "removeBody": "注册表记录和每个由 h4rn 管理的副本都会被删除。同名的用户自有副本保持不变。",
+      "removeBody": "注册表记录和每个由 rein 管理的副本都会被删除。同名的用户自有副本保持不变。",
       "removeSkill": "移除技能",
       "problems": {
         "compare": "无法比较这两个版本。",

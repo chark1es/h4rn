@@ -20,7 +20,7 @@ export type PendingDraftStart = {
   at: number;
 };
 
-const KEY_PREFIX = "h4rn.pendingStart.v1.";
+const KEY_PREFIX = "rein.pendingStart.v1.";
 
 /**
  * A saved start older than this is dropped instead of sent again: the person

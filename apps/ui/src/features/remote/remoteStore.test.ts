@@ -57,7 +57,7 @@ function keyB64(byte: number): string {
 
 function qrLink(): string {
   return (
-    `h4rn://pair?c=${encodeURIComponent("http://relay.test")}` +
+    `rein://pair?c=${encodeURIComponent("http://relay.test")}` +
     `&m=${MACHINE.id}&k=${keyB64(0xaa)}&e=${Math.floor(Date.now() / 1_000) + 60}` +
     `&p=view,approve`
   );
@@ -288,7 +288,7 @@ describe("selecting a machine", () => {
 
     expect(selected).toBe(false);
     const expected =
-      "atlas はまだ接続用の鍵を公開していません。そのマシンで h4rnd login をもう一度実行してください。";
+      "atlas はまだ接続用の鍵を公開していません。そのマシンで reind login をもう一度実行してください。";
     expect(getRemoteState().error).toEqual({ kind: "noNoiseKey", params: { name: "atlas" } });
     expect(remoteErrorText(getRemoteState().error ?? { kind: "sent", text: "" })).toBe(expected);
     expect(host.toasts.at(-1)).toEqual({

@@ -84,7 +84,7 @@ describe("thread controls", () => {
     // thread says the agent manages its own mode.
     expect(threadModeChoices("acp")).toEqual([]);
     expect(threadModeChoices("acp", [])).toEqual([]);
-    // A catalogue whose ids h4rn maps none of is just as unknown.
+    // A catalogue whose ids rein maps none of is just as unknown.
     expect(threadModeChoices("acp", ["code", "architect"])).toEqual([]);
   });
 
@@ -286,7 +286,7 @@ describe("thread controls", () => {
     expect(models).toEqual(["model-a", "model-b"]);
 
     // Before the first session the harness's detected list (and a configured
-    // proxy's models) fills the picker; h4rn adds no model of its own.
+    // proxy's models) fills the picker; rein adds no model of its own.
     const detected = threadModelChoices(
       "codex",
       "default",

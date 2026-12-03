@@ -55,40 +55,40 @@ sha256_of() {
 
 MSI="$(find_artifact '*.msi')"
 # macOS ships one DMG per architecture; the cask picks one with `arch`.
-DMG_AARCH64="$(find_artifact "h4rn_${VERSION}_aarch64.dmg")"
-DMG_X64="$(find_artifact "h4rn_${VERSION}_x64.dmg")"
+DMG_AARCH64="$(find_artifact "rein_${VERSION}_aarch64.dmg")"
+DMG_X64="$(find_artifact "rein_${VERSION}_x64.dmg")"
 DEB="$(find_artifact '*_amd64.deb' || find_artifact '*.deb')"
 MSI_NAME="$(basename "${MSI}")"
 DEB_NAME="$(basename "${DEB}")"
 
-export H4RN_VERSION="${VERSION}"
-export H4RN_BASE_URL="https://github.com/chark1es/h4rn/releases/download/v${VERSION}"
-export H4RN_MSI_NAME="${MSI_NAME}"
-export H4RN_MSI_SHA256="$(sha256_of "${MSI}")"
-export H4RN_DMG_SHA256_AARCH64="$(sha256_of "${DMG_AARCH64}")"
-export H4RN_DMG_SHA256_X64="$(sha256_of "${DMG_X64}")"
-export H4RN_DEB_NAME="${DEB_NAME}"
-export H4RN_DEB_SHA256="$(sha256_of "${DEB}")"
-export H4RN_TEMPLATES="${ROOT}/packaging"
-export H4RN_OUT="${OUT}"
+export REIN_VERSION="${VERSION}"
+export REIN_BASE_URL="https://github.com/chark1es/rein/releases/download/v${VERSION}"
+export REIN_MSI_NAME="${MSI_NAME}"
+export REIN_MSI_SHA256="$(sha256_of "${MSI}")"
+export REIN_DMG_SHA256_AARCH64="$(sha256_of "${DMG_AARCH64}")"
+export REIN_DMG_SHA256_X64="$(sha256_of "${DMG_X64}")"
+export REIN_DEB_NAME="${DEB_NAME}"
+export REIN_DEB_SHA256="$(sha256_of "${DEB}")"
+export REIN_TEMPLATES="${ROOT}/packaging"
+export REIN_OUT="${OUT}"
 
 python3 - <<'PY'
 import os
 import pathlib
 import re
 
-version = os.environ["H4RN_VERSION"]
-base = os.environ["H4RN_BASE_URL"]
-templates = pathlib.Path(os.environ["H4RN_TEMPLATES"])
-out = pathlib.Path(os.environ["H4RN_OUT"])
+version = os.environ["REIN_VERSION"]
+base = os.environ["REIN_BASE_URL"]
+templates = pathlib.Path(os.environ["REIN_TEMPLATES"])
+out = pathlib.Path(os.environ["REIN_OUT"])
 
 values = {
     "__VERSION__": version,
-    "__MSI_URL__": f"{base}/{os.environ['H4RN_MSI_NAME']}",
-    "__MSI_SHA256__": os.environ["H4RN_MSI_SHA256"],
-    "__DMG_SHA256_AARCH64__": os.environ["H4RN_DMG_SHA256_AARCH64"],
-    "__DMG_SHA256_X64__": os.environ["H4RN_DMG_SHA256_X64"],
-    "__DEB_SHA256_X86_64__": os.environ["H4RN_DEB_SHA256"],
+    "__MSI_URL__": f"{base}/{os.environ['REIN_MSI_NAME']}",
+    "__MSI_SHA256__": os.environ["REIN_MSI_SHA256"],
+    "__DMG_SHA256_AARCH64__": os.environ["REIN_DMG_SHA256_AARCH64"],
+    "__DMG_SHA256_X64__": os.environ["REIN_DMG_SHA256_X64"],
+    "__DEB_SHA256_X86_64__": os.environ["REIN_DEB_SHA256"],
 }
 
 
@@ -106,19 +106,19 @@ def render(source: pathlib.Path, destination: pathlib.Path) -> None:
 
 
 # winget: version, locale and installer manifests, addressed by version.
-winget_out = out / "winget" / "manifests" / "h" / "H4rn" / "h4rn" / version
-for name in ("H4rn.h4rn.yaml", "H4rn.h4rn.locale.en-US.yaml", "H4rn.h4rn.installer.yaml"):
+winget_out = out / "winget" / "manifests" / "h" / "Rein" / "rein" / version
+for name in ("Rein.rein.yaml", "Rein.rein.locale.en-US.yaml", "Rein.rein.installer.yaml"):
     render(templates / "winget" / name, winget_out / name)
 
 # Homebrew cask.
-render(templates / "homebrew" / "h4rn.rb", out / "homebrew" / "h4rn.rb")
+render(templates / "homebrew" / "rein.rb", out / "homebrew" / "rein.rb")
 
 # AUR: PKGBUILD and the generated .SRCINFO AUR expects beside it.
 aur_out = out / "aur"
 render(templates / "aur" / "PKGBUILD", aur_out / "PKGBUILD")
 render(templates / "aur" / ".SRCINFO", aur_out / ".SRCINFO")
 
-note = f"""h4rn {version} package manifests
+note = f"""rein {version} package manifests
 =================================
 
 These files are generated from the release artifacts and are not published.
@@ -128,12 +128,12 @@ winget
   Submit the directory as a microsoft/winget-pkgs PR.
 
 Homebrew
-  {out / 'homebrew' / 'h4rn.rb'}
+  {out / 'homebrew' / 'rein.rb'}
   Copy into the tap (or a homebrew-cask PR).
 
 AUR
   {aur_out}
-  Push PKGBUILD and .SRCINFO to the h4rn-bin AUR repository.
+  Push PKGBUILD and .SRCINFO to the rein-bin AUR repository.
 """
 (out / "README.txt").write_text(note, encoding="utf-8")
 print(note)

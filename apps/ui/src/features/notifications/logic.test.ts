@@ -46,7 +46,7 @@ function summary(threadId: ThreadId = THREAD, patch: Partial<ThreadSummary> = {}
     host: "host_atlas",
     harness: "claude_code",
     title: threadId === THREAD ? "Fix the flaky auth test" : "Parse WSL distro hosts",
-    workspace_path: "/work/h4rn",
+    workspace_path: "/work/rein",
     model: "claude-sonnet",
     tab: "working",
     pinned: false,
@@ -830,7 +830,7 @@ describe("host offline", () => {
       key: "host:m_buildbox",
       kind: "host_offline",
       title: "buildbox",
-      body: "Host offline: h4rn can no longer reach it.",
+      body: "Host offline: rein can no longer reach it.",
       threadId: null,
     });
   });
@@ -893,7 +893,7 @@ describe("host offline", () => {
       key: "host:host_atlas",
       kind: "host_offline",
       title: "atlas",
-      body: "Host offline: h4rn can no longer reach it.",
+      body: "Host offline: rein can no longer reach it.",
       threadId: null,
     });
   });
@@ -991,7 +991,7 @@ describe("notification wording", () => {
       focus(),
     );
     expect(offline.map((draft) => draft.body)).toEqual([
-      "Host sin conexión: h4rn ya no puede contactar con él.",
+      "Host sin conexión: rein ya no puede contactar con él.",
     ]);
   });
 });

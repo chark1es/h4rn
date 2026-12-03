@@ -732,7 +732,7 @@ describe("foldEvent", () => {
         host: "host_a",
         model: "gpt-5",
         isolation: "shared",
-        workspace_path: "/work/h4rn",
+        workspace_path: "/work/rein",
         branch: null,
         depth: 1,
         state: "running",

@@ -1322,7 +1322,7 @@ describe("Composer / command menu", () => {
     }
   });
 
-  it("runs the highlighted h4rn action and clears the slash text", async () => {
+  it("runs the highlighted rein action and clears the slash text", async () => {
     renderComposer();
     const input = textarea();
     typeInto(input, "/term");
@@ -1456,7 +1456,7 @@ describe("Composer / command menu", () => {
     const listener = (event: Event) => {
       seen.push((event as CustomEvent<string>).detail);
     };
-    window.addEventListener("h4rn:phone-panel", listener);
+    window.addEventListener("rein:phone-panel", listener);
     try {
       renderComposer();
       const input = textarea();
@@ -1471,7 +1471,7 @@ describe("Composer / command menu", () => {
       expect(seen).toEqual(["changes", "subagents"]);
       expect(mock.setPanelTab).not.toHaveBeenCalled();
     } finally {
-      window.removeEventListener("h4rn:phone-panel", listener);
+      window.removeEventListener("rein:phone-panel", listener);
     }
   });
 
@@ -1906,7 +1906,7 @@ describe("follow-up behaviour and queued messages", () => {
     const openEdit = (messageId: string, text: string) => {
       act(() => {
         window.dispatchEvent(
-          new CustomEvent("h4rn:edit-queued", {
+          new CustomEvent("rein:edit-queued", {
             detail: {
               threadId: THREAD,
               message: {
@@ -1987,7 +1987,7 @@ describe("follow-up behaviour and queued messages", () => {
     // that message; the draft stays the one the first edit displaced.
     act(() => {
       window.dispatchEvent(
-        new CustomEvent("h4rn:edit-queued", {
+        new CustomEvent("rein:edit-queued", {
           detail: {
             threadId: THREAD,
             message: {

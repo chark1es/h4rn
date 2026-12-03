@@ -1,8 +1,8 @@
 //! Local daemon lifecycle (ADR-001, ADR-019).
 //!
 //! The shell owns exactly one process decision: if a local daemon is not
-//! answering on the loopback port, start the bundled `h4rnd` sidecar. It reads
-//! the access token from that same binary (`h4rnd token`) and never logs it.
+//! answering on the loopback port, start the bundled `reind` sidecar. It reads
+//! the access token from that same binary (`reind token`) and never logs it.
 //! WSL distributions are listed as additional hosts; a daemon inside one is
 //! started on demand by `daemon_endpoints(activate: Some(distro))`.
 
@@ -23,7 +23,7 @@ use crate::lifecycle::{self, NotStarted, Quitting, Settle, SpawnAttempts, SpawnG
 use crate::platform;
 use crate::shutdown::{self, StopOutcome, StopReport, StopTarget, UpdateStopError};
 
-/// The local daemon's loopback port (`h4rnd serve` default).
+/// The local daemon's loopback port (`reind serve` default).
 pub const LOCAL_PORT: u16 = 47800;
 
 /// The loopback port requested from a daemon running inside WSL.
@@ -103,16 +103,16 @@ impl Sidecar {
         };
         let exited = self.exited.clone();
         let spawned = std::thread::Builder::new()
-            .name("h4rnd-kill".to_owned())
+            .name("reind-kill".to_owned())
             .spawn(move || match child.kill() {
                 Ok(()) => exited.store(true, Ordering::SeqCst),
                 Err(error) if report_failure => {
-                    diagnostics::warn(&format!("could not stop the h4rnd sidecar: {error}"));
+                    diagnostics::warn(&format!("could not stop the reind sidecar: {error}"));
                 }
                 Err(_) => {}
             });
         if let Err(error) = spawned {
-            diagnostics::warn(&format!("could not stop the h4rnd sidecar: {error}"));
+            diagnostics::warn(&format!("could not stop the reind sidecar: {error}"));
         }
     }
 }
@@ -182,7 +182,7 @@ impl StopTarget for Sidecar {
             .as_ref()
             .map(leftovers::ProcessHandle::terminate)
         {
-            diagnostics::warn(&format!("could not stop the h4rnd sidecar: {error}"));
+            diagnostics::warn(&format!("could not stop the reind sidecar: {error}"));
         }
     }
 
@@ -226,7 +226,7 @@ impl DaemonState {
         // One still starting at the deadline stops its own process when it
         // finishes; a quit stops what is registered and goes on.
         if !self.spawn_gate.close(deadline) {
-            diagnostics::warn("h4rnd was still starting when the quit began");
+            diagnostics::warn("reind was still starting when the quit began");
         }
         self.stop_registered(deadline, port_answers)
     }
@@ -240,7 +240,7 @@ impl DaemonState {
         let mut sidecar = lock(&self.sidecar).take()?;
         let report =
             shutdown::stop_and_wait(&mut sidecar, port_answers, deadline, shutdown::STOP_POLL);
-        log_stop("the bundled h4rnd sidecar", report);
+        log_stop("the bundled reind sidecar", report);
         if report.outcome == StopOutcome::StillRunning {
             lock(&self.sidecar).get_or_insert(sidecar);
         }
@@ -251,9 +251,9 @@ impl DaemonState {
     /// update is installed, and verifies it, all within `deadline`.
     ///
     /// That is the sidecar this shell spawned and, in addition, any process
-    /// running this install's bundled `h4rnd` binary: a leftover from a crash
+    /// running this install's bundled `reind` binary: a leftover from a crash
     /// or from an update that failed before this fix. On Windows the
-    /// installer cannot replace a running `h4rnd.exe`, and anywhere the
+    /// installer cannot replace a running `reind.exe`, and anywhere the
     /// relaunched app would connect to that old version. A daemon from
     /// somewhere else (installed with cargo, a system service, a WSL
     /// distribution) is not part of this install and stays up (see
@@ -270,7 +270,7 @@ impl DaemonState {
         let stopped = shutdown::stop_for_update(&mut ops, deadline, shutdown::STOP_POLL)?;
         if stopped.lock_unverified {
             diagnostics::warn(
-                "could not probe whether h4rnd's binary is still in use (no write access \
+                "could not probe whether reind's binary is still in use (no write access \
                  to the install directory); installing on the process checks alone",
             );
         }
@@ -278,7 +278,7 @@ impl DaemonState {
             // Not this install's daemon: everything running the bundled
             // binary is verified gone. The installer can proceed.
             diagnostics::warn(
-                "a daemon still answers on the local port after stopping h4rnd; \
+                "a daemon still answers on the local port after stopping reind; \
                  it is not this install's sidecar and is left running",
             );
         }
@@ -321,7 +321,7 @@ impl shutdown::UpdateStop for LiveUpdateStop<'_> {
     fn stop_own(&mut self, deadline: Instant) -> Result<Option<StopReport>, UpdateStopError> {
         // A launch admitted before the handoff began may still be creating
         // its process; installing before it settles could leave a fresh
-        // h4rnd.exe behind the final scan. Refuse instead (retryable): the
+        // reind.exe behind the final scan. Refuse instead (retryable): the
         // launch stops its own process when it finishes.
         if !self.state.spawn_gate.close(deadline) {
             return Err(UpdateStopError::LaunchInFlight);
@@ -355,7 +355,7 @@ impl shutdown::UpdateStop for LiveUpdateStop<'_> {
             };
         };
         let report = shutdown::stop_and_wait(&mut target, &|| false, deadline, shutdown::STOP_POLL);
-        log_stop(&format!("a leftover bundled h4rnd (pid {pid})"), report);
+        log_stop(&format!("a leftover bundled reind (pid {pid})"), report);
         report.outcome
     }
 
@@ -401,7 +401,7 @@ pub async fn wsl_endpoints(activate: Option<&str>) -> Vec<DaemonEndpoint> {
     for distro in platform::wsl_distros() {
         let probe = distro.clone();
         let token = tauri::async_runtime::spawn_blocking(move || {
-            platform::wsl_output(&probe, &["h4rnd", "token"])
+            platform::wsl_output(&probe, &["reind", "token"])
         })
         .await
         .ok()
@@ -412,7 +412,7 @@ pub async fn wsl_endpoints(activate: Option<&str>) -> Vec<DaemonEndpoint> {
             && activate == Some(distro.as_str())
             && platform::start_wsl_daemon(&distro, WSL_PORT)
         {
-            diagnostics::info(&format!("starting h4rnd inside WSL distribution {distro}"));
+            diagnostics::info(&format!("starting reind inside WSL distribution {distro}"));
             online = wait_for_health(WSL_PORT, START_TIMEOUT).await;
         }
 
@@ -508,10 +508,10 @@ async fn ensure_local(app: &AppHandle) -> bool {
             Start::Exited => {
                 let next = lock(&app.state::<DaemonState>().spawn_attempts).next_at();
                 let Some(next) = next else {
-                    diagnostics::warn("h4rnd exited before it answered; not starting it again");
+                    diagnostics::warn("reind exited before it answered; not starting it again");
                     return false;
                 };
-                diagnostics::info("h4rnd exited before it answered; starting it again");
+                diagnostics::info("reind exited before it answered; starting it again");
                 tokio::time::sleep_until(next.into()).await;
             }
         }
@@ -599,46 +599,46 @@ fn settle_local(
     match (spawned, settle) {
         (None, _) => Launch::Skipped,
         (Some(Err(error)), _) => {
-            diagnostics::warn(&format!("could not start h4rnd: {error}"));
+            diagnostics::warn(&format!("could not start reind: {error}"));
             Launch::Failed
         }
         (Some(Ok(sidecar)), Settle::Keep) => {
             lock(&state.sidecar).replace(sidecar);
-            diagnostics::info("started the bundled h4rnd sidecar");
+            diagnostics::info("started the bundled reind sidecar");
             Launch::Started
         }
         (Some(Ok(mut sidecar)), Settle::Stop) => {
-            diagnostics::warn("h4rnd finished starting after the stop began; stopping it");
+            diagnostics::warn("reind finished starting after the stop began; stopping it");
             sidecar.kill_in_background(true);
             Launch::Skipped
         }
     }
 }
 
-/// Spawns `h4rnd serve`, preferring the bundled sidecar and falling back to a
-/// daemon on `PATH` (a developer or a user who installed `h4rnd` themselves).
+/// Spawns `reind serve`, preferring the bundled sidecar and falling back to a
+/// daemon on `PATH` (a developer or a user who installed `reind` themselves).
 ///
 /// Synchronous, and does not register the child: the caller settles it
 /// under the spawn gate.
 fn spawn_local(app: &AppHandle) -> Result<Sidecar, String> {
     let shell = app.shell();
     let sidecar = shell
-        .sidecar("h4rnd")
+        .sidecar("reind")
         .map_err(|error| format!("the bundled daemon is unavailable: {error}"))?;
 
     let (receiver, child) = match sidecar.args(["serve"]).set_process_group(true).spawn() {
         Ok(spawned) => spawned,
         Err(sidecar_error) => {
             diagnostics::warn(&format!(
-                "the bundled sidecar did not start ({sidecar_error}); trying h4rnd on PATH"
+                "the bundled sidecar did not start ({sidecar_error}); trying reind on PATH"
             ));
             shell
-                .command("h4rnd")
+                .command("reind")
                 .args(["serve"])
                 .set_process_group(true)
                 .spawn()
                 .map_err(|path_error| {
-                    format!("sidecar failed: {sidecar_error}; h4rnd on PATH failed: {path_error}")
+                    format!("sidecar failed: {sidecar_error}; reind on PATH failed: {path_error}")
                 })?
         }
     };
@@ -661,17 +661,17 @@ async fn drain(mut receiver: tokio::sync::mpsc::Receiver<CommandEvent>, exited: 
     while let Some(event) = receiver.recv().await {
         match event {
             CommandEvent::Stdout(line) => {
-                diagnostics::info(&format!("h4rnd: {}", String::from_utf8_lossy(&line)));
+                diagnostics::info(&format!("reind: {}", String::from_utf8_lossy(&line)));
             }
             CommandEvent::Stderr(line) => {
-                diagnostics::info(&format!("h4rnd: {}", String::from_utf8_lossy(&line)));
+                diagnostics::info(&format!("reind: {}", String::from_utf8_lossy(&line)));
             }
             CommandEvent::Error(error) => {
-                diagnostics::warn(&format!("h4rnd output error: {error}"));
+                diagnostics::warn(&format!("reind output error: {error}"));
             }
             CommandEvent::Terminated(payload) => {
                 exited.store(true, Ordering::SeqCst);
-                diagnostics::info(&format!("bundled h4rnd exited (code {:?})", payload.code));
+                diagnostics::info(&format!("bundled reind exited (code {:?})", payload.code));
                 return;
             }
             _ => {}
@@ -680,14 +680,14 @@ async fn drain(mut receiver: tokio::sync::mpsc::Receiver<CommandEvent>, exited: 
     exited.store(true, Ordering::SeqCst);
 }
 
-/// How long `h4rnd token` may run. It reads a file; a stop waits on it.
+/// How long `reind token` may run. It reads a file; a stop waits on it.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Reads the local access token through `h4rnd token`, caching it for the
+/// Reads the local access token through `reind token`, caching it for the
 /// lifetime of the shell.
 ///
-/// Running `h4rnd token` launches the bundled binary, which on Windows locks
-/// `h4rnd.exe` like the sidecar does. So it goes through the spawn gate and
+/// Running `reind token` launches the bundled binary, which on Windows locks
+/// `reind.exe` like the sidecar does. So it goes through the spawn gate and
 /// never runs once a quit or an update's handoff has begun: then this is the
 /// cached token or `None`.
 async fn local_token(app: &AppHandle) -> Option<String> {
@@ -704,7 +704,7 @@ async fn local_token(app: &AppHandle) -> Option<String> {
     .flatten()
 }
 
-/// Runs `h4rnd token`, the bundled sidecar first and then `h4rnd` on `PATH`,
+/// Runs `reind token`, the bundled sidecar first and then `reind` on `PATH`,
 /// each bounded by `deadline`. Synchronous: it runs under the spawn gate.
 fn run_token(app: &AppHandle, deadline: Instant) -> Option<String> {
     let shell = app.shell();
@@ -713,12 +713,12 @@ fn run_token(app: &AppHandle, deadline: Instant) -> Option<String> {
         let token = String::from_utf8_lossy(&output).trim().to_owned();
         (!token.is_empty()).then_some(token)
     };
-    if let Ok(sidecar) = shell.sidecar("h4rnd") {
+    if let Ok(sidecar) = shell.sidecar("reind") {
         if let Some(token) = read(sidecar.args(["token"]).into()) {
             return Some(token);
         }
     }
-    read(shell.command("h4rnd").args(["token"]).into())
+    read(shell.command("reind").args(["token"]).into())
 }
 
 /// Whether `/healthz` answers on a loopback port.

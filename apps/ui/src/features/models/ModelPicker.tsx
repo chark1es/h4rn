@@ -182,7 +182,7 @@ export function ModelPickerList({
 /**
  * The composer's model control: a small trigger with the model's name, and a
  * dense list grouped by provider with a search field (see
- * {@link ModelPickerList}). h4rn never adds a model of its own; the groups
+ * {@link ModelPickerList}). rein never adds a model of its own; the groups
  * are whatever the harnesses reported.
  */
 export function ModelPicker({

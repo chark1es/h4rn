@@ -114,7 +114,7 @@ describe("SidebarUpdatePill", () => {
     connectAppUpdateBridgeForTests(active);
     applyUpdateState(ready);
     render(<SidebarUpdatePill />);
-    expect(pill()).toBe("h4rn 1.1.0 is readyRestart to update");
+    expect(pill()).toBe("rein 1.1.0 is readyRestart to update");
     const restart = screen.getByRole("button", { name: "Restart to update" });
     expect(restart.className).toContain("primary");
     fireEvent.click(restart);
@@ -125,7 +125,7 @@ describe("SidebarUpdatePill", () => {
     connectAppUpdateBridgeForTests(bridge());
     applyUpdateState({ ...ready, releaseNotes: "Faster restarts." });
     render(<SidebarUpdatePill />);
-    fireEvent.click(screen.getByRole("button", { name: "h4rn 1.1.0 is ready" }));
+    fireEvent.click(screen.getByRole("button", { name: "rein 1.1.0 is ready" }));
     expect(await screen.findByText("Faster restarts.")).toBeTruthy();
   });
 
@@ -169,7 +169,7 @@ describe("SidebarUpdatePill", () => {
     render(<AppUpdateRestartDialog />);
     await act(() => requestAppRestart());
     expect(
-      screen.getByText("Running agents on this computer will stop, and h4rn comes back on 1.1.0."),
+      screen.getByText("Running agents on this computer will stop, and rein comes back on 1.1.0."),
     ).toBeTruthy();
     expect(active.install).not.toHaveBeenCalled();
   });
@@ -193,7 +193,7 @@ describe("SidebarUpdatePill", () => {
       state({ status: "available", availableVersion: "1.1.0", errorContext: "download" }),
     );
     render(<SidebarUpdatePill />);
-    expect(pill()).toBe("h4rn 1.1.0 did not downloadRetry");
+    expect(pill()).toBe("rein 1.1.0 did not downloadRetry");
     const retry = screen.getByRole("button", { name: "Retry" });
     expect(retry.className).toContain("secondary");
     fireEvent.click(retry);
@@ -204,7 +204,7 @@ describe("SidebarUpdatePill", () => {
     connectAppUpdateBridgeForTests(bridge());
     applyUpdateState({ ...ready, errorContext: "install" });
     render(<SidebarUpdatePill />);
-    expect(pill()).toBe("h4rn 1.1.0 did not installTry again");
+    expect(pill()).toBe("rein 1.1.0 did not installTry again");
   });
 
   it("words every state in the active language", async () => {
@@ -212,8 +212,8 @@ describe("SidebarUpdatePill", () => {
     applyUpdateState(ready);
     render(<SidebarUpdatePill />);
     await act(() => setLocalePreference("es"));
-    expect(pill()).toBe("h4rn 1.1.0 está listaReiniciar para actualizar");
+    expect(pill()).toBe("rein 1.1.0 está listaReiniciar para actualizar");
     await act(() => setLocalePreference("ja"));
-    expect(pill()).toBe("h4rn 1.1.0 の準備ができました再起動してアップデート");
+    expect(pill()).toBe("rein 1.1.0 の準備ができました再起動してアップデート");
   });
 });

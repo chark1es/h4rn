@@ -91,7 +91,7 @@ pub enum CloseAction {
 
 /// Where the close button puts the window while the app keeps running.
 ///
-/// Closing the window never stops h4rn: the daemon and every running turn
+/// Closing the window never stops rein: the daemon and every running turn
 /// stay alive, and quitting is its own action (tray Quit, the app menu,
 /// Cmd/Ctrl+Q, Settings). The window goes where the person can find it
 /// again on this platform.
@@ -124,7 +124,7 @@ pub fn close_target(keep_in_tray: bool, tray_available: bool, macos: bool) -> Cl
 /// What the close button does when the window manager refuses to minimize
 /// (some Linux window managers cannot): with a tray icon, hide the window to
 /// it, since the tray brings it back; without one, keep the window where it
-/// is (Quit or Ctrl+Q closes h4rn there), because hiding would leave no way
+/// is (Quit or Ctrl+Q closes rein there), because hiding would leave no way
 /// back.
 pub fn after_failed_minimize(tray_available: bool) -> Option<CloseAction> {
     tray_available.then_some(CloseAction::Hide)
@@ -386,7 +386,7 @@ pub enum NotStarted {
 /// Serializes starting the sidecar with stopping it.
 ///
 /// Without it, a page asking for endpoints could pass the quitting check,
-/// pause, and spawn `h4rnd` after an update's stop had already listed and
+/// pause, and spawn `reind` after an update's stop had already listed and
 /// stopped every daemon: the installer would find the binary locked again.
 ///
 /// A launch is admitted under the gate, creates its process with the gate
@@ -518,7 +518,7 @@ impl SpawnGate {
 /// `cache` when it was read before.
 ///
 /// Running the binary is a launch like starting the sidecar: on Windows it
-/// locks `h4rnd.exe` while it runs. So it goes through `gate`, and once a
+/// locks `reind.exe` while it runs. So it goes through `gate`, and once a
 /// quit or an install handoff has begun it does not run at all: the cached
 /// value or `None`.
 pub fn cached_or_launch(
@@ -839,7 +839,7 @@ mod tests {
         assert!(quitting.begin_handoff());
         assert!(
             !gate.close(Instant::now() + Duration::from_millis(30)),
-            "an install must not go ahead while `h4rnd token` may still run"
+            "an install must not go ahead while `reind token` may still run"
         );
         resume.send(()).unwrap();
         assert_eq!(reader.join().unwrap().as_deref(), Some("token"));

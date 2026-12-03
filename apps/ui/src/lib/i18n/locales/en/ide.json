@@ -16,7 +16,7 @@
     "didNotOpen": "{{name}} did not open.",
     "binary": "This is a binary file.",
     "tooLarge": "This file is too large for the editor.",
-    "leftToTerminal": "h4rn leaves this file to a terminal or your full IDE.",
+    "leftToTerminal": "rein leaves this file to a terminal or your full IDE.",
     "viewDiff": "View diff",
     "pickAnother": "Pick another file",
     "deletedOnDisk": "This file was deleted on disk.",

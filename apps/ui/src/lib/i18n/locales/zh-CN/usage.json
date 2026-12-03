@@ -105,7 +105,7 @@
     "title": "最近触发的限额",
     "settings": "自动恢复设置",
     "unavailable": "暂时无法获取限额。{{detail}}",
-    "none": "尚未发现限额。限额出现时，h4rn 会从 harness 或代理读取。",
+    "none": "尚未发现限额。限额出现时，rein 会从 harness 或代理读取。",
     "account": "账户",
     "limited": "已受限",
     "limitedAt": "已受限 · {{percent}}",
@@ -223,7 +223,7 @@
   "error": {
     "hint": "试试更大的时间范围，或刷新。"
   },
-  "footnote": "用量由 h4rn 自行统计；缺少价格时显示“—”而不是 $0.00。费用仅为估算，并非账单。",
+  "footnote": "用量由 rein 自行统计；缺少价格时显示“—”而不是 $0.00。费用仅为估算，并非账单。",
   "time": {
     "now": "现在",
     "unknown": "未知"

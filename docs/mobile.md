@@ -1,6 +1,6 @@
 # Mobile
 
-h4rn ships one Tauri v2 shell for Android and iOS. The shell is deliberately thin: it loads the
+rein ships one Tauri v2 shell for Android and iOS. The shell is deliberately thin: it loads the
 same React bundle as the desktop app, and every product behaviour still goes through the daemon's
 WebSocket protocol (ADR-001). What the native side adds is the small set of things a WebView
 cannot do on its own:
@@ -9,9 +9,9 @@ cannot do on its own:
 |---|---|
 | Pairing secret | Android Keystore (AES-256/GCM) behind `secret_get` / `secret_set` / `secret_delete` (ADR-016) |
 | QR pairing | `tauri-plugin-barcode-scanner` (ML Kit on Android, Vision on iOS) |
-| `h4rn://` links | `tauri-plugin-deep-link`, generated intent filter / `CFBundleURLTypes` from `tauri.conf.json` |
+| `rein://` links | `tauri-plugin-deep-link`, generated intent filter / `CFBundleURLTypes` from `tauri.conf.json` |
 | Android back button | `MainActivity` maps back onto WebView history, which the React router already owns |
-| Edge-to-edge | `enableEdgeToEdge()` + `windowLayoutInDisplayCutoutMode=shortEdges` + `viewport-fit=cover`; the UI can read `env(safe-area-inset-*)` (also exposed as `--h4rn-safe-area-*`) |
+| Edge-to-edge | `enableEdgeToEdge()` + `windowLayoutInDisplayCutoutMode=shortEdges` + `viewport-fit=cover`; the UI can read `env(safe-area-inset-*)` (also exposed as `--rein-safe-area-*`) |
 | Cleartext dev traffic | Noise end-to-end encryption with the daemon key pinned; the release network security config and iOS ATS allow ws:// to LAN, `.local`, MagicDNS and CGNAT/Tailscale candidates (see below) |
 | Pairing screen | `apps/ui/src/lib/platform/mobile.ts`, the only mobile branch in the shared UI |
 
@@ -63,12 +63,12 @@ scripts/mobile-android.sh init
 scripts/mobile-android.sh build
 
 # Restrict the build to one ABI when iterating.
-H4RN_ANDROID_TARGETS=x86_64 scripts/mobile-android.sh build
+REIN_ANDROID_TARGETS=x86_64 scripts/mobile-android.sh build
 
 # Run the app's JVM unit tests (app/src/test) after a build. Use the same
-# H4RN_ANDROID_TARGETS as the build so Gradle reuses what it compiled. It never
+# REIN_ANDROID_TARGETS as the build so Gradle reuses what it compiled. It never
 # generates or deletes the project: without a build it stops and says so.
-H4RN_ANDROID_TARGETS=x86_64 scripts/mobile-android.sh test
+REIN_ANDROID_TARGETS=x86_64 scripts/mobile-android.sh test
 
 # Start the emulator if needed, start a fake-harness daemon, wire adb reverse,
 # install, launch with a pairing deep link, wait, screenshot and dump logcat.
@@ -78,11 +78,11 @@ scripts/mobile-android.sh screenshot inbox.png
 scripts/mobile-android.sh logs
 ```
 
-`gen/android` is generated and ignored by git. The parts h4rn owns live in
+`gen/android` is generated and ignored by git. The parts rein owns live in
 `apps/mobile/native/android/` and are copied over the generated project on every `init`, `build`
 and `run`. This is the same pattern the repository already uses for generated protocol
 bindings: the source is checked in, the generated tree is not. The overlay manifest carries the
-`h4rn://` `<intent-filter>` inside the `DEEP LINK PLUGIN. AUTO-GENERATED` comment block:
+`rein://` `<intent-filter>` inside the `DEEP LINK PLUGIN. AUTO-GENERATED` comment block:
 `tauri-plugin-deep-link` rewrites that block from `plugins.deep-link.mobile` whenever its build
 script runs, and the filter survives when cargo decides the plugin is already up to date.
 
@@ -101,12 +101,12 @@ Android app ──ws://127.0.0.1:47800/ws──▶ emulator loopback
 Windows adb server ──▶ Windows 127.0.0.1:47800
         │
         ▼ WSL2 localhost forwarding
-WSL2 h4rnd (127.0.0.1:47800)
+WSL2 reind (127.0.0.1:47800)
 ```
 
 `adb reverse` is preferred over the emulator's `10.0.2.2` host alias because the resulting URL is
 identical to the desktop and browser URL (`ws://127.0.0.1:47800/ws`), so a pairing token copied
-from `h4rnd token` works everywhere without editing. Run `h4rnd serve --bind 0.0.0.0:47800` and
+from `reind token` works everywhere without editing. Run `reind serve --bind 0.0.0.0:47800` and
 pair against `ws://10.0.2.2:47800/ws` only when `networkingMode=mirrored` or
 `localhostForwarding` is disabled in `.wslconfig`.
 
@@ -149,17 +149,17 @@ test instead of quietly breaking direct mobile access.
 ## Pairing
 
 The app needs two values: a WebSocket URL and the daemon's 256-bit access token
-(`h4rnd token`). They can arrive through any of these paths:
+(`reind token`). They can arrive through any of these paths:
 
 ```text
-h4rn://connect?daemon=ws%3A%2F%2F127.0.0.1%3A47800%2Fws&token=<token>
-h4rn://pair?daemon=...&token=...
+rein://connect?daemon=ws%3A%2F%2F127.0.0.1%3A47800%2Fws&token=<token>
+rein://pair?daemon=...&token=...
 ```
 
-- Cold start: `am start -a android.intent.action.VIEW -d 'h4rn://connect?…' dev.h4rn.app` (what
+- Cold start: `am start -a android.intent.action.VIEW -d 'rein://connect?…' dev.rein.app` (what
   the script does).
 - Warm start: the deep-link plugin delivers the URL; the shell forwards it to the WebView as a
-  `h4rn-deep-link` DOM event.
+  `rein-deep-link` DOM event.
 - Typed or scanned in the pairing screen.
 - Reused from the Android Keystore on later launches.
 
@@ -167,7 +167,7 @@ The token is not kept in the URL: the adapter writes it to the platform secret s
 Keystore / iOS Keychain behind `secret_*`) and rewrites the URL with only the non-secret
 `?daemon=`. A `?token=` bootstrap value is consumed on boot and stripped from the address bar;
 legacy `localStorage` copies are migrated and deleted (ADR-041). OIDC callbacks are registered
-under the same scheme (`h4rn://oidc/callback`, `h4rn://callback`) and forwarded to the remote
+under the same scheme (`rein://oidc/callback`, `rein://callback`) and forwarded to the remote
 store. Sign-in opens the provider in the system browser through the opener plugin, so the
 webview keeps the app bundle and the deep link returns the authorization code.
 
@@ -176,7 +176,7 @@ webview keeps the app bundle and the deep link returns the authorization code.
 A pairing QR is just the deep link, for example:
 
 ```text
-h4rn://connect?daemon=ws%3A%2F%2F10.0.2.2%3A47800%2Fws&token=<token>
+rein://connect?daemon=ws%3A%2F%2F10.0.2.2%3A47800%2Fws&token=<token>
 ```
 
 The scanner accepts QR codes only and repopulates the same form, so a scanned link is never
@@ -201,9 +201,9 @@ trusted differently from a typed one.
   MagicDNS and CGNAT/Tailscale candidates work; see
   [Cleartext candidates on mobile](#cleartext-candidates-on-mobile) above. `wss://` remains
   the relay's transport and adds defence in depth there, not a requirement for direct paths.
-- **Icons and id.** `dev.h4rn.app`, product name `h4rn`, min SDK 26, target SDK 37. The
+- **Icons and id.** `dev.rein.app`, product name `rein`, min SDK 26, target SDK 37. The
   launcher icons (`mipmap-*`, an adaptive icon on the `#0D1017` tile) and the white
-  notification icon (`drawable-*/ic_stat_h4rn.png`) live in the overlay under
+  notification icon (`drawable-*/ic_stat_rein.png`) live in the overlay under
   `apps/mobile/native/android/app/src/main/res/`. iOS takes its AppIcon set from
   `apps/mobile/src-tauri/icons/ios/` through `scripts/mobile-ios-icons.sh`, run after every
   `tauri ios init`. Every icon is generated from the SVGs in `design/brand/`.
@@ -216,14 +216,14 @@ stops at a limit are documented in
 including the exact metadata that leaves the daemon, the Firebase setup for
 Android and the APNs key an iOS relay needs. They go through Connect and are
 off until both the machine switch and the phone's own switch are on. The iOS
-shell's native push plugin (`H4rnPush`) lives in the same local Swift package as
+shell's native push plugin (`ReinPush`) lives in the same local Swift package as
 the Keychain store and exposes the same commands as the Android `PushPlugin`, so
 the shared UI has no platform branch beyond detecting the phone.
 
 ## iOS
 
 iOS is configured in `apps/mobile/src-tauri/tauri.conf.json` (bundle id, minimum iOS 16,
-`h4rn` URL scheme via `plugins.deep-link.mobile`) but **cannot be initialised or built on
+`rein` URL scheme via `plugins.deep-link.mobile`) but **cannot be initialised or built on
 Linux**: every `tauri ios` command is macOS-only. The CI job `mobile-ios` runs on
 `macos-latest` and does:
 
@@ -240,7 +240,7 @@ The first `ios init` generates `src-tauri/gen/apple`; it is ignored like `gen/an
 alerts in the phone's language, so run it after every `ios init`, locally too
 ([mobile-notifications.md](mobile-notifications.md#the-notification-service-extension) lists
 the App ID and profile it needs). CI runs the alert words' tests with `swift test`, but not the
-`native/ios` package's XCTest target (`apps/mobile/native/ios/Tests/H4rnPushTests`), which needs
+`native/ios` package's XCTest target (`apps/mobile/native/ios/Tests/ReinPushTests`), which needs
 UIKit and the staged Tauri API; those tests are unverified until a macOS job runs them in a
 simulator, and the simulator build only proves the Swift and Rust compile.
 
@@ -248,9 +248,9 @@ simulator, and the simulator build only proves the Swift and Rust compile.
 
 Nothing in this repository can complete an App Store upload without account credentials:
 
-1. **Apple Developer Program** membership for the account that owns `dev.h4rn.app` (or a new
+1. **Apple Developer Program** membership for the account that owns `dev.rein.app` (or a new
    bundle id registered in Certificates, Identifiers & Profiles).
-2. An **App Store Connect app record** for `dev.h4rn.app` and the display name `h4rn`.
+2. An **App Store Connect app record** for `dev.rein.app` and the display name `rein`.
 3. A **distribution certificate** (`.p12` + password) and a **provisioning profile** for that
    bundle id, or an App Store Connect API key (`.p8`, key id, issuer id) with App Manager access.
 4. The **team id**, and in CI: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
@@ -264,14 +264,14 @@ The release workflow reuses the same `macos-latest` job: when the Apple signing 
 present it builds with `--export-method release-testing --build-number <run>`, copies the IPA
 to `dist/ios/` and runs `packaging/fastlane/ios` lane `beta` (`upload_to_testflight`). The lane
 accepts either `APPLE_API_KEY_PATH` (+ `APPLE_API_KEY_ID`/`APPLE_API_ISSUER`) or
-`APPLE_ID`/`APPLE_PASSWORD`; `H4RN_TESTFLIGHT_GROUPS` and `H4RN_TESTFLIGHT_CHANGELOG` are
+`APPLE_ID`/`APPLE_PASSWORD`; `REIN_TESTFLIGHT_GROUPS` and `REIN_TESTFLIGHT_CHANGELOG` are
 optional. Without Apple secrets the job still compiles the simulator build and uploads no IPA.
 Exact secret names are in [release.md](release.md).
 
 ### iOS secret storage
 
 The same `secret_get` / `secret_set` / `secret_delete` commands are implemented for iOS by a
-local Swift package at `apps/mobile/native/ios` (`H4rnSecretStorePlugin`), linked from
+local Swift package at `apps/mobile/native/ios` (`ReinSecretStorePlugin`), linked from
 `apps/mobile/src-tauri/build.rs`. It stores values as `kSecClassGenericPassword` items scoped to
 the app's service and access group, with
 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, and replaces any existing item rather than

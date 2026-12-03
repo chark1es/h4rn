@@ -200,7 +200,7 @@ describe("revoked between start and completion", () => {
     keys.generation = 1;
     stubWindow("/auth/callback", "?code=c1&state=s1");
     window.sessionStorage.setItem(
-      "h4rn.remote.pending-login",
+      "rein.remote.pending-login",
       JSON.stringify({
         provider: "orbit",
         state: "s1",
@@ -218,7 +218,7 @@ describe("revoked between start and completion", () => {
     expect(getRemoteState().phase).toBe("signed_out");
     expect(getRemoteState().error).toEqual({ kind: "revokedDuringSignIn" });
     expect(remoteErrorText({ kind: "revokedDuringSignIn" })).toContain("sign in again");
-    expect(window.sessionStorage.getItem("h4rn.remote.pending-login")).toBeNull();
+    expect(window.sessionStorage.getItem("rein.remote.pending-login")).toBeNull();
   });
 
   it("does the same when a device code is approved for a revoked key", async () => {

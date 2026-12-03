@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>h4rn · Quiet native</title>
+<title>rein · Quiet native</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -859,38 +859,38 @@ const PROJ = {
   api:    { name:'api',    host:'atlas',        path:'~/code/api' },
   relay:  { name:'relay',  host:'orion',        path:'~/src/relay' },
   apiO:   { name:'api',    host:'orion',        path:'~/src/api' },
-  app:    { name:'app',    host:'atlas',        path:'~/code/h4rn-app' },
+  app:    { name:'app',    host:'atlas',        path:'~/code/rein-app' },
   infra:  { name:'infra',  host:'Ubuntu-24.04', path:'~/infra' },
-  daemon: { name:'daemon', host:'buildbox',     path:'/srv/h4rn-daemon' },
+  daemon: { name:'daemon', host:'buildbox',     path:'/srv/rein-daemon' },
 };
 const HOSTB = { atlas:B.atlas, orion:B.orion, 'Ubuntu-24.04':B.ubuntu, buildbox:B.buildbox };
 const HARNB = (h, host, s=14) => (({'Claude Code@atlas':B.claude, 'Codex@orion':B.codex, 'Codex@atlas':B.codexA, 'OpenCode@Ubuntu-24.04':B.opencode, 'Antigravity@orion':B.anti})[h+'@'+host] || (z=>blob(`harness:${host}:${h}`,'harness',z,h)))(s);
 const MODEL = { 'Claude Code':'claude-sonnet-5-5', Codex:'gpt-5.1-codex', OpenCode:'claude-haiku-5-5', Antigravity:'gemini-3-pro' };
 const mono = s => `${s[0].toUpperCase()}`;
 const TH = [
-  { id:'auth', lc:'working', p:'api', st:'you', title:'Fix flaky auth test', h:'Claude Code', status:'Needs approval', tone:'you', time:'2m', br:'h4rn/fix-flaky-auth' },
-  { id:'refresh', lc:'working', p:'api', st:'run', title:'Add jitter to token refresh', h:'Claude Code', status:'Running · 48 tok/s', time:'9m', br:'h4rn/refresh-jitter',
+  { id:'auth', lc:'working', p:'api', st:'you', title:'Fix flaky auth test', h:'Claude Code', status:'Needs approval', tone:'you', time:'2m', br:'rein/fix-flaky-auth' },
+  { id:'refresh', lc:'working', p:'api', st:'run', title:'Add jitter to token refresh', h:'Claude Code', status:'Running · 48 tok/s', time:'9m', br:'rein/refresh-jitter',
     ask:'Token refresh stampedes at the top of the hour. Add jitter, bounded to ±20%.',
     said:'Refresh is scheduled straight from the token’s <code>exp</code> claim with no spread, so every client wakes at once. I’m adding a seeded jitter in <code>refresh.ts</code> and a test that checks the bound' },
-  { id:'relay', lc:'working', p:'relay', st:'run', title:'Ship relay retry with backoff', h:'Codex', status:'Running · 61 tok/s', time:'18m', br:'h4rn/relay-retry',
+  { id:'relay', lc:'working', p:'relay', st:'run', title:'Ship relay retry with backoff', h:'Codex', status:'Running · 61 tok/s', time:'18m', br:'rein/relay-retry',
     ask:'Relay reconnects hammer the server after a deploy. Add retry with capped exponential backoff and full jitter.',
     said:'The reconnect loop retried immediately on every close code. <code>Backoff</code> now lives in <code>backoff.rs</code>, and <code>retry.rs</code> waits between attempts. Updating the reconnect tests for close code 1012 next' },
-  { id:'copy', lc:'working', p:'relay', st:'run', title:'Draft relay status copy', h:'Antigravity', status:'Thinking', time:'6m', br:'h4rn/relay-copy',
+  { id:'copy', lc:'working', p:'relay', st:'run', title:'Draft relay status copy', h:'Antigravity', status:'Thinking', time:'6m', br:'rein/relay-copy',
     ask:'Write the status strings the app shows while the relay reconnects. Short, no exclamation marks.',
     said:'Reading the current strings in <code>status.rs</code> so the new ones match their tone' },
-  { id:'redis', lc:'working', p:'apiO', st:'limited', title:'Migrate session store to Redis', h:'Codex', status:'Resumes 14:32', tone:'warn', time:'1h', br:'h4rn/redis-sessions',
+  { id:'redis', lc:'working', p:'apiO', st:'limited', title:'Migrate session store to Redis', h:'Codex', status:'Resumes 14:32', tone:'warn', time:'1h', br:'rein/redis-sessions',
     ask:'Move the session store from Postgres to Redis behind the existing SessionStore trait.',
     said:'The Redis store and its tests are in place. Codex hit its 5-hour limit at 09:32, so the turn is paused here.' },
-  { id:'pin', lc:'working', p:'infra', st:'run', title:'Pin toolchain versions', h:'OpenCode', status:'Running', time:'12m', br:'h4rn/pin-toolchain',
+  { id:'pin', lc:'working', p:'infra', st:'run', title:'Pin toolchain versions', h:'OpenCode', status:'Running', time:'12m', br:'rein/pin-toolchain',
     ask:'Pin the Rust and Node toolchains so CI and the WSL build agree.', said:'Adding <code>rust-toolchain.toml</code> and a <code>.node-version</code>, then checking the CI image reads both' },
-  { id:'deps', lc:'working', p:'infra', st:'queued', title:'Audit dependency tree', h:'OpenCode', status:'Queued', time:'4m', br:'h4rn/audit-deps',
+  { id:'deps', lc:'working', p:'infra', st:'queued', title:'Audit dependency tree', h:'OpenCode', status:'Queued', time:'4m', br:'rein/audit-deps',
     ask:'List direct dependencies with no release in 12 months and anything pulled in twice at different majors.', said:'' },
-  { id:'wsl', lc:'working', p:'daemon', st:'offline', title:'Parse WSL distro hosts', h:'Codex', status:'Host unreachable', tone:'danger', time:'3h', br:'h4rn/wsl-hosts',
+  { id:'wsl', lc:'working', p:'daemon', st:'offline', title:'Parse WSL distro hosts', h:'Codex', status:'Host unreachable', tone:'danger', time:'3h', br:'rein/wsl-hosts',
     ask:'Parse <code>wsl.exe -l -v</code> output into host records, one per distro.', said:'Reading the UTF-16 output from wsl.exe and splitting it by distro' },
-  { id:'idx', lc:'done', p:'api', st:'limitstop', title:'Index usage events by harness', h:'Claude Code', status:'Limited · needs you', tone:'warn', time:'5h', ack:false, br:'h4rn/usage-index',
+  { id:'idx', lc:'done', p:'api', st:'limitstop', title:'Index usage events by harness', h:'Claude Code', status:'Limited · needs you', tone:'warn', time:'5h', ack:false, br:'rein/usage-index',
     ask:'Add an index on usage_events(harness, ts) and backfill it.', said:'The migration is written. Claude Code hit its weekly limit before the backfill finished, and this provider gives no reset time, so it won’t resume by itself.' },
-  { id:'xterm', lc:'done', p:'app', st:'done', title:'Bump xterm to 5.5 and fix resize', h:'Claude Code', status:'Unread', time:'3h', ack:true, br:'h4rn/xterm-5-5' },
-  { id:'tpl', lc:'done', p:'relay', st:'done', title:'Update PR template', h:'Codex', status:'Unread', time:'1h', ack:true, br:'h4rn/pr-template',
+  { id:'xterm', lc:'done', p:'app', st:'done', title:'Bump xterm to 5.5 and fix resize', h:'Claude Code', status:'Unread', time:'3h', ack:true, br:'rein/xterm-5-5' },
+  { id:'tpl', lc:'done', p:'relay', st:'done', title:'Update PR template', h:'Codex', status:'Unread', time:'1h', ack:true, br:'rein/pr-template',
     ask:'Add a “Where it ran” section to the PR template.', said:'Done. The template now asks for host, harness and model, and links the thread.' },
   { id:'s1', lc:'settled', p:'api', st:'settled', title:'Add DPoP proof to device pairing', h:'Claude Code', status:'Settled', time:'Tue' },
   { id:'s3', lc:'settled', p:'api', st:'settled', title:'Write CLIProxyAPI probe tests', h:'Claude Code', status:'Settled', time:'Mon' },
@@ -996,7 +996,7 @@ function sidebar(o={}){
     + (S.tab==='settled' ? `<button class="snoozed"><span>Showing 7 of 14</span><span class="t-accent">Show older</span></button>` : '');
   return `<nav class="side" aria-label="Threads" style="--side-w:${S.sideW}px">
     <div class="side-hd">
-      <div class="side-top"><span class="word">h4rn</span><span class="grow"></span>
+      <div class="side-top"><span class="word">rein</span><span class="grow"></span>
         <button class="ibtn" data-act="side" title="Hide sidebar  ⌘B" aria-label="Hide sidebar">${ic('pleft')}</button>
         <button class="ibtn" title="New thread  ⌘⇧N" aria-label="New thread">${ic('compose')}</button></div>
       <button class="side-search" data-act="palette">${ic('search',14)}<span>Search or run</span><span class="kbd">⌘K</span></button>
@@ -1151,7 +1151,7 @@ function askCard(phone=false){
   if(S.approved) return `<div class="resolved">${ic('ccheck',14)}<span>Approved for orion · Codex is running <span class="mono">pnpm test</span></span><span class="grow"></span><button class="btn ghost" data-act="undo" style="height:24px">Undo</button></div>`;
   return `<div class="ask" role="region" aria-label="Approval request">
     <div class="ask-h">${ic('shield',16)}<span class="t">Codex on orion wants to run a command</span><span class="faint" style="font-size:12px">2m ago</span></div>
-    <div class="ask-sub">Subagent “Reproduce CI failure” · in <span class="mono" style="font-size:11.5px">~/code/api</span> · worktree h4rn/repro-ci</div>
+    <div class="ask-sub">Subagent “Reproduce CI failure” · in <span class="mono" style="font-size:11.5px">~/code/api</span> · worktree rein/repro-ci</div>
     <div class="cmd">CI=1 pnpm vitest run --project auth --repeat 20</div>
     <div class="ask-f"><button class="btn ghost">Always allow ${ic('cd',12)}</button><span class="grow"></span><button class="btn secondary" data-act="deny">Deny <span class="kbd">⌘⌫</span></button><button class="btn primary" data-act="approve">Approve <span class="kbd">⌘↵</span></button></div>
   </div>`;
@@ -1448,7 +1448,7 @@ function scrUsage(){
   <div class="page"><div class="wrap">
     <div class="resume" style="margin-bottom:28px">
       <span class="t-warn">${ic('clock',20)}</span>
-      <div style="flex:1;min-width:0"><div style="font-weight:600">Migrate session store to Redis is paused</div><div class="muted" style="margin-top:2px">Codex on orion hit its 5-hour limit at 09:32. h4rn resumes the turn at 14:32 with its saved context.</div></div>
+      <div style="flex:1;min-width:0"><div style="font-weight:600">Migrate session store to Redis is paused</div><div class="muted" style="margin-top:2px">Codex on orion hit its 5-hour limit at 09:32. rein resumes the turn at 14:32 with its saved context.</div></div>
       <div style="text-align:right"><div class="cd num" data-countdown="resume">2h 10m 00s</div><div class="faint" style="font-size:12px">until auto-resume</div></div>
       <div style="display:flex;gap:6px"><button class="btn ghost">Fail over…</button><button class="btn secondary">Cancel auto-resume</button><button class="btn primary">Resume now</button></div>
     </div>
@@ -1534,7 +1534,7 @@ function scrPR(){
   return `<div class="app">${sidebar({sel:null, dest:'pr'})}
   <main class="main"><header class="page-head" style="height:auto;padding:14px 16px 14px 32px;align-items:flex-start">
     <div style="flex:1;min-width:0"><div class="crumb"><a href="#" data-go="pr">Pull requests</a><span class="sep">/</span><span>3 open</span><span class="sep">/</span><span class="mono" style="font-size:11.5px">dev/api</span></div><h1 style="font-size:17px;line-height:22px">Fix flaky auth test <span class="faint" style="font-weight:400">#482</span></h1>
-    <div class="muted" style="font-size:12px;margin-top:4px;display:flex;gap:6px;align-items:center"><span class="badge ok" style="height:18px">Open</span> <span class="mono" style="font-size:11.5px">h4rn/fix-flaky-auth</span> → <span class="mono" style="font-size:11.5px">main</span> · 3 commits · opened by you 40m ago · dev/api on GitHub</div></div>
+    <div class="muted" style="font-size:12px;margin-top:4px;display:flex;gap:6px;align-items:center"><span class="badge ok" style="height:18px">Open</span> <span class="mono" style="font-size:11.5px">rein/fix-flaky-auth</span> → <span class="mono" style="font-size:11.5px">main</span> · 3 commits · opened by you 40m ago · dev/api on GitHub</div></div>
     <button class="btn secondary">${ic('ext',14)} Open on GitHub</button></header>
   <div class="page"><div class="pr-cols">
     <div class="pr-main">
@@ -1610,7 +1610,7 @@ function scrHosts(){
       ${H(B.orion(18),'orion','macOS 15 · MacBook Pro','Tailscale','<span class="health"><span class="dot on"></span> Online</span>','Codex, Antigravity','42 ms')}
       ${H(B.buildbox(18),'buildbox','Ubuntu 24.04 server','Relay','<span class="health t-danger">'+ic('wifioff',12)+' Offline · 3h</span>','Codex','—')}
     </tbody></table>
-    <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px">${B.atlas(32)}<div style="flex:1"><div style="font-size:15px;font-weight:600">atlas</div><div class="muted" style="font-size:12px">Windows 11 Pro · h4rn 0.10.2 · up 6d 4h · CPU 18% · memory 11.2 of 32 GB</div></div><button class="btn secondary">Restart daemon</button></div>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px">${B.atlas(32)}<div style="flex:1"><div style="font-size:15px;font-weight:600">atlas</div><div class="muted" style="font-size:12px">Windows 11 Pro · rein 0.10.2 · up 6d 4h · CPU 18% · memory 11.2 of 32 GB</div></div><button class="btn secondary">Restart daemon</button></div>
     <div class="group"><h2>Harnesses</h2>
       <div class="field"><div class="lab" style="display:flex;gap:10px;align-items:center">${B.claude(18)}<div><div class="t">Claude Code</div><div class="s">2.1.4 · 3 models</div></div></div><div class="ctl"><span class="health"><span class="dot on"></span> Running · 2 threads</span><span style="flex:1"></span><span class="faint" style="font-size:12px">Uses CLIProxyAPI</span><button class="btn ghost">Restart</button></div></div>
       <div class="field"><div class="lab" style="display:flex;gap:10px;align-items:center">${B.codexA(18)}<div><div class="t">Codex</div><div class="s">0.98.2 · 4 models</div></div></div><div class="ctl"><span class="health"><span class="dot on"></span> Running · idle</span><span style="flex:1"></span><span class="faint" style="font-size:12px">Own credential</span><button class="btn ghost">Restart</button></div></div>
@@ -1635,7 +1635,7 @@ function scrDevices(){
       <div style="display:flex;gap:28px;padding:18px 0 4px;border-top:1px solid var(--line)">
         <div class="qr">${qrSVG()}</div>
         <div style="flex:1;min-width:0">
-          <div class="muted" style="font-size:12px">Scan with the h4rn app, or enter this code</div>
+          <div class="muted" style="font-size:12px">Scan with the rein app, or enter this code</div>
           <div class="code-big" style="margin:4px 0 2px">7K4Q-2M9P</div>
           <div class="faint" style="font-size:12px;margin-bottom:14px">Works once, for one device. Pairs with atlas and its WSL distros.</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 24px">
@@ -1664,7 +1664,7 @@ function scrProviders(){
     <div class="group"><h2>Connection</h2>
       <div class="field"><div class="lab"><div class="t">Base URL</div></div><div class="ctl"><input class="input mono" value="http://127.0.0.1:8317" aria-label="Base URL" style="max-width:280px;font-size:12px"><button class="btn secondary">${ic('refresh',14)} Probe</button></div></div>
       <div class="field" style="align-items:flex-start"><div class="lab"><div class="t">Probe</div><div class="s">12:20 from atlas</div></div><div class="ctl" style="display:block"><div class="probe" style="padding-top:2px">
-        ${pr(1,'Health','OK')}${pr(1,'Management','Enabled · v8.0.69')}${pr(1,'Model shape','Claude, detected from headers')}${pr(2,'Usage history','Not available on ≥ 6.10 · h4rn counts usage itself')}
+        ${pr(1,'Health','OK')}${pr(1,'Management','Enabled · v8.0.69')}${pr(1,'Model shape','Claude, detected from headers')}${pr(2,'Usage history','Not available on ≥ 6.10 · rein counts usage itself')}
       </div></div></div>
       <div class="field"><div class="lab"><div class="t">Management key</div></div><div class="ctl"><span class="secret">${ic('key',12)} Stored on atlas</span><span style="flex:1"></span><button class="btn ghost">Replace</button></div></div>
       <div class="field"><div class="lab"><div class="t">Access key</div><div class="s">What harnesses send</div></div><div class="ctl"><span class="secret">${ic('key',12)} Stored on atlas</span><span style="flex:1"></span><button class="btn ghost">Replace</button></div></div>
@@ -1735,7 +1735,7 @@ function scrEmpty(){
     <p class="muted" style="margin:0 0 18px;line-height:19px">Pick where it runs. The folder becomes a project in the sidebar, and every thread you start there is grouped under it.</p>
     <div style="display:flex;gap:8px;margin-bottom:10px"><button class="btn secondary">${B.atlas(14)} atlas ${ic('cd',12)}</button><button class="btn secondary">${B.claude(14)} Claude Code ${ic('cd',12)}</button><button class="btn secondary"><span class="mono" style="font-size:11.5px">~/code/api</span> ${ic('cd',12)}</button></div>
     ${composer({ph:'Describe the task for Claude Code on atlas'})}
-    <p class="faint" style="font-size:12px;margin:12px 0 0">Another machine? <a href="#" class="t-accent" data-go="set-devices">Pair a device</a> or run <span class="mono">h4rn host</span> on it.</p>
+    <p class="faint" style="font-size:12px;margin:12px 0 0">Another machine? <a href="#" class="t-accent" data-go="set-devices">Pair a device</a> or run <span class="mono">rein host</span> on it.</p>
   </div></div></main></div>`;
 }
 function scrLoading(){
@@ -1773,7 +1773,7 @@ function scrError(){
       <h2 style="margin:10px 0 6px;font-size:17px;font-weight:600;letter-spacing:-0.01em">This thread couldn’t be loaded</h2>
       <p class="muted" style="margin:0 0 16px;line-height:19px">buildbox stopped answering at 09:14 while this turn was running. The run may still be active there; nothing on this device was lost.</p>
       <div style="display:flex;gap:8px;margin-bottom:18px"><button class="btn primary">${ic('refresh',14)} Retry</button><button class="btn secondary" data-go="set-hosts">Open host</button></div>
-      <details style="font-size:12px;color:var(--fg-2)"><summary style="cursor:pointer">Details</summary><dl class="kv" style="margin-top:10px"><dt>Route</dt><dd>relay · h4rn-connect</dd><dt>Last event</dt><dd class="num">09:14:22 · tool call Read</dd><dt>Status</dt><dd>504 from relay</dd><dt>Correlation</dt><dd class="mono" style="font-size:11.5px">c_8e21f0a4</dd></dl><button class="btn ghost" style="margin-top:8px;margin-left:-10px">${ic('copy',14)} Copy diagnostics</button></details>
+      <details style="font-size:12px;color:var(--fg-2)"><summary style="cursor:pointer">Details</summary><dl class="kv" style="margin-top:10px"><dt>Route</dt><dd>relay · rein-connect</dd><dt>Last event</dt><dd class="num">09:14:22 · tool call Read</dd><dt>Status</dt><dd>504 from relay</dd><dt>Correlation</dt><dd class="mono" style="font-size:11.5px">c_8e21f0a4</dd></dl><button class="btn ghost" style="margin-top:8px;margin-left:-10px">${ic('copy',14)} Copy diagnostics</button></details>
     </div></div>
   </main></div>`;
 }
@@ -1845,7 +1845,7 @@ function pApproval(){
       </div>
       <div class="ph-group" style="margin-top:14px">
         <div class="ph-li"><span class="grow muted">Folder</span><span class="mono" style="font-size:13px">~/code/api</span></div>
-        <div class="ph-li"><span class="grow muted">Worktree</span><span style="font-size:15px">h4rn/repro-ci</span></div>
+        <div class="ph-li"><span class="grow muted">Worktree</span><span style="font-size:15px">rein/repro-ci</span></div>
         <div class="ph-li"><span class="grow muted">Asked</span><span style="font-size:15px">2 min ago</span></div>
         <div class="ph-li"><span class="grow">Always allow in this thread</span><span class="switch" role="switch" aria-checked="false"></span></div>
       </div>
@@ -1917,7 +1917,7 @@ function pPairing(){
   return phone(`${phStatus()}
     <div class="ph-nav"><button class="navbtn">Cancel</button><span class="ttl">Pair with atlas</span><span style="width:60px"></span></div>
     <div class="ph-body">
-      <div style="display:flex;flex-direction:column;align-items:center;text-align:center;padding:18px 24px 24px">${B.atlas(56)}<div style="font-size:22px;font-weight:600;margin-top:12px;letter-spacing:-0.015em">atlas</div><div class="muted" style="font-size:14px;margin-top:2px">Windows 11 · 192.168.1.24 · via relay</div><div class="faint" style="font-size:13px;margin-top:6px">Signed in to h4rn-connect as dev@example.com</div></div>
+      <div style="display:flex;flex-direction:column;align-items:center;text-align:center;padding:18px 24px 24px">${B.atlas(56)}<div style="font-size:22px;font-weight:600;margin-top:12px;letter-spacing:-0.015em">atlas</div><div class="muted" style="font-size:14px;margin-top:2px">Windows 11 · 192.168.1.24 · via relay</div><div class="faint" style="font-size:13px;margin-top:6px">Signed in to rein-connect as dev@example.com</div></div>
       <div class="ph-gh">This phone can</div>
       <div class="ph-group">
         <div class="ph-li"><div class="grow">View threads<div class="s">Always included</div></div><span class="switch" role="switch" aria-checked="true" aria-disabled="true"></span></div>

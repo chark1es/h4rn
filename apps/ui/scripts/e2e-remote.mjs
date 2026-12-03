@@ -1,6 +1,6 @@
 // End-to-end remote access through the shipped web UI.
 //
-// Starts Postgres and a real OrbitID in Docker, runs the real `h4rn-connect`
+// Starts Postgres and a real OrbitID in Docker, runs the real `rein-connect`
 // relay and a fake-harness daemon, then drives a headless browser: sign in with
 // a browser redirect through OrbitID, pair this browser with the machine, open a
 // thread over the relay, revoke the browser's device in Settings, and finally
@@ -24,8 +24,8 @@ const repoRoot = resolve(uiRoot, "..", "..");
 // Cargo honours CARGO_TARGET_DIR, so the binaries we launch have to come from
 // the same directory it built into rather than a hardcoded `<repo>/target`.
 const targetDir = resolve(repoRoot, process.env.CARGO_TARGET_DIR ?? "target");
-const daemonBin = process.env.H4RN_DAEMON_BIN ?? join(targetDir, "debug", "h4rnd");
-const connectBin = process.env.H4RN_CONNECT_BIN ?? join(targetDir, "debug", "h4rn-connect");
+const daemonBin = process.env.REIN_DAEMON_BIN ?? join(targetDir, "debug", "reind");
+const connectBin = process.env.REIN_CONNECT_BIN ?? join(targetDir, "debug", "rein-connect");
 const cargoBin =
   process.env.CARGO ??
   (existsSync(join(homedir(), ".cargo", "bin", "cargo"))
@@ -92,7 +92,7 @@ function sleep(ms) {
 
 /** Playwright-core may expect a build older than the one installed. */
 function findChromium() {
-  if (process.env.H4RN_CHROMIUM) return process.env.H4RN_CHROMIUM;
+  if (process.env.REIN_CHROMIUM) return process.env.REIN_CHROMIUM;
   const browsers = join(homedir(), ".cache", "ms-playwright");
   if (existsSync(browsers)) {
     const builds = readdirSync(browsers).sort().reverse();
@@ -175,7 +175,7 @@ async function bootstrapOrbit(orbitBase, encryptionKey, uiCallback) {
     method: "POST",
     headers: { authorization: `Bearer ${secretKey}`, "content-type": "application/json" },
     body: JSON.stringify({
-      email_address: ["ada@h4rn.test"],
+      email_address: ["ada@rein.test"],
       password: "Sup3rSecret!",
       first_name: "Ada",
     }),
@@ -185,9 +185,9 @@ async function bootstrapOrbit(orbitBase, encryptionKey, uiCallback) {
     method: "POST",
     headers: { authorization: `Bearer ${secretKey}`, "content-type": "application/json" },
     body: JSON.stringify({
-      name: "h4rn-ui-e2e",
+      name: "rein-ui-e2e",
       // The browser redirect lands on the UI; the mobile flow keeps its scheme.
-      redirect_uris: ["h4rn://callback", uiCallback],
+      redirect_uris: ["rein://callback", uiCallback],
       scopes: "openid profile email offline_access",
       public: false,
       consent_screen_enabled: false,
@@ -216,7 +216,7 @@ async function bootstrapOrbit(orbitBase, encryptionKey, uiCallback) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      identifier: "ada@h4rn.test",
+      identifier: "ada@rein.test",
       strategy: "password",
       password: "Sup3rSecret!",
     }),
@@ -264,7 +264,7 @@ async function approveDeviceCode(orbitBase, sessionJwt, userCode) {
   });
 }
 
-/** Runs `h4rnd login`, approves the printed code, and waits for the tokens. */
+/** Runs `reind login`, approves the printed code, and waits for the tokens. */
 async function loginDaemon({ dataDir, daemonPort, relayUrl, orbitBase, sessionJwt, log }) {
   const args = [
     "--data-dir",
@@ -299,16 +299,16 @@ async function loginDaemon({ dataDir, daemonPort, relayUrl, orbitBase, sessionJw
     const code = await Promise.race([
       codePromise,
       sleep(30_000).then(() => {
-        throw new Error(`h4rnd login did not print a device code:\n${output}`);
+        throw new Error(`reind login did not print a device code:\n${output}`);
       }),
     ]);
     await approveDeviceCode(orbitBase, sessionJwt, code);
     const status = await new Promise((resolveExit, rejectExit) => {
       child.on("error", rejectExit);
       child.on("exit", (exitCode) => resolveExit(exitCode));
-      setTimeout(() => rejectExit(new Error(`h4rnd login timed out:\n${output}`)), 60_000);
+      setTimeout(() => rejectExit(new Error(`reind login timed out:\n${output}`)), 60_000);
     });
-    if (status !== 0) throw new Error(`h4rnd login failed (${status}):\n${output}`);
+    if (status !== 0) throw new Error(`reind login failed (${status}):\n${output}`);
   } finally {
     if (child.exitCode === null) child.kill("SIGTERM");
   }
@@ -321,8 +321,8 @@ async function main() {
     return;
   }
 
-  const project = `h4rn-ui-e2e-${Date.now()}`;
-  const tempRoot = mkdtempSync(join(tmpdir(), "h4rn-ui-remote-"));
+  const project = `rein-ui-e2e-${Date.now()}`;
+  const tempRoot = mkdtempSync(join(tmpdir(), "rein-ui-remote-"));
   const dataDir = join(tempRoot, "data");
   const workspace = join(tempRoot, "workspace");
   const envFile = join(tempRoot, "compose.env");
@@ -363,7 +363,7 @@ async function main() {
       freePort(),
     ]);
 
-    const pgPassword = "h4rn-ui-e2e-password";
+    const pgPassword = "rein-ui-e2e-password";
     const orbitEncryptionKey = secretB64();
     const orbitBase = `http://127.0.0.1:${orbitPort}`;
     const relayUrl = `http://127.0.0.1:${relayPort}`;
@@ -372,18 +372,18 @@ async function main() {
     writeFileSync(
       envFile,
       [
-        `H4RN_PG_PORT=${pgPort}`,
-        "H4RN_PG_USER=h4rn",
-        `H4RN_PG_PASSWORD=${pgPassword}`,
-        "H4RN_PG_DATABASE=h4rn",
-        "H4RN_ORBITID_IMAGE=orbitid:local",
-        `H4RN_ORBITID_PORT=${orbitPort}`,
+        `REIN_PG_PORT=${pgPort}`,
+        "REIN_PG_USER=rein",
+        `REIN_PG_PASSWORD=${pgPassword}`,
+        "REIN_PG_DATABASE=rein",
+        "REIN_ORBITID_IMAGE=orbitid:local",
+        `REIN_ORBITID_PORT=${orbitPort}`,
         `ORBITID_BASE_URL=${orbitBase}`,
         `ORBITID_ENCRYPTION_KEY=${orbitEncryptionKey}`,
         // Compose interpolates every service, even ones this profile skips.
-        "H4RN_CONNECT_PUBLIC_BASE_URL=http://127.0.0.1:8787",
-        `H4RN_CONNECT_KEK=${secretB64()}`,
-        `H4RN_CONNECT_SIGNING_KEY=${secretB64()}`,
+        "REIN_CONNECT_PUBLIC_BASE_URL=http://127.0.0.1:8787",
+        `REIN_CONNECT_KEK=${secretB64()}`,
+        `REIN_CONNECT_SIGNING_KEY=${secretB64()}`,
         "",
       ].join("\n"),
     );
@@ -394,7 +394,7 @@ async function main() {
     });
     if (image.status !== 0) {
       throw new Error(
-        "orbitid:local is not built; run scripts/test-remote.sh once or set H4RN_ORBITID_IMAGE",
+        "orbitid:local is not built; run scripts/test-remote.sh once or set REIN_ORBITID_IMAGE",
       );
     }
 
@@ -414,27 +414,27 @@ async function main() {
         "build",
         "--quiet",
         "-p",
-        "h4rn-daemon",
+        "rein-daemon",
         "--bin",
-        "h4rnd",
+        "reind",
         "-p",
-        "h4rn-connect",
+        "rein-connect",
         "--bin",
-        "h4rn-connect",
+        "rein-connect",
       ],
       { cwd: repoRoot, timeout: 600_000 },
     );
 
     const connectEnv = {
       ...process.env,
-      H4RN_CONNECT_PUBLIC_BASE_URL: relayUrl,
-      H4RN_CONNECT_BIND: `127.0.0.1:${relayPort}`,
-      H4RN_CONNECT_DATABASE_URL: `postgres://h4rn:${pgPassword}@127.0.0.1:${pgPort}/h4rn`,
-      H4RN_CONNECT_KEK: secretB64(),
-      H4RN_CONNECT_SIGNING_KEY: secretB64(),
-      H4RN_CONNECT_ALLOW_INSECURE: "1",
-      H4RN_CONNECT_CORS_ORIGINS: uiOrigin,
-      H4RN_CONNECT_OIDC_PROVIDERS: JSON.stringify([
+      REIN_CONNECT_PUBLIC_BASE_URL: relayUrl,
+      REIN_CONNECT_BIND: `127.0.0.1:${relayPort}`,
+      REIN_CONNECT_DATABASE_URL: `postgres://rein:${pgPassword}@127.0.0.1:${pgPort}/rein`,
+      REIN_CONNECT_KEK: secretB64(),
+      REIN_CONNECT_SIGNING_KEY: secretB64(),
+      REIN_CONNECT_ALLOW_INSECURE: "1",
+      REIN_CONNECT_CORS_ORIGINS: uiOrigin,
+      REIN_CONNECT_OIDC_PROVIDERS: JSON.stringify([
         {
           id: "orbitid",
           display_name: "OrbitID",
@@ -442,15 +442,15 @@ async function main() {
           client_id: orbit.clientId,
           client_secret: orbit.clientSecret,
           scopes: ["openid", "profile", "email", "offline_access"],
-          redirect_uris: ["h4rn://callback", `${uiOrigin}/auth/callback`],
+          redirect_uris: ["rein://callback", `${uiOrigin}/auth/callback`],
           device_grant: true,
         },
       ]),
-      H4RN_CONNECT_RATE_AUTH_PER_MINUTE: "1000",
-      H4RN_CONNECT_RATE_PER_IP_PER_MINUTE: "5000",
-      RUST_LOG: "h4rn_connect=debug,tower_http=debug",
+      REIN_CONNECT_RATE_AUTH_PER_MINUTE: "1000",
+      REIN_CONNECT_RATE_PER_IP_PER_MINUTE: "5000",
+      RUST_LOG: "rein_connect=debug,tower_http=debug",
     };
-    console.log("--- starting h4rn-connect");
+    console.log("--- starting rein-connect");
     const connect = spawn(connectBin, [], { env: connectEnv, stdio: ["ignore", "pipe", "pipe"] });
     children.push(connect);
     connect.stdout.on("data", (chunk) => logs.push(`connect: ${chunk}`));
@@ -468,15 +468,15 @@ async function main() {
       log: logs,
     });
 
-    console.log("--- starting h4rnd");
+    console.log("--- starting reind");
     const daemon = spawn(
       daemonBin,
       ["--data-dir", dataDir, "--bind", `127.0.0.1:${daemonPort}`, "serve"],
       {
         env: {
           ...process.env,
-          H4RN_FAKE_HARNESS: "1",
-          RUST_LOG: "h4rn_daemon=debug,h4rn_transport=debug",
+          REIN_FAKE_HARNESS: "1",
+          RUST_LOG: "rein_daemon=debug,rein_transport=debug",
         },
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -515,7 +515,7 @@ async function main() {
     ]);
     await context.addInitScript(() => {
       const writeText = async (text) => {
-        window.__h4rnCopied = String(text);
+        window.__reinCopied = String(text);
       };
       if (!navigator.clipboard) {
         Object.defineProperty(navigator, "clipboard", { value: { writeText } });
@@ -583,9 +583,9 @@ async function main() {
     // Sign in through the shipped Settings UI with the browser redirect flow.
     const footer = page.locator('[title="Hosts and connection"]');
     await footer.click();
-    await page.getByRole("menuitem", { name: /Sign in to h4rn-connect/ }).click();
+    await page.getByRole("menuitem", { name: /Sign in to rein-connect/ }).click();
     await page.getByRole("heading", { name: "Hosts & devices", exact: true }).waitFor();
-    const relayInput = page.getByLabel("h4rn-connect URL");
+    const relayInput = page.getByLabel("rein-connect URL");
     await relayInput.fill(relayUrl);
     await page.getByRole("button", { name: "Use", exact: true }).click();
     await page.getByRole("button", { name: /Sign in with OrbitID/ }).click();
@@ -618,12 +618,12 @@ async function main() {
     const qr = hostUi.getByRole("img", { name: "Pairing QR code for atlas" });
     await qr.waitFor({ timeout: 30_000 });
     await hostUi.getByRole("button", { name: "Copy link", exact: true }).click();
-    const pairingLink = await hostUi.evaluate(() => window.__h4rnCopied ?? null);
-    if (!pairingLink?.startsWith("h4rn://pair?")) {
+    const pairingLink = await hostUi.evaluate(() => window.__reinCopied ?? null);
+    if (!pairingLink?.startsWith("rein://pair?")) {
       throw new Error(`the pairing link was not copied: ${pairingLink}`);
     }
     await page.evaluate(
-      (link) => window.dispatchEvent(new CustomEvent("h4rn-connect-pair", { detail: link })),
+      (link) => window.dispatchEvent(new CustomEvent("rein-connect-pair", { detail: link })),
       pairingLink,
     );
 
@@ -716,8 +716,8 @@ async function main() {
         `&daemon=${encodeURIComponent(`ws://127.0.0.1:${daemonPort}/ws`)}`,
     );
     await page.locator('[title="Hosts and connection"]').click();
-    await page.getByRole("menuitem", { name: /Sign in to h4rn-connect/ }).click();
-    await page.getByLabel("h4rn-connect URL").fill(relayUrl);
+    await page.getByRole("menuitem", { name: /Sign in to rein-connect/ }).click();
+    await page.getByLabel("rein-connect URL").fill(relayUrl);
     await page.getByRole("button", { name: "Use", exact: true }).click();
     await page.getByRole("button", { name: /Sign in on another device/ }).click();
     const code = (await page.locator(".q-code-big").textContent())?.trim();

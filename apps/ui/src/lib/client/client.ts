@@ -13,7 +13,7 @@ import {
   type ClientErrorKind,
   type ClientErrorSource,
   clientProto,
-  H4rnRequestError,
+  ReinRequestError,
 } from "./errors";
 import {
   emitAccountLimitsFrame,
@@ -440,12 +440,12 @@ type Pending = {
   id: number;
   body: ClientRequest;
   resolve: (body: ResponseBody) => void;
-  reject: (error: H4rnRequestError) => void;
+  reject: (error: ReinRequestError) => void;
   timer: ReturnType<typeof setTimeout>;
 };
 
 /** Errors produced by a dropped connection, as opposed to a daemon answer. */
-const DISCONNECTED = new WeakSet<H4rnRequestError>();
+const DISCONNECTED = new WeakSet<ReinRequestError>();
 
 const READ_PREFIXES = ["list_", "get_", "read_", "search_"];
 
@@ -455,7 +455,7 @@ const READ_PREFIXES = ["list_", "get_", "read_", "search_"];
  * socket. A daemon's own refusal is never one of these.
  */
 export function outcomeUnknown(error: unknown): boolean {
-  if (!(error instanceof H4rnRequestError)) return false;
+  if (!(error instanceof ReinRequestError)) return false;
   if (DISCONNECTED.has(error)) return true;
   const kind = (error.proto as { client?: { kind?: string } }).client?.kind;
   return kind !== undefined && UNKNOWN_OUTCOME_KINDS.has(kind);
@@ -503,7 +503,7 @@ const OUTBOUND_CHUNK_CHARS = 96 * 1024;
 
 const DEFAULT_DEVICE: DeviceInfo = {
   device_id: "web",
-  name: "h4rn web",
+  name: "rein web",
   platform: "web",
   app_version: "1.3.0",
 };
@@ -540,7 +540,7 @@ export function chunkText(text: string, size: number): Array<[number, string, bo
   return pieces.map((piece, index) => [index, piece, index === pieces.length - 1]);
 }
 
-export class H4rnClient {
+export class ReinClient {
   private readonly options: Required<
     Pick<ClientOptions, "url" | "transportLabel" | "requestTimeoutMs">
   > &
@@ -603,7 +603,7 @@ export class H4rnClient {
   private handshaken = false;
   private readonly handshakeWaiters = new Set<{
     resolve: () => void;
-    reject: (error: H4rnRequestError) => void;
+    reject: (error: ReinRequestError) => void;
     timer: ReturnType<typeof setTimeout>;
   }>();
   private everReady = false;
@@ -656,7 +656,7 @@ export class H4rnClient {
     this.removeWakeListeners();
     this.clearReconnect();
     this.stopPing();
-    const stoppedError = new H4rnRequestError(clientProto("internal", "stopped"));
+    const stoppedError = new ReinRequestError(clientProto("internal", "stopped"));
     this.settleHandshakeWaiters(stoppedError);
     this.rejectPending(stoppedError);
     this.transport?.close();
@@ -718,7 +718,7 @@ export class H4rnClient {
   /** Sends one binary frame, such as PTY input or a blob chunk. */
   sendBinary(data: Uint8Array | ArrayBuffer): void {
     if (!this.socketOpen || !this.transport) {
-      throw new H4rnRequestError(clientProto("internal", "notConnected"));
+      throw new ReinRequestError(clientProto("internal", "notConnected"));
     }
     this.transport.send(data);
   }
@@ -766,13 +766,13 @@ export class H4rnClient {
     const deadline = Date.now() + timeoutMs;
     await this.untilHandshaken(timeoutMs);
     if (ACCOUNT_LIMIT_REQUESTS.has(body.type) && !this.accountLimitsSupported) {
-      throw new H4rnRequestError(clientProto("unsupported", "accountLimitsUnsupported"));
+      throw new ReinRequestError(clientProto("unsupported", "accountLimitsUnsupported"));
     }
     try {
       return await this.dispatch(body, { timeoutMs: Math.max(1, deadline - Date.now()) });
     } catch (error) {
       if (
-        error instanceof H4rnRequestError &&
+        error instanceof ReinRequestError &&
         DISCONNECTED.has(error) &&
         isIdempotent(body) &&
         deadline - Date.now() > 0
@@ -784,8 +784,8 @@ export class H4rnClient {
     }
   }
 
-  private notConnected(): H4rnRequestError {
-    return new H4rnRequestError(clientProto("internal", "notConnected"));
+  private notConnected(): ReinRequestError {
+    return new ReinRequestError(clientProto("internal", "notConnected"));
   }
 
   /** Resolves once the handshake is done; waits through connect and reconnect. */
@@ -801,20 +801,20 @@ export class H4rnClient {
           this.handshakeWaiters.delete(waiter);
           resolve();
         },
-        reject: (error: H4rnRequestError) => {
+        reject: (error: ReinRequestError) => {
           clearTimeout(waiter.timer);
           this.handshakeWaiters.delete(waiter);
           reject(error);
         },
         timer: setTimeout(() => {
-          waiter.reject(new H4rnRequestError(clientProto("internal", "handshakeTimeout")));
+          waiter.reject(new ReinRequestError(clientProto("internal", "handshakeTimeout")));
         }, timeoutMs),
       };
       this.handshakeWaiters.add(waiter);
     });
   }
 
-  private settleHandshakeWaiters(error: H4rnRequestError | null): void {
+  private settleHandshakeWaiters(error: ReinRequestError | null): void {
     for (const waiter of [...this.handshakeWaiters]) {
       if (error) waiter.reject(error);
       else waiter.resolve();
@@ -826,7 +826,7 @@ export class H4rnClient {
     options: { timeoutMs?: number } = {},
   ): Promise<ResponseOf<T>> {
     if (!this.socketOpen || !this.transport) {
-      throw new H4rnRequestError(clientProto("internal", "notConnected"));
+      throw new ReinRequestError(clientProto("internal", "notConnected"));
     }
 
     const id = ++this.frameId;
@@ -854,7 +854,7 @@ export class H4rnClient {
       pending.timer = setTimeout(() => {
         this.pending.delete(id);
         reject(
-          new H4rnRequestError(
+          new ReinRequestError(
             clientProto("internal", "requestTimeout", {
               params: { request: body.type, seconds: Math.round(timeoutMs / 1000) },
             }),
@@ -871,8 +871,8 @@ export class H4rnClient {
     } catch (error) {
       clearTimeout(pending.timer);
       this.pending.delete(id);
-      throw new H4rnRequestError(
-        error instanceof H4rnRequestError
+      throw new ReinRequestError(
+        error instanceof ReinRequestError
           ? error.proto
           : clientProto("internal", "sendFailed", {
               message: error instanceof Error ? error.message : undefined,
@@ -942,7 +942,7 @@ export class H4rnClient {
       );
 
       if (hello.type !== "hello") {
-        throw new H4rnRequestError(clientProto("internal", "helloUnexpected"));
+        throw new ReinRequestError(clientProto("internal", "helloUnexpected"));
       }
       this.accountLimitsSupported = hello.account_limits ?? false;
 
@@ -998,10 +998,10 @@ export class H4rnClient {
       };
       for (const listener of this.readyListeners) listener(ready);
     } catch (error) {
-      const proto = error instanceof H4rnRequestError ? error.proto : null;
+      const proto = error instanceof ReinRequestError ? error.proto : null;
       if (proto?.code === "unauthorized" || proto?.code === "forbidden") {
         this.fatal = true;
-        this.settleHandshakeWaiters(new H4rnRequestError(proto));
+        this.settleHandshakeWaiters(new ReinRequestError(proto));
         this.setSnapshot({ status: "offline", error: proto });
         this.transport?.close();
         return;
@@ -1118,7 +1118,7 @@ export class H4rnClient {
       if ("Ok" in frame.result) {
         pending.resolve(frame.result.Ok);
       } else {
-        pending.reject(new H4rnRequestError(frame.result.Err, frame.id));
+        pending.reject(new ReinRequestError(frame.result.Err, frame.id));
       }
       return;
     }
@@ -1275,7 +1275,7 @@ export class H4rnClient {
     // A transport that knows why it closed names a kind, so a request still
     // waiting on it is worded again where it is shown; a socket's bare close
     // reason is shown as sent.
-    const dropped = new H4rnRequestError(
+    const dropped = new ReinRequestError(
       source
         ? clientProto("internal", source.kind, source)
         : clientProto("internal", "closed", { message: reason || undefined }),
@@ -1287,7 +1287,7 @@ export class H4rnClient {
     if (fatal) {
       this.fatal = true;
       this.settleHandshakeWaiters(
-        new H4rnRequestError(clientProto(code === 4401 ? "unauthorized" : "forbidden", fatal)),
+        new ReinRequestError(clientProto(code === 4401 ? "unauthorized" : "forbidden", fatal)),
       );
       this.setSnapshot({
         status: "offline",
@@ -1426,7 +1426,7 @@ export class H4rnClient {
     this.pingTimer = null;
   }
 
-  private rejectPending(error: H4rnRequestError): void {
+  private rejectPending(error: ReinRequestError): void {
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(error);
@@ -1448,6 +1448,6 @@ export class H4rnClient {
   }
 }
 
-export function createH4rnClient(options: ClientOptions): H4rnClient {
-  return new H4rnClient(options);
+export function createReinClient(options: ClientOptions): ReinClient {
+  return new ReinClient(options);
 }

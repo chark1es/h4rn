@@ -111,7 +111,7 @@ export async function nativePushToken(): Promise<string> {
 /**
  * Reads the thread link from a notification tap that cold-started the app.
  *
- * iOS has no page to dispatch `h4rn-deep-link` to while the app is launching,
+ * iOS has no page to dispatch `rein-deep-link` to while the app is launching,
  * so its delegate holds the tap until the shared UI asks here, once, after the
  * deep-link listener exists. Resolves null for an ordinary launch, a warm tap
  * (which is dispatched as an event) and a shell without the plugin.

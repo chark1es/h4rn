@@ -1,4 +1,4 @@
-//! h4rn desktop shell.
+//! rein desktop shell.
 //!
 //! The Tauri layer is deliberately thin (ADR-001): it owns window creation, the
 //! local daemon's lifecycle, and the OS side-channels — deep links, opening
@@ -10,7 +10,7 @@
 //! 1. window-state, deep-link, notification and autostart registration run
 //!    during setup, and the tray choice is read from disk before the window
 //!    exists;
-//! 2. `daemon::bootstrap` starts the bundled `h4rnd` sidecar when nothing
+//! 2. `daemon::bootstrap` starts the bundled `reind` sidecar when nothing
 //!    answers on `127.0.0.1:47800`, reads its access token, and loads the UI
 //!    (index.html at the origin root) with `?daemon=<ws_url>&token=<token>`;
 //! 3. on quit, only the daemon this shell spawned is stopped: SIGTERM first,
@@ -52,7 +52,7 @@ fn stop_daemon_then_exit(handle: &tauri::AppHandle, code: i32) -> bool {
     }
     let app = handle.clone();
     let spawned = std::thread::Builder::new()
-        .name("h4rn-quit".to_owned())
+        .name("rein-quit".to_owned())
         .spawn(move || {
             app.state::<DaemonState>()
                 .stop_and_wait(std::time::Instant::now() + shutdown::QUIT_STOP_BUDGET);
@@ -71,7 +71,7 @@ fn stop_daemon_then_exit(handle: &tauri::AppHandle, code: i32) -> bool {
 
 /// The id of the macOS app menu's own Quit item.
 #[cfg(target_os = "macos")]
-const APP_MENU_QUIT: &str = "h4rn-app-menu-quit";
+const APP_MENU_QUIT: &str = "rein-app-menu-quit";
 
 /// Tauri's default macOS menu with its Quit item swapped for one of ours.
 ///
@@ -114,7 +114,7 @@ pub fn run() {
         // tray host ever showing it, so this is the guaranteed way back to a
         // hidden window; macOS dock clicks arrive as `RunEvent::Reopen` below.
         // The plugin's `deep-link` feature hands the second launch's argv to
-        // the deep-link plugin first, so `h4rn://` links opened while h4rn
+        // the deep-link plugin first, so `rein://` links opened while rein
         // runs reach the window that already exists.
         // Ignored while a quit is stopping the daemon (`tray::show_main`).
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -124,7 +124,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
         // The OS notification channel. Clicks come back through
-        // `h4rn://notification-click` below.
+        // `rein://notification-click` below.
         .plugin(tauri_plugin_notification::init())
         // Registers this binary as a login item; the view owns the switch.
         .plugin(tauri_plugin_autostart::init(
@@ -211,7 +211,7 @@ pub fn run() {
 
                 if let Err(error) = app.deep_link().register_all() {
                     diagnostics::warn(&format!(
-                        "could not register the h4rn:// deep link: {error}"
+                        "could not register the rein:// deep link: {error}"
                     ));
                 }
 
@@ -223,7 +223,7 @@ pub fn run() {
                             .into_iter()
                             .map(|url| url.to_string())
                             .collect();
-                        let _ = window.emit("h4rn://deep-link", urls);
+                        let _ = window.emit("rein://deep-link", urls);
                     }
                 });
 
@@ -239,7 +239,7 @@ pub fn run() {
                         let _ = window.show();
                         let _ = window.unminimize();
                         let _ = window.set_focus();
-                        let _ = window.emit("h4rn://notification-click", action.clone());
+                        let _ = window.emit("rein://notification-click", action.clone());
                     }
                 }) {
                     diagnostics::warn(&format!(
@@ -257,7 +257,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building the h4rn desktop shell");
+        .expect("error while building the rein desktop shell");
 
     app.run(|handle, event| match event {
         // A quit: tray Quit, Cmd/Ctrl+Q, Settings' Quit, or the window
@@ -287,7 +287,7 @@ pub fn run() {
             }
         }
         // Every exit ends here, including one that skipped the request.
-        // Bounded: a quit never waits more than a few seconds on h4rnd. Not
+        // Bounded: a quit never waits more than a few seconds on reind. Not
         // again after the stop above (a daemon that outlived it would only
         // double the wait); after an update install the sidecar is gone and
         // this returns at once.

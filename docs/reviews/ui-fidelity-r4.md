@@ -1,4 +1,4 @@
-# UI fidelity review, round 4: h4rn Quiet native at `dev` 89bf407 (mock mode)
+# UI fidelity review, round 4: rein Quiet native at `dev` 89bf407 (mock mode)
 
 **Score: 8.1 / 10** (r3: 6.8, r2: 8.0).
 
@@ -20,8 +20,8 @@ What keeps the score down:
 - **Cleanup:** `git status` is clean and the dev server is stopped (`curl` → 000).
 
 Captures:
-- Script set: `/tmp/claude-1000/-home-chark1es-Github-h4rn/f0db1c64-7e42-4af7-b542-36c74ef7cb81/scratchpad/r4/script/` (98 files).
-- Probe set: `/tmp/claude-1000/-home-chark1es-Github-h4rn/f0db1c64-7e42-4af7-b542-36c74ef7cb81/scratchpad/r4/probe/` (87 files). The key ones:
+- Script set: `/tmp/claude-1000/-home-chark1es-Github-rein/f0db1c64-7e42-4af7-b542-36c74ef7cb81/scratchpad/r4/script/` (98 files).
+- Probe set: `/tmp/claude-1000/-home-chark1es-Github-rein/f0db1c64-7e42-4af7-b542-36c74ef7cb81/scratchpad/r4/probe/` (87 files). The key ones:
   - `p-usage-360-light.png`
   - `p-pair-code-390-light.png`
   - `signin-1440-light.png`, `signin-390-light.png`
@@ -60,7 +60,7 @@ Captures:
 - One left panel: `NAV "Threads" x0 w288` and `MAIN x288 w1152`.
 - ⌘B: `0/288 → none → 0/288`.
 - ⌘⌥B: `absent → x1040 w400 → absent`.
-- ⌘E in the IDE, then picking *Migrate session store to Redis*: the heading changes from `api` to `h4rn`, the path becomes `orion / /home/you/code/h4rn`, the thread chip updates, and "Restored 3 tabs" shows in the ide-switch shot.
+- ⌘E in the IDE, then picking *Migrate session store to Redis*: the heading changes from `api` to `rein`, the path becomes `orion / /home/you/code/rein`, the thread chip updates, and "Restored 3 tabs" shows in the ide-switch shot.
 
 All four behaviours work.
 
@@ -164,10 +164,10 @@ All four behaviours work.
      - DESIGN §States: errors are designed, name what failed, and offer Retry.
    - **Cause:** `features/remote/ConnectSignIn.tsx:137-142`.
    - **Fix:**
-     - Use one danger-soft banner, "Can't reach h4rn-connect at 127.0.0.1:8787. It may not be running." with a **Retry** button (re-probe) and a Details disclosure that holds the browser error.
+     - Use one danger-soft banner, "Can't reach rein-connect at 127.0.0.1:8787. It may not be running." with a **Retry** button (re-probe) and a Details disclosure that holds the browser error.
      - Disable the Sign in row with its reason until a provider is advertised. Once the probe succeeds, make "Sign in with {provider}" the primary button.
    - **Signed-in view:**
-     - The account row prints "Dev" twice: "Dev / dev@example.com" plus "Dev / h4rn web" in the control column.
+     - The account row prints "Dev" twice: "Dev / dev@example.com" plus "Dev / rein web" in the control column.
      - "Transport · No remote machine selected" sits beside a live "Direct · 12 ms" and a raw URL.
      - "2 online of 3" machines disagrees with the footer's "3 of 4 hosts".
      - **Fix:** one identity line (avatar, name, email, Sign out); say "Direct to atlas · 12 ms · encrypted"; move the URL into a Details row.
@@ -207,7 +207,7 @@ All four behaviours work.
    - "1 headers" (`McpPage.tsx:326`, `labels.ts:43`): pluralise.
    - The Resolve… popover asks the user to pick one of 4 harnesses, although the conflict names its harness. Preselect and lock it, and show where the other config lives ("from `~/.codex/config.toml`"), as in the reference.
    - Skills uses the same plug icon as MCP servers in the settings nav. Use the blocks icon.
-8. **Devices:** "atlas · Daemon" and "h4rn web · this device" both offer Revoke. Hide Revoke on this device (offer Sign out instead), and confirm before revoking the daemon (`SettingsRemote.tsx:507,526`).
+8. **Devices:** "atlas · Daemon" and "rein web · this device" both offer Revoke. Hide Revoke on this device (offer Sign out instead), and confirm before revoking the daemon (`SettingsRemote.tsx:507,526`).
 9. **Phone pairing consent:** every scope is a disabled switch at 50% opacity (scopes are now chosen on the host). Switches imply you can change them, so show read-only scopes as a check list with "Set on orion" (`PairingPage.tsx:111-119`).
 10. **Hosts menu:** atlas and Ubuntu-24.04 both carry the `on` background (`Sidebar.tsx:293`), so two rows look selected and the keyboard highlight is ambiguous. Mark the active route with a trailing check or the footer line, not a row fill.
 11. **Phone `/library` and `/library/skills`** highlight no tab (0 `aria-current`). Map them to Settings in `PhoneNav.tsx`. The phone MCP list uses a wrench icon and a 20 px title with 32 px gutters; use the 30 px large title and 16 px gutters.
@@ -227,7 +227,7 @@ All four behaviours work.
 - Explanatory lines that state the obvious. They are shorter than r3's but still there:
   - "Failover ready: … Same family, warmer credential"
   - "Chosen on orion when it made this code."
-  - "Start h4rn-connect at …, then reload this page."
+  - "Start rein-connect at …, then reload this page."
   - "Each target receives the server its own way."
 - Raw strings from the backend:
   - "Failed to fetch"
@@ -271,7 +271,7 @@ Measured in headless Chromium against `bun run dev -- --port 1551 --strictPort` 
    - Clicking Right panel (or Ctrl Alt B, or opening the IDE or Files) closes the sidebar when the panel would not fit. Automatic resizes still hide the panel first.
    - Measured: the panel renders, main is 700 px (floor 560), `aria-pressed="true"`. `aria-pressed` now follows what is on screen (`panelFits`).
 2. **Fail over… copy.**
-   - Rust now sends `account_label` ("anthropic-work", derived in `h4rn-protocol::credential_label`), and the reasons are plain text with no backticks.
+   - Rust now sends `account_label` ("anthropic-work", derived in `rein-protocol::credential_label`), and the reasons are plain text with no backticks.
    - The menu reads "Codex hit its limit. Resume now on:", then `claude-sonnet-5-5 · anthropic-work · default`. A reason shows per row only when the reasons differ.
    - The card no longer shows the warning triangle (0 triangles). The "Failover ready…" line is gone, and the card is 88 px tall (was 130).
 3. **Native selects.**
@@ -290,7 +290,7 @@ Measured in headless Chromium against `bun run dev -- --port 1551 --strictPort` 
    - The code block is centred, the input is full width (342 px at 390), and the body is 15 px.
    - The hero blobatar is 56 px. Scopes are a read-only check list ("Set on orion.").
 6. **Signed-out Account.**
-   - One danger-soft banner: "Can't reach h4rn-connect at 127.0.0.1:8787. It may not be running." with a Retry button (enabled) and a Details disclosure that holds the browser error.
+   - One danger-soft banner: "Can't reach rein-connect at 127.0.0.1:8787. It may not be running." with a Retry button (enabled) and a Details disclosure that holds the browser error.
    - "Failed to fetch" is not visible outside Details. `Sign in` is a disabled primary button with the reason "Available once the relay is reachable" and becomes "Sign in with {provider}" once the probe succeeds.
    - The signed-in view has one identity line, "Direct to atlas · 12 ms · encrypted", and the relay URL on its own row.
 7. **Command palette.**
@@ -312,7 +312,7 @@ Measured in headless Chromium against `bun run dev -- --port 1551 --strictPort` 
    - "1 header" is singular.
    - The Resolve… popover locks the harness when the conflict names one.
    - Skills uses the blocks icon in the settings nav, and the phone MCP list uses the plug icon, a 30 px title and 16 px gutters.
-8. **Devices.** "h4rn web · this device" offers Sign out (the same revoke, with a confirm) instead of Revoke. The daemon row asks "Disconnect this host?" before revoking. The remote e2e signs out through it.
+8. **Devices.** "rein web · this device" offers Sign out (the same revoke, with a confirm) instead of Revoke. The daemon row asks "Disconnect this host?" before revoking. The remote e2e signs out through it.
 9. **Phone pairing consent.** Scopes are a check list, not disabled switches (see P1-5).
 10. **Hosts menu.** No row has a fill (all `rgba(0,0,0,0)`). A trailing check marks only the active machine (`[true,false,false,false]`).
 11. **Phone `/library`.** The Settings tab is `aria-current` (was 0).

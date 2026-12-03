@@ -3,18 +3,18 @@ default_platform(:android)
 platform :android do
   desc "Upload the release AAB to the Play internal track"
   lane :internal do
-    aab = ENV["H4RN_AAB_PATH"]
-    UI.user_error!("set H4RN_AAB_PATH to the release .aab") if aab.nil? || !File.exist?(aab)
+    aab = ENV["REIN_AAB_PATH"]
+    UI.user_error!("set REIN_AAB_PATH to the release .aab") if aab.nil? || !File.exist?(aab)
 
     options = {
-      track: ENV.fetch("H4RN_PLAY_TRACK", "internal"),
+      track: ENV.fetch("REIN_PLAY_TRACK", "internal"),
       aab: aab,
       # The APK is attached to the GitHub release; Play consumes the AAB.
       skip_upload_apk: true,
       skip_upload_metadata: true,
       skip_upload_images: true,
       skip_upload_screenshots: true,
-      release_status: ENV.fetch("H4RN_PLAY_RELEASE_STATUS", "completed"),
+      release_status: ENV.fetch("REIN_PLAY_RELEASE_STATUS", "completed"),
       changes_not_sent_for_review: false,
     }
 

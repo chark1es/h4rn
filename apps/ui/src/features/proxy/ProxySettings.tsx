@@ -74,7 +74,7 @@ function buildLabel(capabilities: ProxyCapabilities | null): string {
 type ProbeRow = { label: string; value: string; ok: boolean | "neutral"; hint?: string };
 
 /** profile id → `detected_at` of the probe whose results were hidden, on this device. */
-const PROBE_HIDDEN_KEY = "h4rn.proxyProbeHidden";
+const PROBE_HIDDEN_KEY = "rein.proxyProbeHidden";
 
 function readHiddenProbes(): Record<string, string> {
   try {

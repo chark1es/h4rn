@@ -15,7 +15,7 @@ import {
 
 function agent(patch: Partial<OutsideAgentView> = {}): OutsideAgentView {
   return {
-    client_id: "h4rn_client_1",
+    client_id: "rein_client_1",
     name: "Claude Code",
     level: "read_only",
     connected_at: "2026-11-22T10:00:00.000Z",
@@ -144,7 +144,7 @@ describe("Sharing & access store", () => {
 
 describe("answering a waiting sign-in", () => {
   const signIn: OutsideAgentSignIn = {
-    request_id: "h4rn_auth_1",
+    request_id: "rein_auth_1",
     client_name: "Codex",
     redirect_uri: "http://localhost:1455/cb",
     redirect_origin: "http://localhost:1455",
@@ -177,7 +177,7 @@ describe("answering a waiting sign-in", () => {
     expect(seen).toEqual([
       {
         type: "respond_outside_agent_sign_in",
-        request_id: "h4rn_auth_1",
+        request_id: "rein_auth_1",
         decision: "approve",
         level: "supervised",
       },

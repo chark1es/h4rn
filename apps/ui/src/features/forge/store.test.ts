@@ -41,7 +41,7 @@ import {
 const repo: ForgeRepoRef = {
   forge: "github",
   base_url: "https://github.com",
-  owner: "h4rn",
+  owner: "rein",
   repo: "api",
 };
 
@@ -303,7 +303,7 @@ describe("PR rows", () => {
       base_branch: "main",
       head_sha: null,
       updated_at: "2026-01-01T00:00:00Z",
-      web_url: "https://github.com/h4rn/api/pull/1",
+      web_url: "https://github.com/rein/api/pull/1",
       checks: "unknown",
       review: "pending",
       draft: true,
@@ -492,17 +492,17 @@ describe("ForgeApi commits and re-run", () => {
 
 describe("pull request links", () => {
   test("prWebUrl follows each forge's route shape", () => {
-    expect(prWebUrl(repo, 12)).toBe("https://github.com/h4rn/api/pull/12");
+    expect(prWebUrl(repo, 12)).toBe("https://github.com/rein/api/pull/12");
     expect(prWebUrl({ ...repo, forge: "gitlab" }, 12)).toBe(
-      "https://github.com/h4rn/api/-/merge_requests/12",
+      "https://github.com/rein/api/-/merge_requests/12",
     );
     expect(prWebUrl({ ...repo, forge: "forgejo" }, 12)).toBe(
-      "https://github.com/h4rn/api/pulls/12",
+      "https://github.com/rein/api/pulls/12",
     );
   });
 
   test("a GitHub pull URL names its repository and number", () => {
-    expect(parsePullRequestUrl("https://github.com/h4rn/api/pull/42/files")).toEqual({
+    expect(parsePullRequestUrl("https://github.com/rein/api/pull/42/files")).toEqual({
       repo,
       number: 42,
     });
@@ -533,13 +533,13 @@ describe("pull request links", () => {
   });
 
   test("a custom host is only accepted when a detected repository names it", () => {
-    expect(parsePullRequestUrl("https://ghe.example.test/h4rn/api/pull/5")).toBeNull();
+    expect(parsePullRequestUrl("https://ghe.example.test/rein/api/pull/5")).toBeNull();
     expect(
-      parsePullRequestUrl("https://ghe.example.test/h4rn/api/pull/5", [
+      parsePullRequestUrl("https://ghe.example.test/rein/api/pull/5", [
         {
           forge: "github",
           base_url: "https://ghe.example.test",
-          owner: "h4rn",
+          owner: "rein",
           repo: "api",
         },
       ]),
@@ -547,7 +547,7 @@ describe("pull request links", () => {
       repo: {
         forge: "github",
         base_url: "https://ghe.example.test",
-        owner: "h4rn",
+        owner: "rein",
         repo: "api",
       },
       number: 5,
@@ -555,9 +555,9 @@ describe("pull request links", () => {
   });
 
   test("unrelated and malformed URLs are refused", () => {
-    expect(parsePullRequestUrl("https://github.com/h4rn/api/issues/5")).toBeNull();
+    expect(parsePullRequestUrl("https://github.com/rein/api/issues/5")).toBeNull();
     expect(parsePullRequestUrl("not a url")).toBeNull();
-    expect(parsePullRequestUrl("ftp://github.com/h4rn/api/pull/5")).toBeNull();
+    expect(parsePullRequestUrl("ftp://github.com/rein/api/pull/5")).toBeNull();
   });
 
   test("the badge label names the number and state", () => {
@@ -567,11 +567,11 @@ describe("pull request links", () => {
       title: "Add watching",
       state: "open",
       author: "alice",
-      head_branch: "h4rn/watch",
+      head_branch: "rein/watch",
       base_branch: "main",
       head_sha: "abc",
       updated_at: "2026-01-01T00:00:00Z",
-      web_url: "https://github.com/h4rn/api/pull/12",
+      web_url: "https://github.com/rein/api/pull/12",
       checks: "pending",
       review: "pending",
       draft: false,

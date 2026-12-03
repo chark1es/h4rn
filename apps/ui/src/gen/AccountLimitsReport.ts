@@ -22,7 +22,7 @@ sources: Array<AccountLimitSource>,
 checked_at: string, 
 /**
  * Whether other machines' accounts could be gathered through
- * h4rn-connect (ADR-065). `None` from a daemon that predates it, and in
+ * rein-connect (ADR-065). `None` from a daemon that predates it, and in
  * a machine's own snapshot as stored on connect.
  */
 remote_state: AccountLimitsRemoteState | null, 

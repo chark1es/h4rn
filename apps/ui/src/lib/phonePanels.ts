@@ -7,7 +7,7 @@
  */
 export type PhonePanelTab = "changes" | "subagents";
 
-const PHONE_PANEL_EVENT = "h4rn:phone-panel";
+const PHONE_PANEL_EVENT = "rein:phone-panel";
 
 export function openPhonePanel(tab: PhonePanelTab): void {
   if (typeof window === "undefined") return;

@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "rein-connect.fullname" . }}
+  labels:
+    {{- include "rein-connect.labels" . | nindent 4 }}
+data:
+  REIN_CONNECT_BIND: "0.0.0.0:8787"
+  REIN_CONNECT_PUBLIC_BASE_URL: {{ .Values.config.publicBaseUrl | quote }}
+  REIN_CONNECT_MODE: {{ .Values.config.mode | quote }}
+  REIN_CONNECT_CORS_ORIGINS: {{ .Values.config.corsOrigins | quote }}
+  REIN_CONNECT_WEB_DIR: {{ .Values.config.webDir | quote }}
+  REIN_CONNECT_ALLOW_INSECURE: {{ .Values.config.allowInsecure | quote }}
+  REIN_CONNECT_TRUST_FORWARDED_FOR: {{ .Values.config.trustForwardedFor | quote }}
+  REIN_CONNECT_OIDC_PROVIDERS: {{ .Values.config.oidcProviders | quote }}
+  REIN_CONNECT_SESSION_TTL_SECS: {{ .Values.config.sessionTtlSecs | quote }}
+  REIN_CONNECT_REFRESH_TTL_SECS: {{ .Values.config.refreshTtlSecs | quote }}
+  REIN_CONNECT_PAIRING_TTL_SECS: {{ .Values.config.pairingTtlSecs | quote }}
+  RUST_LOG: {{ .Values.config.log | quote }}

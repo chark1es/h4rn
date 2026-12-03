@@ -25,7 +25,7 @@ pub fn hostname() -> String {
 ///
 /// `wsl.exe -l -q` writes UTF-16LE on most builds and UTF-8 on a few, so the
 /// decoder sniffs NUL bytes. Docker's internal distributions are filtered out:
-/// they are not user hosts and do not run `h4rnd`.
+/// they are not user hosts and do not run `reind`.
 #[cfg(windows)]
 pub fn wsl_distros() -> Vec<String> {
     let Some(output) = run_hidden("wsl.exe", &["-l", "-q"]) else {
@@ -62,7 +62,7 @@ pub fn wsl_output(distro: &str, args: &[&str]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Starts `h4rnd serve` inside a WSL distribution.
+/// Starts `reind serve` inside a WSL distribution.
 ///
 /// WSL2's localhost forwarding makes the loopback listener reachable from
 /// Windows. The child is deliberately not tracked for shutdown: it belongs to
@@ -74,7 +74,7 @@ pub fn start_wsl_daemon(distro: &str, port: u16) -> bool {
 
     let bind = format!("127.0.0.1:{port}");
     std::process::Command::new("wsl.exe")
-        .args(["-d", distro, "--", "h4rnd", "serve", "--bind", &bind])
+        .args(["-d", distro, "--", "reind", "serve", "--bind", &bind])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

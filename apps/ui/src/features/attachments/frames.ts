@@ -2,14 +2,14 @@
  * Binary frame codec for attachment uploads and downloads (ADR-007/008).
  *
  * Every binary WebSocket message starts with the protocol's fixed 16-byte
- * little-endian header. Keeping the codec here means `H4rnClient` only moves
+ * little-endian header. Keeping the codec here means `ReinClient` only moves
  * bytes and the attachments feature owns the meaning of a stream.
  */
 
 export const BINARY_HEADER_LEN = 16;
 export const BINARY_MAGIC = [0x48, 0x34] as const; // "H4"
 
-/** Binary kind discriminants from `h4rn-protocol::binary`. */
+/** Binary kind discriminants from `rein-protocol::binary`. */
 export const BinaryKind = {
   PtyOutput: 1,
   PtySnapshot: 2,

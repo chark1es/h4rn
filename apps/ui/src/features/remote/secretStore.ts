@@ -1,5 +1,5 @@
 /**
- * h4rn-connect credentials in the platform secret store.
+ * rein-connect credentials in the platform secret store.
  *
  * This is a thin, feature-specific view over `lib/platform/secrets.ts`: the
  * one store every credential goes through (ADR-038). Session and refresh tokens
@@ -14,7 +14,7 @@ import {
   setSecret as setPlatformSecret,
 } from "@/lib/platform/secrets";
 
-const PREFIX = "h4rn.remote.";
+const PREFIX = "rein.remote.";
 
 /** Reads one connect secret, or `null` when it was never stored. */
 export function getSecret(key: string): Promise<string | null> {

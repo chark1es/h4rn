@@ -1,7 +1,7 @@
 //! Stopping a local daemon and waiting until it has really let go.
 //!
 //! Killing the sidecar and moving on is not enough. On Windows the installer
-//! cannot replace a running `h4rnd.exe`, and on every platform a relaunched app
+//! cannot replace a running `reind.exe`, and on every platform a relaunched app
 //! that finds the old daemon still answering on `127.0.0.1:47800` connects to
 //! the old version. So a stop asks politely first (the daemon handles SIGTERM:
 //! it ends harness sessions and terminals), waits a bounded time for the
@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::leftovers::{BinaryLock, Identity};
 
-/// Budget for a normal quit, start to finish: closing h4rn stays quick.
+/// Budget for a normal quit, start to finish: closing rein stays quick.
 pub const QUIT_STOP_BUDGET: Duration = Duration::from_millis(3_500);
 
 /// Budget before an update install: the installer needs the binary free.
@@ -147,7 +147,7 @@ pub fn within<T: Send + 'static>(
 ) -> Option<T> {
     let (sender, receiver) = mpsc::channel();
     let spawned = std::thread::Builder::new()
-        .name("h4rn-stop-query".to_owned())
+        .name("rein-stop-query".to_owned())
         .spawn(move || {
             let _ = sender.send(work());
         });
@@ -254,13 +254,13 @@ pub enum UpdateStopError {
 impl std::fmt::Display for UpdateStopError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::SidecarSurvived => formatter.write_str("the h4rnd sidecar did not exit"),
-            Self::LaunchInFlight => formatter.write_str("h4rnd was still starting"),
-            Self::BundledSurvived(pid) => write!(formatter, "h4rnd (pid {pid}) did not exit"),
+            Self::SidecarSurvived => formatter.write_str("the reind sidecar did not exit"),
+            Self::LaunchInFlight => formatter.write_str("reind was still starting"),
+            Self::BundledSurvived(pid) => write!(formatter, "reind (pid {pid}) did not exit"),
             Self::Unverified(reason) => {
-                write!(formatter, "could not verify that h4rnd exited: {reason}")
+                write!(formatter, "could not verify that reind exited: {reason}")
             }
-            Self::BinaryInUse => formatter.write_str("the h4rnd binary is still in use"),
+            Self::BinaryInUse => formatter.write_str("the reind binary is still in use"),
         }
     }
 }
@@ -354,7 +354,7 @@ pub fn stop_for_update(
 /// A daemon this shell did not spawn, known by its pid and verified to run
 /// this install's bundled binary (see `leftovers`).
 ///
-/// Used for a bundled `h4rnd` left running by an earlier launch (for example
+/// Used for a bundled `reind` left running by an earlier launch (for example
 /// one that crashed, or an update that failed before this fix): on Windows the
 /// installer cannot replace the binary while it runs.
 pub struct PidTarget {
@@ -434,7 +434,7 @@ impl StopTarget for PidTarget {
         );
         if let Err(error) = self.handle.terminate() {
             crate::diagnostics::warn(&format!(
-                "could not end the leftover h4rnd (pid {}): {error}",
+                "could not end the leftover reind (pid {}): {error}",
                 self.pid
             ));
         }
@@ -469,7 +469,7 @@ pub fn signal_tree(pid: u32, signal: libc::c_int) {
 /// its group when it leads one, else alone.
 ///
 /// Only for a forced stop. On the graceful path the daemon ends its harness
-/// sessions itself. These processes never lock `h4rnd` on Unix, so this is
+/// sessions itself. These processes never lock `reind` on Unix, so this is
 /// tidiness, not an install requirement: a scan that fails or runs out of
 /// time leaves them to the OS. The scan gets at most half of what is left
 /// of the deadline, so the kill keeps time to take effect.

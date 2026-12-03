@@ -63,8 +63,8 @@ import { notifyThreadIssueLinks } from "./threadLinks";
 
 const api = () => new IssueApi((request) => getClient().request(request));
 
-const HIDDEN_PROJECTS = "h4rn:issues:hidden-projects";
-const PROJECT_ACCOUNTS = "h4rn:issues:project-accounts";
+const HIDDEN_PROJECTS = "rein:issues:hidden-projects";
+const PROJECT_ACCOUNTS = "rein:issues:project-accounts";
 
 function readHidden(): Set<string> {
   if (typeof window === "undefined") return new Set();

@@ -149,7 +149,7 @@ function GeneralForm() {
             <div className="t">{t("general.dataDirectory")}</div>
           </div>
           <div className="ctl">
-            <span className="q-mono q-muted">~/.h4rn</span>
+            <span className="q-mono q-muted">~/.rein</span>
           </div>
         </div>
       </div>
@@ -404,7 +404,7 @@ function ChatForm() {
 
 /**
  * Settings → Appearance → Language. The choice applies to this device at once;
- * System follows the browser or OS language when h4rn has it, else English.
+ * System follows the browser or OS language when rein has it, else English.
  * Each language is named in its own script so a reader can find theirs from
  * any current language.
  */

@@ -75,13 +75,13 @@
       "none": "ホストはまだありません。マシンで <code>{{command}}</code> を実行してください。"
     },
     "disconnect": "{{name}} から切断",
-    "signIn": "h4rn-connect にサインイン…",
+    "signIn": "rein-connect にサインイン…",
     "pair": "デバイスをペアリング…",
     "manage": "ホストを管理",
     "toasts": {
       "machineGone": "そのマシンはもう利用できません。",
       "selectFailed": "そのマシンを選択できませんでした。",
-      "switchedOff": "{{name}} が無効になったため、h4rn は接続を切りました。",
+      "switchedOff": "{{name}} が無効になったため、rein は接続を切りました。",
       "machineOff": "{{name}} は無効です。接続するには「設定 → ホストとデバイス」で有効にしてください。"
     },
     "errors": {
@@ -187,8 +187,8 @@
     "autoSettle": "自動整理",
     "autoSettleFollow": "設定に従う",
     "autoSettleNever": "しない",
-    "updateDaemon": "スレッドごとの自動整理やスレッドの移動には、このマシンの h4rn をアップデートしてください。",
-    "updateDaemonArrange": "スレッドをドラッグして並べ替えるには、このマシンの h4rn をアップデートしてください。",
+    "updateDaemon": "スレッドごとの自動整理やスレッドの移動には、このマシンの rein をアップデートしてください。",
+    "updateDaemonArrange": "スレッドをドラッグして並べ替えるには、このマシンの rein をアップデートしてください。",
     "snoozeCustom": "カスタム…",
     "moveUp": "上へ移動",
     "moveDown": "下へ移動",

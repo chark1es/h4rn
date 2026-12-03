@@ -37,7 +37,7 @@ import {
   setSkillsRequesterForTests,
   useSkills,
 } from "@/features/skills/store";
-import { clientProto, H4rnRequestError, protoError } from "@/lib/client/errors";
+import { clientProto, protoError, ReinRequestError } from "@/lib/client/errors";
 import { setLocalePreference } from "@/lib/i18n";
 import { LibraryErrorBanner } from "./LibraryErrorBanner";
 
@@ -139,7 +139,7 @@ function SkillsBanner() {
 describe("the library pages' error banner", () => {
   it("words the failed request where it is shown, and relabels on a language switch", async () => {
     setMcpRequesterForTests(() =>
-      Promise.reject(new H4rnRequestError(clientProto("unsupported", "noHost"))),
+      Promise.reject(new ReinRequestError(clientProto("unsupported", "noHost"))),
     );
     await loadMcpServers();
 
@@ -159,7 +159,7 @@ describe("the library pages' error banner", () => {
     await act(() => setLocalePreference("es"));
     setSkillsRequesterForTests((request) =>
       request.type === "skills_list"
-        ? Promise.reject(new H4rnRequestError(protoError("internal", "registry is locked", null)))
+        ? Promise.reject(new ReinRequestError(protoError("internal", "registry is locked", null)))
         : Promise.resolve({ type: "skill_conflicts", conflicts: [] }),
     );
     await loadSkills();

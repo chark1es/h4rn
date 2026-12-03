@@ -49,7 +49,7 @@ import {
 
 const OFFER = {
   type: "direct_pairing_offer" as const,
-  uri: "h4rn://pair?e=192.168.1.20%3A47810&d=ab&p=cd",
+  uri: "rein://pair?e=192.168.1.20%3A47810&d=ab&p=cd",
   expires_at: Math.floor((Date.now() + 10 * 60_000) / 1_000),
   addresses: ["192.168.1.20:47810"],
   scopes: ["view", "approve"] as PairScope[],

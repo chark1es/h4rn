@@ -251,7 +251,7 @@ export async function updateSkill(skillId: string, source: SkillSource): Promise
   }
 }
 
-/** Removes the registry row and every h4rn-managed copy. */
+/** Removes the registry row and every rein-managed copy. */
 export async function removeSkill(skillId: string): Promise<boolean> {
   const host = skillsHost();
   if (!host || !state.inventory) return false;
@@ -385,7 +385,7 @@ export async function previewSkillImport(
 }
 
 /**
- * Imports the selected candidates from the last preview. With `manage`, h4rn
+ * Imports the selected candidates from the last preview. With `manage`, rein
  * also takes over each matching harness folder so sync keeps it current.
  */
 export async function commitSkillImport(
@@ -534,7 +534,7 @@ export function applySkillEvent(event: Event): void {
   }
 }
 
-/** A scanned folder h4rn could bring in or take over: not managed, no conflict. */
+/** A scanned folder rein could bring in or take over: not managed, no conflict. */
 export function isUnmanagedCandidate(candidate: SkillImportCandidate): boolean {
   return !candidate.managed && !candidate.conflict;
 }

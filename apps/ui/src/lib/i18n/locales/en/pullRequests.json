@@ -208,7 +208,7 @@
     "noRemote": "Paste a pull request link. This workspace has no forge remote, so there is no repository to pick from.",
     "urlLabel": "Pull request URL",
     "link": "Link",
-    "invalid": "That is not a pull request link h4rn can read (GitHub, GitLab, Gitea, Forgejo, Bitbucket or Azure DevOps). Paste the page URL, including the number.",
+    "invalid": "That is not a pull request link rein can read (GitHub, GitLab, Gitea, Forgejo, Bitbucket or Azure DevOps). Paste the page URL, including the number.",
     "reading": "Reading the repository…",
     "openList": "Open pull requests",
     "noneOpen": "No open pull requests in {{repo}}.",

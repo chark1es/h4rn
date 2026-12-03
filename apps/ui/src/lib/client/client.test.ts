@@ -11,8 +11,8 @@ import type {
 } from "@/gen";
 
 import { setLocalePreference } from "@/lib/i18n";
-import { chunkText, H4rnClient } from "./client";
-import { clientSource, errorWords, H4rnRequestError } from "./errors";
+import { chunkText, ReinClient } from "./client";
+import { clientSource, errorWords, ReinRequestError } from "./errors";
 import type { EventEnvelope, ReadyInfo, Transport, TransportHandlers } from "./types";
 import { isProtocolToken } from "./ws";
 
@@ -117,7 +117,7 @@ class PendingTransport extends FakeTransport {
 }
 
 type Harness = {
-  client: H4rnClient;
+  client: ReinClient;
   transports: FakeTransport[];
   events: EventEnvelope[];
 };
@@ -133,7 +133,7 @@ function harness(
 ): Harness {
   const transports: FakeTransport[] = [];
   const events: EventEnvelope[] = [];
-  const client = new H4rnClient({
+  const client = new ReinClient({
     transportFactory: (context) => {
       const transport = factory?.(context) ?? new FakeTransport();
       transports.push(transport);
@@ -203,7 +203,7 @@ function createBody(): Omit<Extract<ClientRequest, { type: "create_thread" }>, "
   };
 }
 
-describe("H4rnClient", () => {
+describe("ReinClient", () => {
   it("reports the daemon's connect machine from hello", async () => {
     type HelloBody = Extract<ResponseBody, { type: "hello" }>;
     const hello = (daemonMachineId: string | null): HelloBody => ({
@@ -274,14 +274,14 @@ describe("H4rnClient", () => {
       .request({ type: "get_account_limits", refresh: false })
       .catch((caught: unknown) => caught);
     expect(Date.now() - started).toBeLessThan(5_000);
-    expect(error).toBeInstanceOf(H4rnRequestError);
-    expect((error as H4rnRequestError).proto.code).toBe("unsupported");
-    expect(clientSource((error as H4rnRequestError).proto)?.kind).toBe("accountLimitsUnsupported");
+    expect(error).toBeInstanceOf(ReinRequestError);
+    expect((error as ReinRequestError).proto.code).toBe("unsupported");
+    expect(clientSource((error as ReinRequestError).proto)?.kind).toBe("accountLimitsUnsupported");
     // Nothing the older daemon would answer with an unmatched id was sent.
     const sent = transports[0]?.sent ?? [];
     expect(sent.map((frame) => frame.body.type)).not.toContain("get_account_limits");
     await expect(client.request({ type: "get_account_limits_settings" })).rejects.toBeInstanceOf(
-      H4rnRequestError,
+      ReinRequestError,
     );
     client.stop();
 
@@ -374,7 +374,7 @@ describe("H4rnClient", () => {
       });
 
       const error = await failure;
-      if (!(error instanceof H4rnRequestError)) throw new Error("expected a request error");
+      if (!(error instanceof ReinRequestError)) throw new Error("expected a request error");
       expect(errorWords(error.proto).message).toBe("Every secure path to the daemon closed.");
       await setLocalePreference("ja");
       expect(errorWords(error.proto).message).toBe("デーモンへの安全な経路がすべて閉じました。");

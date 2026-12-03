@@ -1,7 +1,7 @@
 # MCP hub
 
-h4rn runs exactly one MCP hub per daemon and injects it into every harness session as the single
-entry `h4rn` (ADR-006). This document describes what Phase 4 ships: the loopback streamable-HTTP
+rein runs exactly one MCP hub per daemon and injects it into every harness session as the single
+entry `rein` (ADR-006). This document describes what Phase 4 ships: the loopback streamable-HTTP
 endpoint, per-session tokens, upstream transports, native-config import, cross-machine sharing and
 the security boundaries around secrets. The design is recorded in
 [ADR-036](decisions.md#adr-036-mcp-is-implemented-in-tree-with-server__tool-names-and-deterministic-collisions)
@@ -26,12 +26,12 @@ the adapter:
 
 | Harness | Delivery |
 | --- | --- |
-| Claude Code | `--mcp-config <0600 tempfile> --strict-mcp-config`, server name `h4rn` |
-| Codex | per-thread `mcp_servers.h4rn` config with `http_headers.Authorization` |
-| OpenCode | `PUT /api/experimental/mcp/h4rn` management API |
+| Claude Code | `--mcp-config <0600 tempfile> --strict-mcp-config`, server name `rein` |
+| Codex | per-thread `mcp_servers.rein` config with `http_headers.Authorization` |
+| OpenCode | `PUT /api/experimental/mcp/rein` management API |
 | Antigravity | ACP `mcpServers` over HTTP when advertised, `mcp-remote` stdio otherwise |
 
-The token never appears in argv. It is minted per thread (`h4rn_mcp_` prefix), stored only as a
+The token never appears in argv. It is minted per thread (`rein_mcp_` prefix), stored only as a
 BLAKE3 digest, expires after 24 hours, and is revoked when the thread's session ends.
 
 ## Scopes
@@ -51,12 +51,12 @@ filtered out of `tools/list` cannot be called.
 ## Namespacing
 
 Model-visible names are `server__tool`. Server names are lowercased and may not contain `__`;
-`h4rn` is reserved for the hub's own tools. If two servers expose the same base name, the second is
-allocated `_2`, then `_3`, deterministically by sorted server namespace. h4rn's own tools share the
-same namespace, so a user server called `h4rn` is rejected rather than shadowing `h4rn__echo`.
+`rein` is reserved for the hub's own tools. If two servers expose the same base name, the second is
+allocated `_2`, then `_3`, deterministically by sorted server namespace. rein's own tools share the
+same namespace, so a user server called `rein` is rejected rather than shadowing `rein__echo`.
 
 Resources are namespaced by wrapping the original URI:
-`h4rn-resource://<server>/<hex(original)>`. Prompt names are `server__prompt`. Both are unwrapped
+`rein-resource://<server>/<hex(original)>`. Prompt names are `server__prompt`. Both are unwrapped
 before the upstream call.
 
 ## Upstreams
@@ -157,7 +157,7 @@ path to the caller is gone, that tunnel's pending cards are withdrawn through
 
 1. **Peers.** Each daemon keeps a `PeerDirectory`: for every other daemon it may talk to, the host
    id a share names, the pinned Noise key, its connect machine id and its relay address, plus any
-   `ip:port` endpoints (LAN, tailnet). A signed-in daemon fills it from h4rn-connect (the account's
+   `ip:port` endpoints (LAN, tailnet). A signed-in daemon fills it from rein-connect (the account's
    daemon devices and machines), re-reading it when the relay reports a snapshot, presence change,
    pairing or revocation. Embedders can add peers with `PeerDirectory::replace_source`. Peer keys
    are admitted to, and revoked from, the secure transport allowlist by the directory. Admission
@@ -165,7 +165,7 @@ path to the caller is gone, that tunnel's pending cards are withdrawn through
    the transport already allows it. A failed `register_host` write is retried on the next peer
    report with bounded backoff, and a `client` key is never re-roled to make it fit.
 2. **Grant discovery (pushed).** B opens a `grants` session on A's `/secure-mcp`
-   (`{"h4rn_mcp_grants": "h4rn-mcp-grants-1"}`). A derives B's machine from the verified key,
+   (`{"rein_mcp_grants": "rein-mcp-grants-1"}`). A derives B's machine from the verified key,
    sends the full set of grants for it, and sends a new snapshot whenever a share is added, changed
    or removed, a server is removed, or B stops being a peer. Nothing polls. If the session drops, B
    unregisters everything from that peer and reconnects with backoff (500 ms to 30 s); the fresh
@@ -182,7 +182,7 @@ path to the caller is gone, that tunnel's pending cards are withdrawn through
 
 ### Relay path
 
-When two machines share no LAN or tailnet route, the tunnel uses the same h4rn-connect relay as
+When two machines share no LAN or tailnet route, the tunnel uses the same rein-connect relay as
 the client protocol. A daemon cannot open a second relay WebSocket (connect keys a peer by device
 id, so the second socket would evict the control connection), so peer sessions are multiplexed as
 new `conn_id`s over the daemon's existing authenticated socket. Each `RelayOpen` carries an
@@ -212,27 +212,27 @@ error shape.
 
 ## Extension point
 
-h4rn's own tool sets register a `ToolProvider` with `McpHub::register_provider`. A provider owns a
+rein's own tool sets register a `ToolProvider` with `McpHub::register_provider`. A provider owns a
 namespace, lists tools for a scope, and executes calls. The built-in `EchoProvider` exposes
-`h4rn__echo` (and `h4rn__server_info`); subagent, preview/render and forge tools plug in the same
+`rein__echo` (and `rein__server_info`); subagent, preview/render and forge tools plug in the same
 way without changing the hub, the HTTP layer or any adapter.
 
 The thread-scoped PR tools and `thread_status` are the `AgentToolsProvider` in
-`crates/h4rn-daemon/src/mcp_server/agent_tools.rs`. Outside agents use the same `/mcp` route with
+`crates/rein-daemon/src/mcp_server/agent_tools.rs`. Outside agents use the same `/mcp` route with
 an OAuth token and a smaller tool set; see [outside-agents.md](outside-agents.md).
 
 ## Tests
 
-- `crates/h4rn-mcp/tests/mcp_stdio.rs` starts a real stdio MCP fixture process behind the HTTP hub
+- `crates/rein-mcp/tests/mcp_stdio.rs` starts a real stdio MCP fixture process behind the HTTP hub
   and covers auth, negotiation, namespacing, tool calls, resources, prompts and token scopes.
-- `crates/h4rn-daemon/tests/mcp.rs` covers the protocol operations, secret non-leakage in the
+- `crates/rein-daemon/tests/mcp.rs` covers the protocol operations, secret non-leakage in the
   SQLite registry and views, and two daemons proxying a shared server over the encrypted tunnel.
-- `crates/h4rn-daemon/tests/mcp_peering.rs` boots two daemons with no hand-built tunnel, shares a
+- `crates/rein-daemon/tests/mcp_peering.rs` boots two daemons with no hand-built tunnel, shares a
   real stdio server, and asserts it appears on B, is callable, follows a policy change and
   disappears on unshare and on peer removal.
-- `crates/h4rn-daemon/tests/e2e_mcp.rs` (ignored by default) injects the real endpoint into Claude
-  Code and Codex and asserts the model calls `h4rn__echo`:
+- `crates/rein-daemon/tests/e2e_mcp.rs` (ignored by default) injects the real endpoint into Claude
+  Code and Codex and asserts the model calls `rein__echo`:
 
   ```text
-  cargo test -p h4rn-daemon --test e2e_mcp -- --ignored --nocapture
+  cargo test -p rein-daemon --test e2e_mcp -- --ignored --nocapture
   ```

@@ -2,7 +2,7 @@
  * One platform secret store for every credential the view handles.
  *
  * The UI is a view over the daemon (ADR-001), so the only secrets it ever
- * touches are the values it moves between the daemon, h4rn-connect and the
+ * touches are the values it moves between the daemon, rein-connect and the
  * platform. They all go through this module:
  *
  * - Tauri mobile: Android Keystore / iOS Keychain behind `secret_*` (ADR-016).
@@ -20,8 +20,8 @@
 
 import { i18n } from "@/lib/i18n";
 
-const SERVICE = "h4rn";
-const DB_NAME = "h4rn-secrets";
+const SERVICE = "rein";
+const DB_NAME = "rein-secrets";
 const DB_VERSION = 1;
 const RECORD_STORE = "records";
 const META_STORE = "meta";
@@ -29,17 +29,17 @@ const WRAP_KEY_ID = "wrap";
 
 /** Keys boot needs synchronously. Dynamic per-machine keys load on demand. */
 const KNOWN_KEYS = [
-  "h4rn.token",
-  "h4rn.pairing",
-  "h4rn.remote.credentials",
-  "h4rn.secure.identity",
-  "h4rn.secure.pin",
-  "h4rn.secure.pending",
-  "h4rn.secure.session",
-  "h4rn.secure.pairing-uri",
+  "rein.token",
+  "rein.pairing",
+  "rein.remote.credentials",
+  "rein.secure.identity",
+  "rein.secure.pin",
+  "rein.secure.pending",
+  "rein.secure.session",
+  "rein.secure.pairing-uri",
 ] as const;
 
-const LEGACY_KEYCHAIN_SERVICE = "h4rn-connect";
+const LEGACY_KEYCHAIN_SERVICE = "rein-connect";
 const LEGACY_KEYCHAIN_ACCOUNT = "credentials";
 
 type TauriInternals = {
@@ -164,15 +164,15 @@ async function ingestBootSecrets(): Promise<void> {
     let changed = false;
     const token = url.searchParams.get("token");
     if (token) {
-      memory.set("h4rn.token", token);
-      await persist("h4rn.token", token);
+      memory.set("rein.token", token);
+      await persist("rein.token", token);
       url.searchParams.delete("token");
       changed = true;
     }
     const pairing = url.searchParams.get("pair");
     if (pairing) {
-      memory.set("h4rn.secure.pairing-uri", pairing);
-      await persist("h4rn.secure.pairing-uri", pairing);
+      memory.set("rein.secure.pairing-uri", pairing);
+      await persist("rein.secure.pairing-uri", pairing);
       url.searchParams.delete("pair");
       changed = true;
     }
@@ -260,10 +260,10 @@ async function erase(key: string): Promise<void> {
  */
 function isLegacySecretKey(key: string): boolean {
   return (
-    key === "h4rn.token" ||
-    key === "h4rn.pairing" ||
-    key === "h4rn.remote.credentials" ||
-    key.startsWith("h4rn.secure.")
+    key === "rein.token" ||
+    key === "rein.pairing" ||
+    key === "rein.remote.credentials" ||
+    key.startsWith("rein.secure.")
   );
 }
 
@@ -289,11 +289,11 @@ async function migrateLegacyBrowserStorage(): Promise<void> {
 
   try {
     const session = window.sessionStorage;
-    const credentials = session.getItem("h4rn.remote.credentials");
+    const credentials = session.getItem("rein.remote.credentials");
     if (credentials !== null) {
-      memory.set("h4rn.remote.credentials", credentials);
-      await persist("h4rn.remote.credentials", credentials);
-      session.removeItem("h4rn.remote.credentials");
+      memory.set("rein.remote.credentials", credentials);
+      await persist("rein.remote.credentials", credentials);
+      session.removeItem("rein.remote.credentials");
     }
   } catch {
     // Same as above.
@@ -303,7 +303,7 @@ async function migrateLegacyBrowserStorage(): Promise<void> {
 async function migrateLegacyKeychain(): Promise<void> {
   const shellInternals = internals();
   if (!shellInternals) return;
-  if (memory.has("h4rn.remote.credentials")) {
+  if (memory.has("rein.remote.credentials")) {
     // A localStorage copy already won; drop the old service entry.
     await deleteLegacyKeychain(shellInternals);
     return;
@@ -314,8 +314,8 @@ async function migrateLegacyKeychain(): Promise<void> {
       account: LEGACY_KEYCHAIN_ACCOUNT,
     });
     if (!value) return;
-    memory.set("h4rn.remote.credentials", value);
-    await persist("h4rn.remote.credentials", value);
+    memory.set("rein.remote.credentials", value);
+    await persist("rein.remote.credentials", value);
     await deleteLegacyKeychain(shellInternals);
   } catch {
     // No legacy entry, or a locked keychain; both are fine.

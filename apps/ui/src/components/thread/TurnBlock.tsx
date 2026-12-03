@@ -154,7 +154,7 @@ function DelegatedItemView({ item }: { item: DelegatedItem }) {
         type="button"
         className="q-btn ghost"
         style={{ height: 24 }}
-        onClick={() => window.dispatchEvent(new CustomEvent("h4rn:subagents"))}
+        onClick={() => window.dispatchEvent(new CustomEvent("rein:subagents"))}
       >
         {t("turn.open")}
       </button>

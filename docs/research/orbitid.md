@@ -1,6 +1,6 @@
-# OrbitID as the OIDC provider for h4rn-connect
+# OrbitID as the OIDC provider for rein-connect
 
-Research notes for wiring `h4rn-connect` (Rust, axum + sqlx) to OrbitID.
+Research notes for wiring `rein-connect` (Rust, axum + sqlx) to OrbitID.
 
 **Two trees are cited.** Keep them straight:
 
@@ -33,7 +33,7 @@ Local default: `http://localhost:4000` (`ORBITID_PORT` default 4000). Docker com
 `iss` in every token is this value verbatim (`[TS]` `packages/server/src/services/tokens.ts:233`,
 `packages/server/src/services/oidc.ts:364,418`).
 
-**h4rn must treat the issuer as configuration** (`OIDC_ISSUER`), never as a constant: there is no
+**rein must treat the issuer as configuration** (`OIDC_ISSUER`), never as a constant: there is no
 hosted instance to hardcode (see §6).
 
 ### Discovery document
@@ -112,8 +112,8 @@ curl -sS -X POST "$ORBITID_URL/v1/oauth_applications" \
   -H "Authorization: Bearer $ORBITID_SECRET_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "name": "h4rn-connect",
-    "redirect_uris": ["h4rn://callback", "http://127.0.0.1:53682/callback"],
+    "name": "rein-connect",
+    "redirect_uris": ["rein://callback", "http://127.0.0.1:53682/callback"],
     "scopes": "openid profile email organizations offline_access",
     "public": false,
     "consent_screen_enabled": false,
@@ -132,10 +132,10 @@ Response (verified live, ids from the probe run; name shortened):
 {
   "object": "oauth_application",
   "id": "oa_qF1o9Ev66s2iaIz91iguzeoUJvA",
-  "name": "h4rn-connect",
+  "name": "rein-connect",
   "client_id": "oa_wiJVGcNDwVH0SqoAliUkoyO4o3m",
   "public": false,
-  "redirect_uris": ["h4rn://callback", "http://127.0.0.1:53682/callback"],
+  "redirect_uris": ["rein://callback", "http://127.0.0.1:53682/callback"],
   "scopes": "openid profile email organizations offline_access",
   "consent_screen_enabled": false,
   "pkce_required": true,
@@ -152,7 +152,7 @@ Other routes: `GET /v1/oauth_applications`, `GET|PATCH|DELETE /v1/oauth_applicat
 Dashboard equivalent: `/oauth-apps` (`apps/dashboard/src/pages/oauth-apps.tsx`). **Quirk:** the
 dashboard rejects any redirect URI that is not `http:`/`https:`
 (`apps/dashboard/src/pages/_config/settings.ts:634-640`, checked at `oauth-apps.tsx:96-101`), so
-`h4rn://callback` must be registered through the Backend API (verified: the API accepts it; the
+`rein://callback` must be registered through the Backend API (verified: the API accepts it; the
 zod schema is `z.string().url()`, `[TS]` oidc.ts:92).
 
 ### Client types and PKCE
@@ -176,9 +176,9 @@ treated as `S256` (`[TS]` oidc.ts:177).
 - `[Rust]`: exact match **plus RFC 8252 §7.3 loopback-port tolerance** — same scheme `http`, same
   host (`localhost`/`127.0.0.1`/`[::1]`), same path and query, port may differ
   (`crates/orbitid-oidc/src/services/oidc/issuer.rs:68-83`, used in
-  `applications/auth.rs:143-163`). If h4rn targets both builds, register the concrete port and use
+  `applications/auth.rs:143-163`). If rein targets both builds, register the concrete port and use
   it, or ship a fixed loopback port.
-- Custom schemes (`h4rn://callback`) are accepted by the API in both builds (`url::Url::parse` /
+- Custom schemes (`rein://callback`) are accepted by the API in both builds (`url::Url::parse` /
   zod `.url()`), but **not** by the dashboard UI.
 - An unregistered `redirect_uri` at `/oauth/authorize` is rejected with **HTTP 400 JSON**, not a
   redirect (`[TS]` oidc.ts:155-160, verified: `400` for `https://evil.test/cb`).
@@ -314,7 +314,7 @@ The Rust build adds a **30-second idempotent retry window** for a just-rotated t
 same successor instead of treating the retry as theft) and serialises rotation with a family
 advisory lock (`crates/orbitid-oidc/src/services/oidc/refresh.rs:1-110`, `shared.rs:43-44`,
 `settings/types/security.rs:63,73`). The TS build has no grace window: **two concurrent refreshes in
-one process will kill the family**. h4rn must single-flight its refresh.
+one process will kill the family**. rein must single-flight its refresh.
 
 ### Introspection, revocation
 
@@ -334,7 +334,7 @@ one process will kill the family**. h4rn must single-flight its refresh.
 - `[Rust]`: RP-initiated logout `GET|POST /oauth/end_session` with `id_token_hint`, `client_id`,
   `post_logout_redirect_uri` (must be registered in `post_logout_redirect_uris`, loopback-port
   tolerant), `state` (`crates/orbitid-oidc/src/routes/logout.rs:22-91`,
-  `applications/auth.rs:165-180`). h4rn should feature-detect the endpoint from discovery rather
+  `applications/auth.rs:165-180`). rein should feature-detect the endpoint from discovery rather
   than assume it.
 
 ---
@@ -344,7 +344,7 @@ one process will kill the family**. h4rn must single-flight its refresh.
 `openidconnect` (v3, `oauth2` 5) validates discovery, the ID token signature, `iss`, `aud` and
 `exp`. OrbitID satisfies those, but these are the traps:
 
-1. **No trailing slash on `issuer`.** `[TS]` env.ts:41, `[Rust]` issuer.rs:27-58. If h4rn builds
+1. **No trailing slash on `issuer`.** `[TS]` env.ts:41, `[Rust]` issuer.rs:27-58. If rein builds
    `IssuerUrl` from config, normalise with `trim_end_matches('/')`; a mismatch makes
    `ProviderMetadata::discover` fail with "issuer mismatch" rather than a clear error.
 2. **Discovery is only at the exact root path in the TS build.** `[TS]` registers exactly
@@ -385,7 +385,7 @@ one process will kill the family**. h4rn must single-flight its refresh.
 12. **CORS differs.** TS applies the credentials-enabled Frontend API policy to every route, so a
     browser on an unlisted origin cannot call `/oauth/token` (`[TS]` `packages/server/src/app.ts:47-57`).
     Rust answers wildcard CORS on the OIDC endpoints (`crates/orbitid-oidc/src/lib.rs:57-116`).
-    Server-side h4rn is unaffected; a browser-based pair flow is not.
+    Server-side rein is unaffected; a browser-based pair flow is not.
 13. **`aud` is a single string, not an array**, and equals `client_id` (verified). `azp` equals
     `client_id` when present. `openidconnect` handles both shapes, but hand-written claim structs
     should use an untagged enum or `String`.
@@ -402,7 +402,7 @@ works with `openidconnect::core::CoreClient` unchanged, provided items 1, 3, 4 a
 
 ---
 
-## 5. Running OrbitID locally for h4rn integration tests
+## 5. Running OrbitID locally for rein integration tests
 
 ### Option A — the released TypeScript build (what `main` builds)
 
@@ -467,7 +467,7 @@ POSTGRES_PASSWORD=orbitid-test ORBITID_ENCRYPTION_KEY="$(openssl rand -base64 32
 SK=$(node -e '…')                       # or the value from `keys`
 APP=$(curl -sS -X POST http://localhost:4000/v1/oauth_applications \
   -H "Authorization: Bearer $SK" -H "Content-Type: application/json" \
-  -d '{"name":"h4rn-connect",
+  -d '{"name":"rein-connect",
        "redirect_uris":["http://127.0.0.1:53682/callback"],
        "scopes":"openid profile email offline_access",
        "public":false,"consent_screen_enabled":false,"pkce_required":true}')
@@ -488,7 +488,7 @@ docker compose down -v --remove-orphans
 ```
 
 For parallel test runs use a compose project name and a free port:
-`docker compose -p h4rn-it-$RANDOM up -d --wait` with `ORBITID_PORT=14000`.
+`docker compose -p rein-it-$RANDOM up -d --wait` with `ORBITID_PORT=14000`.
 
 ### Fully headless authorization-code flow (verified against the TS build)
 
@@ -501,12 +501,12 @@ from a **session JWT bearer** as well as from the `__client` cookie
 # 1. create a user with a verified email and a password (Backend API)
 curl -sS -X POST "$ORBITID_URL/v1/users" -H "Authorization: Bearer $SK" \
   -H 'Content-Type: application/json' \
-  -d '{"email_address":["ada@h4rn.test"],"password":"Sup3rSecret!","first_name":"Ada"}'
+  -d '{"email_address":["ada@rein.test"],"password":"Sup3rSecret!","first_name":"Ada"}'
 
 # 2. sign in (Frontend API); the session id is client.last_active_session_id
 SESS=$(curl -sS -c jar.txt -X POST "$ORBITID_URL/v1/client/sign_ins" \
   -H 'Content-Type: application/json' \
-  -d '{"identifier":"ada@h4rn.test","strategy":"password","password":"Sup3rSecret!"}' \
+  -d '{"identifier":"ada@rein.test","strategy":"password","password":"Sup3rSecret!"}' \
   | jq -r '.client.last_active_session_id')
 #    (a repeat sign-in on the same client returns 400 identifier_already_signed_in and
 #     meta.session_id with the existing session)
@@ -531,7 +531,7 @@ curl -sS -u "$CLIENT_ID:$CLIENT_SECRET" -X POST "$ORBITID_URL/oauth/token" \
 ```
 
 Verified outputs: the authorize 302 was
-`h4rn://callback?code=oac_…&state=xyz` for a custom scheme, and
+`rein://callback?code=oac_…&state=xyz` for a custom scheme, and
 `http://127.0.0.1:53682/callback?code=…&state=…` for loopback; the exchange returned
 `access_token`, `token_type`, `expires_in: 3600`, `scope`, `refresh_token`, `id_token`.
 With `consent_screen_enabled: true` the same call redirects to
@@ -554,19 +554,19 @@ docker pull` found no instance URL and no published image reference; the only UR
 placeholders (`https://auth.example.com`) plus the local defaults. The two review briefs in
 `~/.cache/orbitid-r{3,4}-brief.md` mention no hosted URL either.
 
-**Implication for h4rn:** `h4rn-connect` must take the issuer from configuration/env (e.g.
+**Implication for rein:** `rein-connect` must take the issuer from configuration/env (e.g.
 `OIDC_ISSUER_URL`), discover the rest from `/.well-known/openid-configuration`, and allow the
 client id/secret, scopes and redirect URI to be configured too. There is nothing to hardcode, and
 tests must bring their own instance (compose, as in §5).
 
-### Recommended h4rn configuration
+### Recommended rein configuration
 
 ```
 OIDC_ISSUER_URL=https://auth.example.com     # = ORBITID_BASE_URL, no trailing slash
 OIDC_CLIENT_ID=oa_…
 OIDC_CLIENT_SECRET=oas_…                     # empty for a public/CLI client
 OIDC_SCOPES=openid profile email offline_access
-OIDC_REDIRECT_URI=https://relay.example.com/oidc/callback  # or h4rn://callback
+OIDC_REDIRECT_URI=https://relay.example.com/oidc/callback  # or rein://callback
 ```
 
 - Confidential client + authorization code + S256 PKCE + `offline_access`, consent off for tests.

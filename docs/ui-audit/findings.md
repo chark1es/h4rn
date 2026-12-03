@@ -47,7 +47,7 @@ The keyboard pass adds two more, listed under "Failures to fix" in [keyboard.md]
 The shots in `before/` (and the same set in `after/`) were captured from `bun run dev` in mock mode (`?mock=1`) with:
 
 ```sh
-H4RN_AUDIT=1 H4RN_PHONE_FLOOR=0 H4RN_SHOTS_OUT=docs/ui-audit/before \
+REIN_AUDIT=1 REIN_PHONE_FLOOR=0 REIN_SHOTS_OUT=docs/ui-audit/before \
   node apps/ui/scripts/screenshots.mjs http://127.0.0.1:<port>
 ```
 
@@ -61,7 +61,7 @@ Mock-mode notes:
   - `a-shortcuts`: the script presses Shift+?, but the binding is ⌘/ (Ctrl+/). No sheet opens.
   - `a-tooltip`: the hovered control only has a native `title`, which headless capture doesn't draw. That gap is itself evidence for K3.
   - `p-subagents`: shows the Changes tab, not Subagents.
-  - `update-downloading`: shows "Installing h4rn 1.1.0 · restarting" rather than a download percentage.
+  - `update-downloading`: shows "Installing rein 1.1.0 · restarting" rather than a download percentage.
 
 Priority: the ten findings marked **(P1)** do the most to make the UI look generic or misaligned. Fix those first.
 

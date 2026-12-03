@@ -96,7 +96,7 @@ describe("new thread chooser", () => {
     const listed = chooserProjects({
       projects: [project("p_far", "/code/far", { host: "host_far" })],
       threads: [
-        thread({ thread_id: "chat", workspace_path: "/home/me/h4rn/chats/trip", chat: true }),
+        thread({ thread_id: "chat", workspace_path: "/home/me/rein/chats/trip", chat: true }),
         thread({ thread_id: "child", workspace_path: "/code/child", parent_thread_id: "x" }),
         thread({ thread_id: "far", workspace_path: "/code/far2", host: "host_far" }),
       ],
@@ -165,12 +165,12 @@ describe("chats in the sidebar", () => {
   it("groups every chat on a host under one Chats group", () => {
     const first = thread({
       thread_id: "c1",
-      workspace_path: "/home/me/h4rn/chats/plan-a-trip",
+      workspace_path: "/home/me/rein/chats/plan-a-trip",
       chat: true,
     });
     const second = thread({
       thread_id: "c2",
-      workspace_path: "/home/me/h4rn/chats/plan-a-trip-2",
+      workspace_path: "/home/me/rein/chats/plan-a-trip-2",
       chat: true,
     });
     const work = thread({ thread_id: "w", workspace_path: "/code/api" });

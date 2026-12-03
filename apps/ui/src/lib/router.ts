@@ -32,7 +32,7 @@ export function parseRoute(pathname: string): Route {
     const section = path.slice(1).split("/")[1] ?? "hosts";
     return { kind: "placeholder", surface: "settings", path: `/settings/${section}` };
   }
-  return { kind: "placeholder", surface: SURFACES[key] ?? "h4rn", path };
+  return { kind: "placeholder", surface: SURFACES[key] ?? "rein", path };
 }
 
 export function routePath(route: Route): string {

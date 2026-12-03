@@ -76,9 +76,9 @@ jobs:
               - 'rustfmt.toml'
               - '.cargo/**'
               - '.config/nextest.toml'
-              # Embedded by h4rn-daemon's service installer (include_str!).
+              # Embedded by rein-daemon's service installer (include_str!).
               - 'packaging/daemon/**'
-            # h4rn-protocol generates apps/ui/src/gen; a hand edit there must
+            # rein-protocol generates apps/ui/src/gen; a hand edit there must
             # fail the check as well.
             bindings:
               - *rust
@@ -217,7 +217,7 @@ jobs:
           tool: cargo-nextest@0.9.151
       - run: cargo nextest run --workspace --locked --profile ci
       - run: cargo test --workspace --locked --doc
-      # h4rn-protocol's `bindings` test, which nextest just ran, regenerates
+      # rein-protocol's `bindings` test, which nextest just ran, regenerates
       # apps/ui/src/gen. Any change it left behind means the committed
       # bindings are stale (what scripts/check-bindings.sh checks locally).
       - name: TypeScript bindings are current
@@ -225,7 +225,7 @@ jobs:
           if [ -n "$(git status --porcelain -- apps/ui/src/gen)" ]; then
             git status --short -- apps/ui/src/gen
             git diff --stat -- apps/ui/src/gen
-            echo "::error::Generated TypeScript bindings are out of date. Run 'cargo test -p h4rn-protocol' and commit the result."
+            echo "::error::Generated TypeScript bindings are out of date. Run 'cargo test -p rein-protocol' and commit the result."
             exit 1
           fi
 
@@ -249,7 +249,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test -p h4rn-daemon --lib terminal::session
+      - run: cargo test -p rein-daemon --lib terminal::session
 
   wasm:
     name: Browser transport wasm is current
@@ -297,18 +297,18 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_USER: h4rn
-          POSTGRES_PASSWORD: h4rn-test-password
-          POSTGRES_DB: h4rn
+          POSTGRES_USER: rein
+          POSTGRES_PASSWORD: rein-test-password
+          POSTGRES_DB: rein
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U h4rn -d h4rn"
+          --health-cmd "pg_isready -U rein -d rein"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
     env:
-      H4RN_TEST_DATABASE_URL: postgres://h4rn:h4rn-test-password@127.0.0.1:5432/h4rn
+      REIN_TEST_DATABASE_URL: postgres://rein:rein-test-password@127.0.0.1:5432/rein
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -322,13 +322,13 @@ jobs:
       # The `#[ignore]`d suites that need only Postgres. The OrbitID-backed
       # suites (`orbitid`, and the daemon `remote` test) cannot run here; see
       # docs/release.md.
-      - run: cargo test -p h4rn-connect --test postgres --test skills -- --ignored --test-threads=1
-      # The daemon relay paths against an in-process h4rn-connect on this
+      - run: cargo test -p rein-connect --test postgres --test skills -- --ignored --test-threads=1
+      # The daemon relay paths against an in-process rein-connect on this
       # Postgres, with sessions minted through the relay's own store instead of
       # an OIDC device grant. Covers relay-only MCP sharing with revocation and
       # relay pairing that waits for the host's SAS confirmation. The full
       # OrbitID e2e remains `scripts/test-remote.sh`.
-      - run: cargo test -p h4rn-daemon --test relay_ci -- --ignored --test-threads=1
+      - run: cargo test -p rein-daemon --test relay_ci -- --ignored --test-threads=1
 
   tauri-desktop:
     name: Tauri desktop crate tests
@@ -441,7 +441,7 @@ jobs:
       # Adds the Notification Service Extension target to the generated
       # project, so the simulator build compiles it too (ADR-055).
       - run: scripts/mobile-ios-notifications.sh
-      # Replaces the template's scaffold app icon with h4rn's.
+      # Replaces the template's scaffold app icon with rein's.
       - run: scripts/mobile-ios-icons.sh
       - run: bun run --cwd apps/mobile tauri ios build --debug --ci --target aarch64-sim
 
@@ -458,13 +458,13 @@ jobs:
           version: v3.16.3
       - name: Lint and render the Helm chart
         run: |
-          helm lint packaging/helm/h4rn-connect
-          helm template h4rn packaging/helm/h4rn-connect \
+          helm lint packaging/helm/rein-connect
+          helm template rein packaging/helm/rein-connect \
             --set secrets.kek=00000000000000000000000000000000 \
             --set secrets.signingKey=11111111111111111111111111111111 \
-            --set postgres.auth.password=test-password >/tmp/h4rn-connect.yaml
-          grep -q 'kind: Deployment' /tmp/h4rn-connect.yaml
-          grep -q 'kind: StatefulSet' /tmp/h4rn-connect.yaml
+            --set postgres.auth.password=test-password >/tmp/rein-connect.yaml
+          grep -q 'kind: Deployment' /tmp/rein-connect.yaml
+          grep -q 'kind: StatefulSet' /tmp/rein-connect.yaml
       - name: Shell syntax and YAML parse
         run: |
           bash -n scripts/mobile-android.sh
@@ -505,7 +505,7 @@ jobs:
           context: .
           file: deploy/Dockerfile
           push: false
-          tags: h4rn/connect:ci
+          tags: rein/connect:ci
           cache-from: type=gha,scope=connect-amd64
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=connect-amd64' || '' }}
 

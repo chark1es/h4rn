@@ -30,10 +30,10 @@ import {
 } from "@/lib/platform/push";
 import { store } from "@/lib/store/appStore";
 
-const ENABLED_KEY = "h4rn.push.deviceAlerts";
-const LIVE_UPDATES_KEY = "h4rn.push.liveUpdates";
-const DEREGISTER_PENDING_KEY = "h4rn.push.deregisterPending";
-const PACKAGE_NAME = "dev.h4rn.app";
+const ENABLED_KEY = "rein.push.deviceAlerts";
+const LIVE_UPDATES_KEY = "rein.push.liveUpdates";
+const DEREGISTER_PENDING_KEY = "rein.push.deregisterPending";
+const PACKAGE_NAME = "dev.rein.app";
 
 export type DeviceAlertsState = {
   /** This is a phone shell, so the row belongs on Settings. */

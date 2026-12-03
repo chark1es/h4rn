@@ -2,7 +2,7 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { H4rnClient } from "@/lib/client/client";
+import type { ReinClient } from "@/lib/client/client";
 import { rebind, resetAllBindings, resetBinding } from "@/lib/keybindings";
 
 // Stands in for the controller: like the real one it opens xterm inside the
@@ -28,7 +28,7 @@ import { TerminalView } from "./TerminalView";
 const client = {
   onStatus: () => () => undefined,
   reconnectNow: () => undefined,
-} as unknown as H4rnClient;
+} as unknown as ReinClient;
 
 afterEach(() => {
   cleanup();

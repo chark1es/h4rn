@@ -108,7 +108,7 @@ function SwitchPanel({ summary, onClose }: { summary: ThreadSummary; onClose: ()
 
   // Each target lists what its harness (or configured agent) detected, its
   // `default` alias first, then what this host's threads on it reported, then
-  // proxy models. h4rn never adds a model of its own.
+  // proxy models. rein never adds a model of its own.
   const groups: ModelPickerGroup[] = targets.map((target) => {
     const detected = catalogs[catalogKey(target.harness, target.agentId)]?.models ?? [];
     const agent = target.agentId
@@ -334,8 +334,8 @@ export function HarnessSwitchCommand() {
 
   useEffect(() => {
     const handler = () => setOpen(true);
-    window.addEventListener("h4rn:switch-harness", handler);
-    return () => window.removeEventListener("h4rn:switch-harness", handler);
+    window.addEventListener("rein:switch-harness", handler);
+    return () => window.removeEventListener("rein:switch-harness", handler);
   }, []);
 
   if (!open || !thread) return null;

@@ -2,7 +2,7 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * h4rn design tokens — DESIGN.md ("Quiet native").
+ * rein design tokens — DESIGN.md ("Quiet native").
  *
  * Values are the exact oklch() tokens from the approved direction. Light and
  * dark are tuned separately and never derived by inversion. Blue means you:

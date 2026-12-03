@@ -63,7 +63,7 @@ vi.mock("@/lib/client/frames", () => ({
   },
 }));
 
-const { clientProto, H4rnRequestError } = await import("@/lib/client/errors");
+const { clientProto, ReinRequestError } = await import("@/lib/client/errors");
 
 const {
   ACCOUNT_LIMITS_TIMEOUT_MS,
@@ -387,7 +387,7 @@ describe("account limits", () => {
 
   it("marks an older daemon unsupported instead of failing", async () => {
     request.mockRejectedValue(
-      new H4rnRequestError(clientProto("unsupported", "accountLimitsUnsupported")),
+      new ReinRequestError(clientProto("unsupported", "accountLimitsUnsupported")),
     );
     await loadAccountLimits();
     expect(getUsageState().accountLimitsUnsupported).toBe(true);
@@ -689,7 +689,7 @@ describe("switching machines", () => {
     await loadAccountLimits();
     switchClient("b");
     request.mockRejectedValueOnce(
-      new H4rnRequestError(clientProto("unsupported", "accountLimitsUnsupported")),
+      new ReinRequestError(clientProto("unsupported", "accountLimitsUnsupported")),
     );
     loadAccountLimitsIfStale();
     await vi.waitFor(() => expect(getUsageState().accountLimitsUnsupported).toBe(true));

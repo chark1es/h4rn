@@ -39,7 +39,7 @@ function summary(branch: string | null): ThreadSummary {
     host: "host_a",
     harness: "claude_code",
     title: "Fix the login loop",
-    workspace_path: "/data/worktrees/h4rn/fix-the-login-loop",
+    workspace_path: "/data/worktrees/rein/fix-the-login-loop",
     ...(branch ? { branch } : {}),
     model: "claude-sonnet-4-5",
     runtime_mode: "approval_required",
@@ -94,8 +94,8 @@ describe("ThreadRow branch", () => {
   afterEach(cleanup);
 
   it("shows the worktree branch in muted text", () => {
-    renderRow("h4rn/fix-the-login-loop");
-    const branch = screen.getByText("h4rn/fix-the-login-loop");
+    renderRow("rein/fix-the-login-loop");
+    const branch = screen.getByText("rein/fix-the-login-loop");
     expect(branch.closest(".q-row-branch")).not.toBeNull();
   });
 
@@ -123,7 +123,7 @@ const thread: ThreadSummary = {
   host: "host_atlas",
   harness: "claude_code",
   title: "Fix the flaky auth test",
-  workspace_path: "/work/h4rn",
+  workspace_path: "/work/rein",
   model: "claude-sonnet",
   runtime_mode: "approval_required",
   reasoning_efforts: [],
@@ -412,7 +412,7 @@ describe("ThreadRow on a daemon with thread lifecycle", () => {
     });
     expect(screen.queryByRole("menuitem", { name: "Arrange threads…" })).toBeNull();
     expect(
-      screen.getByText("Update h4rn on this machine to drag and reorder threads."),
+      screen.getByText("Update rein on this machine to drag and reorder threads."),
     ).toBeTruthy();
     // The rest of the lifecycle menu still works there.
     expect(screen.getByRole("menuitem", { name: /^Settle/ })).toBeTruthy();

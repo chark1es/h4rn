@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { HarnessVersionInfo } from "@/gen";
-import { H4rnRequestError } from "@/lib/client/errors";
+import { ReinRequestError } from "@/lib/client/errors";
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
 
@@ -93,7 +93,7 @@ describe("harness versions store", () => {
 
   it("surfaces a refused update with its hint", async () => {
     request.mockRejectedValueOnce(
-      new H4rnRequestError({
+      new ReinRequestError({
         code: "conflict",
         message: "Codex is working on a turn.",
         hint: "Finish or stop the turn, then try again.",
@@ -121,7 +121,7 @@ describe("harness versions store", () => {
 
   it("remembers a refused probe instead of retrying it", async () => {
     request.mockRejectedValueOnce(
-      new H4rnRequestError({
+      new ReinRequestError({
         code: "forbidden",
         message: "This device cannot start the agent.",
         hint: "Pair an admin device to check it.",

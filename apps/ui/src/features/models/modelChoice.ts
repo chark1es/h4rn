@@ -12,7 +12,7 @@ import { useHarnessModels } from "./modelStore";
  * decides), else the first detected model (a proxy catalogue has no alias),
  * and follows the detected list until the person picks or types a model. From
  * then on their choice stands until the host or harness changes. With nothing
- * detected the field stays empty and the form cannot start. h4rn never
+ * detected the field stays empty and the form cannot start. rein never
  * hard-codes a model.
  */
 export type ModelChoice = {

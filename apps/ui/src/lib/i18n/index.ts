@@ -81,7 +81,7 @@ export const englishResources = {
   usage: enUsage,
 } as const;
 
-const STORAGE_KEY = "h4rn.locale";
+const STORAGE_KEY = "rein.locale";
 
 /**
  * Lazily loaded catalogues for every language but English. Vite turns each
@@ -95,7 +95,7 @@ const catalogueLoaders = import.meta.glob<{ default: ResourceLanguage[string] }>
 ]);
 
 /**
- * The supported language for a BCP 47 tag, or null when h4rn has none.
+ * The supported language for a BCP 47 tag, or null when rein has none.
  *
  * Chinese maps to Simplified Chinese only for Simplified tags (`zh`, `zh-CN`,
  * `zh-SG`, `zh-Hans…`); a Traditional reader (`zh-TW`, `zh-HK`, `zh-Hant…`)
@@ -125,7 +125,7 @@ export function matchLocale(tag: string): Locale | null {
   }
 }
 
-/** The first of the system's preferred languages h4rn supports, else English. */
+/** The first of the system's preferred languages rein supports, else English. */
 export function systemLocale(
   languages: readonly string[] | undefined = typeof navigator === "undefined"
     ? undefined

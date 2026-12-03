@@ -50,8 +50,8 @@ function moveAcross(event: KeyboardEvent<HTMLDivElement>) {
  * offers. The hovered or focused mode is named under the row, with what it
  * lets the agent do.
  *
- * An agent that names no mode h4rn can map gets a note instead of a row: the
- * agent manages its own mode, and h4rn never offers one the daemon would
+ * An agent that names no mode rein can map gets a note instead of a row: the
+ * agent manages its own mode, and rein never offers one the daemon would
  * refuse.
  */
 export function PermissionPicker({

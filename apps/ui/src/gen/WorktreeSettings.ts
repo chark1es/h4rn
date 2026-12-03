@@ -14,7 +14,7 @@ export type WorktreeSettings = {
 location: string | null, 
 /**
  * Prefix for daemon-generated branch names. Empty adds no prefix; the
- * trailing slash is optional. Defaults to `h4rn/` when the field is
+ * trailing slash is optional. Defaults to `rein/` when the field is
  * absent, while an explicit empty string is kept.
  */
 branch_prefix: string, };

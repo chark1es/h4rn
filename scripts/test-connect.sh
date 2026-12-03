@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Postgres- and OrbitID-backed integration tests for h4rn-connect.
+# Postgres- and OrbitID-backed integration tests for rein-connect.
 #
 #   ./scripts/test-connect.sh            # core Postgres tests
 #   ./scripts/test-connect.sh --orbitid  # also run the real OrbitID e2e suite
 #
 # The script owns the lifecycle. It starts Postgres (and, with --orbitid, a
-# real OrbitID from the TS tree in $H4RN_ORBITID_SOURCE, default
+# real OrbitID from the TS tree in $REIN_ORBITID_SOURCE, default
 # $HOME/.t3/projects/orbitid) in Docker on free
 # ports, waits for discovery, creates the test user/session and OIDC clients
 # through OrbitID's own APIs, runs the `#[ignore]`d tests, and always tears the
@@ -56,41 +56,41 @@ sock.close()
 PY
 }
 
-PROJECT="h4rn-connect-it-${RANDOM}-$$"
-export H4RN_PG_PORT="${H4RN_TEST_PG_PORT:-$(free_port)}"
-export H4RN_PG_USER=h4rn
-export H4RN_PG_PASSWORD=h4rn-test-password
-export H4RN_PG_DATABASE=h4rn
+PROJECT="rein-connect-it-${RANDOM}-$$"
+export REIN_PG_PORT="${REIN_TEST_PG_PORT:-$(free_port)}"
+export REIN_PG_USER=rein
+export REIN_PG_PASSWORD=rein-test-password
+export REIN_PG_DATABASE=rein
 # Compose validates the full file even when only postgres is started.
-export H4RN_CONNECT_PUBLIC_BASE_URL="http://localhost:8787"
-export H4RN_CONNECT_KEK="$(openssl rand -base64 32)"
-export H4RN_CONNECT_SIGNING_KEY="$(openssl rand -base64 32)"
+export REIN_CONNECT_PUBLIC_BASE_URL="http://localhost:8787"
+export REIN_CONNECT_KEK="$(openssl rand -base64 32)"
+export REIN_CONNECT_SIGNING_KEY="$(openssl rand -base64 32)"
 
-H4RN_ORBITID_IMAGE="${H4RN_ORBITID_IMAGE:-orbitid:local}"
+REIN_ORBITID_IMAGE="${REIN_ORBITID_IMAGE:-orbitid:local}"
 ORBITID_ENC_KEY="$(openssl rand -base64 32)"
-export H4RN_ORBITID_IMAGE
-export H4RN_ORBITID_PORT="${H4RN_TEST_ORBITID_PORT:-$(free_port)}"
-export H4RN_ORBITID_ALT_PORT="${H4RN_TEST_ORBITID_ALT_PORT:-$(free_port)}"
-export ORBITID_BASE_URL="http://localhost:${H4RN_ORBITID_PORT}"
-export ORBITID_ALT_BASE_URL="http://localhost:${H4RN_ORBITID_ALT_PORT}"
+export REIN_ORBITID_IMAGE
+export REIN_ORBITID_PORT="${REIN_TEST_ORBITID_PORT:-$(free_port)}"
+export REIN_ORBITID_ALT_PORT="${REIN_TEST_ORBITID_ALT_PORT:-$(free_port)}"
+export ORBITID_BASE_URL="http://localhost:${REIN_ORBITID_PORT}"
+export ORBITID_ALT_BASE_URL="http://localhost:${REIN_ORBITID_ALT_PORT}"
 export ORBITID_ENCRYPTION_KEY="$ORBITID_ENC_KEY"
 
 # `docker.exe` on WSL is a Windows process and does not inherit the WSL
 # environment, so exported variables never reach compose interpolation. Feed
 # the same values through an env file instead.
-ENV_FILE="$(mktemp -t h4rn-connect-tests.XXXXXX)"
-JAR_FILE="$(mktemp -t h4rn-connect-cookies.XXXXXX)"
+ENV_FILE="$(mktemp -t rein-connect-tests.XXXXXX)"
+JAR_FILE="$(mktemp -t rein-connect-cookies.XXXXXX)"
 cat >"$ENV_FILE" <<EOF
-H4RN_PG_PORT=$H4RN_PG_PORT
-H4RN_PG_USER=$H4RN_PG_USER
-H4RN_PG_PASSWORD=$H4RN_PG_PASSWORD
-H4RN_PG_DATABASE=$H4RN_PG_DATABASE
-H4RN_CONNECT_PUBLIC_BASE_URL=$H4RN_CONNECT_PUBLIC_BASE_URL
-H4RN_CONNECT_KEK=$H4RN_CONNECT_KEK
-H4RN_CONNECT_SIGNING_KEY=$H4RN_CONNECT_SIGNING_KEY
-H4RN_ORBITID_IMAGE=$H4RN_ORBITID_IMAGE
-H4RN_ORBITID_PORT=$H4RN_ORBITID_PORT
-H4RN_ORBITID_ALT_PORT=$H4RN_ORBITID_ALT_PORT
+REIN_PG_PORT=$REIN_PG_PORT
+REIN_PG_USER=$REIN_PG_USER
+REIN_PG_PASSWORD=$REIN_PG_PASSWORD
+REIN_PG_DATABASE=$REIN_PG_DATABASE
+REIN_CONNECT_PUBLIC_BASE_URL=$REIN_CONNECT_PUBLIC_BASE_URL
+REIN_CONNECT_KEK=$REIN_CONNECT_KEK
+REIN_CONNECT_SIGNING_KEY=$REIN_CONNECT_SIGNING_KEY
+REIN_ORBITID_IMAGE=$REIN_ORBITID_IMAGE
+REIN_ORBITID_PORT=$REIN_ORBITID_PORT
+REIN_ORBITID_ALT_PORT=$REIN_ORBITID_ALT_PORT
 ORBITID_BASE_URL=$ORBITID_BASE_URL
 ORBITID_ALT_BASE_URL=$ORBITID_ALT_BASE_URL
 ORBITID_ENCRYPTION_KEY=$ORBITID_ENCRYPTION_KEY
@@ -132,18 +132,18 @@ wait_for_url() {
 }
 
 build_orbitid() {
-  if "$DOCKER" image inspect "$H4RN_ORBITID_IMAGE" >/dev/null 2>&1; then
+  if "$DOCKER" image inspect "$REIN_ORBITID_IMAGE" >/dev/null 2>&1; then
     return 0
   fi
-  local source="${H4RN_ORBITID_SOURCE:-$HOME/.t3/projects/orbitid}"
+  local source="${REIN_ORBITID_SOURCE:-$HOME/.t3/projects/orbitid}"
   if [[ ! -f "$source/Dockerfile" ]]; then
     cat >&2 <<EOF
---- ${H4RN_ORBITID_IMAGE} is not built and no OrbitID source tree was found.
-    Set H4RN_ORBITID_SOURCE to a checkout containing the TS server Dockerfile.
+--- ${REIN_ORBITID_IMAGE} is not built and no OrbitID source tree was found.
+    Set REIN_ORBITID_SOURCE to a checkout containing the TS server Dockerfile.
 EOF
     return 1
   fi
-  echo "--- building ${H4RN_ORBITID_IMAGE} from ${source} (read-only)"
+  echo "--- building ${REIN_ORBITID_IMAGE} from ${source} (read-only)"
   # The Docker engine cannot bind-mount WSL's ext4 home reliably, so stream the
   # build context over stdin instead of passing a path.
   (
@@ -153,16 +153,16 @@ EOF
       --exclude='./.git' --exclude='./data' \
       --exclude='*/dist' --exclude='*/.next' \
       --exclude='./.env' --exclude='./.env.local' .
-  ) | "$DOCKER" build -t "$H4RN_ORBITID_IMAGE" -
+  ) | "$DOCKER" build -t "$REIN_ORBITID_IMAGE" -
 }
 
-echo "--- starting postgres:17 on 127.0.0.1:${H4RN_PG_PORT}"
+echo "--- starting postgres:17 on 127.0.0.1:${REIN_PG_PORT}"
 "${COMPOSE[@]}" up -d --wait postgres
 
-export H4RN_TEST_DATABASE_URL="postgres://${H4RN_PG_USER}:${H4RN_PG_PASSWORD}@127.0.0.1:${H4RN_PG_PORT}/${H4RN_PG_DATABASE}"
+export REIN_TEST_DATABASE_URL="postgres://${REIN_PG_USER}:${REIN_PG_PASSWORD}@127.0.0.1:${REIN_PG_PORT}/${REIN_PG_DATABASE}"
 
 echo "--- running Postgres integration tests"
-cargo test -p h4rn-connect --test postgres --test skills -- --ignored --test-threads=1
+cargo test -p rein-connect --test postgres --test skills -- --ignored --test-threads=1
 
 if [[ "$ORBITID" == "1" ]]; then
   build_orbitid
@@ -173,7 +173,7 @@ if [[ "$ORBITID" == "1" ]]; then
 
   # Compile the e2e binary before minting the short-lived session JWTs.
   echo "--- building the OrbitID e2e test binary"
-  cargo test -p h4rn-connect --test orbitid --no-run
+  cargo test -p rein-connect --test orbitid --no-run
 
   SECRET_KEY="$(ORBITID_ENCRYPTION_KEY="$ORBITID_ENC_KEY" node -e '
     const { createHmac } = require("crypto");
@@ -184,7 +184,7 @@ if [[ "$ORBITID" == "1" ]]; then
   echo "--- creating test user and headless session"
   USER_JSON="$(curl -sS -X POST "${ORBITID_BASE_URL}/v1/users" \
     -H "Authorization: Bearer ${SECRET_KEY}" -H 'Content-Type: application/json' \
-    -d '{"email_address":["ada@h4rn.test"],"password":"Sup3rSecret!","first_name":"Ada"}')"
+    -d '{"email_address":["ada@rein.test"],"password":"Sup3rSecret!","first_name":"Ada"}')"
   echo "$USER_JSON" | python3 -c 'import sys,json; json.load(sys.stdin)' >/dev/null || {
     echo "--- could not create the test user: $USER_JSON" >&2
     exit 1
@@ -192,7 +192,7 @@ if [[ "$ORBITID" == "1" ]]; then
 
   SIGNIN_JSON="$(curl -sS -c "$JAR_FILE" -X POST "${ORBITID_BASE_URL}/v1/client/sign_ins" \
     -H 'Content-Type: application/json' \
-    -d '{"identifier":"ada@h4rn.test","strategy":"password","password":"Sup3rSecret!"}')"
+    -d '{"identifier":"ada@rein.test","strategy":"password","password":"Sup3rSecret!"}')"
   SESSION_ID="$(echo "$SIGNIN_JSON" | python3 -c '
 import sys, json
 d = json.load(sys.stdin)
@@ -208,7 +208,7 @@ print((d.get("client") or {}).get("last_active_session_id")
     -H 'Content-Type: application/json' -d '{}' \
     | python3 -c 'import sys,json; print(json.load(sys.stdin)["jwt"])')"
 
-  redirect_uri="${H4RN_TEST_OIDC_REDIRECT_URI:-h4rn://callback}"
+  redirect_uri="${REIN_TEST_OIDC_REDIRECT_URI:-rein://callback}"
 
   app_payload() {
     python3 - "$1" "$2" "$redirect_uri" <<'PY'
@@ -237,9 +237,9 @@ PY
     printf '%s' "$body"
   }
 
-  echo "--- registering public and confidential h4rn OIDC clients"
-  PUBLIC_APP="$(register_app h4rn-public true)"
-  CONF_APP="$(register_app h4rn-confidential false)"
+  echo "--- registering public and confidential rein OIDC clients"
+  PUBLIC_APP="$(register_app rein-public true)"
+  CONF_APP="$(register_app rein-confidential false)"
   PUBLIC_CLIENT_ID="$(echo "$PUBLIC_APP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["client_id"])')"
   CONF_CLIENT_ID="$(echo "$CONF_APP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["client_id"])')"
   CONF_CLIENT_SECRET="$(echo "$CONF_APP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["client_secret"])')"
@@ -264,16 +264,16 @@ PY
     -H 'Content-Type: application/json' -d '{}' \
     | python3 -c 'import sys,json; print(json.load(sys.stdin)["jwt"])')"
 
-  export H4RN_TEST_ORBITID_URL="$ORBITID_BASE_URL"
-  export H4RN_TEST_ORBITID_ALT_URL="$ORBITID_ALT_BASE_URL"
-  export H4RN_TEST_ORBITID_SESSION_JWT="$SESSION_JWT"
-  export H4RN_TEST_ORBITID_ALT_SESSION_JWT="$ALT_SESSION_JWT"
-  export H4RN_TEST_OIDC_CLIENT_ID="$PUBLIC_CLIENT_ID"
-  export H4RN_TEST_OIDC_CONFIDENTIAL_CLIENT_ID="$CONF_CLIENT_ID"
-  export H4RN_TEST_OIDC_CONFIDENTIAL_CLIENT_SECRET="$CONF_CLIENT_SECRET"
-  export H4RN_TEST_OIDC_REDIRECT_URI="$redirect_uri"
-  unset H4RN_TEST_OIDC_CLIENT_SECRET || true
+  export REIN_TEST_ORBITID_URL="$ORBITID_BASE_URL"
+  export REIN_TEST_ORBITID_ALT_URL="$ORBITID_ALT_BASE_URL"
+  export REIN_TEST_ORBITID_SESSION_JWT="$SESSION_JWT"
+  export REIN_TEST_ORBITID_ALT_SESSION_JWT="$ALT_SESSION_JWT"
+  export REIN_TEST_OIDC_CLIENT_ID="$PUBLIC_CLIENT_ID"
+  export REIN_TEST_OIDC_CONFIDENTIAL_CLIENT_ID="$CONF_CLIENT_ID"
+  export REIN_TEST_OIDC_CONFIDENTIAL_CLIENT_SECRET="$CONF_CLIENT_SECRET"
+  export REIN_TEST_OIDC_REDIRECT_URI="$redirect_uri"
+  unset REIN_TEST_OIDC_CLIENT_SECRET || true
 
   echo "--- running OrbitID e2e against ${ORBITID_BASE_URL}"
-  cargo test -p h4rn-connect --test orbitid -- --ignored --test-threads=1
+  cargo test -p rein-connect --test orbitid -- --ignored --test-threads=1
 fi

@@ -205,7 +205,7 @@
     "noRemote": "プルリクエストのリンクを貼り付けてください。このワークスペースには Forge のリモートがないため、選べるリポジトリはありません。",
     "urlLabel": "プルリクエストの URL",
     "link": "リンク",
-    "invalid": "h4rn が読み取れるプルリクエストのリンク（GitHub、GitLab、Gitea、Forgejo、Bitbucket、Azure DevOps）ではありません。番号を含むページの URL を貼り付けてください。",
+    "invalid": "rein が読み取れるプルリクエストのリンク（GitHub、GitLab、Gitea、Forgejo、Bitbucket、Azure DevOps）ではありません。番号を含むページの URL を貼り付けてください。",
     "reading": "リポジトリを読み込み中…",
     "openList": "オープンなプルリクエスト",
     "noneOpen": "{{repo}} にオープンなプルリクエストはありません。",

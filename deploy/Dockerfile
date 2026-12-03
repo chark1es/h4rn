@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-# h4rn-connect is the self-hostable relay. The daemon image is a separate
+# rein-connect is the self-hostable relay. The daemon image is a separate
 # concern (it needs harness binaries and a writable state directory), so this
 # image ships only the relay process.
 #
@@ -16,27 +16,27 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml ./
 COPY crates ./crates
 
-RUN cargo build --release --locked -p h4rn-connect
+RUN cargo build --release --locked -p rein-connect
 
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --create-home h4rn
+    && useradd --system --uid 10001 --create-home rein
 
-COPY --from=builder /src/target/release/h4rn-connect /usr/local/bin/h4rn-connect
+COPY --from=builder /src/target/release/rein-connect /usr/local/bin/rein-connect
 
-USER h4rn
+USER rein
 EXPOSE 8787
 
-# `H4RN_CONNECT_BIND` is what the process reads. The public URL, database URL,
+# `REIN_CONNECT_BIND` is what the process reads. The public URL, database URL,
 # KEK and providers are deployment configuration and intentionally have no
 # compiled-in defaults (ADR-018).
-ENV H4RN_CONNECT_BIND=0.0.0.0:8787
-ENV RUST_LOG=h4rn_connect=info,tower_http=info
+ENV REIN_CONNECT_BIND=0.0.0.0:8787
+ENV RUST_LOG=rein_connect=info,tower_http=info
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8787/healthz || exit 1
 
-ENTRYPOINT ["h4rn-connect"]
+ENTRYPOINT ["rein-connect"]

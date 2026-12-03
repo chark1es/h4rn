@@ -1,0 +1,23 @@
+# winget locale manifest (template); see Rein.rein.yaml.
+PackageIdentifier: Rein.rein
+PackageVersion: __VERSION__
+PackageLocale: en-US
+Publisher: rein
+PublisherUrl: https://github.com/chark1es/rein
+PublisherSupportUrl: https://github.com/chark1es/rein/issues
+PackageName: rein
+PackageUrl: https://github.com/chark1es/rein
+License: MIT
+LicenseUrl: https://github.com/chark1es/rein
+Copyright: Copyright (c) rein contributors
+ShortDescription: Quiet-native orchestration for local coding agents.
+Description: rein runs a local daemon that supervises Claude Code, Codex, OpenCode and Antigravity over one WebSocket protocol, with threads, terminals, attachments, skills and approvals in a native desktop and mobile shell.
+Moniker: rein
+Tags:
+  - ai
+  - agents
+  - terminal
+  - developer-tools
+ReleaseNotesUrl: https://github.com/chark1es/rein/releases/tag/v__VERSION__
+ManifestType: locale
+ManifestVersion: 1.10.0

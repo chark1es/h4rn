@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to h4rn are recorded here. The format follows
+All notable changes to rein are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
 ## Unreleased
@@ -53,8 +53,8 @@ All notable changes to h4rn are recorded here. The format follows
   your four most recent projects, No project and Add project as one-click ways into the same draft,
   replacing its separate Start a thread box.
 - **Chats: threads without a project.** "No project" in the list starts a chat. The daemon gives
-  each chat its own new, empty folder in the `chats` folder of the h4rn folder
-  (`~/h4rn/chats/<name from your first message>` by default; it moves with **Cloned repositories**;
+  each chat its own new, empty folder in the `chats` folder of the rein folder
+  (`~/rein/chats/<name from your first message>` by default; it moves with **Cloned repositories**;
   a name Windows reserves, such as `con`, gets `-chat` added), chats sit together in a **Chats**
   group in the sidebar and the phone inbox (named in your language), and a chat has no worktree,
   branch or Git actions. A fork of a chat is a chat too. An agent set up to always run in its own
@@ -66,14 +66,14 @@ All notable changes to h4rn are recorded here. The format follows
   remote or the remote cannot be reached, nothing is created and the draft offers to start from the
   local branch instead. A local thread never fetches, as in T3. A slow fetch is waited for
   rather than reported as a failure.
-- **Repositories clone into one h4rn folder, `~/h4rn`, without asking where.** **Add project →
-  Clone repository** takes a URL or `owner/repo` and clones it into `~/h4rn/<repository>`.
+- **Repositories clone into one rein folder, `~/rein`, without asking where.** **Add project →
+  Clone repository** takes a URL or `owner/repo` and clones it into `~/rein/<repository>`.
   **Advanced** picks another folder for one clone, and **Settings → Worktrees → Cloned
   repositories** moves the folder for good (projects already cloned stay where they are). When the
-  folder already holds the same repository, h4rn adds it as a project instead of failing; when it
+  folder already holds the same repository, rein adds it as a project instead of failing; when it
   holds something else, the clone goes into `<repository>-<owner>`. A folder a clone left
-  half-done (h4rn quit or crashed) never counts as the repository, and quitting h4rn stops running
-  clones and removes their partial folders without slowing the quit; a half-done folder h4rn left
+  half-done (rein quit or crashed) never counts as the repository, and quitting rein stops running
+  clones and removes their partial folders without slowing the quit; a half-done folder rein left
   is cloned into again next time instead of moving aside. A repository name no platform can use as a folder
   (such as `CON`, or one ending in a dot) asks you to type a folder name, clone errors never show
   credentials from the URL, and Cancel answers at once.
@@ -99,11 +99,11 @@ All notable changes to h4rn are recorded here. The format follows
 - **Switching a thread's harness is one pick.** The header's harness control opens the same
   compact list, grouped by every other installed harness and configured agent; picking a model
   switches to it. The phone and the command palette show the same list in a sheet.
-- **Closing the h4rn window keeps h4rn and your threads running.** Closing the window used to quit
-  h4rn (unless Keep running in tray was on) and stop every running thread with it. Now the window
+- **Closing the rein window keeps rein and your threads running.** Closing the window used to quit
+  rein (unless Keep running in tray was on) and stop every running thread with it. Now the window
   hides to the tray when Keep running in tray is on, hides to the Dock on macOS, and is minimized on
-  Windows and Linux; open h4rn again to bring it back. Quit from the tray menu, the macOS app menu
-  (⌘Q), Ctrl+Q on Windows and Linux, or **Settings → General → Quit h4rn**. The settings row now
+  Windows and Linux; open rein again to bring it back. Quit from the tray menu, the macOS app menu
+  (⌘Q), Ctrl+Q on Windows and Linux, or **Settings → General → Quit rein**. The settings row now
   says where the window goes.
 
 ### Fixed
@@ -122,7 +122,7 @@ All notable changes to h4rn are recorded here. The format follows
   answer, the connection dropped, or the draft was closed and opened again before the thread
   appeared. Each Start now carries its own start id, saved with the draft, and the server runs a
   start id once: asking again joins the start still running or returns the thread it already
-  made, even after a server restart. Until it answers the draft says **Starting…**, and h4rn asks
+  made, even after a server restart. Until it answers the draft says **Starting…**, and rein asks
   again on its own after a timeout or a reconnect. A start left over from before a reload is shown
   on the draft with its prompt, and Start checks on it before anything new is sent. A start that
   turns out to be a thread already in your list opens it with its history, and a slow start that
@@ -139,7 +139,7 @@ All notable changes to h4rn are recorded here. The format follows
   and how fast, and **Cancel clone** stops git and removes the half-cloned folder. Closing the
   dialog keeps the clone going in a notification with its own Cancel, and a dropped connection
   picks the clone up again. The fixed 15-minute limit is gone: a clone stops only when git makes
-  no progress for 5 minutes. A half-finished clone h4rn left behind (it was quit mid-clone) is
+  no progress for 5 minutes. A half-finished clone rein left behind (it was quit mid-clone) is
   cleared by the next clone into that folder only while nothing but git's own files are in it and
   no clone is running there, so your files are never removed.
 

@@ -2,7 +2,7 @@
 import type { McpEnabledMatrix } from "./McpEnabledMatrix";
 
 /**
- * The h4rn tools every harness session sees, and their per-harness switches.
+ * The rein tools every harness session sees, and their per-harness switches.
  */
 export type AgentToolSettings = { 
 /**

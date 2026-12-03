@@ -33,7 +33,7 @@ vi.mock("@/lib/store/appStore", () => ({
 
 vi.mock("@/features/changes/store", () => ({
   againstFor: vi.fn(),
-  CHANGES_SELECT_EVENT: "h4rn:changes-select",
+  CHANGES_SELECT_EVENT: "rein:changes-select",
   loadFileDiff: vi.fn(),
   loadTurnChanges: vi.fn(async () => ({ turn_id: "turn_b", files: [] })),
   revertFiles: vi.fn(),

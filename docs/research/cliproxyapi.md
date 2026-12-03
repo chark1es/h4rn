@@ -1,11 +1,11 @@
-# CLIProxyAPI — integration research for h4rn
+# CLIProxyAPI — integration research for rein
 
 Sources read (read-only clones):
 
 | Repo | Path | HEAD | Describe |
 |---|---|---|---|
-| upstream `router-for-me/CLIProxyAPI` | `/tmp/h4rn-research/cpa-upstream` | `1aaf56bc6a0fc6fce19049ba7ae8554c882304a6` (2026-11-13) | `v8.0.69-1-g1aaf56bc` |
-| fork `chark1es/CLIProxyAPI` (as cloned) | `/tmp/h4rn-research/cpa-fork` | `9b8e59955e08b278ae752d0b3fc8994e004355d0` (2026-11-12) | `v8.0.47-46-g9b8e5995`, 260 commits behind upstream |
+| upstream `router-for-me/CLIProxyAPI` | `/tmp/rein-research/cpa-upstream` | `1aaf56bc6a0fc6fce19049ba7ae8554c882304a6` (2026-11-13) | `v8.0.69-1-g1aaf56bc` |
+| fork `chark1es/CLIProxyAPI` (as cloned) | `/tmp/rein-research/cpa-fork` | `9b8e59955e08b278ae752d0b3fc8994e004355d0` (2026-11-12) | `v8.0.47-46-g9b8e5995`, 260 commits behind upstream |
 
 Legend — **verified** = read in source at the cited line and cross-checked against a test or second
 call site; **read** = present in source/docs but not exercised; **UNVERIFIED** = inferred, not
@@ -13,23 +13,23 @@ confirmed. Numbers in this document are counts from source, not impressions.
 
 ---
 
-## 0. Verdict for h4rn
+## 0. Verdict for rein
 
 CLIProxyAPI ("CPA") is **not** a harness. It is a **multi-credential reverse proxy**: it terminates
 OpenAI-, Anthropic- and Gemini-shaped APIs on one port, maps each incoming request onto one of N
 stored credentials (OAuth subscriptions or API keys), retries across them, and exposes a large
 management API for reading/patching its own config.
 
-For h4rn there are three separable things worth taking:
+For rein there are three separable things worth taking:
 
-1. **As an upstream provider.** CPA is a valid `base_url` for every harness h4rn drives
+1. **As an upstream provider.** CPA is a valid `base_url` for every harness rein drives
    (Claude Code, Codex, OpenCode, Gemini CLI, Antigravity). §7 has verified recipes. This is the
-   cheapest integration: h4rn treats it as one more OpenAI/Anthropic-compatible endpoint.
+   cheapest integration: rein treats it as one more OpenAI/Anthropic-compatible endpoint.
 2. **As a pattern library.** The interesting ideas are credential cooldowns with model-level
    granularity (`CooldownView`), a three-format `/v1/models` dispatcher keyed on request headers,
    and a "management API that is 404 unless configured" stance. §2, §3, §5.
 3. **As a management surface to mirror.** 144 `/v0/management` routes plus a v8 config-layout
-   projection. If h4rn ships a UI, this route set is the reference for what users ask for.
+   projection. If rein ships a UI, this route set is the reference for what users ask for.
 
 What it is **not**: there is **no server-side per-key rate limiting**, **no persistent usage
 history**, and **no queue/quota accounting that survives a restart**. §5.7 documents those
@@ -369,7 +369,7 @@ Dispatch (`internal/api/server_routes.go:628-665`), verified:
 5. otherwise                         -> OpenAI format
 ```
 
-Two consequences for h4rn: model-list **shape depends on headers, not on a path**, and a client
+Two consequences for rein: model-list **shape depends on headers, not on a path**, and a client
 that sets no identifying header gets OpenAI shape even if it will only speak Anthropic later.
 
 ### 3.2 Claude shape
@@ -621,7 +621,7 @@ because both are "the base URL" in their respective docs.
 | 8.0.0 | `/v8/management` + v8 config layout | commit `31f4cfab` |
 | fork only | `/v8/management/performance` | commit `92fc192b` |
 
-If h4rn needs historical usage from a CPA deployment, the version decides the whole strategy:
+If rein needs historical usage from a CPA deployment, the version decides the whole strategy:
 `/usage` on ≥ 6.10 returns **404** (route does not exist), and the data simply is not recorded.
 
 ### 5.2 Pre-6.10 `/usage` (for reading old deployments)
@@ -747,7 +747,7 @@ There is no request-rate limiter. What exists:
   (`config_types.go:780-782` etc.), where `nil`/negative means "global", `0` means "no extra rounds".
 
 So CPA reacts to upstream 429s by cooling a credential down and failing over; it never throttles a
-client. If h4rn needs client-side fairness, it must implement it itself.
+client. If rein needs client-side fairness, it must implement it itself.
 
 ### 5.6 Quota endpoints
 
@@ -1086,11 +1086,11 @@ g = genai.Client(api_key="sk-your-cpa-key",
 CPA accepts `Authorization`, `X-Api-Key`, `X-Goog-Api-Key`, `?key=` and `?auth_token=`
 (§4.2), so every SDK's native header works without shims.
 
-### 7.7 What h4rn should model
+### 7.7 What rein should model
 
-| CPA concept | Recommendation for h4rn |
+| CPA concept | Recommendation for rein |
 |---|---|
-| `access.api-keys` as `[]string` | keep the flat model for compatibility, but add per-key `{id, label, rpm, budget}` in h4rn's own schema — CPA users demonstrably want it |
+| `access.api-keys` as `[]string` | keep the flat model for compatibility, but add per-key `{id, label, rpm, budget}` in rein's own schema — CPA users demonstrably want it |
 | credential cooldowns with `scope`/`model_key`/`backoff_level` | copy verbatim; model-level cooldown is the useful granularity |
 | three-format `/v1/models` dispatch on headers | copy; it is what makes one endpoint serve Claude Code, Codex and SDKs |
 | `/usage-queue` destructive pop + subscriber fan-out | **do not** copy: split into a durable append-only log and a separate cursor-based read |

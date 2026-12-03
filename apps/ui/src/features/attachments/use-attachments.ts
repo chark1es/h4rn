@@ -313,7 +313,7 @@ export function useAttachShortcut(openPicker: () => void, active: boolean): void
   useEffect(() => {
     if (!active) return;
     const handler = () => openPicker();
-    window.addEventListener("h4rn:attach", handler);
-    return () => window.removeEventListener("h4rn:attach", handler);
+    window.addEventListener("rein:attach", handler);
+    return () => window.removeEventListener("rein:attach", handler);
   }, [openPicker, active]);
 }

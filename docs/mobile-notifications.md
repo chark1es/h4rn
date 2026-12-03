@@ -13,13 +13,13 @@ address.
 
 ## Turning alerts on
 
-1. Sign in to Connect in h4rn and link the host that runs the agents.
+1. Sign in to Connect in rein and link the host that runs the agents.
 2. On that host, open **Settings → Notifications** and turn on **Send agent
    alerts to my phone through Connect**. This is a machine setting: it is off
    until you turn it on, and turning it off stops the next publish. Turning it
    off works from any client, even one that is not signed in to Connect, because
    the setting belongs to the machine that publishes.
-3. In the h4rn phone app, open **Settings → Notifications → Phone alerts** and
+3. In the rein phone app, open **Settings → Notifications → Phone alerts** and
    turn on **Device notifications**. The phone asks for notification permission
    the first time (Android 13 and newer; on iOS the system dialog appears when
    you turn the switch on). The row shows the real state: the OS permission,
@@ -39,7 +39,7 @@ Alerts are quiet only when the app is in the foreground **and** that exact
 thread is on screen. Every other thread still alerts, as does the same thread
 while the app is in the background. A grouped alert names no single thread, so
 it is never quiet for the thread you happen to have open: the other agents in
-the group still need you. Tapping a grouped alert opens h4rn instead of one
+the group still need you. Tapping a grouped alert opens rein instead of one
 thread.
 
 Turning **Device notifications** off removes this phone's registration from
@@ -72,7 +72,7 @@ Each alert carries exactly this record:
 |---|---|---|
 | thread id | `th_0192f0…` | Opens the thread on tap |
 | thread title | `Fix the flaky login test` | As shown in the sidebar |
-| project name | `h4rn` | Folder name, not the full path |
+| project name | `rein` | Folder name, not the full path |
 | state | `working`, `completed`, `failed`, `approval`, `input`, `limit` | `working` is Android's ongoing update; the rest alert |
 | transition id | `0192f0a1-…` | Identity of this transition; only used to tell a replay from a new event |
 | timestamp | RFC 3339 | When the daemon observed it |
@@ -106,7 +106,7 @@ project name and a state word: **Working**, **Waiting for approval** or **Asked
 a question**. Tapping it opens the thread. Android 16 promotes it to the status
 bar's Live Update surface with an indeterminate progress style when it can: the
 app declares the `POST_PROMOTED_NOTIFICATIONS` permission, and the person can
-still turn promotion off for h4rn in the system's notification settings. Without
+still turn promotion off for rein in the system's notification settings. Without
 promotion, and on older releases, the same ongoing notification shows in the
 shade.
 
@@ -161,7 +161,7 @@ Connect records the platform on each phone's registration row and sends that
 phone the shape its OS needs. Both shapes are built from the same record and are
 sent to one phone at a time.
 
-**Android** receives an FCM data message under `data`: `h4rn_alert`,
+**Android** receives an FCM data message under `data`: `rein_alert`,
 `state`, `thread_id`, `project`, `count`, `thread_title` (the raw title, empty
 when the thread has none) and, for a grouped alert, `thread_titles` (one title
 per line, an empty line for an untitled thread), plus `title` and `body` in
@@ -172,7 +172,7 @@ Android phones only; iOS is never sent it.
 
 The Android app words the alert in the phone's language (English, Simplified
 Chinese, Spanish or Japanese, and English for any other) from the state,
-project, count and titles: "h4rn · 已完成", "Requiere aprobación", "エージェント
+project, count and titles: "rein · 已完成", "Requiere aprobación", "エージェント
 3 件が対応待ち". The notification channel's name and description follow the
 phone's language too; after a language change they are renamed with the next
 alert. The English `title`
@@ -185,15 +185,15 @@ The words live in Android string resources (`push_strings.xml`), described in
 
 **iOS** receives an APNs alert. The `aps` block carries Connect's English
 title and body, `sound`, and `mutable-content: 1`. The custom keys are the
-fixed record's `h4rn_alert`, `state`, `thread_id` and `count`, plus the
+fixed record's `rein_alert`, `state`, `thread_id` and `count`, plus the
 `project`, `thread_title` and `thread_titles` Android words its alerts from.
 The title and body are not repeated as custom data. A grouped alert has an
-empty `thread_id`, so a tap opens h4rn. `apns-expiration` gives the alert the
+empty `thread_id`, so a tap opens rein. `apns-expiration` gives the alert the
 same 300-second lifetime as the Android message.
 
 `mutable-content` makes iOS hand each alert to the app's Notification Service
 Extension before showing it. The extension words the title and body in the
-phone's language with the same rules and words as Android ("h4rn · 已完成",
+phone's language with the same rules and words as Android ("rein · 已完成",
 "Requiere aprobación", "エージェント 3 件が対応待ち") and keeps everything
 else. iOS shows Connect's English instead when the app predates the extension,
 when the extension fails, or when it has not answered by the time iOS's limit
@@ -212,18 +212,18 @@ relay can carry Android, iOS or both.
 ### Android: Firebase
 
 1. Create a Firebase project and enable the Firebase Cloud Messaging API.
-2. Register the Android application id `dev.h4rn.app` in that project.
+2. Register the Android application id `dev.rein.app` in that project.
 3. Create a service account with permission to send FCM messages and download
    its JSON key. Keep it outside the repository and the app bundle.
 4. Give it to the relay, either as the JSON itself or as a path to the file:
 
    ```sh
-   H4RN_CONNECT_FCM_SERVICE_ACCOUNT=/etc/h4rn/firebase-service-account.json
+   REIN_CONNECT_FCM_SERVICE_ACCOUNT=/etc/rein/firebase-service-account.json
    ```
 
-   `H4RN_CONNECT_FCM_TOKEN_URL` and `H4RN_CONNECT_FCM_URL` default to Google's
+   `REIN_CONNECT_FCM_TOKEN_URL` and `REIN_CONNECT_FCM_URL` default to Google's
    endpoints and exist so tests can point at a mock server.
-5. Restart `h4rn-connect`. The migration creates `push_devices` and
+5. Restart `rein-connect`. The migration creates `push_devices` and
    `push_thread_states`; no manual SQL is needed.
 
 The sender signs an RS256 JWT-bearer assertion with the service account key,
@@ -232,7 +232,7 @@ data message to `https://fcm.googleapis.com/v1/projects/<project>/messages:send`
 A token is deleted only when FCM's error body names `UNREGISTERED` in its
 `details[].errorCode`; 429 and 5xx responses are retried with backoff. A bare
 top-level `NOT_FOUND`, or a 404 with no such detail, is not enough evidence: a
-wrong `H4RN_CONNECT_FCM_URL` or project id also answers 404, and deleting every
+wrong `REIN_CONNECT_FCM_URL` or project id also answers 404, and deleting every
 token on that would silence the whole account because of an operator typo.
 Those answers leave the token in place and only log the failure.
 
@@ -243,26 +243,26 @@ Firebase SDK, so the token it registers is an APNs device token; Connect talks
 to APNs itself with the operator's own auth key.
 
 1. In the Apple Developer portal, create an **APNs Auth Key** (`.p8`) for the
-   team that owns `dev.h4rn.app`. Download it once; Apple does not show it
+   team that owns `dev.rein.app`. Download it once; Apple does not show it
    again. Note its **Key ID** and the **Team ID**.
 2. Give all three to the relay, either as the PEM itself or as a path to the
    file:
 
    ```sh
-   H4RN_CONNECT_APNS_KEY=/etc/h4rn/AuthKey_KEYID12345.p8
-   H4RN_CONNECT_APNS_KEY_ID=KEYID12345
-   H4RN_CONNECT_APNS_TEAM_ID=TEAM123456
+   REIN_CONNECT_APNS_KEY=/etc/rein/AuthKey_KEYID12345.p8
+   REIN_CONNECT_APNS_KEY_ID=KEYID12345
+   REIN_CONNECT_APNS_TEAM_ID=TEAM123456
    ```
 
    When none of the three is set, iOS push is off and the relay starts normally.
    A partial set logs a warning naming all three variables, and a key that
    cannot be parsed logs an error; either way the relay still starts.
-   `H4RN_CONNECT_APNS_TOPIC` defaults to `dev.h4rn.app`,
-   and `H4RN_CONNECT_APNS_URL` defaults to `https://api.push.apple.com`; a
+   `REIN_CONNECT_APNS_TOPIC` defaults to `dev.rein.app`,
+   and `REIN_CONNECT_APNS_URL` defaults to `https://api.push.apple.com`; a
    development build of the app must use
-   `H4RN_CONNECT_APNS_URL=https://api.sandbox.push.apple.com` because Apple
+   `REIN_CONNECT_APNS_URL=https://api.sandbox.push.apple.com` because Apple
    keeps the sandbox and production device sets separate.
-3. Restart `h4rn-connect`. The same `push_devices` migration records each
+3. Restart `rein-connect`. The same `push_devices` migration records each
    phone's platform.
 
 The sender signs an ES256 provider token with the key, caches it for 50 minutes
@@ -288,7 +288,7 @@ registration row somehow survives.
 build time:
 
 ```sh
-H4RN_ANDROID_GOOGLE_SERVICES_FILE=/absolute/path/google-services.json \
+REIN_ANDROID_GOOGLE_SERVICES_FILE=/absolute/path/google-services.json \
   scripts/mobile-android.sh build
 ```
 
@@ -305,7 +305,7 @@ on the relay, never in the APK or an EAS/build environment for the app.
 ## Operator setup: the iOS build
 
 The iOS app needs no plist and no Firebase project. `apps/mobile/native/ios`
-holds a `H4rnPush` Swift target, linked from `apps/mobile/src-tauri/build.rs`,
+holds a `ReinPush` Swift target, linked from `apps/mobile/src-tauri/build.rs`,
 that registers for remote notifications and exposes the same commands as
 Android (`push_status`, `push_request_permission`, `push_token`,
 `push_set_foreground_thread`, `push_set_enabled`, plus
@@ -318,7 +318,7 @@ it returns to the foreground, so a changed token reaches the relay.
 
 What the build still needs from the owner is Apple's usual signing material:
 
-1. The `dev.h4rn.app` bundle id with the **Push Notifications** capability
+1. The `dev.rein.app` bundle id with the **Push Notifications** capability
    enabled, and a provisioning profile that includes the
    `aps-environment` entitlement. `Release` builds use `production`; a debug
    build installed from Xcode uses `development` and must talk to the sandbox
@@ -336,7 +336,7 @@ What the build still needs from the owner is Apple's usual signing material:
 
 CI compiles the simulator build with no Apple credentials at all; it only
 verifies the Swift and Rust compile. The `native/ios` package's XCTest target
-(`Tests/H4rnPushTests`) is checked in but no workflow runs it yet, so treat
+(`Tests/ReinPushTests`) is checked in but no workflow runs it yet, so treat
 those tests as unverified until a macOS job runs an `xcodebuild test` against
 a simulator: the package needs UIKit and the Tauri API that `build.rs` stages
 during an iOS build, so `swift test` cannot build it. The alert words'
@@ -345,7 +345,7 @@ tests with `swift test`.
 
 ### The Notification Service Extension
 
-The extension, `H4rnNotifications`, is what words an alert in the phone's
+The extension, `ReinNotifications`, is what words an alert in the phone's
 language (ADR-055). Its code and words are in
 `apps/mobile/native/ios-notifications`; `tauri ios init` does not know about
 it, so `scripts/mobile-ios-notifications.sh` adds it to the generated project
@@ -360,7 +360,7 @@ bun run --cwd apps/mobile tauri ios build      # or: tauri ios dev / open in Xco
 
 What the owner creates in the Apple Developer account, once:
 
-1. An **App ID** for the extension: `dev.h4rn.app.notifications` (the app's
+1. An **App ID** for the extension: `dev.rein.app.notifications` (the app's
    id plus `.notifications`), with no capabilities. The extension does not
    need Push Notifications; the app's own App ID keeps it.
 2. A **provisioning profile** for that App ID next to the app's, of the same
@@ -420,7 +420,7 @@ flag alone to silence a phone whose removal never reached Connect.
   the daemon switch stops publishing for every phone at once. Revoking the
   phone from the desktop removes its registration too.
 - On iOS, an alert delivered while the app is suspended is shown by the system
-  before any h4rn code runs, apart from the extension, which only rewords it.
+  before any rein code runs, apart from the extension, which only rewords it.
   The local switch cannot suppress it; removal from Connect, and the in-app
   delegate, are what keep a switched-off phone quiet. So a signed-out or
   switched-off iPhone that cannot reach Connect may still show alerts while

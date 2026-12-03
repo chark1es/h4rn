@@ -100,7 +100,7 @@ function scan(root: string, excluded: Record<string, string> = EXCLUDED): string
 /** Names that read the same in every language. */
 const PRODUCT_NAMES = new Set([
   "CLIProxyAPI",
-  "h4rn-connect",
+  "rein-connect",
   "Tailscale",
   "Anthropic",
   "Cron",
@@ -341,7 +341,7 @@ describe("hard-coded strings in the UI", () => {
       "you@example.com",
       "NAME",
       "gpt-5.4-mini",
-      "h4rn/",
+      "rein/",
       "0 9 * * *",
       "—",
       "CLIProxyAPI",
@@ -485,7 +485,7 @@ export function A({ label }: { label: string }) {
   });
 
   it("checks every source file outside the exclusions, so a new one is covered", () => {
-    const root = mkdtempSync(join(tmpdir(), "h4rn-i18n-guard-"));
+    const root = mkdtempSync(join(tmpdir(), "rein-i18n-guard-"));
     try {
       const write = (file: string, text: string) => {
         mkdirSync(dirname(join(root, file)), { recursive: true });

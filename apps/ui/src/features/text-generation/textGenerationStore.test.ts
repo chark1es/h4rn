@@ -59,7 +59,7 @@ describe("text generator form validation", () => {
 });
 
 describe("the title-model picker", () => {
-  it("offers only installed coding agents h4rn runs for titles", () => {
+  it("offers only installed coding agents rein runs for titles", () => {
     expect(
       installedTitleAgents([
         { harness: "claude_code", installed: "2.0.0" },

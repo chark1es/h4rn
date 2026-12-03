@@ -1,4 +1,4 @@
-//! Build script for the h4rn mobile shell.
+//! Build script for the rein mobile shell.
 //!
 //! Android native code is a source overlay applied by
 //! `scripts/mobile-android.sh`. iOS native code is a local Swift package under
@@ -56,8 +56,8 @@ fn link_ios_native() {
             }
         }
 
-        tauri_utils::build::link_apple_library("h4rn-secret-store", &source);
-        tauri_utils::build::link_apple_library("h4rn-push", &source);
+        tauri_utils::build::link_apple_library("rein-secret-store", &source);
+        tauri_utils::build::link_apple_library("rein-push", &source);
     }
 }
 

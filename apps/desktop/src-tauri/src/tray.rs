@@ -1,6 +1,6 @@
 //! The tray icon and the window's close behaviour.
 //!
-//! Closing the window never quits h4rn: the daemon and every running turn
+//! Closing the window never quits rein: the daemon and every running turn
 //! stay alive. With "Keep running in tray" on (and a tray icon created), the
 //! close button hides the window to the tray. Otherwise it minimizes the
 //! window on Windows and Linux, and hides it to the Dock on macOS
@@ -31,7 +31,7 @@ pub fn reopen_action(_has_visible_windows: bool) -> Reveal {
     Reveal::ShowAndFocus
 }
 
-/// Brings the main window back from the tray: Open h4rn, a tray click, a
+/// Brings the main window back from the tray: Open rein, a tray click, a
 /// second launch, a dock click.
 ///
 /// Not while a quit is stopping the daemon: the quit hid the window, and
@@ -61,16 +61,16 @@ pub fn restore(app: &AppHandle) {
     show_main(app);
 }
 
-const TRAY_ID: &str = "h4rn";
+const TRAY_ID: &str = "rein";
 
-/// Adds the Open h4rn / Quit tray icon.
+/// Adds the Open rein / Quit tray icon.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open h4rn", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open rein", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("h4rn")
+        .tooltip("rein")
         .menu(&menu)
         // A left click is "show me the app"; the menu is on the right click.
         .show_menu_on_left_click(false)
@@ -97,7 +97,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Quits h4rn at the view's request: Settings' Quit button, and Ctrl+Q on
+/// Quits rein at the view's request: Settings' Quit button, and Ctrl+Q on
 /// Windows and Linux, which have no app menu to carry it. The same path as
 /// tray Quit: the exit request stops the daemon first, and an update
 /// handoff defers it.
@@ -137,7 +137,7 @@ pub fn watch_window(app: &AppHandle) {
                         ));
                         // Some window managers cannot minimize. With a tray
                         // icon the window hides to it; without one it stays
-                        // open (Settings says Quit closes h4rn there).
+                        // open (Settings says Quit closes rein there).
                         let tray = handle.tray_by_id(TRAY_ID).is_some();
                         if crate::lifecycle::after_failed_minimize(tray) == Some(CloseAction::Hide)
                         {

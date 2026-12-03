@@ -1,8 +1,8 @@
-//! Build script for the h4rn desktop shell.
+//! Build script for the rein desktop shell.
 //!
 //! Tauri bundles the daemon as an external binary ("sidecar") and requires the
 //! target-suffixed file to exist when this build script runs. Real builds get a
-//! freshly built `h4rnd` from `scripts/desktop-build-windows.sh`; a plain
+//! freshly built `reind` from `scripts/desktop-build-windows.sh`; a plain
 //! `cargo check` (what CI runs on Linux) only compiles the shell, so a zero-byte
 //! placeholder is enough there. A `tauri build` without the sidecar fails loudly
 //! instead of silently shipping a bundle that cannot start its daemon.
@@ -25,7 +25,7 @@ fn ensure_sidecar() {
     } else {
         ""
     };
-    let path = PathBuf::from("binaries").join(format!("h4rnd-{target}{extension}"));
+    let path = PathBuf::from("binaries").join(format!("reind-{target}{extension}"));
     if is_real_binary(&path) {
         return;
     }
@@ -36,10 +36,10 @@ fn ensure_sidecar() {
     let bundling = std::env::var_os("TAURI_ENV_PLATFORM").is_some();
     if bundling {
         panic!(
-            "the h4rnd sidecar is missing or empty at {}.\n\
+            "the reind sidecar is missing or empty at {}.\n\
              Build it first:\n  \
-             cargo build --release --manifest-path ../../../crates/h4rn-daemon/Cargo.toml\n  \
-             and copy target/release/h4rnd to apps/desktop/src-tauri/binaries/h4rnd-{target}{extension}\n\
+             cargo build --release --manifest-path ../../../crates/rein-daemon/Cargo.toml\n  \
+             and copy target/release/reind to apps/desktop/src-tauri/binaries/reind-{target}{extension}\n\
              or run scripts/desktop-build-windows.sh, which does both.",
             path.display()
         );
@@ -55,7 +55,7 @@ fn ensure_sidecar() {
     }
     println!(
         "cargo:warning=wrote an empty sidecar placeholder at {}; \
-         this is fine for `cargo check`, but bundles need a real h4rnd",
+         this is fine for `cargo check`, but bundles need a real reind",
         path.display()
     );
 }

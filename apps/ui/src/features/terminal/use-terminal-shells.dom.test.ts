@@ -3,7 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { TerminalShell } from "@/gen";
-import type { H4rnClient } from "@/lib/client/client";
+import type { ReinClient } from "@/lib/client/client";
 import { SHELLS_TIMEOUT_MS, useTerminalShells } from "./use-terminal-shells";
 
 type Pending = {
@@ -24,7 +24,7 @@ function fakeClient() {
           options,
         });
       }),
-  } as unknown as H4rnClient;
+  } as unknown as ReinClient;
   return { client, pending };
 }
 

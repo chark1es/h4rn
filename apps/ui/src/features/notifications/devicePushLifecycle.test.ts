@@ -32,8 +32,8 @@ describe("a pending removal is retried without a relaunch", () => {
         };
       }),
     });
-    window.localStorage.setItem("h4rn.push.deregisterPending", "1");
-    window.localStorage.setItem("h4rn.push.deviceAlerts", "1");
+    window.localStorage.setItem("rein.push.deregisterPending", "1");
+    window.localStorage.setItem("rein.push.deviceAlerts", "1");
 
     const deregisterPushDevice = vi.fn(async (): Promise<void> => {
       throw new Error("connect is unreachable");
@@ -59,14 +59,14 @@ describe("a pending removal is retried without a relaunch", () => {
 
     // Launch already retried once and could not reach Connect.
     await vi.waitFor(() => expect(deregisterPushDevice).toHaveBeenCalledOnce());
-    expect(window.localStorage.getItem("h4rn.push.deregisterPending")).toBe("1");
+    expect(window.localStorage.getItem("rein.push.deregisterPending")).toBe("1");
 
     // The relay is reachable again when the app comes back.
     deregisterPushDevice.mockImplementation(async () => undefined);
     document.dispatchEvent(new Event("visibilitychange"));
 
     await vi.waitFor(() =>
-      expect(window.localStorage.getItem("h4rn.push.deregisterPending")).toBeNull(),
+      expect(window.localStorage.getItem("rein.push.deregisterPending")).toBeNull(),
     );
     expect(deregisterPushDevice).toHaveBeenCalledTimes(2);
   });

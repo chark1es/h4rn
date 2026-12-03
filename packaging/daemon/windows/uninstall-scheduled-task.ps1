@@ -1,16 +1,16 @@
 <#
 .SYNOPSIS
-  Remove the h4rn scheduled task. The data directory is left untouched.
+  Remove the rein scheduled task. The data directory is left untouched.
 
 .DESCRIPTION
-  Removes this account's task and the machine-wide `h4rn` task that releases
+  Removes this account's task and the machine-wide `rein` task that releases
   before per-account names may have registered. Both are removed even when only
   one of them exists.
 #>
 [CmdletBinding()]
 param(
-  [string]$TaskName = "h4rn",
-  [string]$LegacyTaskName = "h4rn"
+  [string]$TaskName = "rein",
+  [string]$LegacyTaskName = "rein"
 )
 
 $ErrorActionPreference = "Stop"

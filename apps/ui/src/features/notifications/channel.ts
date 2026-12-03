@@ -5,7 +5,7 @@
  *
  * - desktop: `tauri-plugin-notification`, whose `notify` command shows the
  *   notification and whose Rust `on_action` handler forwards a click back as
- *   `h4rn://notification-click`; its permission answer is a hard-coded
+ *   `rein://notification-click`; its permission answer is a hard-coded
  *   "granted" on desktop, so this reports `unknown` instead of claiming a
  *   state it cannot see;
  * - browser: the Web Notification API, with `onclick` focusing the tab and
@@ -164,7 +164,7 @@ function browserChannel(): NotificationChannel | null {
         // outright. Say it once, then degrade quietly: every later message
         // would hit the same wall. Settings reads the same fact.
         markPageUnavailable();
-        console.warn("h4rn: the browser notification channel is unavailable.", error);
+        console.warn("rein: the browser notification channel is unavailable.", error);
       }
     },
     onClick: (listener) => {
@@ -186,7 +186,7 @@ function desktopChannel(): NotificationChannel | null {
   let listening: Promise<() => void> | null = null;
 
   const ensureListener = (): void => {
-    listening ??= listenOnShell<ShellAction>("h4rn://notification-click", (payload) => {
+    listening ??= listenOnShell<ShellAction>("rein://notification-click", (payload) => {
       // A click is `tap`; a dismiss is not a request to open anything.
       if (payload.actionId && payload.actionId !== "tap") return;
       const extra = payload.notification?.extra ?? null;
@@ -218,7 +218,7 @@ function desktopChannel(): NotificationChannel | null {
         .catch((error: unknown) => {
           // A shell without a notification host (or with the plugin missing)
           // must not take the page down, but the reason belongs in the log.
-          console.warn("h4rn: the desktop notification shell rejected a message.", error);
+          console.warn("rein: the desktop notification shell rejected a message.", error);
         });
     },
     onClick: (listener) => {

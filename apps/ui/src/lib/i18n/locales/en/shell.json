@@ -21,7 +21,7 @@
     "nothingRunning": "Nothing is running.",
     "stillStarting": "Still starting on {{host}}.",
     "stillStartingHint": "Getting the branch can take a few minutes. The thread opens here when it's ready; there's no need to start it again.",
-    "stillStartingOfflineHint": "The connection dropped while it started. h4rn asks the server again when it reconnects; there's no need to start it again."
+    "stillStartingOfflineHint": "The connection dropped while it started. rein asks the server again when it reconnects; there's no need to start it again."
   },
   "phoneIde": {
     "title": "The IDE is a desktop view.",
@@ -131,21 +131,21 @@
     "unreachable": "Couldn't reach the update server.",
     "downloading": "Downloading update…",
     "downloadingPercent": "Downloading update… {{percent}}",
-    "available": "h4rn {{version}} is available",
-    "ready": "h4rn {{version}} is ready",
+    "available": "rein {{version}} is available",
+    "ready": "rein {{version}} is ready",
     "restart": "Restart to update",
     "restarting": "Restarting to update…",
     "download": "Download",
-    "downloadFailed": "h4rn {{version}} did not download",
-    "installFailed": "h4rn {{version}} did not install",
+    "downloadFailed": "rein {{version}} did not download",
+    "installFailed": "rein {{version}} did not install",
     "notApplied": "Update {{version}} didn't install",
-    "notesTitle": "What's new in h4rn {{version}}",
+    "notesTitle": "What's new in rein {{version}}",
     "toastBody": "Restart when you're ready to update.",
     "toastAction": "Restart",
     "confirmTitle": "Restart to update?",
-    "confirmBody_one": "{{count, number}} thread is running. Restarting stops its turn, and h4rn comes back on {{version}}.",
-    "confirmBody_other": "{{count, number}} threads are running. Restarting stops their turns, and h4rn comes back on {{version}}.",
-    "confirmBodyUnknown": "Running agents on this computer will stop, and h4rn comes back on {{version}}.",
+    "confirmBody_one": "{{count, number}} thread is running. Restarting stops its turn, and rein comes back on {{version}}.",
+    "confirmBody_other": "{{count, number}} threads are running. Restarting stops their turns, and rein comes back on {{version}}.",
+    "confirmBodyUnknown": "Running agents on this computer will stop, and rein comes back on {{version}}.",
     "confirmAction": "Restart"
   },
   "errors": {
@@ -163,7 +163,7 @@
     },
     "accountLimitsUnsupported": {
       "message": "This daemon can't read account limits.",
-      "hint": "Update h4rn on that machine to see how much is left on each account."
+      "hint": "Update rein on that machine to see how much is left on each account."
     },
     "requestTimeout": {
       "message": "The daemon did not answer `{{request}}` within {{seconds, number}} s.",
@@ -255,7 +255,7 @@
     },
     "helloUnexpected": {
       "message": "The daemon answered hello with an unexpected response.",
-      "hint": "Update h4rn on both ends."
+      "hint": "Update rein on both ends."
     },
     "helloFailed": {
       "message": "The hello handshake did not complete.",
@@ -267,7 +267,7 @@
     },
     "notJson": {
       "message": "The daemon sent a frame that was not JSON.",
-      "hint": "Update h4rn on both ends; the connection will retry."
+      "hint": "Update rein on both ends; the connection will retry."
     },
     "closed": {
       "message": "The daemon closed the connection.",
@@ -291,7 +291,7 @@
     },
     "unreadable": {
       "message": "The daemon returned something the client could not read.",
-      "hint": "Try again. If it persists, update h4rn."
+      "hint": "Try again. If it persists, update rein."
     },
     "noHost": {
       "message": "The daemon has not reported its host yet.",
@@ -320,7 +320,7 @@
     "interrupted": "Stopped: the turn was interrupted.",
     "tokenLimit": "Stopped: the agent hit its token limit.",
     "turnLimit": "Stopped: the agent hit its turn limit.",
-    "hostOffline": "Host offline: h4rn can no longer reach it."
+    "hostOffline": "Host offline: rein can no longer reach it."
   },
   "secureStorage": {
     "requestFailed": "The IndexedDB request failed.",

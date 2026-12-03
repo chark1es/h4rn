@@ -75,13 +75,13 @@
       "none": "还没有主机。在一台机器上运行 <code>{{command}}</code>。"
     },
     "disconnect": "断开与 {{name}} 的连接",
-    "signIn": "登录 h4rn-connect…",
+    "signIn": "登录 rein-connect…",
     "pair": "配对设备…",
     "manage": "管理主机",
     "toasts": {
       "machineGone": "该机器已不可用。",
       "selectFailed": "无法选择该机器。",
-      "switchedOff": "{{name}} 已停用，h4rn 已与它断开连接。",
+      "switchedOff": "{{name}} 已停用，rein 已与它断开连接。",
       "machineOff": "{{name}} 已停用。请在“设置 → 主机与设备”中启用后再连接。"
     },
     "errors": {
@@ -187,8 +187,8 @@
     "autoSettle": "自动了结",
     "autoSettleFollow": "按设置",
     "autoSettleNever": "从不",
-    "updateDaemon": "在这台机器上更新 h4rn，才能为单个对话设置自动了结并移动对话。",
-    "updateDaemonArrange": "在这台机器上更新 h4rn，才能拖动和重新排序对话。",
+    "updateDaemon": "在这台机器上更新 rein，才能为单个对话设置自动了结并移动对话。",
+    "updateDaemonArrange": "在这台机器上更新 rein，才能拖动和重新排序对话。",
     "snoozeCustom": "自定义…",
     "moveUp": "上移",
     "moveDown": "下移",

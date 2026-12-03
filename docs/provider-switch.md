@@ -33,7 +33,7 @@ only fail after the switch, so it is not listed.
    turn began as a Send, a message promoted from the queue, or an auto-resume.
    The builder and budget are the same ones the import fallback uses
    ([docs/import.md](import.md)): 16,000 UTF-8 bytes by default,
-   `H4RN_HANDOFF_BYTES` clamped to 1,024–64,000. Your request is appended
+   `REIN_HANDOFF_BYTES` clamped to 1,024–64,000. Your request is appended
    verbatim and is never shortened. The flag is cleared only once the harness
    accepts that prompt, so a failed start or write still sends the history on
    the retry. That clear also names the switch it belongs to and changes only
@@ -84,7 +84,7 @@ reported instead of being carried into a session that cannot start. When the
 agent names its modes but none is a safe replacement — for example it offers
 only `accept-edits` and the thread is in Plan — the switch is refused before it
 commits and names the modes the agent does offer, rather than reporting success
-and failing on the first Send. An agent whose whole catalogue is outside h4rn's
+and failing on the first Send. An agent whose whole catalogue is outside rein's
 vocabulary (`review-only`, say) is refused by name too: it offers no mode a
 thread could run in, which is not the same as an agent that never named one.
 

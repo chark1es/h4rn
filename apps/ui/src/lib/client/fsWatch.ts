@@ -1,5 +1,5 @@
 import { getClient, onClientChange } from "@/lib/store/appStore";
-import type { H4rnClient } from "./client";
+import type { ReinClient } from "./client";
 
 /**
  * Reference-counted workspace watches.
@@ -16,7 +16,7 @@ import type { H4rnClient } from "./client";
  * keeps working without a manual reload.
  */
 
-type WatchClient = Pick<H4rnClient, "request" | "onReady">;
+type WatchClient = Pick<ReinClient, "request" | "onReady">;
 
 type Watch = { host: string; workspace: string };
 

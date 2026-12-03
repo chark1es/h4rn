@@ -432,7 +432,7 @@ describe("NewThreadView drafts", () => {
 
     expect(mock.createThread).not.toHaveBeenCalled();
     expect(
-      Object.keys(window.localStorage).filter((key) => key.startsWith("h4rn.newThread.workspace.")),
+      Object.keys(window.localStorage).filter((key) => key.startsWith("rein.newThread.workspace.")),
     ).toEqual([]);
   });
 
@@ -551,7 +551,7 @@ describe("NewThreadView drafts", () => {
         path: "/usr/bin/demo-agent",
       },
     ];
-    // An agent with its own mode ids: h4rn maps none of them.
+    // An agent with its own mode ids: rein maps none of them.
     mock.harness.probes = {
       demo: {
         id: "demo",
@@ -608,8 +608,8 @@ describe("NewThreadView drafts", () => {
         path: "/usr/bin/demo-agent",
       },
     ];
-    // The agent advertises no mode catalogue at all. h4rn cannot map a mode it
-    // was never told about, so all four h4rn modes must not be offered.
+    // The agent advertises no mode catalogue at all. rein cannot map a mode it
+    // was never told about, so all four rein modes must not be offered.
     mock.harness.probes = {
       demo: {
         id: "demo",
@@ -1717,7 +1717,7 @@ describe("NewThreadView drafts", () => {
     });
     // A chat is never remembered as the last folder used.
     expect(
-      Object.keys(window.localStorage).filter((key) => key.startsWith("h4rn.newThread.workspace.")),
+      Object.keys(window.localStorage).filter((key) => key.startsWith("rein.newThread.workspace.")),
     ).toEqual([]);
   });
 

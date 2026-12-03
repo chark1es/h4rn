@@ -33,9 +33,9 @@ async function bootWithPendingLink(url: string | null): Promise<void> {
 
 describe("an alert tap that cold-starts the iPhone app", () => {
   it("opens the thread the delegate buffered before the page loaded", async () => {
-    await bootWithPendingLink("h4rn://thread/th_cold");
+    await bootWithPendingLink("rein://thread/th_cold");
 
-    // The tap's route is the same one a warm `h4rn-deep-link` takes.
+    // The tap's route is the same one a warm `rein-deep-link` takes.
     await vi.waitFor(() =>
       expect(store.getState().ui.route).toEqual({ kind: "thread", threadId: "th_cold" }),
     );

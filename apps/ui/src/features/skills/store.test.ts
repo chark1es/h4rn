@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ResponseBody, SkillConflict, SkillInventory, SkillSource, SkillSummary } from "@/gen";
-import { H4rnRequestError, protoError } from "@/lib/client/errors";
+import { protoError, ReinRequestError } from "@/lib/client/errors";
 import { getState, store } from "@/lib/store/appStore";
 import { lastToast } from "@/test/toasts";
 import {
@@ -123,7 +123,7 @@ describe("Skills store", () => {
   it("keeps a failed list's error as sent and names the request as a kind", async () => {
     setSkillsRequesterForTests((request) =>
       request.type === "skills_list"
-        ? Promise.reject(new H4rnRequestError(protoError("internal", "registry is locked", null)))
+        ? Promise.reject(new ReinRequestError(protoError("internal", "registry is locked", null)))
         : ok({ type: "skill_conflicts", conflicts: [] }),
     );
 
@@ -185,7 +185,7 @@ describe("Skills store", () => {
     );
     await loadSkills();
     setSkillsRequesterForTests(() =>
-      Promise.reject(new H4rnRequestError(protoError("forbidden", "Read-only folder.", null))),
+      Promise.reject(new ReinRequestError(protoError("forbidden", "Read-only folder.", null))),
     );
 
     const result = await setSkillEnabled("skl_1", "codex", false);
@@ -209,11 +209,11 @@ describe("Skills store", () => {
     await loadSkills();
     setSkillsRequesterForTests(() =>
       Promise.reject(
-        new H4rnRequestError(
+        new ReinRequestError(
           protoError(
             "invalid_request",
             "This skill contains what looks like a credential.",
-            "Remove the secret from every file and add the skill again. h4rn will not install it.",
+            "Remove the secret from every file and add the skill again. rein will not install it.",
           ),
         ),
       ),
@@ -225,7 +225,7 @@ describe("Skills store", () => {
     expect(getSkillsState().inventory?.skills).toHaveLength(0);
     const toast = lastToast();
     expect(toast?.title).toBe("Couldn't add that skill.");
-    expect(toast?.description).toContain("h4rn will not install it");
+    expect(toast?.description).toContain("rein will not install it");
   });
 
   it("restores the inventory when removal is refused", async () => {
@@ -236,7 +236,7 @@ describe("Skills store", () => {
     );
     await loadSkills();
     setSkillsRequesterForTests(() =>
-      Promise.reject(new H4rnRequestError(protoError("conflict", "A harness is using it.", null))),
+      Promise.reject(new ReinRequestError(protoError("conflict", "A harness is using it.", null))),
     );
 
     const removed = await removeSkill("skl_1");
@@ -254,7 +254,7 @@ describe("Skills store", () => {
     );
     await loadSkills();
     setSkillsRequesterForTests(() =>
-      Promise.reject(new H4rnRequestError(protoError("conflict", "Changed again.", null))),
+      Promise.reject(new ReinRequestError(protoError("conflict", "Changed again.", null))),
     );
 
     expect(await resolveSkillConflict("cnf_1", "keep_local")).toBe(false);
@@ -271,7 +271,7 @@ describe("Skills store", () => {
       conflicts: 0,
       etag: null,
       message: "The hub is unreachable.",
-      hint: "Skills keep working locally; h4rn will retry.",
+      hint: "Skills keep working locally; rein will retry.",
     });
 
     expect(getSkillsState().sync?.state).toBe("offline");

@@ -16,7 +16,7 @@
     "didNotOpen": "{{name}} を開けませんでした。",
     "binary": "これはバイナリファイルです。",
     "tooLarge": "このファイルはエディターで開くには大きすぎます。",
-    "leftToTerminal": "h4rn はこのファイルをターミナルかお使いの IDE に任せます。",
+    "leftToTerminal": "rein はこのファイルをターミナルかお使いの IDE に任せます。",
     "viewDiff": "差分を表示",
     "pickAnother": "別のファイルを選ぶ",
     "deletedOnDisk": "このファイルはディスク上で削除されました。",

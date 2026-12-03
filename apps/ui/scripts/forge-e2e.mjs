@@ -19,7 +19,7 @@ const repoRoot = resolve(uiRoot, "..", "..");
 // Cargo honours CARGO_TARGET_DIR, so the binaries we launch have to come from
 // the same directory it built into rather than a hardcoded `<repo>/target`.
 const targetDir = resolve(repoRoot, process.env.CARGO_TARGET_DIR ?? "target");
-const daemonBin = process.env.H4RN_DAEMON_BIN ?? join(targetDir, "debug", "h4rnd");
+const daemonBin = process.env.REIN_DAEMON_BIN ?? join(targetDir, "debug", "reind");
 const cargoBin =
   process.env.CARGO ??
   (existsSync(join(homedir(), ".cargo", "bin", "cargo"))
@@ -27,14 +27,14 @@ const cargoBin =
     : "cargo");
 const bunBin = process.env.BUN ?? join(homedir(), ".bun", "bin", "bun");
 
-const forgeUrl = process.env.H4RN_GITEA_URL;
-const token = process.env.H4RN_GITEA_TOKEN;
-const repo = process.env.H4RN_GITEA_REPO;
-const prNumber = Number(process.env.H4RN_GITEA_PR ?? 0);
+const forgeUrl = process.env.REIN_GITEA_URL;
+const token = process.env.REIN_GITEA_TOKEN;
+const repo = process.env.REIN_GITEA_REPO;
+const prNumber = Number(process.env.REIN_GITEA_PR ?? 0);
 
 if (!forgeUrl || !token || !repo || !prNumber) {
   console.error(
-    "forge UI e2e needs H4RN_GITEA_URL, H4RN_GITEA_TOKEN, H4RN_GITEA_REPO and H4RN_GITEA_PR",
+    "forge UI e2e needs REIN_GITEA_URL, REIN_GITEA_TOKEN, REIN_GITEA_REPO and REIN_GITEA_PR",
   );
   process.exit(2);
 }
@@ -72,7 +72,7 @@ async function waitForHttp(url, timeoutMs = 15_000) {
 }
 
 function findChromium() {
-  if (process.env.H4RN_CHROMIUM) return process.env.H4RN_CHROMIUM;
+  if (process.env.REIN_CHROMIUM) return process.env.REIN_CHROMIUM;
   const browsers = join(homedir(), ".cache", "ms-playwright");
   if (existsSync(browsers)) {
     const builds = readdirSync(browsers).sort().reverse();
@@ -111,8 +111,8 @@ function run(command, args, options) {
 }
 
 async function main() {
-  const dataDir = mkdtempSync(join(tmpdir(), "h4rn-forge-e2e-data-"));
-  const workspace = mkdtempSync(join(tmpdir(), "h4rn-forge-e2e-work-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "rein-forge-e2e-data-"));
+  const workspace = mkdtempSync(join(tmpdir(), "rein-forge-e2e-work-"));
   const children = [];
   let browser = null;
   let page = null;
@@ -120,11 +120,11 @@ async function main() {
 
   try {
     run("git", ["init", "--quiet", "-b", "main", workspace]);
-    run("git", ["-C", workspace, "config", "user.email", "e2e@h4rn.dev"]);
+    run("git", ["-C", workspace, "config", "user.email", "e2e@rein.dev"]);
     run("git", ["-C", workspace, "config", "user.name", "E2E"]);
     run("git", ["-C", workspace, "commit", "--quiet", "--allow-empty", "-m", "init"]);
 
-    run(cargoBin, ["build", "--quiet", "-p", "h4rn-daemon", "--bin", "h4rnd"], {
+    run(cargoBin, ["build", "--quiet", "-p", "rein-daemon", "--bin", "reind"], {
       cwd: repoRoot,
     });
     run(bunBin, ["run", "build"], { cwd: uiRoot });
@@ -136,7 +136,7 @@ async function main() {
       daemonBin,
       ["--data-dir", dataDir, "--bind", `127.0.0.1:${daemonPort}`, "serve"],
       {
-        env: { ...process.env, H4RN_FAKE_HARNESS: "1" },
+        env: { ...process.env, REIN_FAKE_HARNESS: "1" },
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
@@ -167,7 +167,7 @@ async function main() {
       token: deviceToken,
       daemon: `ws://127.0.0.1:${daemonPort}/ws`,
       repo,
-      forge: process.env.H4RN_GITEA_KIND === "forgejo" ? "forgejo" : "gitea",
+      forge: process.env.REIN_GITEA_KIND === "forgejo" ? "forgejo" : "gitea",
       base: forgeUrl.replace(/\/$/, ""),
     });
     await page.goto(`http://127.0.0.1:${uiPort}/?${query.toString()}`);
@@ -212,7 +212,7 @@ async function main() {
 
     await page.getByRole("heading", { name: /Add the feature file/ }).waitFor({ timeout: 20_000 });
     await page
-      .getByText("Seed comment for the h4rn forge smoke test.")
+      .getByText("Seed comment for the rein forge smoke test.")
       .waitFor({ timeout: 20_000 });
 
     // The Commits tab lists the PR's commits oldest first, straight from the
@@ -232,7 +232,7 @@ async function main() {
     // Checks: the seeded status shows, a Gitea status is not "required" (the
     // branch has no protection) and Re-run failed is disabled with the reason.
     await page.getByRole("tab", { name: /^Checks/ }).click();
-    await page.getByText("h4rn/smoke").first().waitFor({ timeout: 10_000 });
+    await page.getByText("rein/smoke").first().waitFor({ timeout: 10_000 });
     const rerun = page.getByRole("button", { name: "Re-run failed" }).first();
     if (!(await rerun.isDisabled())) throw new Error("Re-run failed should be disabled on Gitea");
     const reason = await rerun.locator("xpath=..").getAttribute("title");

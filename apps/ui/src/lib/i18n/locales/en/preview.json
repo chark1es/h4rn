@@ -12,7 +12,7 @@
   "frameTitle": "Preview of {{name}}",
   "empty": {
     "title": "No preview open",
-    "body": "Choose an HTML file in Files and open its preview. The page runs sandboxed and can’t touch h4rn, its cookies or its storage.",
+    "body": "Choose an HTML file in Files and open its preview. The page runs sandboxed and can’t touch rein, its cookies or its storage.",
     "showFiles": "Show files"
   },
   "missing_one": "{{count, number}} file wasn’t loaded: it is missing, outside the workspace, or over the size limit.",

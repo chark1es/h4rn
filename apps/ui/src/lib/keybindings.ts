@@ -412,7 +412,7 @@ export function parseChord(value: string): Chord | null {
 // Overrides
 // ---------------------------------------------------------------------------
 
-const STORAGE_KEY = "h4rn.keybindings";
+const STORAGE_KEY = "rein.keybindings";
 
 function loadOverrides(): Partial<Record<CommandId, string>> {
   try {

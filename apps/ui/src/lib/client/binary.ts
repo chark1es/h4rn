@@ -1,5 +1,5 @@
 /**
- * Binary frame header shared with `h4rn-protocol` (ADR-007).
+ * Binary frame header shared with `rein-protocol` (ADR-007).
  *
  * ```text
  * 0  2  magic    b"H4"

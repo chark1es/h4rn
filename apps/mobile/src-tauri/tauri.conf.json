@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "h4rn",
+  "productName": "rein",
   "version": "1.3.0",
-  "identifier": "dev.h4rn.app",
+  "identifier": "dev.rein.app",
   "build": {
     "beforeDevCommand": "bun run --cwd ../ui dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "h4rn",
+        "title": "rein",
         "width": 430,
         "height": 932,
         "resizable": true,
@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws: wss: http: https:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'; frame-src 'self' h4rn-preview: http://h4rn-preview.localhost"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws: wss: http: https:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'; frame-src 'self' rein-preview: http://rein-preview.localhost"
     }
   },
   "bundle": {
@@ -46,11 +46,11 @@
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["h4rn"]
+        "schemes": ["rein"]
       },
       "mobile": [
         {
-          "scheme": ["h4rn"]
+          "scheme": ["rein"]
         }
       ]
     }

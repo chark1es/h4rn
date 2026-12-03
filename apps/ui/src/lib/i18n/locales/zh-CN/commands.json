@@ -72,7 +72,7 @@
   },
   "palette": {
     "title": "命令面板",
-    "description": "搜索对话、运行命令，或在 h4rn 中跳转。",
+    "description": "搜索对话、运行命令，或在 rein 中跳转。",
     "placeholder": "搜索对话、主机、文件或命令",
     "empty": "没有匹配的命令。试试对话标题、主机名或命令。",
     "groups": {

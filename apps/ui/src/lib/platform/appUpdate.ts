@@ -4,7 +4,7 @@
  * Checking, the background download, stopping the daemon, installing and the
  * relaunch all live in the Tauri shell (`apps/desktop/src-tauri/src/updates.rs`);
  * this module is only the typed doorway to it. The shell sends its whole state
- * in one `h4rn://update-state` event. Web and mobile have no shell updater, so
+ * in one `rein://update-state` event. Web and mobile have no shell updater, so
  * `appUpdateBridge()` returns `null` there and nothing renders (mobile updates
  * arrive through the stores).
  *
@@ -74,7 +74,7 @@ type TauriInternals = {
   transformCallback<T>(callback: (payload: T) => void, once?: boolean): number;
 };
 
-const EVENT_STATE = "h4rn://update-state";
+const EVENT_STATE = "rein://update-state";
 
 function internals(): TauriInternals | null {
   if (typeof window === "undefined") return null;

@@ -9,7 +9,7 @@ import { normaliseDaemon, renderConnect } from "./mobile";
 import { parsePairingUrl } from "./pairingUrl";
 
 afterEach(async () => {
-  document.getElementById("h4rn-connect")?.remove();
+  document.getElementById("rein-connect")?.remove();
   await setLocalePreference("en");
 });
 
@@ -26,7 +26,7 @@ describe("the phone shell's own words", () => {
 
   it("refuses a half pairing link in the active language", async () => {
     await setLocalePreference("ja");
-    expect(() => parsePairingUrl("h4rn://connect?daemon=ws%3A%2F%2Fx")).toThrow(
+    expect(() => parsePairingUrl("rein://connect?daemon=ws%3A%2F%2Fx")).toThrow(
       "このペアリングリンクにはデーモンのアドレスまたはトークンがありません。ホストからリンク全体をもう一度コピーしてください。",
     );
   });
@@ -34,7 +34,7 @@ describe("the phone shell's own words", () => {
   it("words the first-launch connect form and its errors in the active language", async () => {
     await setLocalePreference("ja");
     renderConnect();
-    const overlay = document.getElementById("h4rn-connect");
+    const overlay = document.getElementById("rein-connect");
     if (!overlay) throw new Error("the connect form was not drawn");
     expect(overlay.querySelector("h1")?.textContent).toBe("このスマートフォンを接続");
     expect([...overlay.querySelectorAll("label")].map((label) => label.textContent)).toEqual([
@@ -50,7 +50,7 @@ describe("the phone shell's own words", () => {
     // A half pairing link pasted into the URL field says what to do next.
     const daemon = overlay.querySelector<HTMLInputElement>("input[type=text]");
     if (!daemon) throw new Error("the daemon field was not drawn");
-    daemon.value = "h4rn://connect?daemon=ws%3A%2F%2Fx";
+    daemon.value = "rein://connect?daemon=ws%3A%2F%2Fx";
     overlay.querySelector("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() =>
       expect(overlay.querySelector("form p")?.textContent).toBe(

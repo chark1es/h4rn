@@ -138,8 +138,8 @@ export function ThreadPane({ threadId }: { threadId: string }) {
       if (isPhone) setPhonePanel("subagents");
       else setPanelTab("subagents");
     };
-    window.addEventListener("h4rn:subagents", handler);
-    return () => window.removeEventListener("h4rn:subagents", handler);
+    window.addEventListener("rein:subagents", handler);
+    return () => window.removeEventListener("rein:subagents", handler);
   }, [isPhone]);
 
   // An HTML link in the stream opens the preview; a phone shows it in the
@@ -168,8 +168,8 @@ export function ThreadPane({ threadId }: { threadId: string }) {
       if (isPhone) setPhonePanel(detail?.tab === "subagents" ? "subagents" : "changes");
       else setPanelTab(detail?.tab === "subagents" ? "subagents" : "changes");
     };
-    window.addEventListener("h4rn:open-panel", handler);
-    return () => window.removeEventListener("h4rn:open-panel", handler);
+    window.addEventListener("rein:open-panel", handler);
+    return () => window.removeEventListener("rein:open-panel", handler);
   }, [isPhone]);
 
   if (!summary && !log && !threadError) {

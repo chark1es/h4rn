@@ -267,11 +267,11 @@ describe("Settings → Threads → Snooze options", () => {
     stored = { ...base };
     render(<SnoozeOptionsSettings />);
     expect(
-      await screen.findByText(/Update h4rn on this machine to choose the snooze/),
+      await screen.findByText(/Update rein on this machine to choose the snooze/),
     ).toBeTruthy();
     mock.lifecycle = 1;
     cleanup();
     render(<SnoozeOptionsSettings />);
-    expect(screen.getByText(/Update h4rn on this machine to choose the snooze/)).toBeTruthy();
+    expect(screen.getByText(/Update rein on this machine to choose the snooze/)).toBeTruthy();
   });
 });

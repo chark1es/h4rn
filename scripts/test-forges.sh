@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live Gitea/Forgejo tests for h4rn-forge.
+# Live Gitea/Forgejo tests for rein-forge.
 #
 #   ./scripts/test-forges.sh            # Gitea in Docker
 #   ./scripts/test-forges.sh --forgejo  # Forgejo instead of Gitea
@@ -13,7 +13,7 @@
 # removes the container (also on failure). Nothing is mocked.
 #
 # The GitHub test is read-only and only runs with --github and a token in
-# H4RN_GITHUB_TOKEN; it never writes to the repository.
+# REIN_GITHUB_TOKEN; it never writes to the repository.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -54,13 +54,13 @@ if [[ -z "${DOCKER:-}" ]]; then
 fi
 
 if [[ "$KIND" == "forgejo" ]]; then
-  IMAGE="${H4RN_FORGEJO_IMAGE:-codeberg.org/forgejo/forgejo:9}"
-  CONTAINER="h4rn-forgejo-it-${RANDOM}-$$"
+  IMAGE="${REIN_FORGEJO_IMAGE:-codeberg.org/forgejo/forgejo:9}"
+  CONTAINER="rein-forgejo-it-${RANDOM}-$$"
 else
-  IMAGE="${H4RN_GITEA_IMAGE:-gitea/gitea:1.22}"
-  CONTAINER="h4rn-gitea-it-${RANDOM}-$$"
+  IMAGE="${REIN_GITEA_IMAGE:-gitea/gitea:1.22}"
+  CONTAINER="rein-gitea-it-${RANDOM}-$$"
 fi
-PORT="${H4RN_GITEA_PORT:-}"
+PORT="${REIN_GITEA_PORT:-}"
 if [[ -n "$PORT" ]]; then
   PUBLISH=(-p "${PORT}:3000")
   ROOT_URL="http://127.0.0.1:${PORT}/"
@@ -70,8 +70,8 @@ else
   PUBLISH=(-p 3000)
   ROOT_URL="http://127.0.0.1:3000/"
 fi
-ADMIN=h4rn-admin
-ADMIN_PASSWORD="h4rn-Admin-Passw0rd!"
+ADMIN=rein-admin
+ADMIN_PASSWORD="rein-Admin-Passw0rd!"
 REPO="${ADMIN}/forge-smoke"
 FEATURE=feature
 
@@ -94,7 +94,7 @@ trap cleanup EXIT INT TERM
 wait_for_url() {
   # Docker Desktop on WSL can take two minutes to finish a first-run install
   # and open the web listener, so wait longer than a warm container needs.
-  local url=$1 tries=${2:-${H4RN_FORGE_WAIT_TRIES:-240}}
+  local url=$1 tries=${2:-${REIN_FORGE_WAIT_TRIES:-240}}
   for ((i = 1; i <= tries; i++)); do
     if curl -fsS "$url" >/dev/null 2>&1; then
       return 0
@@ -157,7 +157,7 @@ echo "--- creating admin ${ADMIN} with ${BINARY}"
 for ((i = 1; i <= 60; i++)); do
   if "$DOCKER" exec --user git "$CONTAINER" "$BINARY" admin user create \
     --username "$ADMIN" --password "$ADMIN_PASSWORD" \
-    --email "admin@h4rn.test" --admin --must-change-password=false >/dev/null 2>&1; then
+    --email "admin@rein.test" --admin --must-change-password=false >/dev/null 2>&1; then
     break
   fi
   if "$DOCKER" exec --user git "$CONTAINER" "$BINARY" admin user list 2>/dev/null | grep -q "$ADMIN"; then
@@ -172,7 +172,7 @@ for ((i = 1; i <= 60; i++)); do
 done
 
 TOKEN="$("$DOCKER" exec --user git "$CONTAINER" "$BINARY" admin user generate-access-token \
-  --username "$ADMIN" --token-name "h4rn-smoke-${RANDOM}" --scopes all --raw | tr -d '\r')"
+  --username "$ADMIN" --token-name "rein-smoke-${RANDOM}" --scopes all --raw | tr -d '\r')"
 [[ -n "$TOKEN" ]] || {
   echo "--- could not mint an access token" >&2
   exit 1
@@ -180,7 +180,7 @@ TOKEN="$("$DOCKER" exec --user git "$CONTAINER" "$BINARY" admin user generate-ac
 
 echo "--- seeding ${REPO}"
 api POST /api/v1/user/repos \
-  "{\"name\":\"forge-smoke\",\"description\":\"h4rn forge smoke test\",\"private\":true,\"auto_init\":true,\"default_branch\":\"main\"}" >/dev/null
+  "{\"name\":\"forge-smoke\",\"description\":\"rein forge smoke test\",\"private\":true,\"auto_init\":true,\"default_branch\":\"main\"}" >/dev/null
 
 CONTENT="$(printf 'first line\n' | base64 | tr -d '\n')"
 api POST "/api/v1/repos/${REPO}/contents/feature.txt" \
@@ -192,51 +192,51 @@ api POST "/api/v1/repos/${REPO}/contents/second.txt" \
   "{\"content\":\"${SECOND}\",\"message\":\"add the second file\\n\\nIt has a body line.\",\"branch\":\"${FEATURE}\"}" >/dev/null
 
 PR_JSON="$(api POST "/api/v1/repos/${REPO}/pulls" \
-  "{\"title\":\"Add the feature file\",\"body\":\"Smoke test for the h4rn forge client.\",\"head\":\"${FEATURE}\",\"base\":\"main\"}")"
+  "{\"title\":\"Add the feature file\",\"body\":\"Smoke test for the rein forge client.\",\"head\":\"${FEATURE}\",\"base\":\"main\"}")"
 PR_NUMBER="$(printf '%s' "$PR_JSON" | json_field number)"
 HEAD_SHA="$(printf '%s' "$PR_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin)["head"]["sha"])')"
 
 api POST "/api/v1/repos/${REPO}/statuses/${HEAD_SHA}" \
-  "{\"state\":\"success\",\"context\":\"h4rn/smoke\",\"description\":\"docker ${KIND} smoke test\",\"target_url\":\"${BASE}/\"}" >/dev/null
+  "{\"state\":\"success\",\"context\":\"rein/smoke\",\"description\":\"docker ${KIND} smoke test\",\"target_url\":\"${BASE}/\"}" >/dev/null
 
 api POST "/api/v1/repos/${REPO}/issues/${PR_NUMBER}/comments" \
-  '{"body":"Seed comment for the h4rn forge smoke test."}' >/dev/null
+  '{"body":"Seed comment for the rein forge smoke test."}' >/dev/null
 
 # Re-record the Gitea fixtures the unit tests replay (opt in; they are checked in).
-if [[ -n "${H4RN_RECORD_FIXTURES:-}" ]]; then
-  mkdir -p "$H4RN_RECORD_FIXTURES"
+if [[ -n "${REIN_RECORD_FIXTURES:-}" ]]; then
+  mkdir -p "$REIN_RECORD_FIXTURES"
   api GET "/api/v1/repos/${REPO}/pulls/${PR_NUMBER}/commits?limit=50&verification=false&files=false" \
-    >"$H4RN_RECORD_FIXTURES/gitea_pr_commits.recorded.json"
+    >"$REIN_RECORD_FIXTURES/gitea_pr_commits.recorded.json"
   api GET "/api/v1/repos/${REPO}/commits/${HEAD_SHA}/statuses?limit=100" \
-    >"$H4RN_RECORD_FIXTURES/gitea_statuses.recorded.json"
+    >"$REIN_RECORD_FIXTURES/gitea_statuses.recorded.json"
   api GET "/api/v1/repos/${REPO}/pulls/${PR_NUMBER}" \
-    >"$H4RN_RECORD_FIXTURES/gitea_pr.recorded.json"
-  echo "--- recorded fixtures into ${H4RN_RECORD_FIXTURES}"
+    >"$REIN_RECORD_FIXTURES/gitea_pr.recorded.json"
+  echo "--- recorded fixtures into ${REIN_RECORD_FIXTURES}"
 fi
 
 echo "--- running live ${KIND} tests against ${BASE}"
-H4RN_GITEA_URL="$BASE" \
-H4RN_GITEA_TOKEN="$TOKEN" \
-H4RN_GITEA_REPO="$REPO" \
-H4RN_GITEA_PR="$PR_NUMBER" \
-H4RN_GITEA_KIND="$KIND" \
-  cargo test -p h4rn-forge --test wiremock_clients -- --ignored live_gitea_read_and_write --test-threads=1
+REIN_GITEA_URL="$BASE" \
+REIN_GITEA_TOKEN="$TOKEN" \
+REIN_GITEA_REPO="$REPO" \
+REIN_GITEA_PR="$PR_NUMBER" \
+REIN_GITEA_KIND="$KIND" \
+  cargo test -p rein-forge --test wiremock_clients -- --ignored live_gitea_read_and_write --test-threads=1
 
 if [[ "$RUN_UI" == "1" ]]; then
   echo "--- running the forge UI e2e against ${BASE}"
-  H4RN_GITEA_URL="$BASE" \
-  H4RN_GITEA_TOKEN="$TOKEN" \
-  H4RN_GITEA_REPO="$REPO" \
-  H4RN_GITEA_PR="$PR_NUMBER" \
-  H4RN_GITEA_KIND="$KIND" \
+  REIN_GITEA_URL="$BASE" \
+  REIN_GITEA_TOKEN="$TOKEN" \
+  REIN_GITEA_REPO="$REPO" \
+  REIN_GITEA_PR="$PR_NUMBER" \
+  REIN_GITEA_KIND="$KIND" \
     node apps/ui/scripts/forge-e2e.mjs
 fi
 
 if [[ "$RUN_GITHUB" == "1" ]]; then
-  if [[ -z "${H4RN_GITHUB_TOKEN:-}" ]]; then
-    echo "--- skipping the read-only GitHub test: H4RN_GITHUB_TOKEN is unset" >&2
+  if [[ -z "${REIN_GITHUB_TOKEN:-}" ]]; then
+    echo "--- skipping the read-only GitHub test: REIN_GITHUB_TOKEN is unset" >&2
   else
     echo "--- running the read-only GitHub test"
-    cargo test -p h4rn-forge --test wiremock_clients -- --ignored live_github_read_only --test-threads=1
+    cargo test -p rein-forge --test wiremock_clients -- --ignored live_github_read_only --test-threads=1
   fi
 fi

@@ -11,7 +11,7 @@ vi.mock("@/lib/store/appStore", () => ({
   useApp: (selector: (state: unknown) => unknown) => selector({ connection: { status: "online" } }),
 }));
 
-import { clientProto, H4rnRequestError } from "@/lib/client/errors";
+import { clientProto, ReinRequestError } from "@/lib/client/errors";
 import { setLocalePreference } from "@/lib/i18n";
 import { resetAccessStore } from "../access/store";
 import { resetRewindSettingsForTests } from "../rewind/settings";
@@ -130,7 +130,7 @@ describe("Settings → Labs", () => {
     const fallback = request.getMockImplementation();
     request.mockImplementation((body: { type: string }) => {
       if (body.type === "get_guest_settings") {
-        return Promise.reject(new H4rnRequestError(clientProto("internal", "notConnected")));
+        return Promise.reject(new ReinRequestError(clientProto("internal", "notConnected")));
       }
       return fallback?.(body);
     });
@@ -152,7 +152,7 @@ describe("Settings → Labs", () => {
     const fallback = request.getMockImplementation();
     request.mockImplementation((body: { type: string }) => {
       if (body.type === "get_rewind_settings") {
-        return Promise.reject(new H4rnRequestError(clientProto("internal", "notConnected")));
+        return Promise.reject(new ReinRequestError(clientProto("internal", "notConnected")));
       }
       return fallback?.(body);
     });

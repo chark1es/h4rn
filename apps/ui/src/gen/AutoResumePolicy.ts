@@ -9,7 +9,7 @@ export type AutoResumePolicy = {
  */
 failover: boolean, 
 /**
- * Longest wait h4rn will schedule; unknown reset times are retried within it.
+ * Longest wait rein will schedule; unknown reset times are retried within it.
  */
 max_wait_ms: number, 
 /**

@@ -33,7 +33,7 @@ note: string | null,
  */
 config_path: string, 
 /**
- * What h4rn sets for a session of this harness when the override is on.
+ * What rein sets for a session of this harness when the override is on.
  * Secrets are redacted.
  */
 preview: Array<ProxyEnvLine>, };

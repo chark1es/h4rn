@@ -758,11 +758,11 @@ describe("the Limits view's failures", () => {
   });
 
   it("says an older daemon cannot read account limits, without a retry", async () => {
-    const { clientProto, H4rnRequestError } = await import("@/lib/client/errors");
+    const { clientProto, ReinRequestError } = await import("@/lib/client/errors");
     mock.responses = new Proxy(mock.responses, {
       get(target, key: string) {
         if (key === "get_account_limits") {
-          throw new H4rnRequestError(clientProto("unsupported", "accountLimitsUnsupported"));
+          throw new ReinRequestError(clientProto("unsupported", "accountLimitsUnsupported"));
         }
         return target[key];
       },
@@ -797,7 +797,7 @@ describe("the background check setting", () => {
     expect(
       await screen.findByRole("combobox", { name: "Check account limits: Every 5 minutes" }),
     ).toBeTruthy();
-    expect(screen.getByText("How often h4rn reads each account in the background")).toBeTruthy();
+    expect(screen.getByText("How often rein reads each account in the background")).toBeTruthy();
     expect(mock.requests).toContainEqual({ type: "get_account_limits_settings" });
   });
 

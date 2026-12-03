@@ -1,5 +1,5 @@
 /**
- * h4rn-connect client.
+ * rein-connect client.
  *
  * Every call that authenticates does so with an Ed25519 DPoP proof produced by
  * the Rust wasm module: TypeScript moves opaque strings and never sees a
@@ -31,7 +31,7 @@ import {
   connect_proof,
   identity_public,
   pairing_sas,
-} from "@/gen/transport-wasm/h4rn_transport_wasm";
+} from "@/gen/transport-wasm/rein_transport_wasm";
 import { ensureDeviceIdentity } from "@/lib/client/secure";
 import { loadTransportWasm } from "@/lib/client/wasm";
 
@@ -65,7 +65,7 @@ export function requestTimeoutSignal(ms = CONNECT_REQUEST_TIMEOUT_MS): AbortSign
  * Its absence means an older relay answered with the whole account, so the
  * caller must not treat that list as this device's linked machines.
  */
-export const MACHINES_FILTER_HEADER = "x-h4rn-machine-filter";
+export const MACHINES_FILTER_HEADER = "x-rein-machine-filter";
 
 /** A linked-machine answer that says whether the relay honoured the filter. */
 export type LinkedMachines = {
@@ -463,9 +463,9 @@ export class ConnectClient {
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${this.credentials.tokens.access_token}`,
-        "x-h4rn-proof": proof.proof,
-        "x-h4rn-timestamp": proof.timestamp,
-        "x-h4rn-nonce": proof.nonce,
+        "x-rein-proof": proof.proof,
+        "x-rein-timestamp": proof.timestamp,
+        "x-rein-nonce": proof.nonce,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: requestTimeoutSignal(),
@@ -661,9 +661,9 @@ export class ConnectClient {
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${this.credentials.tokens.access_token}`,
-        "x-h4rn-proof": proof.proof,
-        "x-h4rn-timestamp": proof.timestamp,
-        "x-h4rn-nonce": proof.nonce,
+        "x-rein-proof": proof.proof,
+        "x-rein-timestamp": proof.timestamp,
+        "x-rein-nonce": proof.nonce,
       },
       body: JSON.stringify({ refresh_token: this.credentials.tokens.refresh_token }),
       signal: requestTimeoutSignal(timeoutMs),

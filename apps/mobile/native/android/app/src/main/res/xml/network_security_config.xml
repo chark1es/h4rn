@@ -6,7 +6,7 @@
   a Noise session whose daemon static key is pinned from the pairing payload
   (ADR-010, ADR-031), so a ws:// candidate adds no confidentiality or integrity
   loss: an on-path observer sees opaque Noise packets, and an impostor cannot
-  complete the handshake without the pinned key. The h4rn-connect relay
+  complete the handshake without the pinned key. The rein-connect relay
   candidate is still wss:// and the relay only forwards Noise packets.
 
   Android's <domain-config> can name exact hosts and IP literals, but not IP

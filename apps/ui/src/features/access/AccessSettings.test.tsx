@@ -15,7 +15,7 @@ import { AccessSettings } from "./AccessSettings";
 import { resetAccessStore, setAccessRequesterForTests } from "./store";
 
 const agent: OutsideAgentView = {
-  client_id: "h4rn_client_1",
+  client_id: "rein_client_1",
   name: "Claude Code",
   level: "read_only",
   connected_at: "2026-11-22T10:00:00.000Z",
@@ -154,7 +154,7 @@ describe("when outside agents are off in Labs", () => {
 });
 
 const pendingSignIn: OutsideAgentSignIn = {
-  request_id: "h4rn_auth_1",
+  request_id: "rein_auth_1",
   client_name: "Codex",
   redirect_uri: "http://localhost:1455/cb",
   redirect_origin: "http://localhost:1455",
@@ -225,7 +225,7 @@ describe("a sign-in waiting for the person", () => {
       expect(answered).toEqual([
         {
           type: "respond_outside_agent_sign_in",
-          request_id: "h4rn_auth_1",
+          request_id: "rein_auth_1",
           decision: "approve",
           level: "read_only",
         },
@@ -238,7 +238,7 @@ describe("a sign-in waiting for the person", () => {
 describe("the MCP URL when this app is a remote client", () => {
   it("does not hand out a loopback URL as if it worked from here", async () => {
     window.localStorage.setItem(
-      "h4rn.remote.active",
+      "rein.remote.active",
       JSON.stringify({
         connectUrl: "https://connect.example",
         machineId: "host_1",

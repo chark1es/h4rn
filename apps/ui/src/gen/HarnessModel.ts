@@ -19,7 +19,7 @@ description: string | null,
 /**
  * The `default` alias, first in every native list: a thread on it
  * passes no model, so the harness runs on its own configuration. The
- * picker starts on it (else on the first model); h4rn never hard-codes
+ * picker starts on it (else on the first model); rein never hard-codes
  * one.
  */
 is_default: boolean, 

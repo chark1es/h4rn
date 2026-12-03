@@ -1,0 +1,3759 @@
+//! The local WebSocket server.
+//!
+//! `GET /healthz` is unauthenticated liveness for supervisors and `doctor`.
+//! `GET /ws` requires the local access token and then carries the typed
+//! protocol of `rein-protocol` (ADR-001). JSON frames are requests, responses
+//! and ordered events; binary frames are reserved for PTY output and blobs.
+//!
+//! Resilience rules:
+//! - every connection has its own bounded outbound queue;
+//! - a caller that falls behind is disconnected with an event carrying the last
+//!   sequence it saw, so it can reconnect and `GetThread` from there;
+//! - a slow writer never blocks the thread manager or another client.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header::SEC_WEBSOCKET_PROTOCOL};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Router, serve};
+use futures::{Sink, SinkExt, Stream, StreamExt};
+use rein_protocol::{
+    BINARY_HEADER_LEN, BinaryFrame, BinaryKind, ClientFrame, ClientRequest, DeviceId, DeviceInfo,
+    Event, MAX_WEBHOOK_BODY_BYTES, PROTOCOL_VERSION, PairScope, ProtoError, ProtoErrorCode,
+    ResponseBody, SeqEvent, ServerFrame, Topic,
+};
+use rein_transport::server::{AcceptOutcome, Link, LinkError, SecureService, SessionSender};
+use rein_transport::session::AppFrame;
+use serde_json::json;
+use tokio::net::TcpListener;
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::JoinHandle;
+
+use crate::auth::{TokenStore, authorize};
+use crate::blobs::{BlobError, BlobStore, UploadOwner};
+use crate::forge::ForgeService;
+use crate::fs::{FsError, FsService, MAX_RESPONSE_BYTES, file_fits_frame, omit_file_payload};
+use crate::hosts::HostInventory;
+use crate::mcp::McpService;
+use crate::remote::{RemoteAudit, SessionOrigin};
+use crate::terminal::{Attached, OpenSpec, QueryReply, TerminalManager, run_viewer};
+use crate::threads::ThreadManager;
+
+mod forward;
+mod handlers;
+
+/// Capacity of one connection's outbound queue.
+pub const OUTBOUND_CAPACITY: usize = 128;
+
+/// How long one frame may take to reach a client before it is considered dead.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Shared state for the axum router.
+#[derive(Clone)]
+pub struct AppState {
+    /// Thread manager and live sessions.
+    pub manager: Arc<ThreadManager>,
+    /// Delegated child threads and their budgets (ADR-038).
+    pub subagents: Arc<crate::subagents::SubagentManager>,
+    /// Tracked git worktrees: subagent, thread and harness-made.
+    pub worktrees: Arc<crate::worktrees::WorktreeTracker>,
+    /// Thread starts by client start id, so a resent start never makes a
+    /// second thread (ADR-062).
+    pub thread_starts:
+        Arc<crate::thread_starts::StartRegistry<crate::thread_starts::ThreadStartOutcome>>,
+    /// This machine's defaults for new thread worktrees.
+    pub worktree_settings: Arc<crate::worktrees::settings::WorktreeSettingsStore>,
+    /// This machine's Labs switches for rewinding a thread.
+    pub rewind_settings: Arc<crate::rewind::RewindSettingsStore>,
+    /// Host inventory.
+    pub hosts: Arc<HostInventory>,
+    /// Daemon-owned PTY terminals.
+    pub terminals: Arc<TerminalManager>,
+    /// Content-addressed attachment blobs (ADR-008).
+    pub blobs: Arc<BlobStore>,
+    /// Local access token.
+    pub tokens: TokenStore,
+    /// Workspace-scoped filesystem and git service for IDE mode.
+    pub fs: Arc<FsService>,
+    /// Forge accounts, clients and watched-PR checks polling.
+    pub forge: Arc<ForgeService>,
+    /// Thread ↔ pull request links and the PR watch.
+    pub pr_links: Arc<crate::pr_links::PrLinkService>,
+    /// Connected Linear workspaces, teams and issue reads.
+    pub linear: Arc<crate::linear::LinearService>,
+    /// Thread ↔ issue links.
+    pub issue_links: Arc<crate::issue_links::IssueLinkService>,
+    /// Skill registry, installers and connect sync (ADR-034, ADR-035).
+    pub skills: Arc<rein_skills::SkillsService>,
+    /// Noise-encrypted multipath transport, when enabled.
+    pub secure: Option<Arc<SecureService>>,
+    /// Remote-action audit trail, when the daemon is signed in to connect.
+    pub remote: Option<Arc<RemoteAudit>>,
+    /// Persisted device registry: the only source of remote authorisation.
+    pub devices: Arc<crate::remote::DeviceRegistry>,
+    /// Daemon-owned network listener and its persisted setting.
+    pub network: Arc<crate::network_access::NetworkAccess>,
+    /// CLIProxyAPI profiles and routing (ADR-015).
+    pub proxy: Arc<rein_proxy::ProxyService>,
+    /// The daemon-owned MCP hub (ADR-006).
+    pub mcp: Arc<McpService>,
+    /// Outside-agent OAuth and its MCP endpoint (ADR-046).
+    pub outside: Arc<crate::mcp_server::OutsideAgents>,
+    /// Durable metering, limits and auto-resume (ADR-024).
+    pub meter: Arc<rein_meter::MeterHub>,
+    /// Harness CLI versions and updates (ADR-043).
+    pub harness_versions: Arc<crate::harness_versions::HarnessVersionService>,
+    /// Cached harness model lists and their detection.
+    pub harness_models: Arc<crate::harness_models::HarnessModelService>,
+    /// Account limits for the Usage page (ADR-064).
+    pub account_limits: Arc<crate::account_limits::AccountLimitService>,
+    /// User-configured local ACP agents.
+    pub acp_agents: Arc<crate::acp_agents::AcpAgentService>,
+    /// Registered sidebar projects.
+    pub projects: Arc<crate::projects::ProjectService>,
+    /// Discovery and import of other harnesses' saved conversations.
+    pub import: Arc<crate::import::ImportService>,
+    /// Title generation: coding-agent CLI or a configured text generator.
+    pub text_generation: Arc<crate::text_generation::TextGenerationService>,
+    /// Guest links and messages waiting for the owner (ADR-044).
+    pub guest: Arc<crate::guest::GuestService>,
+    /// Phone alerts published through Connect while switched on (ADR-051).
+    pub alerts: Arc<crate::alerts::AgentAlertService>,
+    /// Scheduled tasks and webhook automations.
+    pub schedules: Arc<crate::schedules::ScheduleService>,
+    /// Server boot time, for `/healthz`.
+    pub started: Instant,
+}
+
+/// Which socket accepted a request.
+///
+/// Routing is explicit per listener: a webhook path is a bearer secret, so only
+/// the binds the operator named carry it; OAuth and `/mcp` carry plaintext
+/// bearer credentials, so only a socket bound to loopback carries them; a
+/// guest link is a bearer token in a URL, so its direct routes exist only where
+/// the bound address can answer this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ListenerKind {
+    /// A socket this machine reaches as loopback: the primary `--bind` when its
+    /// address is loopback.
+    Loopback,
+    /// An address the operator named that is not loopback: an extra bind, or a
+    /// `--bind` to the wildcard or a LAN address.
+    ExtraBind,
+    /// The address discovered on the tailnet by Tailscale auto mode.
+    Tailnet,
+    /// The opt-in LAN listener from Settings → Network access.
+    NetworkAccess,
+}
+
+impl ListenerKind {
+    /// The kind of an operator-named bind, from the address it really has.
+    ///
+    /// The flag cannot say this on its own: `--bind 0.0.0.0:47800` is a
+    /// wildcard socket, not a loopback one, and OAuth plus `/mcp` carry
+    /// plaintext bearer credentials. Only a socket whose bound address is
+    /// loopback serves them.
+    pub fn for_bind(addr: std::net::SocketAddr) -> Self {
+        if addr.ip().is_loopback() {
+            Self::Loopback
+        } else {
+            Self::ExtraBind
+        }
+    }
+
+    /// Whether this listener serves `/webhooks/{secret}`.
+    ///
+    /// Only the binds the operator named do. The tailnet address and the LAN
+    /// listener carry the encrypted session routes only, so a webhook secret
+    /// never leaves the listeners the operator chose.
+    pub fn serves_webhooks(self) -> bool {
+        matches!(self, Self::Loopback | Self::ExtraBind)
+    }
+
+    /// The router this listener serves.
+    ///
+    /// Every decision comes from the address the listener actually bound, not
+    /// from the flag that created it: `--bind 0.0.0.0` is still the primary
+    /// listener, but it is not a loopback address, so [`for_bind`] makes it an
+    /// `ExtraBind` and it serves no OAuth. `/mcp` is mounted there behind the
+    /// loopback guard, so a harness on this machine keeps its tools while a
+    /// network peer is refused. [`operator_router`] still mounts the direct
+    /// guest routes for a wildcard bind, because its loopback connection is the
+    /// same socket.
+    ///
+    /// [`for_bind`]: ListenerKind::for_bind
+    pub fn router(self, state: AppState, bound: SocketAddr) -> Router {
+        match self {
+            Self::Loopback => router(state),
+            Self::ExtraBind => operator_router(state, bound),
+            Self::Tailnet => core_router(state),
+            Self::NetworkAccess => network_router(state),
+        }
+    }
+}
+
+/// Builds the daemon router served by the loopback listener.
+///
+/// This is the router that carries OAuth, `/mcp` and the direct guest routes:
+/// a redirect that finishes on `localhost` is the only one the daemon admits,
+/// the MCP endpoint carries bearer tokens, and a guest link is a bearer token
+/// in a URL. An operator-named bind that is not loopback serves the routes that
+/// are safe there (liveness, the typed socket, webhooks and, through a
+/// loopback connection, the guest page) through [`operator_router`]; a tailnet
+/// or LAN listener serves even less.
+///
+/// `/secure` is always registered so a remote client gets a clear "not enabled"
+/// response instead of a 404, while plain WebSocket access stays loopback-only
+/// (ADR-009).
+pub fn router(state: AppState) -> Router {
+    let outside = Arc::clone(&state.outside);
+    let mcp = mcp_router(state.clone());
+    core_routes()
+        .route("/webhooks/{secret}", post(webhook_post))
+        .merge(guest_router())
+        .with_state(state)
+        .merge(mcp)
+        .merge(crate::mcp_server::router(outside))
+}
+
+/// The `/mcp` route every loopback-serving listener mounts.
+///
+/// It carries bearer tokens for harness sessions and for outside agents, so it
+/// is guarded like the OAuth routes: only this daemon's own page and a loopback
+/// peer may reach it. The operator router mounts this too, so a wildcard or LAN
+/// bind still lets harness sessions on this machine reach their tools while a
+/// peer from the network is refused.
+fn mcp_router(state: AppState) -> Router {
+    let outside = Arc::clone(&state.outside);
+    Router::new()
+        .route(
+            "/mcp",
+            get(mcp_http_get)
+                .post(mcp_http_post)
+                .delete(mcp_http_delete),
+        )
+        // `DELETE /mcp` ends a grant, so it shares the aggregate bucket the
+        // OAuth mutations use. Only that method is counted; a POST is a tool
+        // call and has its own per-client limit.
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&outside),
+            crate::mcp_server::http::aggregate_guard,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&outside),
+            crate::mcp_server::http::loopback_guard,
+        ))
+        .with_state(state)
+}
+
+/// The router an operator-named bind that is not loopback serves.
+///
+/// It carries the webhook endpoint because the operator chose where it
+/// listens, and `/mcp` behind the loopback guard so a harness session on this
+/// machine keeps its tools when the daemon is bound to the wildcard or a LAN
+/// address. It never carries OAuth: the redirect and the authorization store
+/// stay on the loopback listener. `/secure` is always registered so a remote
+/// client gets a clear "not enabled" response instead of a 404, while plain
+/// WebSocket access stays loopback-only (ADR-009). Direct guest routes are
+/// mounted only where the bound address can answer this machine: the wildcard
+/// address, whose loopback connection is the same socket. The guest handlers
+/// repeat the check on the peer address, so a wildcard bind still refuses a LAN
+/// peer.
+fn operator_router(state: AppState, bound: SocketAddr) -> Router {
+    let app = core_routes().route("/webhooks/{secret}", post(webhook_post));
+    let app = if serves_direct_guest(bound) {
+        app.merge(guest_router())
+    } else {
+        app
+    };
+    app.with_state(state.clone()).merge(mcp_router(state))
+}
+
+/// Whether an address is this machine's own loopback.
+///
+/// Every address in `127.0.0.0/8` and `::1` qualifies, and an IPv4-mapped
+/// address counts as the IPv4 address it names. Listener selection and guest
+/// URL validation both use this one rule, so a daemon bound to `127.0.0.2`
+/// serves its guest page and a link to it is accepted.
+pub(crate) fn is_loopback_ip(ip: IpAddr) -> bool {
+    ip.to_canonical().is_loopback()
+}
+
+/// Whether a listener bound to `bound` may serve the direct guest routes.
+///
+/// A direct guest link is a bearer token in a URL over plaintext HTTP, so the
+/// socket must be one only this machine can reach: a loopback bind, or the
+/// wildcard address, whose loopback connection is the same socket. The guest
+/// handlers repeat the check on the peer address, so a wildcard bind still
+/// refuses a LAN peer. A concrete non-loopback bind has no direct guest path;
+/// Connect is the way to share from there. The address is canonicalised first,
+/// so an IPv4-mapped bind such as `[::ffff:127.0.0.1]` is judged as the IPv4
+/// loopback it names.
+fn serves_direct_guest(bound: SocketAddr) -> bool {
+    let ip = bound.ip().to_canonical();
+    is_loopback_ip(ip) || ip.is_unspecified()
+}
+
+/// The loopback URL a listener's direct guest routes answer on, when it has any.
+///
+/// A wildcard bind answers a loopback connection on the same port, so the link
+/// names `127.0.0.1` for an unspecified IPv4 bind and `[::1]` for an IPv6
+/// loopback or unspecified bind. An IPv4-mapped bind names the IPv4 address it
+/// really bound, because that is where the socket answers. A concrete
+/// non-loopback bind has no direct path at all.
+pub(crate) fn direct_guest_base(bound: SocketAddr) -> Option<String> {
+    if !serves_direct_guest(bound) {
+        return None;
+    }
+    let host = match bound.ip().to_canonical() {
+        IpAddr::V4(ip) if ip.is_loopback() => ip.to_string(),
+        IpAddr::V4(_) => "127.0.0.1".to_owned(),
+        IpAddr::V6(ip) if ip.is_loopback() => "[::1]".to_owned(),
+        IpAddr::V6(_) => "[::1]".to_owned(),
+    };
+    Some(format!("http://{host}:{}/guest", bound.port()))
+}
+
+/// Whether a peer is this machine, including an IPv4-mapped address.
+///
+/// A dual-stack `[::]` bind reports an IPv4 connection as `::ffff:127.0.0.1`,
+/// which is not itself a loopback address. Canonicalizing first makes that
+/// connection the loopback peer it really is.
+fn peer_is_loopback(peer: SocketAddr) -> bool {
+    is_loopback_ip(peer.ip())
+}
+
+/// Every route except the webhook endpoint.
+///
+/// The tailnet address serves this so the typed socket still works there while
+/// a webhook bearer path does not.
+fn core_router(state: AppState) -> Router {
+    core_routes().with_state(state)
+}
+
+/// The route table before a state is attached.
+///
+/// OAuth and `/mcp` are added by [`router`] only, so a listener that should not
+/// serve them cannot accidentally get them.
+fn core_routes() -> Router<AppState> {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/ws", get(ws_handler))
+        .route("/secure", get(secure_handler))
+        .route("/secure-mcp", get(secure_mcp_handler))
+}
+
+/// Router for the network listener: liveness and the encrypted routes.
+///
+/// Plaintext `/ws` is deliberately absent, so a device on the LAN cannot open
+/// an unencrypted session even if it learns the access token. `/mcp` is absent
+/// too: the hub endpoint carries a bearer token and stays loopback-only, and so
+/// do the OAuth routes, because a redirect that finishes on `localhost` is the
+/// only one the daemon admits.
+///
+/// Guest routes are absent for the same reason a plaintext `/ws` is: a guest
+/// link is a bearer token in a URL, and serving it over a LAN listener would
+/// put that token on the network in the clear. Direct links live on loopback
+/// only; a teammate on another machine reaches the link through Connect.
+pub fn network_router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/secure", get(secure_handler))
+        .route("/secure-mcp", get(secure_mcp_handler))
+        .with_state(state)
+}
+
+/// Capacity of a guest message body, including base64 overhead.
+const GUEST_BODY_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Routes the guest page reads.
+///
+/// A message carries up to 10 MB of files, which is about 13.4 MB as base64 in
+/// JSON, so these routes raise axum's default body limit for themselves.
+fn guest_router() -> Router<AppState> {
+    Router::new()
+        .route("/guest/{token}", get(guest_page_handler))
+        .route("/guest/{token}/state", get(guest_state_handler))
+        .route(
+            "/guest/{token}/state/{since}",
+            get(guest_state_since_handler),
+        )
+        .route("/guest/{token}/messages", post(guest_message_handler))
+        .route("/guest/{token}/blob/{id}", get(guest_blob_handler))
+        .layer(DefaultBodyLimit::max(GUEST_BODY_LIMIT))
+}
+
+/// Streamable-HTTP MCP endpoint for harness sessions (ADR-006).
+async fn mcp_http_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    if crate::mcp_server::outside::is_outside_request(&headers) {
+        return state.outside.handle_mcp(headers, body).await;
+    }
+    crate::mcp::http_post(state.mcp.http_state(), headers, body).await
+}
+
+async fn mcp_http_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if crate::mcp_server::outside::is_outside_request(&headers) {
+        return crate::mcp_server::http::outside_get(&state.outside, headers).await;
+    }
+    crate::mcp::http_get(state.mcp.http_state()).await
+}
+
+async fn mcp_http_delete(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if crate::mcp_server::outside::is_outside_request(&headers) {
+        return crate::mcp_server::http::outside_delete(&state.outside, headers).await;
+    }
+    crate::mcp::http_delete(state.mcp.http_state(), headers).await
+}
+
+// ---------------------------------------------------------------------------
+// Guest links (ADR-044)
+// ---------------------------------------------------------------------------
+
+/// The guest page for one link token.
+async fn guest_page_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(response) = guest_peer_refused(peer) {
+        return response;
+    }
+    guest_exchange(
+        &state,
+        crate::guest::Method::Get,
+        format!("/guest/{token}"),
+        None,
+        &headers,
+        Vec::new(),
+    )
+    .await
+}
+
+/// The guest snapshot, with history from the start.
+async fn guest_state_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(response) = guest_peer_refused(peer) {
+        return response;
+    }
+    guest_exchange(
+        &state,
+        crate::guest::Method::Get,
+        format!("/guest/{token}/state"),
+        None,
+        &headers,
+        Vec::new(),
+    )
+    .await
+}
+
+/// The guest snapshot after one sequence.
+async fn guest_state_since_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path((token, since)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(response) = guest_peer_refused(peer) {
+        return response;
+    }
+    guest_exchange(
+        &state,
+        crate::guest::Method::Get,
+        format!("/guest/{token}/state/{since}"),
+        None,
+        &headers,
+        Vec::new(),
+    )
+    .await
+}
+
+/// One guest message with its files.
+///
+/// The link and its browser binding are checked from the headers *before* the
+/// body is read: an unauthenticated upload is refused without buffering it.
+async fn guest_message_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Body,
+) -> Response {
+    if let Some(response) = guest_peer_refused(peer) {
+        return response;
+    }
+    let input = guest_input(
+        crate::guest::Method::Post,
+        format!("/guest/{token}/messages"),
+        None,
+        &headers,
+        Vec::new(),
+    );
+    if let Err(output) = state.guest.check_submission(&input).await {
+        return guest_output(output);
+    }
+    let body = match read_guest_body(body, GUEST_BODY_LIMIT).await {
+        Ok(body) => body,
+        Err(response) => return *response,
+    };
+    // The submission runs in its own task. A browser that disconnects while
+    // the row is being written must not cancel it half-way: that would leave a
+    // `reserving` row, its files and its quota behind until the next restart.
+    let guest = Arc::clone(&state.guest);
+    let task = tokio::spawn(async move {
+        let mut input = input;
+        input.body = body;
+        guest.handle(input).await
+    });
+    match task.await {
+        Ok(output) => guest_output(output),
+        Err(error) => guest_output(crate::guest::GuestHttpOutput::text(
+            500,
+            &format!("The message could not be submitted: {error}"),
+        )),
+    }
+}
+
+/// One attachment the thread shows.
+async fn guest_blob_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path((token, id)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(response) = guest_peer_refused(peer) {
+        return response;
+    }
+    // Forward the value unchanged: the guest surface decides what `1` and `0`
+    // mean, and a bare `?thumbnail=0` must not turn into a thumbnail request.
+    let suffix = query
+        .get("thumbnail")
+        .map(|value| format!("?thumbnail={value}"))
+        .unwrap_or_default();
+    guest_exchange(
+        &state,
+        crate::guest::Method::Get,
+        format!("/guest/{token}/blob/{id}{suffix}"),
+        None,
+        &headers,
+        Vec::new(),
+    )
+    .await
+}
+
+/// Refuses a direct guest request from a peer that is not this machine.
+///
+/// The direct routes are mounted only on a loopback or wildcard bind, but a
+/// wildcard socket also accepts LAN peers. This is the second guard, the same
+/// one `/ws` makes. It answers 404 like an unmounted route: a network peer
+/// must not be able to confirm that a guest path exists.
+fn guest_peer_refused(peer: SocketAddr) -> Option<Response> {
+    (!peer_is_loopback(peer))
+        .then(|| guest_output(crate::guest::GuestHttpOutput::text(404, "Not found.")))
+}
+
+/// Runs one exchange through the guest surface and renders its answer.
+pub(crate) async fn guest_exchange(
+    state: &AppState,
+    method: crate::guest::Method,
+    path: String,
+    public_prefix: Option<String>,
+    headers: &HeaderMap,
+    body: Vec<u8>,
+) -> Response {
+    let output = state
+        .guest
+        .handle(guest_input(method, path, public_prefix, headers, body))
+        .await;
+    guest_output(output)
+}
+
+/// Builds the guest surface's input from request headers.
+pub(crate) fn guest_input(
+    method: crate::guest::Method,
+    path: String,
+    public_prefix: Option<String>,
+    headers: &HeaderMap,
+    body: Vec<u8>,
+) -> crate::guest::GuestHttpInput {
+    let cookie = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(guest_cookie);
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    crate::guest::GuestHttpInput {
+        method,
+        path,
+        public_prefix,
+        cookie,
+        content_type: header("content-type"),
+        origin: header("origin"),
+        host: header("host"),
+        fetch_site: header("sec-fetch-site"),
+        body,
+    }
+}
+
+/// Reads a guest request body, refusing it as soon as it passes the limit.
+async fn read_guest_body(body: axum::body::Body, limit: usize) -> Result<Vec<u8>, Box<Response>> {
+    use futures::StreamExt as _;
+    let mut stream = body.into_data_stream();
+    let mut buffer = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            return Err(Box::new(guest_output(crate::guest::GuestHttpOutput::text(
+                400,
+                "The message body could not be read.",
+            ))));
+        };
+        if buffer.len().saturating_add(chunk.len()) > limit {
+            return Err(Box::new(guest_output(crate::guest::GuestHttpOutput::text(
+                413,
+                "A message holds at most 10 MB of files.",
+            ))));
+        }
+        buffer.extend_from_slice(&chunk);
+    }
+    Ok(buffer)
+}
+
+/// Extracts the guest cookie from a `Cookie` header.
+pub(crate) fn guest_cookie(header: &str) -> Option<String> {
+    header.split(';').find_map(|pair| {
+        let (name, value) = pair.trim().split_once('=')?;
+        (name == rein_protocol::GUEST_COOKIE).then(|| value.to_owned())
+    })
+}
+
+/// Turns a guest answer into an HTTP response.
+pub(crate) fn guest_output(output: crate::guest::GuestHttpOutput) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static(output.content_type),
+    );
+    for (name, value) in output.headers {
+        if let (Ok(name), Ok(value)) = (
+            axum::http::HeaderName::try_from(name),
+            axum::http::HeaderValue::try_from(value),
+        ) {
+            headers.insert(name, value);
+        }
+    }
+    if let Some(cookie) = output.set_cookie
+        && let Ok(value) = axum::http::HeaderValue::try_from(cookie)
+    {
+        headers.insert(axum::http::header::SET_COOKIE, value);
+    }
+    (
+        StatusCode::from_u16(output.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        headers,
+        output.body,
+    )
+        .into_response()
+}
+
+/// One webhook delivery.
+///
+/// The path is the secret, the method is POST (axum answers every other method
+/// with 405), and the body is capped below. The path is checked and a rate
+/// slot taken *before* the body is read, the query is parsed or the headers
+/// are copied, so a wrong path costs no body read. The run starts on its own
+/// task, so a harness that takes seconds to start never delays the 202.
+async fn webhook_post(
+    State(state): State<AppState>,
+    Path(secret): Path<String>,
+    request: axum::http::Request<axum::body::Body>,
+) -> Response {
+    serve_webhook_request(&state.schedules, secret, request).await
+}
+
+/// The webhook handler's logic, without axum's shared state.
+///
+/// Exposed to the crate so a test can hand it a body that fails if it is ever
+/// read and prove a wrong path is refused before that happens.
+pub(crate) async fn serve_webhook_request(
+    schedules: &crate::schedules::ScheduleService,
+    secret: String,
+    request: axum::http::Request<axum::body::Body>,
+) -> Response {
+    let admission = match schedules.begin_webhook(&secret).await {
+        crate::schedules::WebhookStart::Start(admission) => *admission,
+        crate::schedules::WebhookStart::NotFound => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "no webhook task owns this path" })),
+            )
+                .into_response();
+        }
+        crate::schedules::WebhookStart::RateLimited => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": "too many deliveries; try again later" })),
+            )
+                .into_response();
+        }
+        crate::schedules::WebhookStart::Skipped => {
+            return (
+                StatusCode::ACCEPTED,
+                Json(json!({
+                    "status": "skipped",
+                    "reason": "another delivery for this task was already starting",
+                })),
+            )
+                .into_response();
+        }
+        crate::schedules::WebhookStart::Rejected(reason) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": reason }))).into_response();
+        }
+    };
+
+    // Only now read the request: the secret is known good and a delivery slot
+    // is held.
+    let query: std::collections::BTreeMap<String, String> = request
+        .uri()
+        .query()
+        .map(|query| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let headers = request
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_ascii_lowercase(), value.to_owned()))
+        })
+        .collect();
+    let body = match axum::body::to_bytes(request.into_body(), MAX_WEBHOOK_BODY_BYTES + 1).await {
+        Ok(body) if body.len() <= MAX_WEBHOOK_BODY_BYTES => {
+            String::from_utf8_lossy(&body).into_owned()
+        }
+        Ok(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "error": "the body is larger than the webhook allows" })),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "error": "the body is larger than the webhook allows" })),
+            )
+                .into_response();
+        }
+    };
+    let request = crate::schedules::WebhookRequest {
+        method: "POST".to_owned(),
+        path: format!("{}{secret}", crate::schedules::WEBHOOK_PREFIX),
+        query,
+        headers,
+        body,
+        secret: Some(secret),
+    };
+    match schedules.deliver_webhook(admission, request).await {
+        crate::schedules::WebhookOutcome::Accepted => {
+            (StatusCode::ACCEPTED, Json(json!({ "status": "accepted" }))).into_response()
+        }
+        crate::schedules::WebhookOutcome::Skipped => {
+            (StatusCode::ACCEPTED, Json(json!({ "status": "skipped" }))).into_response()
+        }
+        crate::schedules::WebhookOutcome::NotFound => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "no webhook task owns this path" })),
+        )
+            .into_response(),
+        crate::schedules::WebhookOutcome::RateLimited => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "too many deliveries; try again later" })),
+        )
+            .into_response(),
+        crate::schedules::WebhookOutcome::Rejected(reason) => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": reason }))).into_response()
+        }
+    }
+}
+
+/// Owner half of cross-machine MCP sharing (ADR-006).
+///
+/// The peer authenticates with the same Noise identity it uses for `/secure`;
+/// the hub then applies the `server -> machine` grant and audits each call.
+async fn secure_mcp_handler(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
+    let Some(service) = state.secure.clone() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "the secure transport is not enabled on this daemon",
+            })),
+        )
+            .into_response();
+    };
+    let mcp = Arc::clone(&state.mcp);
+    ws.on_upgrade(move |socket| async move {
+        let link = Box::new(WsLink { socket });
+        mcp.serve_secure_mcp(service, link).await;
+    })
+}
+
+/// Unauthenticated liveness response.
+pub async fn healthz(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let threads = state.manager.list_threads(&Default::default()).await.len();
+    let active_turns = state.manager.active_turn_count().await;
+    Json(json!({
+        "status": "ok",
+        "version": crate::version(),
+        "threads": threads,
+        "active_turns": active_turns,
+        "uptime_ms": state.started.elapsed().as_millis() as u64,
+    }))
+}
+
+async fn ws_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    // Plain WebSocket is unencrypted. It is only allowed on loopback; every
+    // remote path must use `/secure`, where Noise authenticates and encrypts.
+    if !peer_is_loopback(peer) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ProtoError::new(
+                ProtoErrorCode::Unauthorized,
+                "the plain WebSocket endpoint is loopback-only",
+                "Connect remotely over /secure, which requires the Noise handshake",
+            )),
+        )
+            .into_response();
+    }
+
+    let protocol_header = headers
+        .get(SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|value| value.to_str().ok());
+
+    let grant = match authorize(
+        &state.tokens,
+        query.get("token").map(String::as_str),
+        protocol_header,
+    ) {
+        Ok(grant) => grant,
+        Err(error) => return (StatusCode::UNAUTHORIZED, Json(error)).into_response(),
+    };
+
+    let upgrade = match grant.protocol {
+        // Echo one of the offered subprotocols, which browsers require before
+        // they accept the socket. `bearer, <token>` echoes `bearer`; the
+        // `bearer.<token>` shape echoes the exact offered value.
+        Some(protocol) => ws.protocols([protocol]),
+        None => ws,
+    };
+    upgrade.on_upgrade(move |socket| handle_socket(socket, state, SessionOrigin::local()))
+}
+
+/// Upgrades to the Noise-encrypted multipath transport.
+///
+/// A client dials this route on every candidate path; each socket gets a fresh
+/// handshake (ADR-010) and is bound to the logical session named in the packet
+/// header. The decrypted application frames then flow through the same
+/// [`handle_socket`] loop as plain WebSocket traffic.
+async fn secure_handler(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
+    let Some(service) = state.secure.clone() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "the secure transport is not enabled on this daemon",
+            })),
+        )
+            .into_response();
+    };
+    ws.on_upgrade(move |socket| async move {
+        let link = Box::new(WsLink { socket });
+        match service.accept(link).await {
+            Ok(AcceptOutcome::New(handle)) => {
+                if refuse_peer_daemon(&state, &handle.device) {
+                    handle.into_parts().0.close();
+                    return;
+                }
+                let mut origin = SessionOrigin::secure(handle.device);
+                origin.device_id = state.devices.device_for_key(&handle.device);
+                let (sender, frames) = handle.into_parts();
+                handle_socket(SecureSocket { sender, frames }, state, origin).await;
+            }
+            // The path attached to a live session. Its application loop is
+            // already running, so there is nothing to start here: returning
+            // drops the raw socket and leaves the path task to drive it.
+            Ok(AcceptOutcome::Resumed { session_id }) => {
+                tracing::debug!(
+                    session = %hex::encode(session_id),
+                    "secure session resumed on a new path"
+                );
+            }
+            Err(error) => tracing::warn!(%error, "secure transport handshake failed"),
+        }
+    })
+}
+
+/// Whether `key` is a registered peer daemon. Peer daemons authenticate on
+/// `/secure-mcp` only: on the client protocol route they get no session at all,
+/// whatever the allowlist says.
+fn refuse_peer_daemon(state: &AppState, key: &[u8; rein_transport::keys::KEY_LEN]) -> bool {
+    let peer = state
+        .devices
+        .authorization(key)
+        .is_some_and(|auth| auth.role == crate::remote::Role::Host);
+    if peer {
+        tracing::warn!(
+            key = %hex::encode(key),
+            "refused a peer daemon key on the client route; peers may only use /secure-mcp"
+        );
+    }
+    peer
+}
+
+/// Runs one accepted secure session through the normal protocol loop.
+///
+/// Both `/secure` and the relay connector call this, so a relayed session is
+/// indistinguishable from a direct one after the Noise handshake. `origin`
+/// carries the authenticated device identity for the audit trail.
+pub(crate) async fn serve_secure_link(
+    service: Arc<SecureService>,
+    link: Box<dyn rein_transport::server::Link>,
+    state: AppState,
+    origin: SessionOrigin,
+) {
+    match service.accept(link).await {
+        Ok(AcceptOutcome::New(handle)) => {
+            if refuse_peer_daemon(&state, &handle.device) {
+                handle.into_parts().0.close();
+                return;
+            }
+            // Identity is the key the Noise handshake authenticated. A device id
+            // the relay put in its open frame is only a claim: it is replaced by
+            // the registry's answer for that key, even when they disagree.
+            let mut origin = origin;
+            origin.device_key = Some(handle.device);
+            origin.device_id = state.devices.device_for_key(&handle.device);
+            let (sender, frames) = handle.into_parts();
+            handle_socket(SecureSocket { sender, frames }, state, origin).await;
+        }
+        Ok(AcceptOutcome::Resumed { session_id }) => {
+            tracing::debug!(
+                session = %hex::encode(session_id),
+                "secure session resumed on a new path"
+            );
+        }
+        Err(error) => tracing::warn!(%error, "secure transport handshake failed"),
+    }
+}
+
+/// Adapts an axum WebSocket to the transport's packet-oriented [`Link`].
+struct WsLink {
+    socket: WebSocket,
+}
+
+#[async_trait::async_trait]
+impl Link for WsLink {
+    async fn send_packet(&mut self, packet: Vec<u8>) -> Result<(), LinkError> {
+        self.socket
+            .send(Message::Binary(packet.into()))
+            .await
+            .map_err(|error| LinkError::Transport(error.to_string()))
+    }
+
+    async fn recv_packet(&mut self) -> Result<Option<Vec<u8>>, LinkError> {
+        loop {
+            match self.socket.recv().await {
+                Some(Ok(Message::Binary(bytes))) => return Ok(Some(bytes.to_vec())),
+                Some(Ok(Message::Close(_))) | None => return Ok(None),
+                // Text/ping frames are not transport packets; keep reading.
+                Some(Ok(_)) => {}
+                Some(Err(error)) => return Err(LinkError::Transport(error.to_string())),
+            }
+        }
+    }
+}
+
+/// Presents an established secure session as a `Sink`/`Stream` of WebSocket
+/// messages, so [`handle_socket`] is reused unchanged.
+struct SecureSocket {
+    sender: SessionSender,
+    frames: mpsc::Receiver<AppFrame>,
+}
+
+impl Stream for SecureSocket {
+    type Item = Result<Message, std::io::Error>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        match this.frames.poll_recv(cx) {
+            Poll::Ready(Some(frame)) => Poll::Ready(Some(Ok(if frame.binary {
+                Message::Binary(frame.payload.into())
+            } else {
+                Message::Text(String::from_utf8_lossy(&frame.payload).into_owned().into())
+            }))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl Sink<Message> for SecureSocket {
+    type Error = std::io::Error;
+
+    fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+        let this = self.get_mut();
+        let frame = match item {
+            Message::Text(text) => AppFrame::text(text.as_str()),
+            Message::Binary(bytes) => AppFrame::binary(bytes.to_vec()),
+            // The secure transport carries its own liveness pings; a WebSocket
+            // ping from the application layer has no equivalent here.
+            Message::Ping(_) | Message::Pong(_) => return Ok(()),
+            Message::Close(_) => {
+                this.sender.close();
+                return Ok(());
+            }
+        };
+        this.sender
+            .send(frame)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::BrokenPipe, error.to_string()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.get_mut().sender.close();
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// One WebSocket message queued for a connection.
+///
+/// The writer task owns the socket and turns these into text or binary
+/// messages, so terminal viewers can enqueue output without touching the sink.
+#[derive(Debug)]
+pub enum Outbound {
+    /// A JSON protocol frame.
+    Text(String),
+    /// A framed binary message (PTY output, snapshot, blob chunk or ack).
+    Binary(Vec<u8>),
+}
+
+struct Connection {
+    state: AppState,
+    hello_done: bool,
+    topics: Arc<RwLock<Vec<Topic>>>,
+    ready: Arc<AtomicBool>,
+    last_seq: Arc<AtomicU64>,
+    device: Option<DeviceInfo>,
+    viewer_id: crate::terminal::ViewerId,
+    tx: mpsc::Sender<Outbound>,
+    /// Who opened this session, for the remote audit trail.
+    origin: SessionOrigin,
+    /// One filesystem watcher subscription per requested workspace.
+    watches: HashMap<String, JoinHandle<()>>,
+    /// Client frames being reassembled from chunks, by request id.
+    chunks: HashMap<u64, ChunkAssembly>,
+    /// Set when this connection must be dropped with a resume hint.
+    overflowed: Arc<AtomicBool>,
+    /// Wakes the writer loop when a forwarder overflows this connection.
+    notify: Arc<Notify>,
+}
+
+impl Connection {
+    /// The device id used for ownership and audit.
+    ///
+    /// A remote session's `Hello` is a claim. The identity comes from the key
+    /// the Noise handshake authenticated: the registry's connect id for that
+    /// key, or the key itself when the pairing has no connect id (a direct
+    /// LAN/tailnet pairing). A loopback session keeps its `Hello` identity.
+    fn device_id(&self) -> Option<DeviceId> {
+        if self.origin.is_remote() {
+            self.origin
+                .device_id
+                .clone()
+                .or_else(|| self.origin.device_key.map(hex::encode))
+                .map(DeviceId::new)
+        } else {
+            self.device.as_ref().map(|device| device.device_id.clone())
+        }
+    }
+
+    /// Who may touch this session's blob uploads.
+    ///
+    /// A remote session is bound to the Noise key its handshake authenticated,
+    /// never to a `Hello` claim or a connection; the same device can resume
+    /// after reconnecting, but another device cannot. Loopback is the machine's
+    /// owner.
+    fn upload_owner(&self) -> Result<UploadOwner, ProtoError> {
+        if !self.origin.is_remote() {
+            return Ok(UploadOwner::Local);
+        }
+        self.origin
+            .device_key
+            .map(UploadOwner::Device)
+            .ok_or_else(|| {
+                ProtoError::new(
+                    ProtoErrorCode::Unauthorized,
+                    "this session has no authenticated device key",
+                    "Pair the device again",
+                )
+            })
+    }
+
+    /// The transport frame bound for this session, when it has one.
+    ///
+    /// The plain WebSocket is loopback-only and has no frame bound of its own,
+    /// so a large listing or editor read is delivered whole. The Noise
+    /// transport closes a session whose frame is over its limit, so fs
+    /// responses on a secure session are kept inside one frame.
+    fn frame_limit(&self) -> Option<usize> {
+        self.origin.is_remote().then_some(MAX_RESPONSE_BYTES)
+    }
+
+    /// Records one remote action, if this session came from another device.
+    fn audit(
+        &self,
+        action: &str,
+        target_type: Option<&str>,
+        target_id: Option<&str>,
+        metadata: serde_json::Value,
+    ) {
+        record_audit(
+            &self.state,
+            &self.origin,
+            action,
+            target_type,
+            target_id,
+            metadata,
+        );
+    }
+
+    /// Runs one provider Test off the read loop.
+    ///
+    /// The provider may take its whole timeout to answer, and the connection
+    /// must keep answering other requests meanwhile. The reply is framed here
+    /// and sent when the work finishes; nothing about it depends on the loop.
+    fn spawn_text_generator_test(&self, id: u64, request: ClientRequest) {
+        let state = self.state.clone();
+        let origin = self.origin.clone();
+        let tx = self.tx.clone();
+        let frame_limit = self.frame_limit();
+        tokio::spawn(async move {
+            let result = handlers::text_generation::test_off_loop(&state, &origin, request).await;
+            let frame = match result {
+                Ok(body) => response_frame(id, body, frame_limit),
+                Err(error) => error_frame(id, error),
+            };
+            let _ = tx.send(Outbound::Text(frame)).await;
+        });
+    }
+
+    /// Answers `TerminalShells` from its own task (see `handle_frame`).
+    fn spawn_terminal_shells(&self, id: u64, host: rein_protocol::HostId) {
+        let terminals = Arc::clone(&self.state.terminals);
+        let tx = self.tx.clone();
+        let frame_limit = self.frame_limit();
+        tokio::spawn(async move {
+            let frame = match terminals.shells(&host).await {
+                Ok(shells) => {
+                    response_frame(id, ResponseBody::TerminalShells { shells }, frame_limit)
+                }
+                Err(error) => error_frame(id, error.into_proto()),
+            };
+            let _ = tx.send(Outbound::Text(frame)).await;
+        });
+    }
+}
+
+/// Creates a thread for a client's `create_thread`.
+///
+/// With a start id the create is idempotent (ADR-062): it runs once, in its
+/// own task, and every request with that id gets its outcome. Without one it
+/// runs here, as it always did.
+async fn create_thread_for_client(
+    state: &AppState,
+    origin: &SessionOrigin,
+    request: ClientRequest,
+) -> Result<ResponseBody, ProtoError> {
+    let ClientRequest::CreateThread {
+        host,
+        harness,
+        agent_id,
+        workspace_path,
+        model,
+        prompt,
+        attachments,
+        runtime_mode,
+        reasoning_effort,
+        fast,
+        worktree,
+        start_from_origin,
+        chat,
+        start_id,
+    } = request
+    else {
+        return Err(ProtoError::plain(
+            ProtoErrorCode::Internal,
+            "not a create_thread request",
+        ));
+    };
+    let request = crate::threads::NewThread {
+        thread_id: None,
+        parent_thread_id: None,
+        subagent_id: None,
+        host,
+        harness,
+        agent_id,
+        workspace_path,
+        model,
+        prompt,
+        attachments,
+        runtime_mode,
+        reasoning_effort,
+        fast,
+        worktree,
+        start_from_origin,
+        chat,
+        start_id: start_id.clone(),
+    };
+    let Some(start_id) = start_id else {
+        return create_thread_recorded(state, origin, request)
+            .await
+            .map(|created| ResponseBody::ThreadCreated {
+                thread_id: created.thread_id,
+                turn_id: created.turn_id,
+                summary: created.summary,
+            });
+    };
+    if !crate::thread_starts::valid_start_id(&start_id) {
+        return Err(ProtoError::new(
+            ProtoErrorCode::InvalidRequest,
+            format!(
+                "start_id must be 1 to {} printable characters with no spaces",
+                crate::thread_starts::START_ID_MAX_LEN
+            ),
+            "Send a UUID as the start id",
+        ));
+    }
+    let manager = Arc::clone(&state.manager);
+    let task_state = state.clone();
+    let task_origin = origin.clone();
+    let outcome = state
+        .thread_starts
+        .run(
+            &start_id,
+            || {
+                manager.thread_for_start(&start_id).map(|thread_id| {
+                    Ok(crate::thread_starts::StartedThread {
+                        thread_id,
+                        turn_id: None,
+                        summary: None,
+                    })
+                })
+            },
+            move || async move {
+                create_thread_recorded(&task_state, &task_origin, request)
+                    .await
+                    .map(|created| crate::thread_starts::StartedThread {
+                        thread_id: created.thread_id,
+                        turn_id: Some(created.turn_id),
+                        summary: Some(created.summary),
+                    })
+            },
+        )
+        .await
+        .ok_or_else(|| {
+            ProtoError::new(
+                ProtoErrorCode::Internal,
+                "the thread start stopped before it finished",
+                "Start the thread again",
+            )
+        })?;
+    let started = outcome?;
+    let thread_id = started.thread_id;
+    // A start this daemon ran answers with what its create returned; a client
+    // keeps any newer summary it already has. Only a start found through the
+    // journal (after a restart or once its outcome was dropped) is read again.
+    let (turn_id, summary) = match (started.turn_id, started.summary) {
+        (Some(turn_id), Some(summary)) => (turn_id, summary),
+        _ => {
+            let gone = || {
+                ProtoError::new(
+                    ProtoErrorCode::NotFound,
+                    format!("the thread this start created ({thread_id}) has since been deleted"),
+                    "Start a new thread",
+                )
+            };
+            let summary = state
+                .manager
+                .thread_summary(&thread_id)
+                .await
+                .ok_or_else(gone)?;
+            let turn_id = state
+                .manager
+                .first_turn_id(&thread_id)
+                .await
+                .ok_or_else(gone)?;
+            (turn_id, summary)
+        }
+    };
+    Ok(ResponseBody::ThreadCreated {
+        thread_id,
+        turn_id,
+        summary,
+    })
+}
+
+/// Creates the thread and does what a new thread needs on this daemon: its
+/// folder becomes an IDE root, a new worktree is tracked, and it is audited.
+async fn create_thread_recorded(
+    state: &AppState,
+    origin: &SessionOrigin,
+    request: crate::threads::NewThread,
+) -> Result<crate::threads::CreatedThread, ProtoError> {
+    let requested_worktree = request
+        .worktree
+        .as_ref()
+        .is_some_and(rein_protocol::WorktreeRequest::is_requested);
+    let created = state
+        .manager
+        .create_thread(request)
+        .await
+        .map_err(crate::threads::ManagerError::into_proto)?;
+    // A thread's workspace becomes an authorised IDE root. This is the only
+    // way a workspace is added at runtime, so IDE mode cannot reach a path the
+    // user never opened. Authorise the folder the thread actually uses: an ACP
+    // agent with a fixed directory replaces the one sent.
+    let workspace_path = created.summary.workspace_path.clone();
+    if let Err(error) = state.fs.allow_root(&workspace_path) {
+        tracing::warn!(%workspace_path, %error, "IDE root not authorised");
+    }
+    // A thread worktree outlives its thread, so it is also persisted: deleting
+    // the thread must leave a row Settings can still clear.
+    if requested_worktree {
+        state
+            .worktrees
+            .register_thread_worktree(&created.thread_id, &created.summary.workspace_path)
+            .await;
+    }
+    record_audit(
+        state,
+        origin,
+        "thread.created",
+        Some("thread"),
+        Some(created.thread_id.as_ref()),
+        json!({"workspace": workspace_path}),
+    );
+    Ok(created)
+}
+
+/// Records one remote action, when this daemon keeps an audit trail.
+pub(crate) fn record_audit(
+    state: &AppState,
+    origin: &SessionOrigin,
+    action: &str,
+    target_type: Option<&str>,
+    target_id: Option<&str>,
+    metadata: serde_json::Value,
+) {
+    if let Some(audit) = &state.remote {
+        audit.record(origin, action, target_type, target_id, metadata);
+    }
+}
+
+async fn handle_socket<S, E>(socket: S, state: AppState, origin: SessionOrigin)
+where
+    S: Sink<Message, Error = E> + Stream<Item = Result<Message, E>> + Unpin + Send + 'static,
+    E: std::fmt::Debug + Send + 'static,
+{
+    let (sink, mut stream) = socket.split();
+    let (tx, rx) = mpsc::channel::<Outbound>(OUTBOUND_CAPACITY);
+    let overflowed = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(Notify::new());
+    let last_seq = Arc::new(AtomicU64::new(0));
+    let topics = Arc::new(RwLock::new(vec![Topic::All]));
+    let ready = Arc::new(AtomicBool::new(false));
+
+    let writer = tokio::spawn(writer_loop(
+        sink,
+        rx,
+        Arc::clone(&overflowed),
+        Arc::clone(&notify),
+        Arc::clone(&last_seq),
+        origin.is_remote(),
+    ));
+
+    let viewer_id = state.terminals.next_viewer_id();
+    let mut connection = Connection {
+        state,
+        hello_done: false,
+        topics,
+        ready,
+        last_seq,
+        device: None,
+        viewer_id,
+        tx: tx.clone(),
+        origin,
+        watches: HashMap::new(),
+        chunks: HashMap::new(),
+        overflowed: Arc::clone(&overflowed),
+        notify: Arc::clone(&notify),
+    };
+    let journal_forward = tokio::spawn(forward::forward_loop(
+        connection.state.manager.subscribe(),
+        forward::ForwardContext::for_connection(&connection),
+        forward::ForwardConfig::JOURNAL,
+        |event: crate::journal::WireEvent, _last| {
+            Some(forward::ForwardFrame::durable(
+                ServerFrame::Event {
+                    seq: event.seq,
+                    event: event.event,
+                },
+                event.seq,
+            ))
+        },
+    ));
+    let service_forwards = handlers::spawn_forwarders(&connection);
+
+    // Requests run to completion in order: a handler owns steps that must not
+    // be abandoned half-way (a turn marked active before its journal append,
+    // a thread created before its session starts). Work that must outlive the
+    // socket — a guest submission, Send or Dismiss — spawns its own task, so
+    // closing the peer never cancels it.
+    while let Some(message) = stream.next().await {
+        let Ok(message) = message else {
+            break;
+        };
+        match message {
+            Message::Text(text) => {
+                let Some(reply) = connection.handle_text(&text).await else {
+                    continue;
+                };
+                if connection.send(Outbound::Text(reply)).await.is_err() {
+                    break;
+                }
+            }
+            Message::Binary(bytes) => {
+                if let Some(reply) = connection.handle_binary(&bytes) {
+                    if connection.send(reply).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            Message::Close(_) => break,
+            Message::Ping(_) | Message::Pong(_) => {}
+        }
+    }
+
+    journal_forward.abort();
+    for handle in service_forwards {
+        handle.abort();
+    }
+    // Detaching a socket never kills a terminal; it only removes this
+    // connection's viewers so the PTY keeps running for the next attach.
+    connection
+        .state
+        .terminals
+        .detach_viewer(connection.viewer_id);
+    connection.stop_watches();
+    drop(connection);
+    drop(tx);
+    let _ = writer.await;
+}
+
+impl Connection {
+    /// Aborts every filesystem watcher task owned by this connection.
+    ///
+    /// Watcher tasks hold a sender clone, so they would otherwise outlive the
+    /// socket and keep pushing into a queue nobody reads.
+    fn stop_watches(&mut self) {
+        for (_, handle) in self.watches.drain() {
+            handle.abort();
+        }
+    }
+
+    /// Returns an error when the request names a host this daemon does not run.
+    fn local_host_error(&self, host: &rein_protocol::HostId) -> Option<ProtoError> {
+        if self.state.hosts.local_id() == *host {
+            None
+        } else {
+            Some(ProtoError::new(
+                ProtoErrorCode::Unsupported,
+                "that host is not this daemon",
+                "Open the IDE on the host that owns the workspace",
+            ))
+        }
+    }
+    async fn handle_text(&mut self, text: &str) -> Option<String> {
+        if let Some(chunk) = parse_chunk_frame(text) {
+            let id = chunk.id;
+            return match self.accept_chunk(chunk) {
+                Ok(Some(assembled)) => self.handle_frame(&assembled).await,
+                Ok(None) => None,
+                Err(error) => Some(error_frame(id, error)),
+            };
+        }
+        self.handle_frame(text).await
+    }
+
+    /// Adds one piece of a chunked client frame, and returns the joined frame
+    /// text once its last piece arrives.
+    fn accept_chunk(&mut self, frame: ChunkFrame) -> Result<Option<String>, ProtoError> {
+        let part = frame.chunk;
+        if part.index as usize >= MAX_CHUNKS {
+            self.chunks.remove(&frame.id);
+            return Err(ProtoError::new(
+                ProtoErrorCode::InvalidRequest,
+                "a chunked frame had too many pieces",
+                "Send fewer, larger chunks",
+            ));
+        }
+        if !self.chunks.contains_key(&frame.id) && self.chunks.len() >= MAX_PENDING_CHUNKS {
+            return Err(ProtoError::new(
+                ProtoErrorCode::InvalidRequest,
+                "too many chunked frames are waiting on this connection",
+                "Finish one request before starting another",
+            ));
+        }
+        let entry = self.chunks.entry(frame.id).or_default();
+        if part.index != entry.next {
+            self.chunks.remove(&frame.id);
+            return Err(ProtoError::new(
+                ProtoErrorCode::InvalidRequest,
+                "chunked frame pieces arrived out of order",
+                "Send the pieces in order on one connection",
+            ));
+        }
+        if entry.text.len().saturating_add(part.data.len()) > MAX_CHUNKED_FRAME_BYTES {
+            self.chunks.remove(&frame.id);
+            return Err(ProtoError::new(
+                ProtoErrorCode::InvalidRequest,
+                "a chunked frame was larger than this daemon accepts",
+                "Send a smaller request",
+            ));
+        }
+        entry.text.push_str(&part.data);
+        entry.next += 1;
+        if !part.last {
+            return Ok(None);
+        }
+        let assembled = self.chunks.remove(&frame.id).map(|entry| entry.text);
+        Ok(assembled)
+    }
+
+    async fn handle_frame(&mut self, text: &str) -> Option<String> {
+        let frame: ClientFrame = match serde_json::from_str(text) {
+            Ok(frame) => frame,
+            Err(error) => {
+                return Some(error_frame(
+                    0,
+                    ProtoError::new(
+                        ProtoErrorCode::InvalidRequest,
+                        format!("frame is not valid client JSON: {error}"),
+                        "Send a ClientFrame with an integer id and a tagged body",
+                    ),
+                ));
+            }
+        };
+        let id = frame.id;
+        let reply_id = id;
+        let body = frame.body;
+
+        if !self.hello_done && !matches!(&body, ClientRequest::Hello { .. }) {
+            return Some(error_frame(
+                id,
+                ProtoError::new(
+                    ProtoErrorCode::Unauthorized,
+                    "the connection has not completed the Hello handshake",
+                    "Send Hello with the device identity before other requests",
+                ),
+            ));
+        }
+
+        if let Err(error) =
+            crate::remote::authorize_scopes(&self.state.devices, &self.origin, &body)
+        {
+            tracing::warn!(
+                origin = %self.origin.label(),
+                needs = body.required_scope().as_str(),
+                "refused a request outside the device's scopes"
+            );
+            self.audit(
+                "scope.denied",
+                None,
+                None,
+                serde_json::json!({"needs": body.required_scope().as_str()}),
+            );
+            return Some(error_frame(id, error));
+        }
+
+        // A provider Test can take tens of seconds. Run it in its own task so
+        // this connection keeps answering everything else, and send the framed
+        // reply when it finishes.
+        if matches!(&body, ClientRequest::TestTextGenerator { .. }) {
+            self.spawn_text_generator_test(id, body);
+            return None;
+        }
+
+        // Shell detection can wait seconds on `wsl.exe` (Windows). Answer it
+        // from its own task so keystrokes and attaches on this socket do not
+        // queue behind it.
+        if let ClientRequest::TerminalShells { host } = body {
+            self.spawn_terminal_shells(id, host);
+            return None;
+        }
+
+        // A commit hook, a remote or a model can take a while. Answer git
+        // actions from their own task so this socket keeps serving frames.
+        if handlers::Service::of(&body) == Some(handlers::Service::GitActions)
+            && handlers::git_actions::defers_reply(&body)
+        {
+            let state = self.state.clone();
+            let origin = self.origin.clone();
+            let tx = self.tx.clone();
+            let frame_limit = self.frame_limit();
+            tokio::spawn(async move {
+                let frame =
+                    match handlers::git_actions::handle_deferred(&state, &origin, body).await {
+                        Ok(body) => response_frame(id, body, frame_limit),
+                        Err(error) => error_frame(id, error),
+                    };
+                let _ = tx.send(Outbound::Text(frame)).await;
+            });
+            return None;
+        }
+
+        // A start with a client start id answers from its own task: it may wait
+        // minutes for a fetch, or join a start that is already running, and
+        // the connection keeps serving frames meanwhile.
+        if matches!(
+            &body,
+            ClientRequest::CreateThread {
+                start_id: Some(_),
+                ..
+            }
+        ) {
+            let state = self.state.clone();
+            let origin = self.origin.clone();
+            let tx = self.tx.clone();
+            let frame_limit = self.frame_limit();
+            tokio::spawn(async move {
+                let frame = match create_thread_for_client(&state, &origin, body).await {
+                    Ok(body) => response_frame(id, body, frame_limit),
+                    Err(error) => error_frame(id, error),
+                };
+                let _ = tx.send(Outbound::Text(frame)).await;
+            });
+            return None;
+        }
+
+        let result: Result<ResponseBody, ProtoError> = match handlers::Service::of(&body) {
+            // A probe starts a process and can take seconds. It answers from its
+            // own task, so this socket keeps serving frames meanwhile.
+            // A Limits read can wait on CLIs, proxies and connect for tens
+            // of seconds; it answers from its own task too, so a prompt or a
+            // usage read sent meanwhile on this socket is not held behind it.
+            Some(_) if handlers::account_limits::defers_reply(&body) => {
+                let state = self.state.clone();
+                let tx = self.tx.clone();
+                let frame_limit = self.frame_limit();
+                tokio::spawn(async move {
+                    let frame = match handlers::account_limits::handle_deferred(&state, body).await
+                    {
+                        Ok(body) => response_frame(id, body, frame_limit),
+                        Err(error) => error_frame(id, error),
+                    };
+                    let _ = tx.send(Outbound::Text(frame)).await;
+                });
+                return None;
+            }
+            Some(_) if handlers::acp_agents::defers_reply(&body) => {
+                let state = self.state.clone();
+                let tx = self.tx.clone();
+                let frame_limit = self.frame_limit();
+                tokio::spawn(async move {
+                    let frame = match handlers::acp_agents::handle_deferred(&state, body).await {
+                        Ok(body) => response_frame(id, body, frame_limit),
+                        Err(error) => error_frame(id, error),
+                    };
+                    let _ = tx.send(Outbound::Text(frame)).await;
+                });
+                return None;
+            }
+            Some(service) => service.handle(self, body).await,
+            None => match body {
+                ClientRequest::Hello {
+                    protocol_version,
+                    device,
+                } => {
+                    if protocol_version != PROTOCOL_VERSION {
+                        Err(ProtoError::new(
+                            ProtoErrorCode::Unsupported,
+                            format!(
+                                "protocol version {protocol_version} is not supported (daemon speaks {PROTOCOL_VERSION})"
+                            ),
+                            "Update the client or the daemon so both speak the same protocol major",
+                        ))
+                    } else {
+                        self.hello_done = true;
+                        self.ready.store(true, Ordering::Relaxed);
+                        self.device = Some(device.clone());
+                        *self
+                            .topics
+                            .write()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = vec![Topic::All];
+                        Ok(ResponseBody::Hello {
+                            protocol_version: PROTOCOL_VERSION,
+                            server_version: crate::version().to_owned(),
+                            device_id: device.device_id,
+                            daemon_machine_id: self
+                                .state
+                                .remote
+                                .as_ref()
+                                .and_then(|remote| remote.machine_id()),
+                            local_host: self.state.hosts.local_id(),
+                            hosts: self.state.hosts.client_summaries(),
+                            daemon_timezone: crate::schedules::daemon_timezone().1,
+                            thread_lifecycle: rein_protocol::THREAD_LIFECYCLE,
+                            account_limits: true,
+                        })
+                    }
+                }
+                ClientRequest::PairingConfirmations => Ok(ResponseBody::PairingConfirmations {
+                    confirmations: self.state.devices.pending_confirmations(),
+                }),
+                ClientRequest::ConfirmPairing { device_id, confirm } => {
+                    let (decided, persisted) = self
+                        .state
+                        .devices
+                        .decide_pending(device_id.as_str(), confirm);
+                    let result = match decided {
+                        Some((key, true)) => {
+                            if let Some(service) = &self.state.secure {
+                                service.allow(key);
+                            }
+                            self.audit(
+                                "pairing.confirmed",
+                                Some("device"),
+                                Some(device_id.as_str()),
+                                json!({"key": hex::encode(key)}),
+                            );
+                            Ok(ResponseBody::Ack)
+                        }
+                        Some((key, false)) => {
+                            if let Some(service) = &self.state.secure {
+                                service.revoke(key);
+                            }
+                            self.audit(
+                                "pairing.rejected",
+                                Some("device"),
+                                Some(device_id.as_str()),
+                                json!({"key": hex::encode(key)}),
+                            );
+                            Ok(ResponseBody::Ack)
+                        }
+                        None => Err(ProtoError::new(
+                            ProtoErrorCode::NotFound,
+                            format!("no pending pairing for {device_id}"),
+                            "Refresh Settings → Devices; the pairing may already be decided",
+                        )),
+                    };
+                    match persisted {
+                        Ok(()) => result,
+                        Err(error) => Err(ProtoError::new(
+                            ProtoErrorCode::Internal,
+                            format!("the pairing decision could not be saved: {error}"),
+                            "Free disk space or fix the data directory, then try again. A device that could not be revoked stays blocked in memory.",
+                        )),
+                    }
+                }
+                ClientRequest::ListHosts => Ok(ResponseBody::Hosts {
+                    hosts: self.state.hosts.client_summaries(),
+                }),
+                ClientRequest::ListThreads { filter } => Ok(ResponseBody::Threads {
+                    threads: self.state.manager.list_threads(&filter).await,
+                }),
+                ClientRequest::GetThread {
+                    thread_id,
+                    since_seq,
+                } => {
+                    // A paired transport refuses a frame over 512 KiB and
+                    // closes the session. A long replay therefore comes in
+                    // pages the client asks for again; the journal query stops
+                    // at one page, so each ask reads only that page. A single
+                    // event that is itself larger is carried whole in its own
+                    // page and split into wire chunks on the way out.
+                    let page = if self.frame_limit().is_some() {
+                        self.state
+                            .manager
+                            .get_thread_page(
+                                &thread_id,
+                                since_seq,
+                                THREAD_PAGE_EVENTS,
+                                THREAD_PAGE_BYTES,
+                            )
+                            .await
+                    } else {
+                        self.state.manager.get_thread(&thread_id, since_seq).await
+                    };
+                    page.map(|snapshot| ResponseBody::Thread {
+                        summary: snapshot.summary,
+                        events: snapshot
+                            .events
+                            .into_iter()
+                            .map(|event| SeqEvent {
+                                seq: event.seq,
+                                event: event.event,
+                            })
+                            .collect(),
+                        next_seq: snapshot.next_seq,
+                        more: snapshot.more,
+                    })
+                    .map_err(crate::threads::ManagerError::into_proto)
+                }
+                request @ ClientRequest::CreateThread { .. } => {
+                    create_thread_for_client(&self.state, &self.origin, request).await
+                }
+                ClientRequest::ForkThread { thread_id, turn_id } => {
+                    match self.state.manager.fork_thread(&thread_id, &turn_id).await {
+                        Ok(forked) => {
+                            // A fork runs in its source's workspace, which is
+                            // normally already an authorised IDE root; authorise
+                            // it again so a fork made against a restored source is
+                            // reachable from IDE mode too.
+                            if let Err(error) =
+                                self.state.fs.allow_root(&forked.summary.workspace_path)
+                            {
+                                tracing::warn!(
+                                    workspace_path = %forked.summary.workspace_path,
+                                    %error,
+                                    "IDE root not authorised"
+                                );
+                            }
+                            self.audit(
+                                "thread.forked",
+                                Some("thread"),
+                                Some(forked.thread_id.as_ref()),
+                                json!({
+                                    "source_thread": thread_id.as_str(),
+                                    "source_turn": turn_id.as_str(),
+                                }),
+                            );
+                            Ok(ResponseBody::ThreadForked {
+                                thread_id: forked.thread_id,
+                                summary: forked.summary,
+                            })
+                        }
+                        Err(error) => Err(error.into_proto()),
+                    }
+                }
+                ClientRequest::SendMessage {
+                    thread_id,
+                    text,
+                    attachments,
+                    steer,
+                    turn_id,
+                } => self
+                    .state
+                    .manager
+                    .send_message_with(
+                        &thread_id,
+                        text,
+                        attachments,
+                        if steer {
+                            crate::threads::SendMode::Steer
+                        } else {
+                            crate::threads::SendMode::Queue
+                        },
+                        turn_id,
+                    )
+                    .await
+                    .map(|accepted| ResponseBody::MessageAccepted {
+                        thread_id: accepted.thread_id,
+                        turn_id: accepted.turn_id,
+                        seq: accepted.seq,
+                        queued_message_id: accepted.queued_message_id,
+                        unrecorded: accepted.unrecorded,
+                    })
+                    .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::RewindThread {
+                    thread_id,
+                    before_item_id,
+                    restore_files,
+                } => {
+                    let result = self
+                        .state
+                        .manager
+                        .rewind_thread(&thread_id, &before_item_id, restore_files)
+                        .await;
+                    if let Ok(prompt) = &result {
+                        self.audit(
+                            "thread.rewound",
+                            Some("thread"),
+                            Some(thread_id.as_ref()),
+                            json!({
+                                "before_item_id": before_item_id,
+                                "files_restored": prompt.files_restored,
+                                "method": prompt.method,
+                            }),
+                        );
+                    }
+                    result
+                        .map(|prompt| ResponseBody::Rewound { prompt })
+                        .map_err(crate::threads::ManagerError::into_proto)
+                }
+                ClientRequest::RewindPlan {
+                    thread_id,
+                    before_item_id,
+                } => self
+                    .state
+                    .manager
+                    .rewind_plan(&thread_id, &before_item_id)
+                    .await
+                    .map(|plan| ResponseBody::RewindPlan { plan })
+                    .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::GetRewindSettings => Ok(ResponseBody::RewindSettings {
+                    settings: self.state.rewind_settings.get(),
+                }),
+                ClientRequest::SetRewindSettingsEnabled { enabled } => {
+                    match self.state.rewind_settings.set_files_enabled(enabled) {
+                        Ok(settings) => {
+                            // The thread manager enforces the switch at the
+                            // moment of the request and advertises it in every
+                            // summary.
+                            self.state
+                                .manager
+                                .set_file_rewind_enabled(settings.files_enabled);
+                            Ok(ResponseBody::RewindSettings { settings })
+                        }
+                        Err(error) => Err(ProtoError::plain(
+                            ProtoErrorCode::Internal,
+                            format!("could not save the rewind switch: {error}"),
+                        )),
+                    }
+                }
+                ClientRequest::GetThreadQueue { thread_id, offset } => self
+                    .state
+                    .manager
+                    .thread_queue(&thread_id, offset)
+                    .await
+                    .map(|page| ResponseBody::ThreadQueue {
+                        thread_id: page.thread_id,
+                        next_offset: offset.saturating_add(page.queued.len() as u32),
+                        queued: page.queued,
+                        total: page.total,
+                        revision: page.revision,
+                    })
+                    .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::QueueMessage {
+                    thread_id,
+                    message_id,
+                    action,
+                } => {
+                    let audit_action = match &action {
+                        rein_protocol::QueueAction::Edit { .. } => "thread.queue.edited",
+                        rein_protocol::QueueAction::Remove => "thread.queue.removed",
+                        rein_protocol::QueueAction::Move { .. } => "thread.queue.moved",
+                        rein_protocol::QueueAction::SendNow { .. } => "thread.queue.sent_now",
+                        rein_protocol::QueueAction::Steer { .. } => "thread.queue.steered",
+                    };
+                    let result = self
+                        .state
+                        .manager
+                        .queue_message(&thread_id, &message_id, action)
+                        .await;
+                    if result.is_ok() {
+                        self.audit(
+                            audit_action,
+                            Some("thread"),
+                            Some(thread_id.as_str()),
+                            json!({}),
+                        );
+                    }
+                    result
+                        .map(|update| ResponseBody::QueueUpdated {
+                            thread_id: update.thread_id,
+                            queued: update.queued,
+                            total: update.total,
+                            revision: update.revision,
+                            seq: update.seq,
+                        })
+                        .map_err(crate::threads::ManagerError::into_proto)
+                }
+                ClientRequest::Interrupt { thread_id } => self
+                    .state
+                    .manager
+                    .interrupt(&thread_id)
+                    .await
+                    .map(|()| ResponseBody::Ack)
+                    .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::RespondApproval {
+                    thread_id,
+                    approval_id,
+                    decision,
+                    option_id,
+                } => self
+                    .state
+                    .manager
+                    .respond_approval(
+                        &thread_id,
+                        &approval_id,
+                        decision,
+                        option_id,
+                        self.device_id(),
+                    )
+                    .await
+                    .map(|()| ResponseBody::Ack)
+                    .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::SetThreadTab {
+                    thread_id,
+                    tab,
+                    pinned,
+                } => {
+                    // Settling fires the manager's settle hooks, which end the
+                    // guest link (ADR-044) and stop pull-request watches.
+                    self.state
+                        .manager
+                        .set_thread_tab(&thread_id, tab, pinned)
+                        .await
+                        .map(|_| ResponseBody::Ack)
+                        .map_err(crate::threads::ManagerError::into_proto)
+                }
+                ClientRequest::SetThreadRuntimeMode { thread_id, mode } => self
+                    .state
+                    .manager
+                    .set_thread_runtime_mode(&thread_id, mode)
+                    .await
+                    .map(|_| ResponseBody::Ack)
+                    .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::SetThreadModel { thread_id, model } => self
+                    .state
+                    .manager
+                    .set_thread_model(&thread_id, model)
+                    .await
+                    .map(|_| ResponseBody::Ack)
+                    .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::SetThreadReasoningEffort { thread_id, effort } => self
+                    .state
+                    .manager
+                    .set_thread_reasoning_effort(&thread_id, effort)
+                    .await
+                    .map(|_| ResponseBody::Ack)
+                    .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::SetThreadFast { thread_id, fast } => self
+                    .state
+                    .manager
+                    .set_thread_fast(&thread_id, fast)
+                    .await
+                    .map(|_| ResponseBody::Ack)
+                    .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::SwitchThreadHarness {
+                    thread_id,
+                    harness,
+                    agent_id,
+                    model,
+                } => self
+                    .state
+                    .manager
+                    .switch_thread_harness(
+                        &thread_id,
+                        crate::provider_switch::SwitchRequest {
+                            harness,
+                            agent_id,
+                            model,
+                        },
+                    )
+                    .await
+                    .map(|outcome| ResponseBody::ThreadSwitched {
+                        summary: outcome.summary,
+                        dropped: outcome.dropped,
+                    })
+                    .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::Snooze {
+                    thread_id,
+                    until,
+                    placement,
+                } => match (until, placement) {
+                    (Some(_), Some(_)) => Err(crate::threads::ManagerError::InvalidRequest(
+                        "a placement only goes with a wake (until: null)".into(),
+                    )),
+                    (None, Some(placement)) => {
+                        handlers::thread_lifecycle::arrange_into_active(
+                            &self.state.manager,
+                            &thread_id,
+                            placement,
+                            false,
+                            None,
+                        )
+                        .await
+                    }
+                    (until, None) => self.state.manager.snooze(&thread_id, until).await,
+                }
+                .map(|_| ResponseBody::Ack)
+                .map_err(crate::threads::ManagerError::into_proto),
+                ClientRequest::Subscribe { topics, since_seq } => {
+                    *self
+                        .topics
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = topics;
+                    // Hold the manager's append lock across read + enqueue +
+                    // ready so no event falls between replay and live, and so
+                    // the journal head is the exact replay boundary.
+                    let guard = self.state.manager.lock_append().await;
+                    match since_seq {
+                        None => {
+                            let head = self.state.manager.journal_head().await;
+                            match head {
+                                Ok(replay_through) => {
+                                    self.last_seq.store(replay_through, Ordering::Relaxed);
+                                    self.ready.store(true, Ordering::Relaxed);
+                                    drop(guard);
+                                    Ok(ResponseBody::Subscribed { replay_through })
+                                }
+                                Err(error) => {
+                                    drop(guard);
+                                    Err(error.into_proto())
+                                }
+                            }
+                        }
+                        Some(since) => {
+                            let replay = self.state.manager.replay_global_since(since).await;
+                            let head = match replay {
+                                Ok(events) => {
+                                    for event in events {
+                                        let frame = ServerFrame::Event {
+                                            seq: event.seq,
+                                            event: event.event.clone(),
+                                        };
+                                        if let Ok(text) = serde_json::to_string(&frame)
+                                            && self.send(Outbound::Text(text)).await.is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    self.state.manager.journal_head().await
+                                }
+                                Err(error) => Err(error),
+                            };
+                            match head {
+                                Ok(replay_through) => {
+                                    self.last_seq.store(replay_through, Ordering::Relaxed);
+                                    self.ready.store(true, Ordering::Relaxed);
+                                    drop(guard);
+                                    Ok(ResponseBody::Subscribed { replay_through })
+                                }
+                                Err(error) => {
+                                    drop(guard);
+                                    Err(error.into_proto())
+                                }
+                            }
+                        }
+                    }
+                }
+                ClientRequest::TerminalOpen {
+                    thread_id,
+                    host,
+                    cwd,
+                    shell,
+                    args,
+                    cols,
+                    rows,
+                } => match self.require_device() {
+                    Ok(device) => {
+                        let opened = self
+                            .state
+                            .terminals
+                            .open(
+                                OpenSpec {
+                                    thread_id,
+                                    host,
+                                    cwd,
+                                    shell,
+                                    args,
+                                    cols,
+                                    rows,
+                                },
+                                &device,
+                            )
+                            .await;
+                        if let Ok(terminal) = &opened {
+                            self.audit(
+                            "terminal.opened",
+                            Some("terminal"),
+                            Some(terminal.terminal_id.as_ref()),
+                            json!({"thread_id": terminal.thread_id.as_ref().map(|id| id.as_ref())}),
+                        );
+                        }
+                        opened
+                            .map(|terminal| ResponseBody::TerminalOpened { terminal })
+                            .map_err(crate::terminal::TerminalError::into_proto)
+                    }
+                    Err(error) => Err(error),
+                },
+                ClientRequest::TerminalAttach {
+                    terminal_id,
+                    cols,
+                    rows,
+                    reply_positions_v2,
+                } => self
+                    .state
+                    .terminals
+                    .attach(
+                        &terminal_id,
+                        self.viewer_id,
+                        self.tx.clone(),
+                        cols,
+                        rows,
+                        reply_positions_v2,
+                    )
+                    .map(|attached| {
+                        let Attached {
+                            terminal,
+                            snapshot,
+                            output,
+                            viewer,
+                            session,
+                        } = attached;
+                        let start_seq = snapshot.seq;
+                        let ansi = snapshot.ansi;
+                        // The viewer task frames output and applies backpressure
+                        // until this connection closes or the terminal exits.
+                        tokio::spawn(run_viewer(
+                            session,
+                            self.viewer_id,
+                            viewer,
+                            output,
+                            start_seq,
+                        ));
+                        ResponseBody::TerminalAttached {
+                            terminal,
+                            snapshot: ansi,
+                            start_seq,
+                        }
+                    })
+                    .map_err(crate::terminal::TerminalError::into_proto),
+                ClientRequest::TerminalList { thread_id } => Ok(ResponseBody::Terminals {
+                    terminals: self.state.terminals.list(thread_id.as_ref()),
+                }),
+                ClientRequest::TerminalResize {
+                    terminal_id,
+                    cols,
+                    rows,
+                } => self
+                    .state
+                    .terminals
+                    .resize(&terminal_id, self.viewer_id, cols, rows)
+                    .map(|()| ResponseBody::Ack)
+                    .map_err(crate::terminal::TerminalError::into_proto),
+                ClientRequest::TerminalAck {
+                    terminal_id,
+                    up_to_chunk,
+                } => self
+                    .state
+                    .terminals
+                    .ack(&terminal_id, self.viewer_id, up_to_chunk)
+                    .map(|()| ResponseBody::Ack)
+                    .map_err(crate::terminal::TerminalError::into_proto),
+                ClientRequest::TerminalClose { terminal_id } => self
+                    .state
+                    .terminals
+                    .close(&terminal_id)
+                    .await
+                    .map(|()| ResponseBody::Ack)
+                    .map_err(crate::terminal::TerminalError::into_proto),
+                // ------------------------------------------------------------------
+                // IDE mode: workspace-scoped filesystem, search, watch and git.
+                // Every path is resolved daemon-side; the client never sends an
+                // absolute target.
+                // ------------------------------------------------------------------
+                ClientRequest::FsList {
+                    host,
+                    workspace,
+                    path,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    fs_block(fs, move |fs| fs.list(&workspace, &path))
+                        .await
+                        .map(|listing| ResponseBody::FsListing { listing })
+                }
+                ClientRequest::FsRead {
+                    host,
+                    workspace,
+                    path,
+                    bytes_base64,
+                    max_bytes,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    let frame_limit = self.frame_limit();
+                    fs_block(fs, move |fs| {
+                        fs.read_with(&workspace, &path, bytes_base64, max_bytes, frame_limit)
+                    })
+                    .await
+                    .map(|file| ResponseBody::FsFile { file })
+                }
+                ClientRequest::FsWrite {
+                    host,
+                    workspace,
+                    path,
+                    content,
+                    base_etag,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    let device = self.device_id().map(|id| id.as_str().to_owned());
+                    let audit_path = path.clone();
+                    let audit_workspace = workspace.clone();
+                    let written = fs_block(fs, move |fs| {
+                        fs.write(
+                            &workspace,
+                            &path,
+                            &content,
+                            base_etag.as_deref(),
+                            device.as_deref(),
+                        )
+                    })
+                    .await;
+                    if written.is_ok() {
+                        self.audit(
+                            "file.written",
+                            Some("file"),
+                            Some(&audit_path),
+                            json!({"workspace": audit_workspace}),
+                        );
+                    }
+                    written.map(|result| ResponseBody::FsWritten { result })
+                }
+                ClientRequest::FsCreate {
+                    host,
+                    workspace,
+                    path,
+                    kind,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    let device = self.device_id().map(|id| id.as_str().to_owned());
+                    fs_block(fs, move |fs| {
+                        fs.create(&workspace, &path, kind, device.as_deref())
+                    })
+                    .await
+                    .map(|entry| ResponseBody::FsEntryCreated { entry })
+                }
+                ClientRequest::FsRename {
+                    host,
+                    workspace,
+                    from,
+                    to,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    let device = self.device_id().map(|id| id.as_str().to_owned());
+                    fs_block(fs, move |fs| {
+                        fs.rename(&workspace, &from, &to, device.as_deref())
+                    })
+                    .await
+                    .map(|entry| ResponseBody::FsEntryCreated { entry })
+                }
+                ClientRequest::FsDelete {
+                    host,
+                    workspace,
+                    path,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    let device = self.device_id().map(|id| id.as_str().to_owned());
+                    fs_block(fs, move |fs| {
+                        fs.delete(&workspace, &path, device.as_deref())
+                    })
+                    .await
+                    .map(|result| ResponseBody::FsDeleted { result })
+                }
+                ClientRequest::FsRestore {
+                    host,
+                    workspace,
+                    trash_id,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    let device = self.device_id().map(|id| id.as_str().to_owned());
+                    fs_block(fs, move |fs| {
+                        fs.restore(&workspace, &trash_id, device.as_deref())
+                    })
+                    .await
+                    .map(|path| ResponseBody::FsRestored { path })
+                }
+                ClientRequest::FsSearch {
+                    host,
+                    workspace,
+                    query,
+                    regex,
+                    case_sensitive,
+                    glob,
+                    max_results,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    let searched = tokio::task::spawn_blocking(move || {
+                        fs.search(
+                            &workspace,
+                            &query,
+                            regex,
+                            case_sensitive,
+                            glob.as_deref(),
+                            max_results,
+                        )
+                    })
+                    .await;
+                    let (search_id, mut rx) = match searched {
+                        Ok(Ok(value)) => value,
+                        Ok(Err(error)) => return Some(error_frame(id, error.into_proto())),
+                        Err(error) => {
+                            return Some(error_frame(
+                                id,
+                                ProtoError::plain(
+                                    ProtoErrorCode::Internal,
+                                    format!("search task failed: {error}"),
+                                ),
+                            ));
+                        }
+                    };
+
+                    let tx = self.tx.clone();
+                    let seq = self.last_seq.load(Ordering::Relaxed);
+                    let response_id = search_id.clone();
+                    tokio::spawn(async move {
+                        while let Some(batch) = rx.recv().await {
+                            let frame = ServerFrame::Event {
+                                seq,
+                                event: Event::FsSearchBatch {
+                                    search_id: batch.search_id,
+                                    results: batch.results,
+                                    done: batch.done,
+                                    truncated: batch.truncated,
+                                },
+                            };
+                            let Ok(text) = serde_json::to_string(&frame) else {
+                                continue;
+                            };
+                            if tx.send(Outbound::Text(text)).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    Ok(ResponseBody::FsSearchStarted {
+                        search_id: response_id,
+                    })
+                }
+                ClientRequest::FsWatch {
+                    host,
+                    workspace,
+                    paths,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    let requested = workspace.clone();
+                    let watched = tokio::task::spawn_blocking(move || fs.watch(&requested)).await;
+                    let root = match watched {
+                        Ok(Ok(value)) => value,
+                        Ok(Err(error)) => return Some(error_frame(id, error.into_proto())),
+                        Err(error) => {
+                            return Some(error_frame(
+                                id,
+                                ProtoError::plain(
+                                    ProtoErrorCode::Internal,
+                                    format!("watcher task failed: {error}"),
+                                ),
+                            ));
+                        }
+                    };
+                    let canonical = root.display().to_string();
+                    let mut rx = self.state.fs.subscribe();
+                    let tx = self.tx.clone();
+                    let seq = self.last_seq.load(Ordering::Relaxed);
+                    let filter = paths.clone();
+                    let event_workspace = canonical.clone();
+                    if let Some(previous) = self.watches.remove(&workspace) {
+                        previous.abort();
+                    }
+                    let handle = tokio::spawn(async move {
+                        while let Ok(change) = rx.recv().await {
+                            if change.workspace != root {
+                                continue;
+                            }
+                            let inside = filter.is_empty()
+                                || filter.iter().any(|path| {
+                                    change.path == *path
+                                        || change.path.starts_with(&format!("{path}/"))
+                                });
+                            if !inside {
+                                continue;
+                            }
+                            let frame = ServerFrame::Event {
+                                seq,
+                                event: Event::FsChanged {
+                                    workspace: event_workspace.clone(),
+                                    path: change.path,
+                                    change: change.change,
+                                    at: chrono::Utc::now(),
+                                },
+                            };
+                            let Ok(text) = serde_json::to_string(&frame) else {
+                                continue;
+                            };
+                            if tx.send(Outbound::Text(text)).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    self.watches.insert(workspace, handle);
+                    Ok(ResponseBody::FsWatching {
+                        workspace: canonical,
+                        paths,
+                    })
+                }
+                ClientRequest::FsUnwatch { workspace } => {
+                    if let Some(handle) = self.watches.remove(&workspace) {
+                        handle.abort();
+                    }
+                    Ok(ResponseBody::Ack)
+                }
+                ClientRequest::FsDiff {
+                    host,
+                    workspace,
+                    path,
+                    against,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    fs_block(fs, move |fs| fs.diff(&workspace, &path, &against))
+                        .await
+                        .map(|diff| ResponseBody::FsDiff { diff })
+                }
+                ClientRequest::FsTurnChanges {
+                    host,
+                    workspace,
+                    thread_id,
+                    turn_id,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    fs_block(fs, move |fs| {
+                        fs.turn_changes(&workspace, &thread_id, &turn_id)
+                    })
+                    .await
+                    .map(|changes| ResponseBody::FsTurnChanges { changes })
+                }
+                ClientRequest::FsDiffFiles {
+                    host,
+                    workspace,
+                    against,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    fs_block(fs, move |fs| fs.diff_files(&workspace, &against))
+                        .await
+                        .map(|files| ResponseBody::FsDiffFiles { files })
+                }
+                ClientRequest::FsDiffCommits {
+                    host,
+                    workspace,
+                    base,
+                } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    fs_block(fs, move |fs| fs.diff_commits(&workspace, base.as_deref()))
+                        .await
+                        .map(|commits| ResponseBody::FsDiffCommits { commits })
+                }
+                ClientRequest::FsBranches { host, workspace } => {
+                    if let Some(error) = self.local_host_error(&host) {
+                        return Some(error_frame(id, error));
+                    }
+                    let fs = Arc::clone(&self.state.fs);
+                    fs_block(fs, move |fs| fs.branches(&workspace))
+                        .await
+                        .map(|branches| ResponseBody::FsBranches { branches })
+                }
+                ClientRequest::BeginUpload {
+                    name,
+                    size,
+                    mime_hint,
+                } => match self.upload_owner() {
+                    Ok(owner) => self
+                        .state
+                        .blobs
+                        .begin_upload(owner, &name, size, mime_hint)
+                        .map(|upload| ResponseBody::UploadStarted { upload })
+                        .map_err(BlobError::into_proto),
+                    Err(error) => Err(error),
+                },
+                ClientRequest::CommitUpload { upload_id, blake3 } => {
+                    let committed = match self.upload_owner() {
+                        Ok(owner) => {
+                            self.state
+                                .blobs
+                                .commit_upload(owner, &upload_id, &blake3)
+                                .await
+                        }
+                        Err(error) => return Some(error_frame(reply_id, error)),
+                    };
+                    committed
+                        .map(|blob| ResponseBody::UploadCommitted { blob })
+                        .map_err(BlobError::into_proto)
+                }
+                ClientRequest::AbortUpload { upload_id } => match self.upload_owner() {
+                    Ok(owner) => self
+                        .state
+                        .blobs
+                        .abort_upload(owner, &upload_id)
+                        .map(|()| ResponseBody::Ack)
+                        .map_err(BlobError::into_proto),
+                    Err(error) => Err(error),
+                },
+                ClientRequest::QueryUpload { upload_id } => match self.upload_owner() {
+                    Ok(owner) => self
+                        .state
+                        .blobs
+                        .query_upload(owner, &upload_id)
+                        .map(|upload| ResponseBody::UploadStatus { upload })
+                        .map_err(BlobError::into_proto),
+                    Err(error) => Err(error),
+                },
+                ClientRequest::GetBlob {
+                    id,
+                    range,
+                    thumbnail,
+                } => match self.state.blobs.download(&id, range, thumbnail).await {
+                    Ok((download, bytes)) => {
+                        let reply = response_frame(
+                            reply_id,
+                            ResponseBody::Blob {
+                                download: download.clone(),
+                            },
+                            self.frame_limit(),
+                        );
+                        if self.send(Outbound::Text(reply)).await.is_err() {
+                            return None;
+                        }
+                        for (seq, chunk) in
+                            bytes.chunks(crate::blobs::DOWNLOAD_CHUNK_SIZE).enumerate()
+                        {
+                            let frame = BinaryFrame {
+                                kind: BinaryKind::BlobChunk,
+                                stream_id: download.stream_id,
+                                seq: seq as u64,
+                                payload: chunk.to_vec(),
+                            }
+                            .encode();
+                            if self.send(Outbound::Binary(frame)).await.is_err() {
+                                return None;
+                            }
+                        }
+                        return None;
+                    }
+                    Err(error) => Err(error.into_proto()),
+                },
+                other => Err(not_implemented(&other)),
+            },
+        };
+
+        Some(match result {
+            Ok(body) => response_frame(id, body, self.frame_limit()),
+            Err(error) => error_frame(id, error),
+        })
+    }
+
+    fn require_device(&self) -> Result<DeviceInfo, ProtoError> {
+        let mut device = self.device.clone().ok_or_else(|| {
+            ProtoError::new(
+                ProtoErrorCode::Unauthorized,
+                "the connection has not completed the Hello handshake",
+                "Send Hello with the device identity before opening a terminal",
+            )
+        })?;
+        if self.origin.is_remote() {
+            // Never let a remote client name the device that owns its
+            // terminals or writes: use the registry/verified key instead.
+            device.device_id = self.device_id().ok_or_else(|| {
+                ProtoError::new(
+                    ProtoErrorCode::Unauthorized,
+                    "this session has no verified device identity",
+                    "Pair the device again so the daemon can record its key",
+                )
+            })?;
+        }
+        Ok(device)
+    }
+
+    /// Handles one client-to-daemon binary frame.
+    ///
+    /// PTY input is the only binary frame a client sends today. It is applied
+    /// directly and errors are reported as events because the frame carries no
+    /// request id to answer.
+    fn handle_binary(&mut self, bytes: &[u8]) -> Option<Outbound> {
+        let seq = self.last_seq.load(Ordering::Relaxed);
+        if !self.hello_done {
+            return Some(Outbound::Text(binary_error_frame(
+                seq,
+                ProtoError::new(
+                    ProtoErrorCode::Unauthorized,
+                    "the connection has not completed the Hello handshake",
+                    "Send Hello with the device identity before binary frames",
+                ),
+            )));
+        }
+        let frame = match BinaryFrame::decode(bytes) {
+            Ok(frame) => frame,
+            Err(error) => {
+                return Some(Outbound::Text(binary_error_frame(
+                    seq,
+                    ProtoError::new(
+                        ProtoErrorCode::InvalidRequest,
+                        format!("malformed binary frame: {error}"),
+                        format!(
+                            "The binary header is {BINARY_HEADER_LEN} bytes; see the protocol docs"
+                        ),
+                    ),
+                )));
+            }
+        };
+        match frame.kind {
+            // A viewer typing into a PTY.
+            BinaryKind::PtyInput => {
+                // Stream ids are small sequential integers, so possession of
+                // one proves nothing: the same scope a TerminalAttach needs,
+                // and a viewer this very connection attached, are required.
+                if let Err(error) = crate::remote::authorize_scope(
+                    &self.state.devices,
+                    &self.origin,
+                    PairScope::Terminal,
+                ) {
+                    return Some(Outbound::Text(binary_error_frame(seq, error)));
+                }
+                // `seq` is a flag word for input: bit 0 marks xterm's own
+                // answer to a terminal query, bits 1-32 name the output chunk
+                // that carried the query's first byte and bits 33-52 name the
+                // query's index among the queries that start there. An old
+                // client sends only bit 0; an old daemon ignored `seq`
+                // altogether and wrote the frame as ordinary input, which
+                // still works.
+                let reply = if frame.seq & rein_protocol::PTY_INPUT_REPLY == 0 {
+                    QueryReply::No
+                } else {
+                    match rein_protocol::pty_input_reply_position(frame.seq) {
+                        Some(position) => QueryReply::At {
+                            position,
+                            ordinal: rein_protocol::pty_input_reply_ordinal(frame.seq),
+                        },
+                        None => QueryReply::Unpositioned,
+                    }
+                };
+                match self.state.terminals.input_by_stream(
+                    frame.stream_id,
+                    self.viewer_id,
+                    &frame.payload,
+                    reply,
+                ) {
+                    Ok(()) => None,
+                    Err(error) => Some(Outbound::Text(binary_error_frame(seq, error.into_proto()))),
+                }
+            }
+            // An attachment uploader sending the next chunk. Acknowledge on the
+            // same stream so the sender can advance without a round trip.
+            BinaryKind::BlobChunk => {
+                if let Err(error) = crate::remote::authorize_scope(
+                    &self.state.devices,
+                    &self.origin,
+                    PairScope::Approve,
+                ) {
+                    return Some(Outbound::Text(binary_error_frame(seq, error)));
+                }
+                let owner = match self.upload_owner() {
+                    Ok(owner) => owner,
+                    Err(error) => return Some(Outbound::Text(binary_error_frame(seq, error))),
+                };
+                match self.state.blobs.append_chunk(
+                    owner,
+                    frame.stream_id,
+                    frame.seq,
+                    &frame.payload,
+                ) {
+                    Ok(_) => Some(Outbound::Binary(
+                        BinaryFrame::new(BinaryKind::Ack, frame.stream_id, frame.seq).encode(),
+                    )),
+                    Err(error) => Some(Outbound::Text(binary_error_frame(seq, error.into_proto()))),
+                }
+            }
+            other => Some(Outbound::Text(binary_error_frame(
+                seq,
+                ProtoError::new(
+                    ProtoErrorCode::InvalidRequest,
+                    format!("binary {other:?} frames are not accepted from clients"),
+                    "Clients send only pty_input and blob_chunk; output is daemon-to-client",
+                ),
+            ))),
+        }
+    }
+
+    async fn send(&self, message: Outbound) -> Result<(), mpsc::error::SendError<Outbound>> {
+        self.tx.send(message).await
+    }
+}
+
+async fn writer_loop<S>(
+    mut sink: futures::stream::SplitSink<S, Message>,
+    mut rx: mpsc::Receiver<Outbound>,
+    overflowed: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+    last_seq: Arc<AtomicU64>,
+    chunked: bool,
+) where
+    S: Sink<Message> + Unpin + Send + 'static,
+{
+    'writer: loop {
+        tokio::select! {
+            biased;
+            _ = notify.notified(), if overflowed.load(Ordering::Relaxed) => {
+                let hint = resume_hint(last_seq.load(Ordering::Relaxed));
+                for frame in chunked_frames(&hint, WIRE_CHUNK_BYTES) {
+                    let _ = tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Text(frame.into()))).await;
+                }
+                break;
+            }
+            message = rx.recv() => {
+                let Some(message) = message else { break; };
+                match message {
+                    Outbound::Text(text) => {
+                        // A paired transport closes on a frame over its limit.
+                        // Split only there; the plain loopback path keeps
+                        // delivering its listings and reads whole.
+                        let frames = if chunked {
+                            chunked_frames(&text, WIRE_CHUNK_BYTES)
+                        } else {
+                            vec![text]
+                        };
+                        for frame in frames {
+                            let sent = tokio::time::timeout(
+                                WRITE_TIMEOUT,
+                                sink.send(Message::Text(frame.into())),
+                            )
+                            .await;
+                            if sent.is_err() {
+                                tracing::warn!("client write timed out; closing the connection");
+                                break 'writer;
+                            }
+                        }
+                    }
+                    Outbound::Binary(bytes) => {
+                        let sent = tokio::time::timeout(
+                            WRITE_TIMEOUT,
+                            sink.send(Message::Binary(bytes.into())),
+                        )
+                        .await;
+                        if sent.is_err() {
+                            tracing::warn!("client write timed out; closing the connection");
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _ = sink.send(Message::Close(None)).await;
+}
+
+fn resume_hint(last_seq: u64) -> String {
+    let frame = ServerFrame::Event {
+        seq: last_seq,
+        event: Event::Error {
+            thread_id: None,
+            message: "this client fell behind the live event stream".into(),
+            hint: Some(format!(
+                "Reconnect, then call GetThread with since_seq {last_seq} to replay without gaps"
+            )),
+            retryable: true,
+        },
+    };
+    serde_json::to_string(&frame).unwrap_or_else(|_| {
+        r#"{"kind":"event","seq":0,"event":{"type":"error","thread_id":null,"message":"fell behind","hint":null,"retryable":true}}"#
+            .to_owned()
+    })
+}
+
+/// Runs one blocking filesystem operation off the async runtime.
+async fn fs_block<T, F>(fs: Arc<FsService>, work: F) -> Result<T, ProtoError>
+where
+    T: Send + 'static,
+    F: FnOnce(&FsService) -> Result<T, FsError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || work(&fs))
+        .await
+        .map_err(|error| {
+            ProtoError::plain(
+                ProtoErrorCode::Internal,
+                format!("filesystem task failed: {error}"),
+            )
+        })?
+        .map_err(FsError::into_proto)
+}
+
+/// Bytes of thread events sent in one page on a framed session.
+///
+/// The transport's frame is 512 KiB; the summary, the response envelope and
+/// the deliberate headroom stay well inside the rest.
+const THREAD_PAGE_BYTES: usize = 256 * 1024;
+
+/// Most events a framed page carries.
+///
+/// A hard cap for pathological tiny events; the byte budget normally stops the
+/// page first, so ordinary threads page exactly where they did before.
+const THREAD_PAGE_EVENTS: usize = 4096;
+
+/// Bytes of one serialized frame sent as a chunk on a framed session.
+///
+/// A chunk's `data` is JSON-escaped into the chunk frame, which can double its
+/// size at worst, so 192 KiB stays under half of the transport's 512 KiB limit.
+const WIRE_CHUNK_BYTES: usize = 192 * 1024;
+
+/// Pieces in one chunked client frame.
+const MAX_CHUNKS: usize = 128;
+
+/// Largest client frame accepted when joined from chunks.
+const MAX_CHUNKED_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+/// Client requests that may be mid-chunk on one connection.
+const MAX_PENDING_CHUNKS: usize = 4;
+
+/// A piece of a client frame too large for one transport frame.
+///
+/// This is a wire envelope around the exact bytes of the original
+/// [`rein_protocol::ClientFrame`], not a protocol request, so an older daemon
+/// and every typed client stay unchanged.
+#[derive(Debug, serde::Deserialize)]
+struct ChunkFrame {
+    id: u64,
+    chunk: ChunkPart,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ChunkPart {
+    index: u32,
+    last: bool,
+    data: String,
+}
+
+/// A frame being joined from chunks on one connection.
+#[derive(Default)]
+struct ChunkAssembly {
+    /// Next expected piece.
+    next: u32,
+    /// Pieces joined so far.
+    text: String,
+}
+
+/// Reads one chunk envelope, or `None` for an ordinary client frame.
+fn parse_chunk_frame(text: &str) -> Option<ChunkFrame> {
+    // The `chunk` key is what makes this an envelope; a normal ClientFrame
+    // always carries a tagged `body` instead.
+    if !text.contains("\"chunk\"") {
+        return None;
+    }
+    serde_json::from_str(text).ok()
+}
+
+/// Splits one serialized frame into the pieces a framed transport may carry.
+///
+/// The receiver joins the pieces and parses the original frame, so no text is
+/// lost or altered. A frame that already fits is returned unchanged, and every
+/// piece is a complete JSON frame of its own.
+fn chunked_frames(text: &str, limit: usize) -> Vec<String> {
+    let size = text.len();
+    if size <= limit {
+        return vec![text.to_owned()];
+    }
+    let chunks = size.div_ceil(limit);
+    let mut frames = Vec::with_capacity(chunks);
+    let mut start = 0;
+    let mut index = 0;
+    while start < size {
+        let mut end = (start + limit).min(size);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        // A one-character chunk is still bounded by the chunk budget; keeping
+        // it separate stops a loop that never advances on a tiny limit.
+        if end == start {
+            end = text[start..]
+                .char_indices()
+                .nth(1)
+                .map(|(offset, _)| start + offset)
+                .unwrap_or(size);
+        }
+        let frame = serde_json::json!({
+            "kind": "chunk",
+            "index": index,
+            "last": end == size,
+            "data": &text[start..end],
+        })
+        .to_string();
+        frames.push(frame);
+        start = end;
+        index += 1;
+    }
+    frames
+}
+
+fn response_frame(id: u64, body: ResponseBody, frame_limit: Option<usize>) -> String {
+    // Only a secure session has a frame limit, and only an fs response can
+    // carry a payload large enough to hit it. The read path already omits a
+    // payload it knows will not fit; this is the last guard for a body built
+    // or grown past that bound. A plain loopback WebSocket enforces nothing:
+    // its thread listings and 2 MiB editor reads are delivered whole.
+    let body = match (frame_limit, body) {
+        (Some(limit), ResponseBody::FsFile { file }) if !file_fits_frame(&file, limit) => {
+            ResponseBody::FsFile {
+                file: omit_file_payload(file),
+            }
+        }
+        (_, body) => body,
+    };
+    // The response is serialized exactly once, when it is sent.
+    serde_json::to_string(&ServerFrame::Response {
+        id,
+        result: Ok(body),
+    })
+    .unwrap_or_default()
+}
+
+fn error_frame(id: u64, error: ProtoError) -> String {
+    serde_json::to_string(&ServerFrame::Response {
+        id,
+        result: Err(error),
+    })
+    .unwrap_or_default()
+}
+
+fn binary_error_frame(seq: u64, error: ProtoError) -> String {
+    serde_json::to_string(&ServerFrame::Event {
+        seq,
+        event: Event::Error {
+            thread_id: None,
+            message: error.message,
+            hint: error.hint,
+            retryable: false,
+        },
+    })
+    .unwrap_or_default()
+}
+
+/// Names a request that this phase intentionally does not implement.
+///
+/// These are part of the wire contract but no code path serves them yet, so
+/// they report [`ProtoErrorCode::NotImplemented`] rather than `Unsupported`
+/// (which is reserved for unknown protocol versions and capabilities).
+fn not_implemented(request: &ClientRequest) -> ProtoError {
+    ProtoError::not_implemented(request_name(request))
+}
+
+fn request_name(request: &ClientRequest) -> &'static str {
+    match request {
+        ClientRequest::FsList { .. } => "fs_list",
+        ClientRequest::FsRead { .. } => "fs_read",
+        ClientRequest::FsWrite { .. } => "fs_write",
+        ClientRequest::McpList => "mcp_list",
+        ClientRequest::McpUpsert { .. } => "mcp_upsert",
+        ClientRequest::McpRemove { .. } => "mcp_remove",
+        ClientRequest::SkillsList { .. } => "skills_list",
+        ClientRequest::SkillsSetEnabled { .. } => "skills_set_enabled",
+        ClientRequest::UsageQuery { .. } => "usage_query",
+        ClientRequest::ForgeListAccounts => "forge_list_accounts",
+        ClientRequest::ForgeAddAccount { .. } => "forge_add_account",
+        ClientRequest::ForgeRemoveAccount { .. } => "forge_remove_account",
+        ClientRequest::ForgeDetectRepo { .. } => "forge_detect_repo",
+        ClientRequest::ForgeListPrs { .. } => "forge_list_prs",
+        ClientRequest::ForgeGetPr { .. } => "forge_get_pr",
+        ClientRequest::ForgeGetPrDiff { .. } => "forge_get_pr_diff",
+        ClientRequest::ForgeListPrComments { .. } => "forge_list_pr_comments",
+        ClientRequest::ForgeListChecks { .. } => "forge_list_checks",
+        ClientRequest::ForgeListPrCommits { .. } => "forge_list_pr_commits",
+        ClientRequest::ForgeRerunChecks { .. } => "forge_rerun_checks",
+        ClientRequest::ListFailoverOptions { .. } => "list_failover_options",
+        ClientRequest::FailOver { .. } => "fail_over",
+        ClientRequest::ForgeReply { .. } => "forge_reply",
+        ClientRequest::ForgeComment { .. } => "forge_comment",
+        ClientRequest::ForgeOpenPr { .. } => "forge_open_pr",
+        ClientRequest::GitStatus { .. } => "git_status",
+        ClientRequest::GitCommit { .. } => "git_commit",
+        ClientRequest::GitPush { .. } => "git_push",
+        ClientRequest::GenerateGitCommitMessage { .. } => "generate_git_commit_message",
+        ClientRequest::GeneratePullRequestText { .. } => "generate_pull_request_text",
+        ClientRequest::ForgeHandPrToAgent { .. } => "forge_hand_pr_to_agent",
+        ClientRequest::GetNetworkAccess => "get_network_access",
+        ClientRequest::SetNetworkAccess { .. } => "set_network_access",
+        ClientRequest::CreateDirectPairing { .. } => "create_direct_pairing",
+        ClientRequest::CancelDirectPairing => "cancel_direct_pairing",
+        _ => "request",
+    }
+}
+
+/// Serves the router on one listener until `shutdown` resolves.
+pub async fn serve_listener(
+    listener: TcpListener,
+    app: Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    // `ConnectInfo` is what lets `/ws` reject non-loopback peers and force
+    // them onto the Noise transport.
+    serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
+}
+
+/// Wraps a listener address for diagnostics.
+pub fn bound_addr(listener: &TcpListener) -> Option<SocketAddr> {
+    listener.local_addr().ok()
+}
+
+/// Spawns one axum server per listener and waits for a shutdown signal.
+///
+/// Each listener carries its own router, because which routes a socket serves
+/// depends on the kind of listener it is (see [`ListenerKind`]).
+pub(crate) async fn serve_all(
+    listeners: Vec<(TcpListener, Router)>,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> anyhow::Result<()> {
+    let (tx, rx) = watch::channel(false);
+    let mut handles: Vec<JoinHandle<std::io::Result<()>>> = Vec::new();
+    for (listener, app) in listeners {
+        let mut rx = rx.clone();
+        handles.push(tokio::spawn(async move {
+            serve_listener(listener, app, async move {
+                let _ = rx.changed().await;
+            })
+            .await
+        }));
+    }
+
+    shutdown.await;
+    let _ = tx.send(true);
+    for handle in handles {
+        match handle.await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "listener stopped with an error"),
+            Err(error) => tracing::warn!(%error, "listener task failed"),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_loopback_bind_serves_oauth_and_mcp() {
+        let loopback: std::net::SocketAddr = "127.0.0.1:47800".parse().expect("addr");
+        let wildcard: std::net::SocketAddr = "0.0.0.0:47800".parse().expect("addr");
+        let lan: std::net::SocketAddr = "192.168.1.20:47800".parse().expect("addr");
+        assert!(matches!(
+            ListenerKind::for_bind(loopback),
+            ListenerKind::Loopback
+        ));
+        assert!(matches!(
+            ListenerKind::for_bind(wildcard),
+            ListenerKind::ExtraBind
+        ));
+        assert!(matches!(
+            ListenerKind::for_bind(lan),
+            ListenerKind::ExtraBind
+        ));
+    }
+
+    #[test]
+    fn webhook_routes_are_exposed_only_on_operator_chosen_listeners() {
+        assert!(ListenerKind::Loopback.serves_webhooks());
+        assert!(ListenerKind::ExtraBind.serves_webhooks());
+        assert!(!ListenerKind::Tailnet.serves_webhooks());
+        assert!(!ListenerKind::NetworkAccess.serves_webhooks());
+    }
+
+    #[test]
+    fn direct_guest_routes_need_an_address_this_machine_can_reach_as_loopback() {
+        assert!(serves_direct_guest("127.0.0.1:47800".parse().unwrap()));
+        assert!(serves_direct_guest("[::1]:47800".parse().unwrap()));
+        // The wildcard bind answers a loopback connection on the same socket;
+        // the handlers' peer check keeps a LAN peer out.
+        assert!(serves_direct_guest("0.0.0.0:47800".parse().unwrap()));
+        assert!(serves_direct_guest("[::]:47800".parse().unwrap()));
+        // Every address in 127.0.0.0/8 is loopback, not just 127.0.0.1.
+        assert!(serves_direct_guest("127.0.0.2:47800".parse().unwrap()));
+        // An IPv4-mapped bind names the IPv4 loopback it really is.
+        assert!(serves_direct_guest(
+            "[::ffff:127.0.0.1]:47800".parse().unwrap()
+        ));
+        assert!(serves_direct_guest(
+            "[::ffff:127.0.0.2]:47800".parse().unwrap()
+        ));
+        // A concrete network address is not a place a bearer token may live.
+        assert!(!serves_direct_guest("192.168.1.9:47800".parse().unwrap()));
+        assert!(!serves_direct_guest("100.64.1.5:47800".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_direct_link_names_the_loopback_form_of_its_listener() {
+        assert_eq!(
+            direct_guest_base("127.0.0.1:47800".parse().unwrap()).as_deref(),
+            Some("http://127.0.0.1:47800/guest")
+        );
+        // A concrete loopback bind names the address it really bound.
+        assert_eq!(
+            direct_guest_base("127.0.0.2:47800".parse().unwrap()).as_deref(),
+            Some("http://127.0.0.2:47800/guest")
+        );
+        // An IPv4-mapped bind names the IPv4 loopback address, which is where
+        // the socket answers; `[::1]` would have no listener.
+        assert_eq!(
+            direct_guest_base("[::ffff:127.0.0.1]:47800".parse().unwrap()).as_deref(),
+            Some("http://127.0.0.1:47800/guest")
+        );
+        assert_eq!(
+            direct_guest_base("[::ffff:127.0.0.2]:47800".parse().unwrap()).as_deref(),
+            Some("http://127.0.0.2:47800/guest")
+        );
+        // The wildcard bind answers this machine on loopback, so the link uses
+        // the address that actually reaches it.
+        assert_eq!(
+            direct_guest_base("0.0.0.0:47800".parse().unwrap()).as_deref(),
+            Some("http://127.0.0.1:47800/guest")
+        );
+        assert_eq!(
+            direct_guest_base("[::1]:47800".parse().unwrap()).as_deref(),
+            Some("http://[::1]:47800/guest")
+        );
+        assert_eq!(
+            direct_guest_base("[::]:47800".parse().unwrap()).as_deref(),
+            Some("http://[::1]:47800/guest")
+        );
+        // A concrete network listener serves no direct guest route, so it must
+        // not hand out a URL that cannot answer.
+        assert_eq!(
+            direct_guest_base("192.168.1.9:47800".parse().unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn an_ipv4_mapped_peer_is_this_machine() {
+        assert!(peer_is_loopback("127.0.0.1:52000".parse().unwrap()));
+        assert!(peer_is_loopback("[::1]:52000".parse().unwrap()));
+        assert!(peer_is_loopback(
+            "[::ffff:127.0.0.1]:52000".parse().unwrap()
+        ));
+        assert!(!peer_is_loopback("192.168.1.9:52000".parse().unwrap()));
+        assert!(!peer_is_loopback(
+            "[::ffff:192.168.1.9]:52000".parse().unwrap()
+        ));
+    }
+
+    #[test]
+    fn resume_hint_names_the_exact_sequence() {
+        let hint = resume_hint(42);
+        assert!(hint.contains("since_seq 42"));
+        let frame: ServerFrame = serde_json::from_str(&hint).unwrap();
+        assert!(matches!(frame, ServerFrame::Event { seq: 42, .. }));
+    }
+
+    #[test]
+    fn later_phase_requests_are_named() {
+        let request = ClientRequest::McpList;
+        assert_eq!(request_name(&request), "mcp_list");
+        let error = not_implemented(&request);
+        assert_eq!(error.code, ProtoErrorCode::NotImplemented);
+        assert!(error.message.contains("not implemented"));
+        assert!(error.hint.unwrap().contains("mcp_list"));
+    }
+
+    fn thread_summary_with_title(title: String) -> rein_protocol::ThreadSummary {
+        use rein_protocol::{AgentState, HarnessKind, HostId, ThreadId, ThreadSummary, ThreadTab};
+
+        ThreadSummary {
+            lifecycle: Default::default(),
+            thread_id: ThreadId::new("th_large"),
+            parent_thread_id: None,
+            host: HostId::new("host_test"),
+            harness: HarnessKind::ClaudeCode,
+            imported_from: None,
+            agent_id: None,
+            title,
+            workspace_path: "/tmp/work".into(),
+            project_path: None,
+            forked_from: None,
+            branch: None,
+            model: "test-model".into(),
+            runtime_mode: rein_protocol::RuntimeMode::ApprovalRequired,
+            reasoning_effort: None,
+            reasoning_efforts: Vec::new(),
+            reasoning_efforts_reported: false,
+            models: Vec::new(),
+            fast: false,
+            fast_models: None,
+            fast_available: None,
+            tab: ThreadTab::Working,
+            placed_by_user: false,
+            pinned: false,
+            snoozed_until: None,
+            last_activity: chrono::Utc::now(),
+            agent_state: AgentState::Done,
+            usage: rein_protocol::Usage::default(),
+            ttft_ms: None,
+            context_window: None,
+            context_fill_percent: None,
+            needs_attention: false,
+            pending_guest_requests: 0,
+            unread: false,
+            resume_at: None,
+            limit: None,
+            rewind: Default::default(),
+            file_rewind: false,
+            queued_count: 0,
+            queue_revision: 0,
+            active_turn_id: None,
+            steer: true,
+            chat: false,
+            start_id: None,
+        }
+    }
+
+    #[test]
+    fn an_oversized_frame_is_split_into_reassemblable_chunks() {
+        // Quotes escape to two bytes each, and the emoji straddles the byte
+        // budget, so the split must respect character boundaries.
+        let text = format!("{}{}", "\"".repeat(300 * 1024), "🙂".repeat(1000));
+        let frames = chunked_frames(&text, WIRE_CHUNK_BYTES);
+        assert!(frames.len() > 1);
+        let mut joined = String::new();
+        for (index, frame) in frames.iter().enumerate() {
+            assert!(
+                frame.len() <= WIRE_CHUNK_BYTES * 2 + 256,
+                "chunk {} is {} bytes",
+                index,
+                frame.len()
+            );
+            let value: serde_json::Value = serde_json::from_str(frame).expect("chunk JSON");
+            assert_eq!(value["kind"], "chunk");
+            assert_eq!(value["index"], index);
+            assert_eq!(value["last"], index + 1 == frames.len());
+            joined.push_str(value["data"].as_str().expect("chunk data"));
+        }
+        assert_eq!(joined, text, "joining the chunks restores the frame");
+
+        // A frame that already fits is not wrapped.
+        assert_eq!(chunked_frames("small", WIRE_CHUNK_BYTES), vec!["small"]);
+    }
+
+    #[test]
+    fn a_large_thread_listing_is_delivered_whole_on_the_plain_path() {
+        use rein_protocol::ResponseBody;
+
+        // The plain WebSocket is loopback-only and has no frame bound, so a
+        // listing over the secure frame size must not be refused or truncated.
+        let summary = thread_summary_with_title("t".repeat(600 * 1024));
+        let frame = response_frame(
+            7,
+            ResponseBody::Threads {
+                threads: vec![summary],
+            },
+            None,
+        );
+        assert!(
+            frame.len() > rein_transport::DEFAULT_MAX_FRAME_BYTES,
+            "the listing is meant to exceed one secure frame"
+        );
+        let decoded: ServerFrame = serde_json::from_str(&frame).expect("valid frame");
+        match decoded {
+            ServerFrame::Response {
+                id: 7,
+                result: Ok(ResponseBody::Threads { threads }),
+            } => assert_eq!(threads[0].title.len(), 600 * 1024),
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_oversized_file_response_is_omitted_on_a_secure_session() {
+        use rein_protocol::{FsFileContent, FsOmitted, ResponseBody};
+
+        // A response built outside the read path (or one that escaped the
+        // service's own bound) must still never reach the secure transport
+        // oversized: `FrameTooLarge` closes the whole paired session.
+        let file = FsFileContent {
+            path: "report.html".into(),
+            content: Some("\"".repeat(400 * 1024)),
+            etag: Some("etag".into()),
+            encoding: "utf-8".into(),
+            size_bytes: 400 * 1024,
+            binary: false,
+            truncated: false,
+            bytes_base64: None,
+            bytes_omitted: None,
+            content_omitted: None,
+            modified_at: None,
+            hint: None,
+        };
+        let frame = response_frame(7, ResponseBody::FsFile { file }, Some(MAX_RESPONSE_BYTES));
+        assert!(
+            frame.len() <= MAX_RESPONSE_BYTES,
+            "{} bytes is over the {} byte response bound",
+            frame.len(),
+            MAX_RESPONSE_BYTES
+        );
+        let decoded: ServerFrame = serde_json::from_str(&frame).expect("valid frame");
+        match decoded {
+            ServerFrame::Response {
+                id: 7,
+                result: Ok(ResponseBody::FsFile { file }),
+            } => {
+                assert_eq!(file.content_omitted, Some(FsOmitted::TooLarge));
+                assert!(file.content.is_none());
+                assert!(file.truncated);
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_large_file_response_is_not_omitted_on_the_plain_path() {
+        use rein_protocol::{FsFileContent, ResponseBody};
+
+        // A 1 MiB editor read is inside the documented 2 MiB limit. With no
+        // transport frame bound there is nothing to omit it for.
+        let content = "a".repeat(1024 * 1024);
+        let file = FsFileContent {
+            path: "notes.txt".into(),
+            content: Some(content.clone()),
+            etag: Some("etag".into()),
+            encoding: "utf-8".into(),
+            size_bytes: content.len() as u64,
+            binary: false,
+            truncated: false,
+            bytes_base64: None,
+            bytes_omitted: None,
+            content_omitted: None,
+            modified_at: None,
+            hint: None,
+        };
+        let frame = response_frame(7, ResponseBody::FsFile { file }, None);
+        assert!(frame.len() > rein_transport::DEFAULT_MAX_FRAME_BYTES);
+        let decoded: ServerFrame = serde_json::from_str(&frame).expect("valid frame");
+        match decoded {
+            ServerFrame::Response {
+                id: 7,
+                result: Ok(ResponseBody::FsFile { file }),
+            } => {
+                assert!(file.content_omitted.is_none());
+                assert_eq!(file.content.as_deref(), Some(content.as_str()));
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+
+    /// A Noise session's send side behind the writer: every message the
+    /// writer sends is admitted (or refused) exactly as the paired transport
+    /// would, and its size is kept.
+    struct PairedSink {
+        session: Arc<std::sync::Mutex<rein_transport::SessionLayer>>,
+        admitted: Arc<std::sync::Mutex<Vec<Result<String, String>>>>,
+    }
+
+    impl Sink<Message> for PairedSink {
+        type Error = std::io::Error;
+
+        fn poll_ready(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: std::pin::Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            if let Message::Text(text) = item {
+                let admitted = self
+                    .session
+                    .lock()
+                    .expect("session")
+                    .enqueue(rein_transport::AppFrame::text(text.as_str()), 0)
+                    .map(|()| text.as_str().to_owned())
+                    .map_err(|error| error.to_string());
+                self.admitted.lock().expect("admitted").push(admitted);
+            }
+            Ok(())
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    impl futures::Stream for PairedSink {
+        type Item = Result<Message, std::io::Error>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::task::Poll::Ready(None)
+        }
+    }
+
+    /// One machine's snapshot at connect's caps: a 160-credential proxy pool
+    /// with four windows each (the round-six review's reproduction).
+    fn pool_report(pool: u32) -> rein_protocol::AccountLimitsReport {
+        use rein_protocol::{
+            AccountLimit, AccountLimitSource, AccountLimitSourceKind, AccountLimitsReport,
+            HarnessKind, LimitWindow, LimitWindowKind,
+        };
+        let at: chrono::DateTime<chrono::Utc> = "2026-12-02T18:30:00Z".parse().expect("time");
+        let windows = [
+            ("five_hour", LimitWindowKind::Session, None, 300),
+            ("seven_day", LimitWindowKind::Weekly, None, 10080),
+            (
+                "seven_day:sonnet",
+                LimitWindowKind::Weekly,
+                Some("Sonnet"),
+                10080,
+            ),
+            (
+                "seven_day:opus",
+                LimitWindowKind::Weekly,
+                Some("Opus"),
+                10080,
+            ),
+        ];
+        AccountLimitsReport {
+            checked_at: at,
+            sources: vec![AccountLimitSource {
+                id: format!("proxy_profile_{pool}"),
+                label: format!("Team Claude pool {pool}"),
+                kind: AccountLimitSourceKind::Proxy,
+                hub: Some(format!("{pool:064x}")),
+                harnesses: vec![HarnessKind::ClaudeCode],
+                checked_at: at,
+                accounts: (0..160)
+                    .map(|i| AccountLimit {
+                        id: format!("{i:016x}"),
+                        identity: Some(format!("claude:email:{:064x}", pool * 1000 + i)),
+                        provider: "claude".into(),
+                        harness: Some(HarnessKind::ClaudeCode),
+                        label: Some(format!("developer-{pool}-{i}@example.test")),
+                        plan: Some("Max".into()),
+                        checked_at: at,
+                        windows: windows
+                            .iter()
+                            .map(|(id, kind, label, minutes)| LimitWindow {
+                                id: (*id).into(),
+                                kind: *kind,
+                                label: label.map(str::to_owned),
+                                window_minutes: Some(*minutes),
+                                used_percent: Some(12.5),
+                                resets_at: Some("2026-12-03T05:30:00Z".parse().expect("time")),
+                                ..Default::default()
+                            })
+                            .collect(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_limits_report_over_one_paired_frame_is_sent_in_chunks_that_each_fit() {
+        use crate::account_limits::merge::{ThisMachine, merge};
+        use rein_protocol::{AccountLimitsMachineSnapshot, AccountLimitsRemoteState};
+
+        // Three machines, each with its own 160-credential pool at connect's
+        // caps: the merged report is far over one 512 KiB transport frame.
+        let local = pool_report(1);
+        let peers: Vec<_> = (2..=3)
+            .map(|pool| AccountLimitsMachineSnapshot {
+                machine_id: format!("bad0a00a-8900-4000-8000-{pool:012}"),
+                machine_name: format!("Team host {pool}"),
+                received_at: local.checked_at,
+                stale: false,
+                report: pool_report(pool),
+            })
+            .collect();
+        for snapshot in std::iter::once(&local).chain(peers.iter().map(|peer| &peer.report)) {
+            let size = serde_json::to_vec(snapshot).expect("snapshot").len();
+            assert!(size < rein_protocol::ACCOUNT_LIMITS_MAX_SNAPSHOT_BYTES);
+        }
+        let merged = merge(
+            &local,
+            &ThisMachine {
+                id: "bad0a00a-8900-4000-8000-000000000001".into(),
+                label: "Team host 1".into(),
+            },
+            &peers,
+            Some(AccountLimitsRemoteState::Ok),
+        );
+
+        // Both outbound paths, serialized exactly as the server does: the
+        // `GetAccountLimits` reply and the forwarder's live frame. Then an
+        // unrelated small reply, which a closed session would never carry.
+        let reply = response_frame(
+            42,
+            ResponseBody::AccountLimits {
+                report: merged.clone(),
+            },
+            Some(MAX_RESPONSE_BYTES),
+        );
+        let pushed = serde_json::to_string(&ServerFrame::AccountLimitsChanged {
+            report: merged.clone(),
+        })
+        .expect("live frame");
+        let after = response_frame(43, ResponseBody::Hosts { hosts: Vec::new() }, None);
+        for frame in [&reply, &pushed] {
+            assert!(
+                frame.len() > rein_transport::DEFAULT_MAX_FRAME_BYTES,
+                "the report is meant to exceed one paired frame ({} bytes)",
+                frame.len()
+            );
+        }
+
+        // The paired connection's real writer, sending into a real session.
+        let session = Arc::new(std::sync::Mutex::new(rein_transport::SessionLayer::new()));
+        let admitted = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (sink, _stream) = futures::StreamExt::split(PairedSink {
+            session: Arc::clone(&session),
+            admitted: Arc::clone(&admitted),
+        });
+        let (tx, rx) = mpsc::channel(8);
+        let writer = tokio::spawn(writer_loop(
+            sink,
+            rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Notify::new()),
+            Arc::new(AtomicU64::new(0)),
+            true,
+        ));
+        for frame in [&reply, &pushed, &after] {
+            tx.send(Outbound::Text(frame.clone())).await.expect("queue");
+        }
+        drop(tx);
+        writer.await.expect("writer");
+
+        // Every message the session was handed fit one frame, so none was
+        // refused (a refusal closes the whole paired session).
+        let admitted = admitted.lock().expect("admitted").clone();
+        let mut sent = Vec::new();
+        for result in admitted {
+            match result {
+                Ok(text) => sent.push(text),
+                Err(error) => panic!("the paired session refused a frame: {error}"),
+            }
+        }
+        assert!(sent.len() > 3, "the report went out in chunks");
+        for text in &sent {
+            assert!(
+                text.len() <= MAX_RESPONSE_BYTES,
+                "{} bytes is over one paired frame",
+                text.len()
+            );
+        }
+
+        // Joined the way the client joins them, the frames are the reply,
+        // the live frame and the unrelated reply, each whole.
+        let mut frames = Vec::new();
+        let mut joining: Option<String> = None;
+        for text in sent {
+            let value: serde_json::Value = serde_json::from_str(&text).expect("frame JSON");
+            if value["kind"] != "chunk" {
+                frames.push(text);
+                continue;
+            }
+            let data = value["data"].as_str().expect("chunk data");
+            let buffer = joining.get_or_insert_with(String::new);
+            buffer.push_str(data);
+            if value["last"] == true {
+                frames.extend(joining.take());
+            }
+        }
+        assert_eq!(frames, [reply, pushed, after]);
+    }
+}

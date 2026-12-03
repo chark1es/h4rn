@@ -1,6 +1,6 @@
 // swift-tools-version:5.9
 //
-// Local Swift package for h4rn's iOS native code.
+// Local Swift package for rein's iOS native code.
 //
 // `src-tauri/build.rs` copies Tauri's iOS API package into `.tauri/tauri-api`
 // and calls `link_apple_library` once per product, so these packages are
@@ -11,20 +11,20 @@
 import PackageDescription
 
 let package = Package(
-  name: "h4rn-secret-store",
+  name: "rein-secret-store",
   platforms: [
     .iOS(.v16)
   ],
   products: [
     .library(
-      name: "h4rn-secret-store",
+      name: "rein-secret-store",
       type: .static,
-      targets: ["H4rnSecretStore"]
+      targets: ["ReinSecretStore"]
     ),
     .library(
-      name: "h4rn-push",
+      name: "rein-push",
       type: .static,
-      targets: ["H4rnPush"]
+      targets: ["ReinPush"]
     ),
   ],
   dependencies: [
@@ -32,23 +32,23 @@ let package = Package(
   ],
   targets: [
     .target(
-      name: "H4rnSecretStore",
+      name: "ReinSecretStore",
       dependencies: [
         .byName(name: "Tauri")
       ],
-      path: "Sources/H4rnSecretStore"
+      path: "Sources/ReinSecretStore"
     ),
     .target(
-      name: "H4rnPush",
+      name: "ReinPush",
       dependencies: [
         .byName(name: "Tauri")
       ],
-      path: "Sources/H4rnPush"
+      path: "Sources/ReinPush"
     ),
     .testTarget(
-      name: "H4rnPushTests",
-      dependencies: ["H4rnPush"],
-      path: "Tests/H4rnPushTests"
+      name: "ReinPushTests",
+      dependencies: ["ReinPush"],
+      path: "Tests/ReinPushTests"
     ),
   ]
 )

@@ -8,7 +8,7 @@
  *
  * Responsibilities, all Android/iOS-only and inert in a browser or on desktop:
  *
- * - read a pairing from a cold-start deep link (`h4rn://connect?daemon=&token=`),
+ * - read a pairing from a cold-start deep link (`rein://connect?daemon=&token=`),
  *   a warm deep link, the Android Keystore, or the form below;
  * - persist it through the platform secret store (Android Keystore / iOS
  *   Keychain behind `secret_*`), never `localStorage` (ADR-016, ADR-038);
@@ -30,9 +30,9 @@ import { rememberConnectPair, rememberOidcCallback } from "./pending";
 import { nativeTakePendingPushLink } from "./push";
 import { getSecret, peekSecret, prepareSecrets, rememberSecret, setSecret } from "./secrets";
 
-const PAIRING_KEY = "h4rn.pairing";
-const TOKEN_KEY = "h4rn.token";
-const DIRECT_PAIRING_KEY = "h4rn.secure.pairing-uri";
+const PAIRING_KEY = "rein.pairing";
+const TOKEN_KEY = "rein.token";
+const DIRECT_PAIRING_KEY = "rein.secure.pairing-uri";
 
 type TauriInternals = {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
@@ -80,14 +80,14 @@ export function normaliseDaemon(raw: string): string {
 }
 
 /**
- * Parses the notification deep link `h4rn://thread/<id>`.
+ * Parses the notification deep link `rein://thread/<id>`.
  *
  * A tapped alert opens exactly one thread; returns null for every other link.
  */
 export function parseThreadUrl(raw: string): string | null {
   try {
     const url = new URL(raw);
-    if (url.protocol !== "h4rn:") return null;
+    if (url.protocol !== "rein:") return null;
     if (url.hostname !== "thread") return null;
     const id = decodeURIComponent(url.pathname.replace(/^\/+/, "").replace(/\/+$/, ""));
     return id.length > 0 ? id : null;
@@ -101,7 +101,7 @@ function openThreadLink(threadId: string): void {
   window.setTimeout(() => openThread(threadId), 0);
 }
 
-/** Parses `h4rn://connect|pair?...`, returning null for links the app consumes. */
+/** Parses `rein://connect|pair?...`, returning null for links the app consumes. */
 export function parsePairingUrl(raw: string): Pairing | null {
   const parsed = classifyPairingUrl(raw);
   if (!parsed) return null;
@@ -110,7 +110,7 @@ export function parsePairingUrl(raw: string): Pairing | null {
     // A cold-start link arrives before React mounts, so keep it in memory for
     // the remote store; an authorization code is never written to storage.
     rememberOidcCallback(parsed.detail);
-    window.dispatchEvent(new CustomEvent("h4rn-oidc-callback", { detail: parsed.detail }));
+    window.dispatchEvent(new CustomEvent("rein-oidc-callback", { detail: parsed.detail }));
     return null;
   }
 
@@ -118,7 +118,7 @@ export function parsePairingUrl(raw: string): Pairing | null {
   // remote feature claims it. It carries no daemon token.
   if (parsed.kind === "connect") {
     rememberConnectPair(parsed.raw);
-    window.dispatchEvent(new CustomEvent("h4rn-connect-pair", { detail: parsed.raw }));
+    window.dispatchEvent(new CustomEvent("rein-connect-pair", { detail: parsed.raw }));
     return null;
   }
 
@@ -127,7 +127,7 @@ export function parsePairingUrl(raw: string): Pairing | null {
   // `?pair=` does in a browser; the daemon burns the secret on first use.
   if (parsed.kind === "direct") {
     rememberSecret(DIRECT_PAIRING_KEY, parsed.raw);
-    window.dispatchEvent(new CustomEvent("h4rn-direct-pair", { detail: parsed.raw }));
+    window.dispatchEvent(new CustomEvent("rein-direct-pair", { detail: parsed.raw }));
     return null;
   }
 
@@ -146,7 +146,7 @@ async function readStoredPairing(): Promise<Pairing | null> {
   try {
     const raw = (await getSecret(PAIRING_KEY)) ?? (await getSecret(TOKEN_KEY)) ?? null;
     if (!raw) return null;
-    // Older builds stored only the token in `h4rn.token`; the pairing record
+    // Older builds stored only the token in `rein.token`; the pairing record
     // is JSON. Accept either so an upgrade keeps the device connected.
     if (!raw.trimStart().startsWith("{")) {
       const daemon = new URLSearchParams(window.location.search).get("daemon");
@@ -181,7 +181,7 @@ export async function commitPairing(pairing: Pairing): Promise<void> {
   // from a dev deep link that put it in the address bar.
   try {
     window.localStorage.removeItem(TOKEN_KEY);
-    window.localStorage.removeItem("h4rn.daemon");
+    window.localStorage.removeItem("rein.daemon");
     window.localStorage.removeItem(PAIRING_KEY);
   } catch {
     // A locked-down webview has nothing to clean.
@@ -216,7 +216,7 @@ async function coldStartThread(): Promise<void> {
  * iOS holds the tap natively because there was no page to receive its event;
  * this reads it once, after {@link watchDeepLinks} has installed the listener,
  * and takes the same route a warm tap does. A tap that arrives later is
- * dispatched as `h4rn-deep-link` instead, so nothing opens twice.
+ * dispatched as `rein-deep-link` instead, so nothing opens twice.
  */
 export async function openPendingPushTap(): Promise<void> {
   const link = await nativeTakePendingPushLink();
@@ -251,7 +251,7 @@ function safeAreaStyle(): void {
   }
 
   const style = document.createElement("style");
-  style.dataset.h4rn = "mobile-safe-area";
+  style.dataset.rein = "mobile-safe-area";
   // The pairing overlay follows the system light/dark preference because the
   // Android status bar icons follow it too (MainActivity enables edge-to-edge
   // with the platform default styles). Keeping the two in sync means the clock
@@ -259,37 +259,37 @@ function safeAreaStyle(): void {
   // i18n-ignore-next-line: the CSS of a <style> element, not words
   style.textContent = `
     :root {
-      --h4rn-safe-area-top: env(safe-area-inset-top, 0px);
-      --h4rn-safe-area-right: env(safe-area-inset-right, 0px);
-      --h4rn-safe-area-bottom: env(safe-area-inset-bottom, 0px);
-      --h4rn-safe-area-left: env(safe-area-inset-left, 0px);
-      --h4rn-pair-bg: #0d1017;
-      --h4rn-pair-fg: #f3f5f9;
-      --h4rn-pair-muted: #98a2b3;
-      --h4rn-pair-faint: #667085;
-      --h4rn-pair-field-bg: #141a23;
-      --h4rn-pair-field-border: #2b3442;
-      --h4rn-pair-accent: #7ee0b8;
-      --h4rn-pair-accent-fg: #07110c;
-      --h4rn-pair-error: #ff9b9b;
-      --h4rn-page-bg: #0d1017;
+      --rein-safe-area-top: env(safe-area-inset-top, 0px);
+      --rein-safe-area-right: env(safe-area-inset-right, 0px);
+      --rein-safe-area-bottom: env(safe-area-inset-bottom, 0px);
+      --rein-safe-area-left: env(safe-area-inset-left, 0px);
+      --rein-pair-bg: #0d1017;
+      --rein-pair-fg: #f3f5f9;
+      --rein-pair-muted: #98a2b3;
+      --rein-pair-faint: #667085;
+      --rein-pair-field-bg: #141a23;
+      --rein-pair-field-border: #2b3442;
+      --rein-pair-accent: #7ee0b8;
+      --rein-pair-accent-fg: #07110c;
+      --rein-pair-error: #ff9b9b;
+      --rein-page-bg: #0d1017;
       color-scheme: light dark;
     }
     @media (prefers-color-scheme: light) {
       :root {
-        --h4rn-pair-bg: #f7f6f2;
-        --h4rn-pair-fg: #171a1f;
-        --h4rn-pair-muted: #5b6472;
-        --h4rn-pair-faint: #7a8493;
-        --h4rn-pair-field-bg: #ffffff;
-        --h4rn-pair-field-border: #d5d7d3;
-        --h4rn-pair-accent: #b45309;
-        --h4rn-pair-accent-fg: #ffffff;
-        --h4rn-pair-error: #b42318;
-        --h4rn-page-bg: #f7f6f2;
+        --rein-pair-bg: #f7f6f2;
+        --rein-pair-fg: #171a1f;
+        --rein-pair-muted: #5b6472;
+        --rein-pair-faint: #7a8493;
+        --rein-pair-field-bg: #ffffff;
+        --rein-pair-field-border: #d5d7d3;
+        --rein-pair-accent: #b45309;
+        --rein-pair-accent-fg: #ffffff;
+        --rein-pair-error: #b42318;
+        --rein-page-bg: #f7f6f2;
       }
     }
-    html, body { background: var(--h4rn-page-bg); }
+    html, body { background: var(--rein-page-bg); }
     html { -webkit-text-size-adjust: 100%; }
     /* Android 15+ draws the WebView behind the status bar. The app shell is a
        fixed-height flex column that already pads the navigation bar for the
@@ -317,7 +317,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 /** Draws the first-launch connect form; exported so a test can word-check it. */
 export function renderConnect(initialMessage?: string): void {
-  if (document.getElementById("h4rn-connect")) return;
+  if (document.getElementById("rein-connect")) return;
 
   const overlay = el(
     "div",
@@ -331,18 +331,18 @@ export function renderConnect(initialMessage?: string): void {
       "gap:18px",
       "box-sizing:border-box",
       "padding:calc(env(safe-area-inset-top, 0px) + 32px) 22px calc(env(safe-area-inset-bottom, 0px) + 22px) 22px",
-      "background:var(--h4rn-pair-bg)",
-      "color:var(--h4rn-pair-fg)",
+      "background:var(--rein-pair-bg)",
+      "color:var(--rein-pair-fg)",
       "font:15px/1.45 system-ui, -apple-system, sans-serif",
       "overflow:auto",
     ].join(";"),
   );
-  overlay.id = "h4rn-connect";
+  overlay.id = "rein-connect";
 
   const mark = el(
     "div",
-    "h4rn",
-    "font:600 13px/1 ui-monospace, monospace;letter-spacing:.28em;color:var(--h4rn-pair-accent);text-transform:lowercase",
+    "rein",
+    "font:600 13px/1 ui-monospace, monospace;letter-spacing:.28em;color:var(--rein-pair-accent);text-transform:lowercase",
   );
   const title = el(
     "h1",
@@ -351,20 +351,20 @@ export function renderConnect(initialMessage?: string): void {
   );
   const intro = el(
     "p",
-    i18n.t("pairing:phoneShell.intro", { command: "h4rnd token" }),
-    "margin:0;color:var(--h4rn-pair-muted);max-width:34rem",
+    i18n.t("pairing:phoneShell.intro", { command: "reind token" }),
+    "margin:0;color:var(--rein-pair-muted);max-width:34rem",
   );
 
   const form = el("form", undefined, "display:flex;flex-direction:column;gap:12px;max-width:34rem");
   const daemonLabel = el(
     "label",
     i18n.t("pairing:phoneShell.daemonUrl"),
-    "display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:13px;color:var(--h4rn-pair-muted)",
+    "display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:13px;color:var(--rein-pair-muted)",
   );
   const daemonInput = el(
     "input",
     undefined,
-    "box-sizing:border-box;width:100%;padding:12px 14px;border-radius:10px;border:1px solid var(--h4rn-pair-field-border);background:var(--h4rn-pair-field-bg);color:var(--h4rn-pair-fg);font:14px/1.2 ui-monospace, monospace",
+    "box-sizing:border-box;width:100%;padding:12px 14px;border-radius:10px;border:1px solid var(--rein-pair-field-border);background:var(--rein-pair-field-bg);color:var(--rein-pair-fg);font:14px/1.2 ui-monospace, monospace",
   );
   daemonInput.type = "text";
   daemonInput.inputMode = "url";
@@ -378,12 +378,12 @@ export function renderConnect(initialMessage?: string): void {
   const tokenLabel = el(
     "label",
     i18n.t("pairing:phoneShell.accessToken"),
-    "display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:13px;color:var(--h4rn-pair-muted)",
+    "display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:13px;color:var(--rein-pair-muted)",
   );
   const tokenInput = el(
     "input",
     undefined,
-    "box-sizing:border-box;width:100%;padding:12px 14px;border-radius:10px;border:1px solid var(--h4rn-pair-field-border);background:var(--h4rn-pair-field-bg);color:var(--h4rn-pair-fg);font:14px/1.2 ui-monospace, monospace",
+    "box-sizing:border-box;width:100%;padding:12px 14px;border-radius:10px;border:1px solid var(--rein-pair-field-border);background:var(--rein-pair-field-bg);color:var(--rein-pair-fg);font:14px/1.2 ui-monospace, monospace",
   );
   tokenInput.type = "password";
   tokenInput.autocapitalize = "off";
@@ -396,13 +396,13 @@ export function renderConnect(initialMessage?: string): void {
   const connect = el(
     "button",
     i18n.t("pairing:phoneShell.connect"),
-    "appearance:none;border:0;border-radius:10px;padding:12px 18px;background:var(--h4rn-pair-accent);color:var(--h4rn-pair-accent-fg);font:650 14px/1 system-ui, sans-serif;cursor:pointer",
+    "appearance:none;border:0;border-radius:10px;padding:12px 18px;background:var(--rein-pair-accent);color:var(--rein-pair-accent-fg);font:650 14px/1 system-ui, sans-serif;cursor:pointer",
   );
   connect.type = "submit";
   const scan = el(
     "button",
     i18n.t("pairing:phoneShell.scan"),
-    "appearance:none;border:1px solid var(--h4rn-pair-field-border);border-radius:10px;padding:12px 18px;background:var(--h4rn-pair-field-bg);color:var(--h4rn-pair-fg);font:650 14px/1 system-ui, sans-serif;cursor:pointer",
+    "appearance:none;border:1px solid var(--rein-pair-field-border);border-radius:10px;padding:12px 18px;background:var(--rein-pair-field-bg);color:var(--rein-pair-fg);font:650 14px/1 system-ui, sans-serif;cursor:pointer",
   );
   scan.type = "button";
   actions.append(connect, scan);
@@ -410,7 +410,7 @@ export function renderConnect(initialMessage?: string): void {
   const status = el(
     "p",
     initialMessage ?? "",
-    "margin:0;min-height:1.4em;color:var(--h4rn-pair-muted);font-size:13px;white-space:pre-wrap",
+    "margin:0;min-height:1.4em;color:var(--rein-pair-muted);font-size:13px;white-space:pre-wrap",
   );
 
   const hint = el(
@@ -419,7 +419,7 @@ export function renderConnect(initialMessage?: string): void {
       script: "scripts/mobile-android.sh run",
       reverse: "adb reverse tcp:47800 tcp:47800",
     }),
-    "margin:0;color:var(--h4rn-pair-faint);font-size:12px;max-width:34rem",
+    "margin:0;color:var(--rein-pair-faint);font-size:12px;max-width:34rem",
   );
 
   form.append(daemonLabel, tokenLabel, actions, status);
@@ -430,7 +430,7 @@ export function renderConnect(initialMessage?: string): void {
   let busy = false;
   const setStatus = (message: string, error = false): void => {
     status.textContent = message;
-    status.style.color = error ? "var(--h4rn-pair-error, #ff9b9b)" : "var(--h4rn-pair-muted)";
+    status.style.color = error ? "var(--rein-pair-error, #ff9b9b)" : "var(--rein-pair-muted)";
   };
 
   const apply = async (pairing: Pairing): Promise<void> => {
@@ -449,7 +449,7 @@ export function renderConnect(initialMessage?: string): void {
       // the client bootstrap; a connect link is handed to the app behind this
       // overlay, which is then unnecessary.
       try {
-        if (/^h4rn:\/\//i.test(raw)) {
+        if (/^rein:\/\//i.test(raw)) {
           if (isDirectPairingUrl(raw)) {
             setStatus(i18n.t("pairing:phoneShell.saving"));
             // Await the backend write: the reload starts a new page whose
@@ -502,7 +502,7 @@ export function renderConnect(initialMessage?: string): void {
           return;
         }
         // A connect/OIDC link was handed to the app behind this overlay.
-        if (/^h4rn:\/\//i.test(scanned)) {
+        if (/^rein:\/\//i.test(scanned)) {
           overlay.remove();
           return;
         }
@@ -573,7 +573,7 @@ export async function preparePlatform(
 }
 
 function watchDeepLinks(): void {
-  window.addEventListener("h4rn-deep-link", (event) => {
+  window.addEventListener("rein-deep-link", (event) => {
     const detail = (event as CustomEvent<unknown>).detail;
     if (!Array.isArray(detail)) return;
     for (const raw of detail) {
@@ -594,7 +594,7 @@ function watchDeepLinks(): void {
         // A direct pairing URI is already stored; the app behind the first-run
         // form can connect without it.
         if (peekSecret(DIRECT_PAIRING_KEY)) {
-          document.getElementById("h4rn-connect")?.remove();
+          document.getElementById("rein-connect")?.remove();
           return;
         }
       } catch (error) {

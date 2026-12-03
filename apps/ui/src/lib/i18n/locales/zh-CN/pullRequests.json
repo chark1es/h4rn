@@ -205,7 +205,7 @@
     "noRemote": "粘贴拉取请求链接。此工作区没有平台远程仓库，因此没有可选择的仓库。",
     "urlLabel": "拉取请求 URL",
     "link": "关联",
-    "invalid": "这不是 h4rn 能识别的拉取请求链接（GitHub、GitLab、Gitea、Forgejo、Bitbucket 或 Azure DevOps）。请粘贴包含编号的页面 URL。",
+    "invalid": "这不是 rein 能识别的拉取请求链接（GitHub、GitLab、Gitea、Forgejo、Bitbucket 或 Azure DevOps）。请粘贴包含编号的页面 URL。",
     "reading": "正在读取仓库…",
     "openList": "开放的拉取请求",
     "noneOpen": "{{repo}} 中没有开放的拉取请求。",

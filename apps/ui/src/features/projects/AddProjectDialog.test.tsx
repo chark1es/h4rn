@@ -39,7 +39,7 @@ const cloneState: {
 } = {
   clones: {},
   watching: null,
-  settings: { managed_root: "/home/me/h4rn", default_managed_root: "/home/me/h4rn" },
+  settings: { managed_root: "/home/me/rein", default_managed_root: "/home/me/rein" },
 };
 
 const clones = vi.hoisted(() => ({
@@ -53,7 +53,7 @@ function running(patch: Partial<ProjectClone> = {}): ProjectClone {
     clone_id: "cln_1",
     host: "host_box",
     url: "https://github.com/torvalds/linux.git",
-    path: "/home/me/h4rn/linux",
+    path: "/home/me/rein/linux",
     state: "running",
     stage: "receiving",
     stage_percent: 45,
@@ -163,7 +163,7 @@ describe("AddProjectDialog clone", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Repository" }), {
       target: { value: "torvalds/linux" },
     });
-    expect(screen.getByText("Clones into /home/me/h4rn/linux.")).toBeDefined();
+    expect(screen.getByText("Clones into /home/me/rein/linux.")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Clone" }));
 
     await waitFor(() =>

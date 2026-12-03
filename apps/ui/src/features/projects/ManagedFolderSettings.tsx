@@ -5,7 +5,7 @@ import { useApp } from "@/lib/store/appStore";
 import { cloneErrorText, loadProjectSettings, saveManagedRoot, useClones } from "./cloneStore";
 import { shortPath, useProjects } from "./store";
 
-/** Where repositories cloned by URL go on this machine (`~/h4rn` by default). */
+/** Where repositories cloned by URL go on this machine (`~/rein` by default). */
 export function ManagedFolderSettings() {
   const { t } = useTranslation(["settings", "common"]);
   const online = useApp((state) => state.connection.status === "online");
@@ -29,7 +29,7 @@ export function ManagedFolderSettings() {
 
   const dirty = settings !== null && draft.trim() !== saved;
   const disabled = !online || settings === null || loading || saving;
-  const fallback = settings ? shortPath(settings.default_managed_root, home) : "~/h4rn";
+  const fallback = settings ? shortPath(settings.default_managed_root, home) : "~/rein";
 
   return (
     <div className="q-group">

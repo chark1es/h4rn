@@ -5,7 +5,7 @@
  */
 export type PairingClaimRequest = { 
 /**
- * Scanned `h4rn://pair?...` payload.
+ * Scanned `rein://pair?...` payload.
  */
 payload: string, 
 /**

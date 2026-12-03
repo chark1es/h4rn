@@ -1,5 +1,5 @@
 import type { Attachment, BlobInfo } from "@/gen";
-import type { H4rnClient } from "@/lib/client/client";
+import type { ReinClient } from "@/lib/client/client";
 import { toProtoError } from "@/lib/client/errors";
 import { formatNumber, i18n } from "@/lib/i18n";
 
@@ -181,7 +181,7 @@ export class AttachmentUploader {
   private readonly ackWaiters = new Map<string, () => void>();
 
   constructor(
-    private readonly client: H4rnClient,
+    private readonly client: ReinClient,
     readonly file: File,
   ) {
     this.snapshot = createUploadSnapshot(file.size);

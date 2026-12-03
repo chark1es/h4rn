@@ -57,7 +57,7 @@ describe("Settings → Appearance → Language", () => {
     expect(screen.getByRole("combobox", { name: "表示言語: 日本語" })).toBeTruthy();
     expect(screen.getByRole("main", { name: "設定" })).toBeTruthy();
     expect(document.documentElement.lang).toBe("ja");
-    expect(window.localStorage.getItem("h4rn.locale")).toBe("ja");
+    expect(window.localStorage.getItem("rein.locale")).toBe("ja");
 
     // Every language re-renders the same page in place.
     for (const [locale, title] of [

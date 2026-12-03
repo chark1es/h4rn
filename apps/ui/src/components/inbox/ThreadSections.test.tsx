@@ -169,7 +169,7 @@ describe("the phone inbox's sections", () => {
       fireEvent.click(screen.getByRole("button", { name: /^Settled\s*1/ }));
     });
     expect(titles().some((row) => row.includes("Settled work"))).toBe(true);
-    expect(window.localStorage.getItem("h4rn.threads")).toContain('"settled":true');
+    expect(window.localStorage.getItem("rein.threads")).toContain('"settled":true');
   });
 
   it("keeps the open thread visible in a closed section", () => {

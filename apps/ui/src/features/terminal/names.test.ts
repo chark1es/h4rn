@@ -18,7 +18,7 @@ describe("shellName", () => {
 
 describe("shortPath", () => {
   it.each([
-    ["/home/ada/code/h4rn", "~/code/h4rn"],
+    ["/home/ada/code/rein", "~/code/rein"],
     ["/Users/ada", "~"],
     ["C:\\Users\\Ada\\code", "~\\code"],
     ["d:/users/ada/src", "~/src"],

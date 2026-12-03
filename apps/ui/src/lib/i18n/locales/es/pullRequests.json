@@ -211,7 +211,7 @@
     "noRemote": "Pega un enlace a un pull request. Este espacio de trabajo no tiene remoto de forja, así que no hay repositorio del que elegir.",
     "urlLabel": "URL del pull request",
     "link": "Vincular",
-    "invalid": "Ese no es un enlace de pull request que h4rn pueda leer (GitHub, GitLab, Gitea, Forgejo, Bitbucket o Azure DevOps). Pega la URL de la página, con el número.",
+    "invalid": "Ese no es un enlace de pull request que rein pueda leer (GitHub, GitLab, Gitea, Forgejo, Bitbucket o Azure DevOps). Pega la URL de la página, con el número.",
     "reading": "Leyendo el repositorio…",
     "openList": "Pull requests abiertos",
     "noneOpen": "No hay pull requests abiertos en {{repo}}.",

@@ -1,0 +1,361 @@
+//! The per-host rein daemon.
+//!
+//! The daemon owns every behaviour behind the UI (ADR-001): it runs harness
+//! sessions, projects their events through the `rein-core` lifecycle into the
+//! local SQLite journal (ADR-003), and serves one typed WebSocket contract to
+//! every client. Machine-specific concerns — the access token, WSL host
+//! inventory, harness detection, process supervision — live here rather than in
+//! the wire contract.
+//!
+//! Phase 1b ships:
+//! - config, CLI (`serve`, `token`, `doctor`, `service`, `update`) and
+//!   data-directory defaults;
+//! - 256-bit local access-token authentication for the WebSocket upgrade;
+//! - `GET /healthz` and `GET /ws`;
+//! - Hello, ListHosts, ListThreads, GetThread, CreateThread, SendMessage,
+//!   Interrupt, RespondApproval, SetThreadTab, SetThreadRuntimeMode,
+//!   SetThreadModel, SetThreadReasoningEffort, SetThreadFast, Snooze and
+//!   Subscribe;
+//! - a thread manager with live harness sessions, durable replay and a
+//!   background placement ticker;
+//! - per-connection bounded queues with resume hints, and graceful shutdown.
+
+#![deny(missing_docs)]
+
+pub mod account_limits;
+pub mod acp_agents;
+pub mod alerts;
+pub mod auth;
+pub mod blobs;
+pub mod chats;
+pub mod cli;
+pub mod config;
+pub mod daemon;
+pub mod doctor;
+pub mod forge;
+pub mod fs;
+pub mod git_actions;
+pub mod guest;
+pub mod handoff;
+pub mod harness_models;
+pub mod harness_versions;
+pub mod harnesses;
+pub mod hosts;
+pub mod import;
+pub mod issue_links;
+pub mod journal;
+pub mod linear;
+pub mod mcp;
+pub mod mcp_peers;
+pub mod mcp_server;
+pub mod network_access;
+pub mod pr_links;
+pub mod projects;
+pub mod provider_switch;
+pub mod remote;
+pub mod rewind;
+pub mod schedules;
+pub mod secrets;
+pub mod server;
+pub mod service;
+pub mod subagents;
+pub mod supervisor;
+pub mod terminal;
+pub mod text_generation;
+pub mod thread_lifecycle;
+pub mod thread_starts;
+pub mod threads;
+pub mod update;
+pub mod worktrees;
+
+pub use cli::{Cli, Command};
+pub use config::Config;
+pub use daemon::{BoundDaemon, Daemon, DaemonBuilder};
+
+use crate::auth::TokenStore;
+
+/// Daemon application version.
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// Initializes `tracing` with the configured filter.
+pub fn init_tracing(log_level: &str) {
+    let filter = tracing_subscriber::EnvFilter::try_new(log_level)
+        .or_else(|_| tracing_subscriber::EnvFilter::try_from_default_env())
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("rein_daemon=info"));
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+}
+
+/// Runs one CLI command.
+pub async fn run(config: Config, command: Command) -> anyhow::Result<()> {
+    match command {
+        Command::Serve => daemon::serve(config).await,
+        Command::Token { rotate } => {
+            let tokens = TokenStore::new(&config.data_dir);
+            let token = if rotate {
+                tokens.rotate()?
+            } else {
+                tokens.load_or_create()?
+            };
+            // stdout is the token alone so scripts can capture it.
+            println!("{token}");
+            Ok(())
+        }
+        Command::Doctor => doctor::run(&config).await,
+        Command::Login {
+            connect,
+            provider,
+            name,
+        } => login(&config, &connect, &provider, name.as_deref()).await,
+        Command::Logout => logout(&config).await,
+        Command::Pair {
+            direct,
+            label,
+            scopes,
+        } => pair(&config, direct, label, scopes).await,
+        Command::Service { command } => service::run(&config, command),
+        Command::Update {
+            check,
+            version,
+            rollback,
+            force,
+        } => {
+            update::run(
+                &config,
+                update::UpdateOptions {
+                    check,
+                    version,
+                    rollback,
+                    force,
+                },
+            )
+            .await
+        }
+    }
+}
+
+/// Loads (or creates) the daemon's transport identity.
+fn daemon_identity(config: &Config) -> anyhow::Result<rein_transport::keys::DeviceIdentity> {
+    config.ensure_data_dir()?;
+    rein_transport::keys::load_or_create(&rein_transport::keys::FileKeyStore::new(
+        config.transport_identity_path(),
+    ))
+    .map_err(|error| anyhow::anyhow!("load the transport identity: {error}"))
+}
+
+/// The connect client the CLI commands use: the transport identity's Noise key
+/// is registered, the separate connect identity signs.
+fn connect_client(config: &Config) -> anyhow::Result<remote::ConnectClient> {
+    let identity = daemon_identity(config)?;
+    let proof_key = remote::ProofKey::load(
+        config.connect_identity_path(),
+        &config.transport_identity_path(),
+    )?;
+    remote::ConnectClient::new(&config.data_dir, identity, proof_key)
+}
+
+/// Signs the daemon in with a device authorization grant.
+async fn login(
+    config: &Config,
+    connect: &str,
+    provider: &str,
+    machine_name: Option<&str>,
+) -> anyhow::Result<()> {
+    let client = connect_client(config)?;
+    println!("Requesting a device code from {connect} ...");
+    let outcome = client
+        .login(connect, provider, machine_name, |summary| {
+            println!();
+            println!("  Open:  {}", summary.verification_uri);
+            if let Some(complete) = &summary.verification_uri_complete {
+                println!("  Or:    {complete}");
+            }
+            println!("  Code:  {}", summary.user_code);
+            println!();
+            println!(
+                "Waiting for approval (code expires in {}s) ...",
+                summary.expires_in
+            );
+        })
+        .await?;
+
+    println!();
+    match &outcome.email {
+        Some(email) => println!("Signed in as {email}."),
+        None => println!("Signed in."),
+    }
+    println!("  device:  {}", outcome.device_id);
+    println!("  machine: {}", outcome.machine_id);
+
+    // Register this machine's hosts and address candidates now, so a client
+    // sees them before the next `serve`. A failure is only a warning: the
+    // daemon republishes on startup.
+    let inventory = crate::hosts::HostInventory::detect(std::sync::Arc::new(
+        crate::harnesses::StaticHarnessCatalog::new(),
+    ));
+    if let Err(error) = client
+        .update_hosts(crate::daemon::machine_hosts(&inventory))
+        .await
+    {
+        eprintln!("warning: could not publish hosts: {error}");
+    }
+    let candidates = remote::advertised_addresses(config, Some(connect));
+    if let Err(error) = client.update_addresses(candidates).await {
+        eprintln!("warning: could not publish addresses: {error}");
+    }
+    println!();
+    println!("Start `reind serve` to come online, then run `reind pair`.");
+    Ok(())
+}
+
+/// Revokes the daemon's connect session and forgets it locally.
+async fn logout(config: &Config) -> anyhow::Result<()> {
+    let client = connect_client(config)?;
+    if !client.is_logged_in() {
+        println!("This daemon is not signed in to rein-connect.");
+        return Ok(());
+    }
+    client.logout().await?;
+    println!("Signed out of rein-connect and removed the local session.");
+    Ok(())
+}
+
+/// Prints a pairing QR for a new device.
+async fn pair(
+    config: &Config,
+    direct: bool,
+    label: Option<String>,
+    scopes: Vec<rein_protocol::PairScope>,
+) -> anyhow::Result<()> {
+    if direct {
+        return direct_pair(config, label, scopes);
+    }
+    let client = connect_client(config)?;
+    if !client.is_logged_in() {
+        anyhow::bail!(
+            "not signed in to rein-connect; run `reind login --connect <url>` or use `--direct`"
+        );
+    }
+    let response = client
+        .create_pairing((!scopes.is_empty()).then_some(scopes))
+        .await?;
+    println!("Scan this code with the rein app to pair a device:");
+    println!();
+    println!("{}", remote::render_qr(&response.qr)?);
+    println!();
+    println!("  {}", response.qr);
+    println!();
+    let code = &response.short_code;
+    println!(
+        "Or type this code in the app: {}-{}",
+        &code[..4],
+        &code[4..]
+    );
+    let granted: Vec<&str> = response
+        .pairing
+        .scopes
+        .iter()
+        .map(|scope| scope.as_str())
+        .collect();
+    println!("  Grants: {}", granted.join(", "));
+    println!(
+        "  Expires {}",
+        response.pairing.expires_at.format("%Y-%m-%d %H:%M:%S UTC")
+    );
+    Ok(())
+}
+
+/// The scopes a direct pairing grants: `view` and `approve` when none were
+/// requested, otherwise exactly the requested ones plus the always-held `view`.
+///
+/// A LAN/tailnet window is short but a QR can be photographed, so terminal,
+/// files and admin authority must be asked for explicitly.
+pub fn direct_scopes(requested: &[rein_protocol::PairScope]) -> Vec<rein_protocol::PairScope> {
+    if requested.is_empty() {
+        rein_protocol::PairScope::MINIMAL.to_vec()
+    } else {
+        rein_protocol::PairScope::normalize(requested.iter().copied())
+    }
+}
+
+/// Writes a LAN/Tailscale pairing for a daemon that is not signed in.
+fn direct_pair(
+    config: &Config,
+    label: Option<String>,
+    scopes: Vec<rein_protocol::PairScope>,
+) -> anyhow::Result<()> {
+    use crate::remote::pairing::{
+        DEFAULT_DIRECT_TTL_SECS, DirectPairingFile, direct_payload, expiry_hint,
+        write_direct_pairing,
+    };
+
+    config.ensure_data_dir()?;
+    // A direct QR points at the network listener; without it the address would
+    // be a dead end. Say so instead of printing an unusable QR.
+    if !config.network_access_enabled() {
+        anyhow::bail!(
+            "network access is off, so no device can reach this daemon directly; \
+             run `reind serve --network-access on` (or enable it in Settings → Remote), then retry"
+        );
+    }
+    let identity = daemon_identity(config)?;
+    let endpoints = remote::advertised_addresses(config, None);
+    if endpoints.is_empty() {
+        anyhow::bail!(
+            "no network address found to advertise; connect this machine to a LAN or tailnet, \
+             or pass --extra-bind, then retry"
+        );
+    }
+    let label = label.or_else(|| Some(crate::hosts::hostname()));
+    let psk: [u8; rein_transport::keys::KEY_LEN] = rand::random();
+    let expires_at = chrono::Utc::now().timestamp() + DEFAULT_DIRECT_TTL_SECS;
+    let pairing = DirectPairingFile {
+        psk: hex::encode(psk),
+        expires_at,
+        endpoints: endpoints.clone(),
+        label: label.clone(),
+        scopes: direct_scopes(&scopes),
+    };
+    let path = write_direct_pairing(&config.data_dir, &pairing)?;
+    let payload = direct_payload(&endpoints, identity.public().noise_public, psk, label)?;
+    let uri = payload.encode();
+
+    println!("Direct pairing opened until {}.", expiry_hint(expires_at));
+    println!();
+    println!("{}", remote::render_qr(&uri)?);
+    println!();
+    println!("  {uri}");
+    println!();
+    println!("  Endpoints: {}", endpoints.join(", "));
+    let granted: Vec<&str> = pairing.scopes.iter().map(|scope| scope.as_str()).collect();
+    println!("  Grants:    {}", granted.join(", "));
+    println!("  State:     {}", path.display());
+    println!("A running daemon picks this up within a couple of seconds.");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rein_protocol::PairScope;
+
+    #[test]
+    fn version_is_not_empty() {
+        assert!(!super::version().is_empty());
+    }
+
+    #[test]
+    fn a_direct_pairing_honours_requested_scopes() {
+        // Previously `--scope` was dropped and a direct pairing was always full.
+        assert_eq!(
+            super::direct_scopes(&[PairScope::Files]),
+            vec![PairScope::View, PairScope::Files]
+        );
+        // Without `--scope` the QR grants read and reply only; widening it
+        // needs an explicit `--scope`.
+        assert_eq!(
+            super::direct_scopes(&[]),
+            vec![PairScope::View, PairScope::Approve]
+        );
+    }
+}

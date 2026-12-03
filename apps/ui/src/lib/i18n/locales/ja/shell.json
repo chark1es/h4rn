@@ -21,7 +21,7 @@
     "nothingRunning": "何も実行されていません。",
     "stillStarting": "{{host}} でまだ開始中です。",
     "stillStartingHint": "ブランチの取得には数分かかることがあります。準備ができるとスレッドがここで開きます。もう一度開始する必要はありません。",
-    "stillStartingOfflineHint": "開始中に接続が切れました。再接続すると h4rn がサーバーにもう一度確認します。もう一度開始する必要はありません。"
+    "stillStartingOfflineHint": "開始中に接続が切れました。再接続すると rein がサーバーにもう一度確認します。もう一度開始する必要はありません。"
   },
   "phoneIde": {
     "title": "IDE はデスクトップ向けの表示です。",
@@ -131,20 +131,20 @@
     "unreachable": "アップデートサーバーに接続できませんでした。",
     "downloading": "アップデートをダウンロード中…",
     "downloadingPercent": "アップデートをダウンロード中… {{percent}}",
-    "available": "h4rn {{version}} が利用可能です",
-    "ready": "h4rn {{version}} の準備ができました",
+    "available": "rein {{version}} が利用可能です",
+    "ready": "rein {{version}} の準備ができました",
     "restart": "再起動してアップデート",
     "restarting": "再起動してアップデートしています…",
     "download": "ダウンロード",
-    "downloadFailed": "h4rn {{version}} をダウンロードできませんでした",
-    "installFailed": "h4rn {{version}} をインストールできませんでした",
+    "downloadFailed": "rein {{version}} をダウンロードできませんでした",
+    "installFailed": "rein {{version}} をインストールできませんでした",
     "notApplied": "アップデート {{version}} はインストールされませんでした",
-    "notesTitle": "h4rn {{version}} の新機能",
+    "notesTitle": "rein {{version}} の新機能",
     "toastBody": "準備ができたら再起動してアップデートしてください。",
     "toastAction": "再起動",
     "confirmTitle": "再起動してアップデートしますか？",
-    "confirmBody_other": "{{count, number}} 件のスレッドが実行中です。再起動するとそのターンは停止し、h4rn は {{version}} で再起動します。",
-    "confirmBodyUnknown": "このコンピューターで実行中のエージェントは停止し、h4rn は {{version}} で再起動します。",
+    "confirmBody_other": "{{count, number}} 件のスレッドが実行中です。再起動するとそのターンは停止し、rein は {{version}} で再起動します。",
+    "confirmBodyUnknown": "このコンピューターで実行中のエージェントは停止し、rein は {{version}} で再起動します。",
     "confirmAction": "再起動"
   },
   "errors": {
@@ -162,7 +162,7 @@
     },
     "accountLimitsUnsupported": {
       "message": "このデーモンはアカウントの上限を読み取れません。",
-      "hint": "そのマシンの h4rn を更新すると、各アカウントの残量を確認できます。"
+      "hint": "そのマシンの rein を更新すると、各アカウントの残量を確認できます。"
     },
     "requestTimeout": {
       "message": "デーモンが {{seconds, number}} 秒以内に `{{request}}` に応答しませんでした。",
@@ -254,7 +254,7 @@
     },
     "helloUnexpected": {
       "message": "デーモンが hello に予期しない応答を返しました。",
-      "hint": "両側の h4rn を更新してください。"
+      "hint": "両側の rein を更新してください。"
     },
     "helloFailed": {
       "message": "hello ハンドシェイクが完了しませんでした。",
@@ -266,7 +266,7 @@
     },
     "notJson": {
       "message": "デーモンが JSON ではないフレームを送信しました。",
-      "hint": "両側の h4rn を更新してください。接続は再試行されます。"
+      "hint": "両側の rein を更新してください。接続は再試行されます。"
     },
     "closed": {
       "message": "デーモンが接続を閉じました。",
@@ -290,7 +290,7 @@
     },
     "unreadable": {
       "message": "デーモンがクライアントで読み取れない内容を返しました。",
-      "hint": "もう一度お試しください。解決しない場合は h4rn を更新してください。"
+      "hint": "もう一度お試しください。解決しない場合は rein を更新してください。"
     },
     "noHost": {
       "message": "デーモンはまだホストを報告していません。",
@@ -319,7 +319,7 @@
     "interrupted": "停止：ターンが中断されました。",
     "tokenLimit": "停止：エージェントがトークン上限に達しました。",
     "turnLimit": "停止：エージェントがターンの上限に達しました。",
-    "hostOffline": "オフライン：h4rn からホストに接続できなくなりました。"
+    "hostOffline": "オフライン：rein からホストに接続できなくなりました。"
   },
   "secureStorage": {
     "requestFailed": "IndexedDB の要求に失敗しました。",

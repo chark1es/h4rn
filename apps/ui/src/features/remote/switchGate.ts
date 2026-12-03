@@ -18,7 +18,7 @@
 import type { MachineSummary } from "@/gen";
 import { machineEnabled } from "@/lib/host-switch";
 
-const OFF_KEY = "h4rn.remote.switched-off";
+const OFF_KEY = "rein.remote.switched-off";
 
 /** How long a dial waits for the first machine read before using the cache. */
 export const FIRST_READ_WAIT_MS = 6_000;

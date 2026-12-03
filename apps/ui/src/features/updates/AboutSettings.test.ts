@@ -32,7 +32,7 @@ afterEach(async () => {
 describe("aboutStatus", () => {
   it("says a download is ready", async () => {
     await setLocalePreference("en");
-    expect(aboutStatus(state(), null)).toBe("h4rn 1.1.0 is downloaded and ready to install");
+    expect(aboutStatus(state(), null)).toBe("rein 1.1.0 is downloaded and ready to install");
   });
 
   it("says an update did not install from startup, also when the check failed", async () => {
@@ -54,7 +54,7 @@ describe("aboutStatus", () => {
   it("names the newer release that did not download while the older one stays ready", async () => {
     await setLocalePreference("en");
     expect(aboutStatus(state({ availableVersion: "1.2.0", errorContext: "download" }), null)).toBe(
-      "h4rn 1.2.0 did not download",
+      "rein 1.2.0 did not download",
     );
   });
 });

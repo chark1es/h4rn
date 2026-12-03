@@ -38,12 +38,12 @@ pub async fn daemon_endpoints(
 /// Opens an http(s) or mailto link in the user's default application.
 ///
 /// The allowlist is deliberate: the view must not be able to launch arbitrary
-/// schemes (`file:`, `h4rn:`) through the shell.
+/// schemes (`file:`, `rein:`) through the shell.
 #[tauri::command]
 pub fn open_external(app: AppHandle, url: String) -> Result<(), String> {
     let parsed = tauri::Url::parse(&url).map_err(|_| "the link is not a valid URL".to_owned())?;
     if !matches!(parsed.scheme(), "http" | "https" | "mailto") {
-        return Err("only http, https and mailto links can be opened from h4rn".to_owned());
+        return Err("only http, https and mailto links can be opened from rein".to_owned());
     }
     app.opener()
         .open_url(parsed.as_str().to_owned(), None::<String>)
@@ -110,7 +110,7 @@ pub async fn auth_loopback(
         return Err("the sign-in callback used an unexpected path".to_owned());
     }
 
-    let body = "<!doctype html><meta charset=\"utf-8\"><title>h4rn</title><body style=\"font:14px system-ui;padding:40px\">Signed in. You can close this tab and return to h4rn.</body>";
+    let body = "<!doctype html><meta charset=\"utf-8\"><title>rein</title><body style=\"font:14px system-ui;padding:40px\">Signed in. You can close this tab and return to rein.</body>";
     let response = format!(
         "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
         body.len(),

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { McpRequest, McpServerView, ResponseBody } from "@/gen";
-import { H4rnRequestError, protoError } from "@/lib/client/errors";
+import { protoError, ReinRequestError } from "@/lib/client/errors";
 import { setLocalePreference } from "@/lib/i18n";
 import { getState, store } from "@/lib/store/appStore";
 import { lastToast } from "@/test/toasts";
@@ -58,7 +58,7 @@ describe("MCP store", () => {
   it("keeps a failed list's error as sent and names the request as a kind", async () => {
     setMcpRequesterForTests(() =>
       Promise.reject(
-        new H4rnRequestError(protoError("internal", "hub is restarting", "Try again shortly.")),
+        new ReinRequestError(protoError("internal", "hub is restarting", "Try again shortly.")),
       ),
     );
 
@@ -135,7 +135,7 @@ describe("MCP store", () => {
     await loadMcpServers();
     setMcpRequesterForTests(() =>
       Promise.reject(
-        new H4rnRequestError(protoError("internal", "The hub did not answer.", "Try again.")),
+        new ReinRequestError(protoError("internal", "The hub did not answer.", "Try again.")),
       ),
     );
 
@@ -155,7 +155,7 @@ describe("MCP store", () => {
     setMcpRequesterForTests(() => ok({ type: "mcp_servers", servers: [server()] }));
     await loadMcpServers();
     setMcpRequesterForTests(() =>
-      Promise.reject(new H4rnRequestError(protoError("conflict", "In use.", "Stop it first."))),
+      Promise.reject(new ReinRequestError(protoError("conflict", "In use.", "Stop it first."))),
     );
     await setLocalePreference("ja");
     try {
@@ -172,7 +172,7 @@ describe("MCP store", () => {
     setMcpRequesterForTests(() => ok({ type: "mcp_servers", servers: [server()] }));
     await loadMcpServers();
     setMcpRequesterForTests(() =>
-      Promise.reject(new H4rnRequestError(protoError("conflict", "In use.", null))),
+      Promise.reject(new ReinRequestError(protoError("conflict", "In use.", null))),
     );
 
     const removed = await removeMcpServer("playwright");

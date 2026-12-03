@@ -26,7 +26,7 @@ import type {
   WorktreeRequest,
 } from "@/gen";
 import { isTurnRunning } from "@/lib/agent";
-import type { H4rnClient } from "@/lib/client/client";
+import type { ReinClient } from "@/lib/client/client";
 import { outcomeUnknown } from "@/lib/client/client";
 import { createClientFromEnv, readBootConfig } from "@/lib/client/config";
 import { clientSource, toProtoError } from "@/lib/client/errors";
@@ -144,7 +144,7 @@ export type UiState = {
   layout: LayoutState;
 };
 
-const LAYOUT_KEY = "h4rn.layout";
+const LAYOUT_KEY = "rein.layout";
 const DEFAULT_LAYOUT: LayoutState = {
   sidebarOpen: true,
   sidebarWidth: 288,
@@ -299,7 +299,7 @@ const initialTheme = (): Theme => {
   const config = readBootConfig();
   if (config.theme) return config.theme;
   try {
-    const stored = window.localStorage.getItem("h4rn.theme");
+    const stored = window.localStorage.getItem("rein.theme");
     if (stored === "light" || stored === "dark" || stored === "system") return stored;
   } catch {
     // localStorage may be unavailable in a locked-down webview.
@@ -436,7 +436,7 @@ export function applyTheme(theme: Theme): void {
 
 export function setTheme(theme: Theme): void {
   try {
-    window.localStorage.setItem("h4rn.theme", theme);
+    window.localStorage.setItem("rein.theme", theme);
   } catch {
     // Non-fatal: the theme still applies for this session.
   }
@@ -702,7 +702,7 @@ export function setPanelTab(panelTab: PanelTab): void {
 }
 
 /** The custom event a phone listens for to open the preview sheet. */
-export const PREVIEW_EVENT = "h4rn:preview";
+export const PREVIEW_EVENT = "rein:preview";
 
 /**
  * Opens one HTML file in the Preview tab.
@@ -838,10 +838,10 @@ export function takePendingIdePath(): string | null {
 // Connection bootstrap
 // ---------------------------------------------------------------------------
 
-let client: H4rnClient | null = null;
+let client: ReinClient | null = null;
 let started = false;
 let windowHooked = false;
-const clientListeners = new Set<(client: H4rnClient) => void>();
+const clientListeners = new Set<(client: ReinClient) => void>();
 
 /**
  * Notifies whenever the transport client is created or replaced.
@@ -850,12 +850,12 @@ const clientListeners = new Set<(client: H4rnClient) => void>();
  * bound to the previous connection (such as the workspace watch) has to move
  * to the new one. Listeners run before the new client starts.
  */
-export function onClientChange(listener: (client: H4rnClient) => void): () => void {
+export function onClientChange(listener: (client: ReinClient) => void): () => void {
   clientListeners.add(listener);
   return () => clientListeners.delete(listener);
 }
 
-export function getClient(): H4rnClient {
+export function getClient(): ReinClient {
   if (!client) {
     client = createClientFromEnv();
     for (const listener of [...clientListeners]) listener(client);
@@ -1032,7 +1032,7 @@ export function startConnection(): void {
     });
     // A warm direct-pairing deep link stored its URI in the secret store; the
     // transport is chosen at client construction, so rebuild it.
-    window.addEventListener("h4rn-direct-pair", () => {
+    window.addEventListener("rein-direct-pair", () => {
       restartConnection();
     });
   }

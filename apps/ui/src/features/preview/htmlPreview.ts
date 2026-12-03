@@ -4,7 +4,7 @@
  * The preview never loads a page from the daemon as a URL. The HTML is read as
  * text, everything it needs from the workspace is inlined, and the result is
  * rendered in a sandboxed iframe. In a packaged shell the prepared document is
- * served from the shell's own `h4rn-preview` origin (so the page's scripts are
+ * served from the shell's own `rein-preview` origin (so the page's scripts are
  * not blocked by the window's `script-src 'self'`); in the browser build it is
  * rendered through `srcdoc`. Either way:
  *
@@ -62,7 +62,7 @@ export const PREVIEW_MAX_DOCUMENT_BYTES = PREVIEW_MAX_TEXT_BYTES;
  * The largest asset the daemon embeds as base64 in one response (360 KiB).
  *
  * Keep in step with `MAX_INLINE_BYTES` in
- * `crates/h4rn-daemon/src/fs/paths.rs`. Base64 makes that 480 KiB, which still
+ * `crates/rein-daemon/src/fs/paths.rs`. Base64 makes that 480 KiB, which still
  * fits the secure transport's 512 KiB frame once the JSON envelope is added.
  */
 export const PREVIEW_MAX_ASSET_BYTES = 360 * 1024;
@@ -767,7 +767,7 @@ export function previewBridge(token: string): string {
   // the CSP, which makes browsers ignore `'unsafe-inline'`; this script would
   // then never run, and the panel shows an honest notice instead of a page
   // that silently lost its scripts.
-  return `<script>(function(){var token=${JSON.stringify(safe)};parent.postMessage({type:"h4rn:preview-ready",token:token},"*");document.addEventListener("click",function(event){var node=event.target;while(node&&node.tagName!=="A"){node=node.parentNode}if(!node)return;var href=node.getAttribute("href")||"";if(!href||href.charAt(0)==="#")return;event.preventDefault();parent.postMessage({type:"h4rn:preview-open",token:token,href:href},"*")},true);document.addEventListener("submit",function(event){event.preventDefault()},true)})();</script>`;
+  return `<script>(function(){var token=${JSON.stringify(safe)};parent.postMessage({type:"rein:preview-ready",token:token},"*");document.addEventListener("click",function(event){var node=event.target;while(node&&node.tagName!=="A"){node=node.parentNode}if(!node)return;var href=node.getAttribute("href")||"";if(!href||href.charAt(0)==="#")return;event.preventDefault();parent.postMessage({type:"rein:preview-open",token:token,href:href},"*")},true);document.addEventListener("submit",function(event){event.preventDefault()},true)})();</script>`;
 }
 
 /**

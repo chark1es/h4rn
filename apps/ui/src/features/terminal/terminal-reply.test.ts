@@ -997,7 +997,7 @@ const RESYNC_FUZZ_SEEDS = Array.from({ length: 500 }, (_, index) => index);
  * The leading `ESC[0m` matters: xterm's reset keeps the escape parser, so a
  * chunk that ended inside an OSC or DCS query is completed by these bytes.
  */
-const RESYNC_SNAPSHOT = bytes("\x1b[0m\x1b[Hh4rn$ ls\x1b[0m");
+const RESYNC_SNAPSHOT = bytes("\x1b[0m\x1b[Hrein$ ls\x1b[0m");
 
 /** A small deterministic PRNG (mulberry32). */
 function seededRandom(seed: number): () => number {

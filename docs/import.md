@@ -1,11 +1,11 @@
 # Importing Claude Code and Codex conversations
 
-h4rn can read the conversations Claude Code and Codex already saved on this
+rein can read the conversations Claude Code and Codex already saved on this
 machine and turn them into threads. An imported thread keeps its transcript,
 title, harness, model and working folder; its first new message starts a real
 session so you can carry on where you left off.
 
-Nothing here writes to the harnesses' folders. h4rn only reads their transcripts,
+Nothing here writes to the harnesses' folders. rein only reads their transcripts,
 and removing an imported thread never touches them.
 
 ## Where conversations come from
@@ -33,7 +33,7 @@ under the main checkout's project: the association is saved with the thread, so
 it survives a restart.
 
 The import list is built from what was actually found. An empty list means no
-transcripts are there — h4rn never invents placeholders.
+transcripts are there — rein never invents placeholders.
 
 ## What is read from each conversation
 
@@ -98,12 +98,12 @@ reached.
 **Add project → Import** lists what was found. Git repositories active in the last
 30 days with at least three conversations are checked already; **Review all**
 shows everything, with **Select all** and **Select none**. A project that is
-already in h4rn is not checked again.
+already in rein is not checked again.
 
 Starting an import adds any project that is new and creates one thread per
 conversation. Each source file's identity (its session id, or its path with size
 and content fingerprint when it names none) is recorded, so running the import
-again only adds conversations h4rn has not seen. The stored identity names the
+again only adds conversations rein has not seen. The stored identity names the
 kind of claim it is — `session:` before a session id, `path:` before a file — so
 a session id that is spelled exactly like a path key still counts as the session
 it is. A database written before kinds were stored is upgraded once, inside one
@@ -127,7 +127,7 @@ thread. Progress appears in the dialog, with any limit a scan hit, and the impor
 runs in the daemon, so you can close the dialog or leave the view; reopening it
 shows the current counts. Imported threads land in Done without raising a hand,
 with each message's original time, and a restart restores that finished state
-and sorts the thread by its newest imported message rather than the moment h4rn
+and sorts the thread by its newest imported message rather than the moment rein
 wrote it.
 
 A long replay crosses a paired connection without shortening anything: the
@@ -149,13 +149,13 @@ An imported thread has no live session. Its first new message starts one, in the
 conversation's original working folder:
 
 1. **Native resume first.** When the transcript records a session id the harness
-   can resume, h4rn asks the harness to resume it (`--resume` for Claude Code,
+   can resume, rein asks the harness to resume it (`--resume` for Claude Code,
    `thread/resume` for Codex). That resume is spent once the session starts:
    after that the thread continues on its own live session, so a later startup
    that dies before reporting a session fails that turn as any other thread
    would instead of replaying the imported history over the turns made here.
 2. **Handoff when that fails.** If the harness cannot find or resume the saved
-   session, h4rn retries the same turn with a bounded handoff of the saved
+   session, rein retries the same turn with a bounded handoff of the saved
    history followed by your exact request. Your new message is never shortened.
    A harness that reports success and then exits before it reports a session —
    Claude Code's real behaviour for a bad `--resume` — is treated the same way:
@@ -171,7 +171,7 @@ is not history either: every queued prompt is left out by its recorded id, so it
 arrives once, as its own turn. An import with no session id to resume owes this
 history from its first turn, even when the new session reports its own id before
 the first prompt is delivered. The handoff is bounded in UTF-8 bytes: 16,000
-by default, clamped to 1,024–64,000. Set `H4RN_HANDOFF_BYTES` on the daemon to
+by default, clamped to 1,024–64,000. Set `REIN_HANDOFF_BYTES` on the daemon to
 choose a different size.
 A row imported by an older daemon, with no native resume and no durable handoff
 flag, gets that flag backfilled on the first restart, so its history is not lost
@@ -185,20 +185,20 @@ serialised, the lead-in and your new request — so the saved history never push
 your request past it. The newest messages fill the budget from the end, and once
 one does not fit the handoff stops there rather than skipping it for an older
 one, so the continuation never has a hole where the omitted turns were. The
-history is read from the thread's journaled messages, the one copy h4rn keeps
+history is read from the thread's journaled messages, the one copy rein keeps
 (the imported origin holds only the source facts), so the handoff still works
 after a restart without a second transcript being stored. Once the retry opens a
 session, later messages resume that session normally.
 
-The handoff builder lives in `crates/h4rn-daemon/src/handoff.rs` so provider
+The handoff builder lives in `crates/rein-daemon/src/handoff.rs` so provider
 switching and forking can reuse it. A harness switch uses the same builder and
 budget today; see [docs/provider-switch.md](provider-switch.md).
 
 ## Privacy
 
-- Transcripts are opened read-only; h4rn never modifies, moves or deletes them.
+- Transcripts are opened read-only; rein never modifies, moves or deletes them.
 - Message text is never logged. Import warnings name folders or say that a
   transcript could not be read, not what it said.
-- Token-shaped strings in kept messages and titles are redacted with h4rn's
+- Token-shaped strings in kept messages and titles are redacted with rein's
   existing redactor before anything reaches the journal.
 - Import requests need the `approve` scope; scanning needs `view`.

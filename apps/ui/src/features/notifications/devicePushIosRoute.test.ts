@@ -33,7 +33,7 @@ describe("the iPhone foreground route", () => {
       };
     });
     vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
-    window.localStorage.setItem("h4rn.push.deviceAlerts", "1");
+    window.localStorage.setItem("rein.push.deviceAlerts", "1");
     remoteStore.setState({ ...remoteStore.getState(), phase: "signed_in" });
     setConnectClient({
       device: { id: "device-1" },

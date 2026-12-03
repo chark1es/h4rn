@@ -32,7 +32,7 @@ The fork keeps:
   record's own time and in the same order, by the journal's own sequence:
   messages and their attachments, tool calls, delegated subagent rows in their
   final state, the plan, error and usage-limit rows, and an assistant reply
-  that was still streaming when h4rn stopped (rebuilt from its streamed text).
+  that was still streaming when rein stopped (rebuilt from its streamed text).
   A message steered into a running turn keeps its steer mark in the copy, so a
   fork of that fork still shows it in the turn it was written into. A prompt is
   shown before the turn it started, as in the live thread, so every
@@ -89,12 +89,12 @@ of this feature yet.
 The first new message starts the fork's session. There are two ways to carry the
 conversation over:
 
-- **Native fork.** When the harness can copy its own conversation, h4rn asks it
+- **Native fork.** When the harness can copy its own conversation, rein asks it
   to. Codex app-server's `thread/fork` names the provider turn to copy through
   (`lastTurnId`), so an earlier turn stays exact even after the source carries
   on. Claude Code is started with `--resume <session-id> --fork-session`, which
   copies the whole saved conversation, so it is used only while the chosen turn
-  is still the source session's tip; h4rn re-checks that when the fork starts.
+  is still the source session's tip; rein re-checks that when the fork starts.
   A whole-session copy is only offered while the source really is at the
   chosen tip, so a message still waiting in the source's queue or a claim it is
   starting makes the fork hand off instead. While a provider reads the source's
@@ -124,9 +124,9 @@ conversation over:
   fork of that fork uses the handoff instead. If the source has moved on by
   then, or the fork cannot be bounded, the native intent is cleared and the
   fork hands off instead. The provider keeps its own context, including tool
-  work h4rn never journaled, and the source session keeps running untouched.
+  work rein never journaled, and the source session keeps running untouched.
 - **Portable handoff.** For a harness with no native fork, a source that moved
-  on, or a native fork that dies before it reports a session, h4rn starts a
+  on, or a native fork that dies before it reports a session, rein starts a
   fresh session and sends a bounded handoff of the copied transcript ahead of
   your exact request. A native fork whose first answer is a failed result (a
   real Claude Code `--resume <missing> --fork-session` prints an `is_error`
@@ -134,7 +134,7 @@ conversation over:
   failed turn: that same turn retries on the handoff, and later sends keep
   using the fork's own session. The handoff selects the first request plus the
   newest messages under the same byte budget as an import
-  (`H4RN_HANDOFF_BYTES`, 16,000 by default, clamped to 1,024–64,000) and never
+  (`REIN_HANDOFF_BYTES`, 16,000 by default, clamped to 1,024–64,000) and never
   shortens your own message. It reads only the turns before the one it is
   starting, so a message queued while the startup was pending is not sent
   twice when it is promoted.

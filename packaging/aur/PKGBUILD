@@ -1,25 +1,25 @@
-# Maintainer: h4rn contributors
-# AUR package for the h4rn desktop application (binary release).
+# Maintainer: rein contributors
+# AUR package for the rein desktop application (binary release).
 #
 # `packaging/scripts/update-manifests.sh` fills pkgver and the .deb checksum
-# and writes `packaging-out/aur/`. Push the result to the h4rn-bin AUR
+# and writes `packaging-out/aur/`. Push the result to the rein-bin AUR
 # repository manually; CI never publishes.
-pkgname=h4rn-bin
+pkgname=rein-bin
 pkgver=__VERSION__
 pkgrel=1
 pkgdesc="Quiet-native orchestration for local coding agents"
 arch=('x86_64')
-url="https://github.com/chark1es/h4rn"
+url="https://github.com/chark1es/rein"
 license=('MIT')
 depends=('gtk3' 'webkit2gtk-4.1' 'libayatana-appindicator' 'librsvg')
-provides=('h4rn')
-conflicts=('h4rn')
+provides=('rein')
+conflicts=('rein')
 options=('!strip')
-source_x86_64=("h4rn_${pkgver}_amd64.deb::${url}/releases/download/v${pkgver}/h4rn_${pkgver}_amd64.deb")
+source_x86_64=("rein_${pkgver}_amd64.deb::${url}/releases/download/v${pkgver}/rein_${pkgver}_amd64.deb")
 sha256sums_x86_64=('__DEB_SHA256_X86_64__')
 
 package() {
-  # The Tauri .deb already has the FHS layout and bundles the h4rnd sidecar.
-  bsdtar -xf "${srcdir}/h4rn_${pkgver}_amd64.deb" -C "${srcdir}" data.tar.*
+  # The Tauri .deb already has the FHS layout and bundles the reind sidecar.
+  bsdtar -xf "${srcdir}/rein_${pkgver}_amd64.deb" -C "${srcdir}" data.tar.*
   bsdtar -xf "${srcdir}"/data.tar.* -C "${pkgdir}" --no-same-owner
 }

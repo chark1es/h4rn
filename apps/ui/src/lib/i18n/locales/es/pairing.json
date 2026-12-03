@@ -2,8 +2,8 @@
   "title": "Vincular un host",
   "pairWith": "Vincular con {{name}}",
   "viaRelay": "{{address}} · vía relay",
-  "signedInAs": "Sesión iniciada en h4rn-connect como {{account}}",
-  "signInFirst": "Inicia sesión en h4rn-connect antes de vincular",
+  "signedInAs": "Sesión iniciada en rein-connect como {{account}}",
+  "signInFirst": "Inicia sesión en rein-connect antes de vincular",
   "thisPhoneCan": "Este teléfono puede",
   "scopes": {
     "terminalOn": "Escribir en shells de {{host}}",
@@ -52,10 +52,10 @@
     "waitingHost": "Esperando al host…"
   },
   "errors": {
-    "notPairingLink": "Ese código QR no es un enlace de vinculación de h4rn.",
+    "notPairingLink": "Ese código QR no es un enlace de vinculación de rein.",
     "expired": "Ese código de vinculación ha caducado. Genera uno nuevo en el host.",
-    "signInToScan": "Inicia sesión en h4rn-connect primero y vuelve a escanear el código de vinculación.",
-    "signInToType": "Inicia sesión en h4rn-connect primero y vuelve a escribir el código.",
+    "signInToScan": "Inicia sesión en rein-connect primero y vuelve a escanear el código de vinculación.",
+    "signInToType": "Inicia sesión en rein-connect primero y vuelve a escribir el código.",
     "otherConnect": "Este código pertenece a {{url}}. Cierra sesión e inicia sesión allí primero.",
     "claimFailed": "No se pudo completar la vinculación.",
     "notApproved": "{{name}} aún no ha aprobado este dispositivo. Abre Ajustes → Dispositivos en {{name}}, confirma el mismo código y vuelve a intentarlo.",
@@ -70,13 +70,13 @@
     "pairingLater": "La vinculación llega en la fase 2",
     "loading": "Cargando hosts",
     "emptyTitle": "Aún no hay hosts.",
-    "emptyBody": "Un host es una máquina que ejecuta el daemon de h4rn. Vincula este dispositivo o añade un host de tu tailnet para que los agentes tengan dónde ejecutarse.",
+    "emptyBody": "Un host es una máquina que ejecuta el daemon de rein. Vincula este dispositivo o añade un host de tu tailnet para que los agentes tengan dónde ejecutarse.",
     "lastSeen": "visto por última vez {{when}}",
     "note": "La presencia es un punto más una palabra. Una distribución WSL es su propio host, así que vincular el host Windows no da acceso a la distribución."
   },
   "phoneShell": {
     "title": "Conecta este teléfono",
-    "intro": "Apunta h4rn al daemon que ya ejecutas. El token es el que imprime `{{command}}`; se guarda en el Android Keystore, no en texto plano.",
+    "intro": "Apunta rein al daemon que ya ejecutas. El token es el que imprime `{{command}}`; se guarda en el Android Keystore, no en texto plano.",
     "daemonUrl": "URL del daemon",
     "accessToken": "Token de acceso",
     "tokenPlaceholder": "Token hexadecimal de 64 caracteres",

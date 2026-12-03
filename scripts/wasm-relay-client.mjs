@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Drives the wasm transport core through an authenticated h4rn-connect relay
+// Drives the wasm transport core through an authenticated rein-connect relay
 // against a real daemon. Node owns the relay socket and the JSON relay
 // framing; wasm owns the Noise session and every cryptographic operation
 // (ADR-033). `scripts/test-remote.sh` builds the wasm glue into WASM_DIR and
@@ -19,7 +19,7 @@ import path from "node:path";
 
 const require = createRequire(import.meta.url);
 const env = process.env;
-const wasm = require(path.join(env.WASM_DIR, "h4rn_transport_wasm.js"));
+const wasm = require(path.join(env.WASM_DIR, "rein_transport_wasm.js"));
 
 const relayUrl = required("RELAY_URL");
 const machineId = required("MACHINE_ID");

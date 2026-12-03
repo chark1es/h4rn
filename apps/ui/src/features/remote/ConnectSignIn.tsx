@@ -100,7 +100,7 @@ export function ConnectSignIn() {
 
   return (
     <div className="q-group">
-      <h2>h4rn-connect</h2>
+      <h2>rein-connect</h2>
       <div className="q-field">
         <div className="lab">
           <div className="t">{t("account.relay")}</div>

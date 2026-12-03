@@ -68,7 +68,7 @@ describe("switching the language", () => {
     expect(activeLocale()).toBe("ja");
     expect(i18n.t("settings:page.label")).toBe("設定");
     expect(document.documentElement.lang).toBe("ja");
-    expect(window.localStorage.getItem("h4rn.locale")).toBe("ja");
+    expect(window.localStorage.getItem("rein.locale")).toBe("ja");
 
     await setLocalePreference("zh-CN");
     expect(i18n.t("settings:page.label")).toBe("设置");
@@ -95,7 +95,7 @@ describe("switching the language", () => {
   });
 
   it("restores the saved choice before the first render", async () => {
-    window.localStorage.setItem("h4rn.locale", "es");
+    window.localStorage.setItem("rein.locale", "es");
     await prepareI18n();
     expect(localePreference()).toBe("es");
     expect(activeLocale()).toBe("es");
@@ -103,7 +103,7 @@ describe("switching the language", () => {
   });
 
   it("ignores a stored value that is not a known language", async () => {
-    window.localStorage.setItem("h4rn.locale", "klingon");
+    window.localStorage.setItem("rein.locale", "klingon");
     setBrowserLanguages(["en-US"]);
     await prepareI18n();
     expect(localePreference()).toBe("system");

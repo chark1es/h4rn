@@ -41,7 +41,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  IMAGE: ghcr.io/${{ github.repository_owner }}/h4rn-connect
+  IMAGE: ghcr.io/${{ github.repository_owner }}/rein-connect
 
 # Rust caches: GitHub lets a tag restore only its own caches and the default
 # branch's, so every release used to compile from nothing. release-cache.yml
@@ -91,14 +91,14 @@ jobs:
           echo "version ${version}, prerelease ${prerelease}, publishing $([[ "${EVENT}" == "push" ]] && echo yes || echo 'no (dry run)')"
       - name: Require the signing key when the updater key is configured
         env:
-          H4RN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.H4RN_UPDATER_PUBKEY || '' }}
+          REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.REIN_UPDATER_PUBKEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
         run: |
           # The two updater secrets are a pair: without the private key the
           # release has no SHA256SUMS.sig, and every daemon built with the
           # public key refuses to self-update from it.
-          if [[ -n "${H4RN_UPDATER_PUBKEY}" && -z "${TAURI_SIGNING_PRIVATE_KEY}" ]]; then
-            echo "H4RN_UPDATER_PUBKEY is set but TAURI_SIGNING_PRIVATE_KEY is missing." >&2
+          if [[ -n "${REIN_UPDATER_PUBKEY}" && -z "${TAURI_SIGNING_PRIVATE_KEY}" ]]; then
+            echo "REIN_UPDATER_PUBKEY is set but TAURI_SIGNING_PRIVATE_KEY is missing." >&2
             echo "Set both, or neither: a daemon release without a signed SHA256SUMS cannot update itself." >&2
             exit 1
           fi
@@ -115,7 +115,7 @@ jobs:
             gh release create "$GITHUB_REF_NAME" \
               --draft \
               "${flags[@]}" \
-              --title "h4rn $GITHUB_REF_NAME" \
+              --title "rein $GITHUB_REF_NAME" \
               --generate-notes
           fi
           id="$(gh release view "$GITHUB_REF_NAME" --json databaseId --jq .databaseId)"
@@ -182,14 +182,14 @@ jobs:
       # The sidecar is compiled here, not taken from the daemon job: the
       # standalone daemon has the updater key compiled in, the bundled one
       # does not (the app updates it with the bundle).
-      - name: Build the h4rnd sidecar
+      - name: Build the reind sidecar
         run: bash packaging/scripts/stage-sidecar.sh "${{ matrix.target }}"
         shell: bash
       - name: Generate the release Tauri config
         shell: bash
         env:
-          H4RN_UPDATER_ENDPOINT: ${{ vars.H4RN_UPDATER_ENDPOINT }}
-          H4RN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.H4RN_UPDATER_PUBKEY || '' }}
+          REIN_UPDATER_ENDPOINT: ${{ vars.REIN_UPDATER_ENDPOINT }}
+          REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.REIN_UPDATER_PUBKEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           WINDOWS_CERTIFICATE_BASE64: ${{ github.event_name == 'push' && secrets.WINDOWS_CERTIFICATE_BASE64 || '' }}
         run: |
@@ -198,7 +198,7 @@ jobs:
           # passed bare (the runner workspace has no spaces).
           if [[ "${RUNNER_OS}" == "Windows" && -n "${WINDOWS_CERTIFICATE_BASE64}" ]]; then
             sign_path="${GITHUB_WORKSPACE}\\packaging\\windows\\sign.ps1"
-            export H4RN_WINDOWS_SIGN_COMMAND="powershell -NoProfile -ExecutionPolicy Bypass -File ${sign_path} %1"
+            export REIN_WINDOWS_SIGN_COMMAND="powershell -NoProfile -ExecutionPolicy Bypass -File ${sign_path} %1"
           fi
           bash packaging/scripts/generate-tauri-config.sh
       - name: Export the platform signing secrets that are set
@@ -221,7 +221,7 @@ jobs:
           for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_ID APPLE_PASSWORD APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER WINDOWS_CERTIFICATE_BASE64 WINDOWS_CERTIFICATE_PASSWORD; do
             value="${!name}"
             [[ -z "${value}" ]] && continue
-            delim="H4RN_EOF_${RANDOM}${RANDOM}"
+            delim="REIN_EOF_${RANDOM}${RANDOM}"
             { printf '%s<<%s\n' "${name}" "${delim}"; printf '%s\n' "${value}"; printf '%s\n' "${delim}"; } >> "${GITHUB_ENV}"
           done
       # Uploads the bundles and their `.sig` files to the draft release. It no
@@ -254,17 +254,17 @@ jobs:
             -o -name '*.AppImage' -o -name '*.AppImage.sig' \
             -o -name '*.deb' -o -name '*.deb.sig' \
             -o -name '*.rpm' -o -name '*.rpm.sig' \) -exec cp {} dist/desktop/ \;
-          # tauri-action uploads h4rn.app.tar.gz as h4rn_<arch>.app.tar.gz.
+          # tauri-action uploads rein.app.tar.gz as rein_<arch>.app.tar.gz.
           case "${TARGET}" in
             aarch64-apple-darwin) arch=aarch64 ;;
             x86_64-apple-darwin) arch=x64 ;;
             *) arch="" ;;
           esac
           if [[ -n "${arch}" ]]; then
-            app="${bundle}/macos/h4rn.app.tar.gz"
-            [[ -f "${app}" ]] || tar -C "${bundle}/macos" -czf "${app}" h4rn.app
-            cp "${app}" "dist/desktop/h4rn_${arch}.app.tar.gz"
-            [[ -f "${app}.sig" ]] && cp "${app}.sig" "dist/desktop/h4rn_${arch}.app.tar.gz.sig"
+            app="${bundle}/macos/rein.app.tar.gz"
+            [[ -f "${app}" ]] || tar -C "${bundle}/macos" -czf "${app}" rein.app
+            cp "${app}" "dist/desktop/rein_${arch}.app.tar.gz"
+            [[ -f "${app}.sig" ]] && cp "${app}.sig" "dist/desktop/rein_${arch}.app.tar.gz.sig"
           fi
           ls -la dist/desktop
       - uses: actions/upload-artifact@v4
@@ -295,12 +295,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
-      # The updater key is compiled in so `h4rnd update` can verify a release;
+      # The updater key is compiled in so `reind update` can verify a release;
       # an empty secret leaves the daemon unable to self-update, which is the
       # documented safe default. The repository becomes the GitHub Releases
       # source baked into the binary.
-      H4RN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.H4RN_UPDATER_PUBKEY || '' }}
-      H4RN_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+      REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.REIN_UPDATER_PUBKEY || '' }}
+      REIN_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -320,7 +320,7 @@ jobs:
       - name: Build daemon archive
         shell: bash
         env:
-          H4RN_VERSION: ${{ needs.prepare.outputs.version }}
+          REIN_VERSION: ${{ needs.prepare.outputs.version }}
           CC_aarch64_unknown_linux_gnu: ${{ matrix.cross && 'aarch64-linux-gnu-gcc' || '' }}
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.cross && 'aarch64-linux-gnu-gcc' || '' }}
           CC_x86_64_unknown_linux_musl: ${{ matrix.musl && 'musl-gcc' || '' }}
@@ -344,8 +344,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     env:
-      H4RN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.H4RN_UPDATER_PUBKEY || '' }}
-      H4RN_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+      REIN_UPDATER_PUBKEY: ${{ github.event_name == 'push' && secrets.REIN_UPDATER_PUBKEY || '' }}
+      REIN_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -356,16 +356,16 @@ jobs:
         with:
           shared-key: release-${{ matrix.target }}
           save-if: false
-      - run: cargo build --release --locked -p h4rn-daemon --target ${{ matrix.target }}
+      - run: cargo build --release --locked -p rein-daemon --target ${{ matrix.target }}
       # Not `daemon-*`: publish attaches only the universal archive.
       - uses: actions/upload-artifact@v4
         with:
-          name: h4rnd-bin-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/h4rnd
+          name: reind-bin-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/reind
           if-no-files-found: error
           retention-days: 1
 
-  # `h4rnd update` on a Mac downloads `h4rnd-v<version>-universal-apple-darwin.tar.gz`
+  # `reind update` on a Mac downloads `reind-v<version>-universal-apple-darwin.tar.gz`
   # (update.rs asset_target), so the archive keeps that name and its contents:
   # the same build-daemon-archives.sh lipos the two binaries and adds README.txt
   # and the launchd plist exactly as before.
@@ -378,23 +378,23 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: h4rnd-bin-aarch64-apple-darwin
+          name: reind-bin-aarch64-apple-darwin
           path: target/aarch64-apple-darwin/release
       - uses: actions/download-artifact@v4
         with:
-          name: h4rnd-bin-x86_64-apple-darwin
+          name: reind-bin-x86_64-apple-darwin
           path: target/x86_64-apple-darwin/release
       - name: Build the universal daemon archive
         env:
-          H4RN_VERSION: ${{ needs.prepare.outputs.version }}
+          REIN_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           # Artifacts do not keep the executable bit.
-          chmod +x target/aarch64-apple-darwin/release/h4rnd target/x86_64-apple-darwin/release/h4rnd
+          chmod +x target/aarch64-apple-darwin/release/reind target/x86_64-apple-darwin/release/reind
           bash packaging/scripts/build-daemon-archives.sh universal-apple-darwin dist/daemon
-          tar -xzOf dist/daemon/h4rnd-v"${H4RN_VERSION}"-universal-apple-darwin.tar.gz \
-            "h4rnd-v${H4RN_VERSION}-universal-apple-darwin/h4rnd" >"${RUNNER_TEMP}/h4rnd"
-          lipo "${RUNNER_TEMP}/h4rnd" -verify_arch arm64 x86_64
-          lipo -info "${RUNNER_TEMP}/h4rnd"
+          tar -xzOf dist/daemon/reind-v"${REIN_VERSION}"-universal-apple-darwin.tar.gz \
+            "reind-v${REIN_VERSION}-universal-apple-darwin/reind" >"${RUNNER_TEMP}/reind"
+          lipo "${RUNNER_TEMP}/reind" -verify_arch arm64 x86_64
+          lipo -info "${RUNNER_TEMP}/reind"
       - uses: actions/upload-artifact@v4
         with:
           name: daemon-universal-apple-darwin
@@ -439,8 +439,8 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ github.event_name == 'push' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
         run: |
           if [[ -n "${ANDROID_KEYSTORE_BASE64}" ]]; then
-            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d >"${RUNNER_TEMP}/h4rn-release.jks"
-            echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/h4rn-release.jks" >>"$GITHUB_ENV"
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d >"${RUNNER_TEMP}/rein-release.jks"
+            echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/rein-release.jks" >>"$GITHUB_ENV"
           else
             echo "ANDROID_KEYSTORE_BASE64 is unset; the release variant will be debug-signed"
           fi
@@ -448,7 +448,7 @@ jobs:
         run: |
           printf '{"bundle":{"android":{"versionCode":%s}}}\n' "${GITHUB_RUN_NUMBER}" \
             >"${RUNNER_TEMP}/android-version.json"
-          echo "H4RN_ANDROID_CONFIG=${RUNNER_TEMP}/android-version.json" >>"$GITHUB_ENV"
+          echo "REIN_ANDROID_CONFIG=${RUNNER_TEMP}/android-version.json" >>"$GITHUB_ENV"
       - name: Build the release AAB and APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name == 'push' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
@@ -473,8 +473,8 @@ jobs:
       - name: Upload to the Play internal track
         if: github.event_name == 'push' && env.PLAY_STORE_JSON_KEY != ''
         env:
-          H4RN_AAB_PATH: ${{ github.workspace }}/dist/android/app-release.aab
-          H4RN_PLAY_TRACK: internal
+          REIN_AAB_PATH: ${{ github.workspace }}/dist/android/app-release.aab
+          REIN_PLAY_TRACK: internal
         working-directory: packaging/fastlane/android
         run: |
           gem install bundler --no-document
@@ -505,9 +505,9 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ github.event_name == 'push' && secrets.APPLE_SIGNING_IDENTITY || '' }}
         run: |
           if [[ -n "${APPLE_CERTIFICATE}" && -n "${APPLE_SIGNING_IDENTITY}" ]]; then
-            echo "H4RN_HAS_APPLE_SIGNING=true" >>"$GITHUB_ENV"
+            echo "REIN_HAS_APPLE_SIGNING=true" >>"$GITHUB_ENV"
           else
-            echo "H4RN_HAS_APPLE_SIGNING=false" >>"$GITHUB_ENV"
+            echo "REIN_HAS_APPLE_SIGNING=false" >>"$GITHUB_ENV"
             echo "Apple signing secrets are unset; only the simulator build will run"
           fi
       - name: Initialise the iOS project
@@ -516,12 +516,12 @@ jobs:
         env:
           APPLE_DEVELOPMENT_TEAM: ${{ github.event_name == 'push' && secrets.APPLE_TEAM_ID || '' }}
         run: scripts/mobile-ios-notifications.sh
-      - name: Use the h4rn app icon
+      - name: Use the rein app icon
         run: scripts/mobile-ios-icons.sh
       - name: Compile for the simulator (also verifies the Swift Keychain plugin)
         run: bun run --cwd apps/mobile tauri ios build --debug --ci --target aarch64-sim
       - name: Write the App Store Connect API key
-        if: env.H4RN_HAS_APPLE_SIGNING == 'true'
+        if: env.REIN_HAS_APPLE_SIGNING == 'true'
         env:
           APPLE_API_KEY: ${{ github.event_name == 'push' && secrets.APPLE_API_KEY || '' }}
           APPLE_API_KEY_ID: ${{ github.event_name == 'push' && secrets.APPLE_API_KEY_ID || '' }}
@@ -534,7 +534,7 @@ jobs:
             echo "APPLE_API_KEY=${key}" >>"$GITHUB_ENV"
           fi
       - name: Build a signed TestFlight archive
-        if: env.H4RN_HAS_APPLE_SIGNING == 'true'
+        if: env.REIN_HAS_APPLE_SIGNING == 'true'
         env:
           APPLE_CERTIFICATE: ${{ github.event_name == 'push' && secrets.APPLE_CERTIFICATE || '' }}
           APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
@@ -550,20 +550,20 @@ jobs:
             --export-method release-testing \
             --build-number "${GITHUB_RUN_NUMBER}"
       - name: Collect the IPA
-        if: env.H4RN_HAS_APPLE_SIGNING == 'true'
+        if: env.REIN_HAS_APPLE_SIGNING == 'true'
         run: |
           mkdir -p dist/ios
           ipa="$(find apps/mobile/src-tauri/gen/apple -name '*.ipa' -type f | head -n 1)"
           [[ -n "${ipa}" ]] || { echo "no IPA produced" >&2; exit 1; }
-          cp "${ipa}" "dist/ios/h4rn-${GITHUB_RUN_NUMBER}.ipa"
+          cp "${ipa}" "dist/ios/rein-${GITHUB_RUN_NUMBER}.ipa"
       - uses: actions/upload-artifact@v4
-        if: env.H4RN_HAS_APPLE_SIGNING == 'true'
+        if: env.REIN_HAS_APPLE_SIGNING == 'true'
         with:
           name: ios
           path: dist/ios/*
           if-no-files-found: error
       - name: Upload to TestFlight
-        if: github.event_name == 'push' && env.H4RN_HAS_APPLE_SIGNING == 'true'
+        if: github.event_name == 'push' && env.REIN_HAS_APPLE_SIGNING == 'true'
         env:
           APPLE_ID: ${{ github.event_name == 'push' && secrets.APPLE_ID || '' }}
           APPLE_PASSWORD: ${{ github.event_name == 'push' && secrets.APPLE_PASSWORD || '' }}
@@ -571,8 +571,8 @@ jobs:
           APPLE_API_KEY: ${{ github.event_name == 'push' && secrets.APPLE_API_KEY || '' }}
           APPLE_API_KEY_ID: ${{ github.event_name == 'push' && secrets.APPLE_API_KEY_ID || '' }}
           APPLE_API_ISSUER: ${{ github.event_name == 'push' && secrets.APPLE_API_ISSUER || '' }}
-          H4RN_IPA_PATH: ${{ github.workspace }}/dist/ios/h4rn-${{ github.run_number }}.ipa
-          H4RN_TESTFLIGHT_CHANGELOG: ${{ github.ref_name }}
+          REIN_IPA_PATH: ${{ github.workspace }}/dist/ios/rein-${{ github.run_number }}.ipa
+          REIN_TESTFLIGHT_CHANGELOG: ${{ github.ref_name }}
         working-directory: packaging/fastlane/ios
         run: |
           if [[ -n "${APPLE_API_KEY}" && -n "${APPLE_API_KEY_ID}" ]]; then
@@ -787,11 +787,11 @@ jobs:
         if: env.TAURI_SIGNING_PRIVATE_KEY != ''
         run: |
           # Sign SHA256SUMS with the same minisign key the desktop updater
-          # uses. `h4rnd update` refuses a release without this signature.
+          # uses. `reind update` refuses a release without this signature.
           sums="${RUNNER_TEMP}/SHA256SUMS.txt"
           cp "${GITHUB_WORKSPACE}/dist/SHA256SUMS" "${sums}"
           if [[ "${TAURI_SIGNING_PRIVATE_KEY}" == *"untrusted comment"* ]]; then
-            key="${RUNNER_TEMP}/h4rn.key"
+            key="${RUNNER_TEMP}/rein.key"
             printf '%s\n' "${TAURI_SIGNING_PRIVATE_KEY}" >"${key}"
             chmod 600 "${key}"
             bun run --cwd apps/desktop tauri signer sign -f "${key}" "${sums}"
@@ -821,7 +821,7 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS --clobber
           if [[ "${PRERELEASE}" == "true" ]]; then
-            # Never `latest`: the desktop updater endpoint and `h4rnd update`
+            # Never `latest`: the desktop updater endpoint and `reind update`
             # both resolve the latest release.
             gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false
           else

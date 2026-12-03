@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create the standalone `h4rnd` release archive for one target.
+# Create the standalone `reind` release archive for one target.
 #
 #   packaging/scripts/build-daemon-archives.sh <target-triple|universal-apple-darwin> [output-dir]
 #
@@ -11,58 +11,58 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TARGET="${1:?usage: build-daemon-archives.sh <target-triple|universal-apple-darwin> [output-dir]}"
 OUT_DIR="${2:-${ROOT}/dist/daemon}"
-VERSION="${H4RN_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "${ROOT}/Cargo.toml" | head -n 1)}"
+VERSION="${REIN_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "${ROOT}/Cargo.toml" | head -n 1)}"
 export PATH="${HOME}/.cargo/bin:${PATH}"
 
 mkdir -p "${OUT_DIR}"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "${STAGE}"' EXIT
-NAME="h4rnd-v${VERSION}-${TARGET}"
+NAME="reind-v${VERSION}-${TARGET}"
 BUNDLE="${STAGE}/${NAME}"
 mkdir -p "${BUNDLE}/contrib"
 
 case "${TARGET}" in
   universal-apple-darwin)
-    X86="${ROOT}/target/x86_64-apple-darwin/release/h4rnd"
-    ARM="${ROOT}/target/aarch64-apple-darwin/release/h4rnd"
+    X86="${ROOT}/target/x86_64-apple-darwin/release/reind"
+    ARM="${ROOT}/target/aarch64-apple-darwin/release/reind"
     [[ -x "${X86}" && -x "${ARM}" ]] || {
       printf 'error: both Apple targets must be built before creating the universal archive\n' >&2
       exit 1
     }
-    lipo -create -output "${BUNDLE}/h4rnd" "${X86}" "${ARM}"
-    cp "${ROOT}/packaging/daemon/launchd/dev.h4rn.h4rnd.plist" "${BUNDLE}/contrib/"
+    lipo -create -output "${BUNDLE}/reind" "${X86}" "${ARM}"
+    cp "${ROOT}/packaging/daemon/launchd/dev.rein.reind.plist" "${BUNDLE}/contrib/"
     ;;
   *windows*)
-    cargo build --release --locked -p h4rn-daemon --target "${TARGET}"
-    cp "${ROOT}/target/${TARGET}/release/h4rnd.exe" "${BUNDLE}/"
+    cargo build --release --locked -p rein-daemon --target "${TARGET}"
+    cp "${ROOT}/target/${TARGET}/release/reind.exe" "${BUNDLE}/"
     cp "${ROOT}/packaging/daemon/windows/install-scheduled-task.ps1" "${BUNDLE}/contrib/"
     cp "${ROOT}/packaging/daemon/windows/uninstall-scheduled-task.ps1" "${BUNDLE}/contrib/"
     ;;
   *)
-    cargo build --release --locked -p h4rn-daemon --target "${TARGET}"
-    cp "${ROOT}/target/${TARGET}/release/h4rnd" "${BUNDLE}/h4rnd"
-    cp "${ROOT}/packaging/daemon/systemd/h4rnd.service" "${BUNDLE}/contrib/"
+    cargo build --release --locked -p rein-daemon --target "${TARGET}"
+    cp "${ROOT}/target/${TARGET}/release/reind" "${BUNDLE}/reind"
+    cp "${ROOT}/packaging/daemon/systemd/reind.service" "${BUNDLE}/contrib/"
     ;;
 esac
 
 cat >"${BUNDLE}/README.txt" <<EOF
-h4rnd ${VERSION} for ${TARGET}
+reind ${VERSION} for ${TARGET}
 
 Run the daemon in the foreground:
 
-    ./h4rnd serve
+    ./reind serve
 
 Install and manage the per-user background service:
 
-    ./h4rnd service install
-    ./h4rnd service status
-    ./h4rnd service logs
+    ./reind service install
+    ./reind service status
+    ./reind service logs
 
 The same unit/plist/task is in contrib/ if you prefer to install it by hand.
-Update a release build with \`./h4rnd update\` (it refuses an unsigned build).
+Update a release build with \`./reind update\` (it refuses an unsigned build).
 
 The data directory defaults to the platform application-data directory; use
---data-dir or H4RN_DATA_DIR to override it.
+--data-dir or REIN_DATA_DIR to override it.
 EOF
 
 if [[ "${TARGET}" == *windows* ]]; then

@@ -420,7 +420,7 @@ function LimitRow({ limit }: { limit: LimitStatus }) {
       : t("limits.limited");
   const tone = consumed >= 100 ? "danger" : consumed >= 75 ? "warn" : "";
   const harness = limit.harness ?? thread?.harness ?? "claude_code";
-  const host = thread?.host ?? limit.account ?? "h4rn";
+  const host = thread?.host ?? limit.account ?? "rein";
   return (
     <div className="q-li" style={{ display: "block", padding: "10px 0" }}>
       <div className="flex justify-between mb-1.5">

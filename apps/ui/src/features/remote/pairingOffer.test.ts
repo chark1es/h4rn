@@ -15,7 +15,7 @@ describe("offerFromCreate", () => {
       claimed_by_device_id: null,
       scopes: ["approve", "view"],
     },
-    qr: "h4rn://pair?x=1",
+    qr: "rein://pair?x=1",
     short_code: "7XK2M9QD",
   };
 
@@ -23,7 +23,7 @@ describe("offerFromCreate", () => {
     const offer = offerFromCreate(created, 300_000);
     expect(offer).toEqual({
       id: "p1",
-      qr: "h4rn://pair?x=1",
+      qr: "rein://pair?x=1",
       shortCode: "7XK2M9QD",
       scopes: ["view", "approve"],
       expiresAt: Date.parse("2026-11-13T10:05:00Z"),

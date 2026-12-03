@@ -99,7 +99,7 @@ describe("preview link bridge", () => {
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
-          data: { type: "h4rn:preview-open", token, href },
+          data: { type: "rein:preview-open", token, href },
           source,
         }),
       );
@@ -110,7 +110,7 @@ describe("preview link bridge", () => {
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
-          data: { type: "h4rn:preview-ready", token },
+          data: { type: "rein:preview-ready", token },
           source,
         }),
       );
@@ -331,14 +331,14 @@ describe("preview link bridge", () => {
     const first = render(
       <PreviewFrame
         srcdoc="<p>hi</p>"
-        url="h4rn-preview://localhost/abc"
+        url="rein-preview://localhost/abc"
         token="t1"
         title="Preview"
       />,
     );
     roots.push(first.root);
     const framed = frame(first.container);
-    expect(framed.getAttribute("src")).toBe("h4rn-preview://localhost/abc");
+    expect(framed.getAttribute("src")).toBe("rein-preview://localhost/abc");
     expect(framed.getAttribute("srcdoc")).toBeNull();
     expect(framed.getAttribute("sandbox")).toBe("allow-scripts");
     expect(framed.getAttribute("sandbox")).not.toContain("allow-same-origin");

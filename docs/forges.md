@@ -1,8 +1,8 @@
 # Forges
 
-`h4rn-forge` is the provider-agnostic pull-request layer behind the PR view. It
+`rein-forge` is the provider-agnostic pull-request layer behind the PR view. It
 talks to GitHub, GitLab, Gitea, Forgejo, Bitbucket Cloud and Azure DevOps
-Services, normalises their answers into the types in `h4rn-protocol::forge`, and
+Services, normalises their answers into the types in `rein-protocol::forge`, and
 keeps credentials and writes inside the daemon. The UI never sees a token and
 never speaks a forge API directly.
 
@@ -233,9 +233,9 @@ when the host file is read because their APIs differ. The well-known hosts
 can be overridden, and every `<org>.visualstudio.com` host is recognised as
 Azure DevOps.
 
-The data directory is `$H4RN_DATA_DIR`, or the platform default
-(`$XDG_DATA_HOME/h4rn`, `~/Library/Application Support/h4rn`,
-`%APPDATA%\h4rn`).
+The data directory is `$REIN_DATA_DIR`, or the platform default
+(`$XDG_DATA_HOME/rein`, `~/Library/Application Support/rein`,
+`%APPDATA%\rein`).
 
 ## Accounts and tokens
 
@@ -255,7 +255,7 @@ host case and the `DefaultCollection` segment's letter case are ignored, so a
 `DefaultCollection` checkout enables the PR view for an account added without
 the segment and the other way round.
 
-Tokens are stored with the OS keychain under service `h4rn-forge` and account
+Tokens are stored with the OS keychain under service `rein-forge` and account
 id when a keychain is available. Headless Linux and WSL fall back to an
 encrypted file (`forge-token-<account_id>`, ChaCha20-Poly1305, `0600`). Tokens
 are never written to `forge-accounts.json`, logs, events or audit entries.
@@ -309,7 +309,7 @@ Register an OAuth app (no callback URL is needed for the device grant), then
 start the daemon with:
 
 ```sh
-export H4RN_GITHUB_CLIENT_ID=<client-id>
+export REIN_GITHUB_CLIENT_ID=<client-id>
 ```
 
 The daemon starts the grant, shows the verification URL and user code, and polls
@@ -739,7 +739,7 @@ the panel opens.
 ## Polling, rate limits and caching
 
 The daemon polls PRs it is watching for checks changes. The base interval is
-`H4RN_FORGE_POLL_SECS` (default 30, minimum 5); failures back off up to 300
+`REIN_FORGE_POLL_SECS` (default 30, minimum 5); failures back off up to 300
 seconds. A state change broadcasts a transient `forge_checks_updated` event
 carrying the PR, aggregated state, counts and the connection's current durable
 `last_seq`. The event is not journaled, so a client that reconnects re-fetches.
@@ -749,7 +749,7 @@ older generation, so its late answer (or failure) does not replace the pushed
 one.
 
 Each account gets a client with a local request budget,
-`H4RN_FORGE_RPM` (default 120 requests/minute). Every response is also checked
+`REIN_FORGE_RPM` (default 120 requests/minute). Every response is also checked
 against the forge's own limits:
 
 - `retry-after` on 429/403 is honoured and surfaced as
@@ -780,9 +780,9 @@ body never does.
 
 ## Testing
 
-`crates/h4rn-forge/tests/checks_and_commits.rs` replays fixtures from
+`crates/rein-forge/tests/checks_and_commits.rs` replays fixtures from
 `tests/fixtures/`. The Gitea commit list was recorded from Gitea 1.22
-(`H4RN_RECORD_FIXTURES=<dir> ./scripts/test-forges.sh` re-records); the GitHub and
+(`REIN_RECORD_FIXTURES=<dir> ./scripts/test-forges.sh` re-records); the GitHub and
 GitLab ones follow those providers' REST schemas. `./scripts/test-forges.sh --ui`
 also checks the Commits tab and the disabled re-run reason against Docker Gitea.
 
@@ -814,7 +814,7 @@ Two live tests are ignored by default:
 
 ```sh
 # Real GitHub read-only test (needs a token; no writes).
-H4RN_GITHUB_TOKEN=... cargo test -p h4rn-forge --test wiremock_clients \
+REIN_GITHUB_TOKEN=... cargo test -p rein-forge --test wiremock_clients \
   -- --ignored live_github_read_only
 
 # Real Gitea/Forgejo, started and torn down by the script.
@@ -831,5 +831,5 @@ exit (including failure). It uses the Docker CLI, falling back to `docker.exe`
 under WSL.
 
 GitLab has no live Docker test yet: its wiremock coverage is complete, and a
-live run needs a token and a project. Set `H4RN_GITLAB_TOKEN` and a repository
+live run needs a token and a project. Set `REIN_GITLAB_TOKEN` and a repository
 if you add one.

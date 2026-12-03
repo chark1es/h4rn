@@ -1,13 +1,13 @@
-# T3 Code — implementation research for h4rn
+# T3 Code — implementation research for rein
 
 Source read: `pingdotgg/t3code`, commit `8a1811e269e81ba0ebc59db34d4dc4e24986df2c`
-(2026-11-12, server version `0.1.9`). Cloned read-only to `/tmp/h4rn-research/t3code`.
+(2026-11-12, server version `0.1.9`). Cloned read-only to `/tmp/rein-research/t3code`.
 Everything below is from source unless it is explicitly marked as a judgement call.
 Where a thing is *not* in the code, it says so.
 
 ## 0. What T3 Code actually is (context that changes every verdict)
 
-| Layer | T3 Code | h4rn |
+| Layer | T3 Code | rein |
 |---|---|---|
 | Desktop shell | **Electron 44** (`apps/desktop/package.json`, `electron: 44.10.1`) | Tauri v2 |
 | Server | Node + TypeScript, Effect (`apps/server`), single process per "environment" | Rust daemon |
@@ -62,7 +62,7 @@ Two important structural facts:
   spawned as `/bin/sh -c <script> t3-claude <cmd> <args>` with `detached: true`,
   `stdio: ["pipe","pipe","pipe","pipe"]`, and `SIGKILL` on the group at exit. The
   inherited fd 3 pipe is held only by the server, so **if the server crashes the CLI's
-  whole process group is killed** — this is the anti-orphan trick h4rn needs.
+  whole process group is killed** — this is the anti-orphan trick rein needs.
   On non-Linux/darwin paths they fall back to plain `NodeChildProcess.spawn`.
 - Descendants are additionally tracked via `ps -A -o pid=,ppid=,pgid=,lstart=` polling
   (`CLAUDE_DESCENDANT_POLL = "1 second"`) to catch `setsid` daemons.
@@ -130,7 +130,7 @@ Two important structural facts:
   ask T3 to run a command in a terminal it manages.
 
 **Verdict — 1. Harness spawning: ADAPT.** Copy the per-harness adapter matrix, process-group
-watchdog, env scrubbing and per-thread config injection; but h4rn must re-implement each
+watchdog, env scrubbing and per-thread config injection; but rein must re-implement each
 protocol in Rust (no TS SDKs), and Claude in particular must be driven via the documented
 CLI `--print --input-format stream-json --output-format stream-json` surface instead of the
 Agent SDK.
@@ -139,7 +139,7 @@ Agent SDK.
 
 ## 2. Thread lifecycle: Working / Active / Snoozed / Settled
 
-> **h4rn now follows this model (ADR-056).** Settlement, pins, order keys and snooze are stored in the thread's event log, and the daemon runs T3's auto-settle sweep (7-day default). See `docs/decisions.md` ADR-056 and `crates/h4rn-core/src/lifecycle.rs`.
+> **rein now follows this model (ADR-056).** Settlement, pins, order keys and snooze are stored in the thread's event log, and the daemon runs T3's auto-settle sweep (7-day default). See `docs/decisions.md` ADR-056 and `crates/rein-core/src/lifecycle.rs`.
 
 T3 has no "Done" tab. The sidebar is `Active` (with a collapsed `Working` shelf), `Snoozed`,
 and `Settled` (`docs/user/thread-sidebar.md`). The exact rules live in client state, not the
@@ -385,7 +385,7 @@ subprocesses can find their thread.
   `sessionMcp` (`packages/provider-muse/src/server/adapter.ts:1933-1950`).
 
 **Verdict — 3. Per-harness MCP injection: ADAPT.** Keep the exact matrix and the
-"credential never in argv" rule, but h4rn must implement it itself: Claude via
+"credential never in argv" rule, but rein must implement it itself: Claude via
 `--mcp-config` (0600 temp file or inline JSON) + `--strict-mcp-config` since there is no
 Rust Agent SDK, and every other harness via its native request field/API as tabulated.
 
@@ -448,11 +448,11 @@ What it costs:
   client-side re-parse per attach.
 - No binary framing means ~4/3 overhead on non-ASCII output and no room for a compact
   screen representation.
-- Shipping a Zig→WASM VT is a heavy build dependency; h4rn would have to vendor it.
+- Shipping a Zig→WASM VT is a heavy build dependency; rein would have to vendor it.
 - `node-pty` is a native addon that must be rebuilt per ABI and unpacked out of
   single-file bundles; this is the exact class of problem a Rust daemon removes.
 
-### 4.3 Recommendation for h4rn
+### 4.3 Recommendation for rein
 
 **Use `portable-pty` + xterm.js with the WebGL addon, binary frames, and a server-side
 snapshot — i.e. copy T3's semantics, replace its two heavy dependencies.**
@@ -621,7 +621,7 @@ itself is one-time, and the docs say a fresh link is needed per device.
 
 **Verdict — 6. Remote access: ADAPT.** Copy fragment-token pairing + QR, DPoP-bound scoped
 sessions, and the tailscale-CLI-with-classified-stderr approach; do **not** copy the
-Cloudflare-tunnel dependency — run h4rn-connect's own relay (QUIC/WSS) and add the E2E
+Cloudflare-tunnel dependency — run rein-connect's own relay (QUIC/WSS) and add the E2E
 encryption T3 lacks.
 
 ---
@@ -659,7 +659,7 @@ encryption T3 lacks.
 - **AgentScope.** systemd user-scope wrapping per thread on Linux (so `SIGKILL` of a scope
   works even when the kernel is throttling the process), `oom_score_adj=800` for agents,
   and `shared` scopes for processes serving many threads
-  (`packages/shared/src/AgentScope.ts`). h4rn should do the cgroup equivalent natively.
+  (`packages/shared/src/AgentScope.ts`). rein should do the cgroup equivalent natively.
 - **`T3CODE_THREAD_ID` in every agent shell environment** so the server can map a listening
   port back to a thread (`PortScanner.AGENT_THREAD_ENV`). Small, high leverage.
 - **Append-only "returned to you" ordering** instead of mutable sort keys: `skipped sort
@@ -687,21 +687,21 @@ encryption T3 lacks.
   concern: transport, normalizer, policy, projection.
 - **Electron shell and the Effect-TS dependency graph** — not portable to Tauri/Rust, and the
   Effect service-layer ceremony is a large share of the reading cost.
-- **Ghostty-WASM terminal pipeline** for h4rn v1 (see §4.3).
+- **Ghostty-WASM terminal pipeline** for rein v1 (see §4.3).
 - **Cloudflared as the only managed transport**, and the absence of E2E encryption.
 - **`--scope`-less tokens granting full access** by default.
 - **`structuredClone`/JSON event payloads for terminal output** — binary or nothing.
 
 ---
 
-## 8. Concrete implications for h4rn (short)
+## 8. Concrete implications for rein (short)
 
 1. Define the **event/command/outbox** core first; every harness adapter should be a pure
    translator into `provider.*` events. T3's V2 refactor is exactly this and it is the reason
    its Claude/Codex bugs are diagnosable.
 2. Define the **per-harness injection table** (§1/§3) as data, not code: a `HarnessSpec` with
    `{ transport, resume, approval, interrupt, mcp: { mechanism, placement } }`. T3 hard-codes
-   this knowledge in seven adapters; h4rn can make it a table with per-harness escape hatches.
+   this knowledge in seven adapters; rein can make it a table with per-harness escape hatches.
 3. Build **one MCP server** and treat *how it is delivered* as a per-harness detail:
    request field (Codex, ACP), HTTP API (OpenCode), SDK option (Cursor), generated extension
    (Pi), control message or 0600 config file (Claude).

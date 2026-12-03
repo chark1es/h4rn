@@ -156,7 +156,7 @@ export function runCommand(id: CommandId, state: State = getState()): boolean {
       return true;
     case "thread.permissions":
       if (!openId) return false;
-      window.dispatchEvent(new CustomEvent("h4rn:permissions"));
+      window.dispatchEvent(new CustomEvent("rein:permissions"));
       return true;
     case "approval.approve":
     case "approval.deny": {
@@ -174,7 +174,7 @@ export function runCommand(id: CommandId, state: State = getState()): boolean {
     case "turn.previous":
       if (!openId) return false;
       window.dispatchEvent(
-        new CustomEvent("h4rn:turn", { detail: { direction: id === "turn.next" ? 1 : -1 } }),
+        new CustomEvent("rein:turn", { detail: { direction: id === "turn.next" ? 1 : -1 } }),
       );
       return true;
     case "thread.settle":
@@ -212,7 +212,7 @@ export function runCommand(id: CommandId, state: State = getState()): boolean {
       return true;
     case "composer.attach":
       // The focused composer owns its file picker and listens for this event.
-      window.dispatchEvent(new CustomEvent("h4rn:attach"));
+      window.dispatchEvent(new CustomEvent("rein:attach"));
       return true;
     case "thread.steerQueuedMessage":
       if (!openId) return false;

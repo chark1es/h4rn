@@ -20,7 +20,7 @@ import {
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
-import { h4rnEditorTheme, h4rnHighlighting } from "./theme";
+import { reinEditorTheme, reinHighlighting } from "./theme";
 
 export type CursorPosition = { line: number; column: number };
 
@@ -104,8 +104,8 @@ export function CodeEditor({
         indentOnInput(),
         bracketMatching(),
         highlightActiveLine(),
-        h4rnEditorTheme,
-        h4rnHighlighting,
+        reinEditorTheme,
+        reinHighlighting,
         EditorView.lineWrapping,
         language.current.of([]),
         readOnlyCompartment.current.of(EditorState.readOnly.of(true)),

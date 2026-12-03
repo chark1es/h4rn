@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  rein daemon launch agent.
+
+  Install (replace __HOME__ with $HOME first):
+
+    sed "s|__HOME__|$HOME|g" dev.rein.reind.plist \
+      > ~/Library/LaunchAgents/dev.rein.reind.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.rein.reind.plist
+
+  Uninstall:
+
+    launchctl bootout gui/$(id -u)/dev.rein.reind
+    rm ~/Library/LaunchAgents/dev.rein.reind.plist
+
+  Or use `packaging/daemon/launchd/install.sh`, which performs the substitution
+  and bootstraps the agent.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.rein.reind</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/reind</string>
+    <string>serve</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>REIN_DATA_DIR</key>
+    <string>__HOME__/.local/share/rein</string>
+    <key>REIN_BIND</key>
+    <string>127.0.0.1:47800</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>ThrottleInterval</key>
+  <integer>2</integer>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/rein/reind.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/rein/reind.err.log</string>
+</dict>
+</plist>

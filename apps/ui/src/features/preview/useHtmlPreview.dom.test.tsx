@@ -154,7 +154,7 @@ beforeEach(() => {
   state.onEvent = null;
   state.appListeners.clear();
   state.read = (path) => htmlFile(path, "<p>hi</p>");
-  state.prepare = async () => ({ url: "h4rn-preview://localhost/abc" });
+  state.prepare = async () => ({ url: "rein-preview://localhost/abc" });
   state.release = async () => undefined;
 });
 
@@ -184,9 +184,9 @@ describe("useHtmlPreview document lifetime", () => {
     act(() => root.unmount());
     roots = [];
 
-    act(() => resolvePrepare?.({ url: "h4rn-preview://localhost/abc" }));
+    act(() => resolvePrepare?.({ url: "rein-preview://localhost/abc" }));
     await flush();
-    expect(release).toHaveBeenCalledWith("h4rn-preview://localhost/abc");
+    expect(release).toHaveBeenCalledWith("rein-preview://localhost/abc");
   });
 });
 

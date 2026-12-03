@@ -1,4 +1,4 @@
-# h4rn packaging
+# rein packaging
 
 Everything needed to turn a tagged commit into installable artifacts. The
 release workflow is `.github/workflows/release.yml`; the operational guide is
@@ -9,10 +9,10 @@ release workflow is `.github/workflows/release.yml`; the operational guide is
 | `tauri/` | release-only Tauri config overlay notes (generated file is gitignored) |
 | `scripts/` | sidecar staging, daemon archives, manifest updates, Tauri config generation |
 | `winget/` | winget three-file manifest templates (`__VERSION__`, SHA placeholders) |
-| `homebrew/` | Homebrew cask template (`h4rn.rb`) |
-| `aur/` | `h4rn-bin` PKGBUILD and `.SRCINFO` templates |
+| `homebrew/` | Homebrew cask template (`rein.rb`) |
+| `aur/` | `rein-bin` PKGBUILD and `.SRCINFO` templates |
 | `daemon/` | systemd user unit, launchd plist, Windows scheduled-task scripts |
-| `helm/h4rn-connect/` | Helm chart for the relay (Deployment, Service, Ingress, Postgres) |
+| `helm/rein-connect/` | Helm chart for the relay (Deployment, Service, Ingress, Postgres) |
 | `fastlane/` | Google Play internal-track and TestFlight upload lanes |
 | `windows/` | `signtool` wrapper used by the Windows Tauri build |
 | `docker/` | notes for the multi-arch relay image |

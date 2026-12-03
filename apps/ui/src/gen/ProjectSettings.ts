@@ -5,10 +5,10 @@
  */
 export type ProjectSettings = { 
 /**
- * The folder h4rn clones repositories into (`<root>/<repository>`), absolute.
+ * The folder rein clones repositories into (`<root>/<repository>`), absolute.
  */
 managed_root: string, 
 /**
- * The root used when none is set: `~/h4rn`, absolute.
+ * The root used when none is set: `~/rein`, absolute.
  */
 default_managed_root: string, };

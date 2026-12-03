@@ -59,8 +59,8 @@ provider session — can only use a handoff.
 | Harness | Method | What it does |
 |---|---|---|
 | Codex | Native | On the next session start, resumes the thread and calls `thread/revert` before the removed prompt's own recorded provider turn. A later prompt's turn is never borrowed, because reverting before it would keep the edited message. |
-| Claude Code | Native | The next session resumes with `--resume-session-at <message id>`. Every prompt is sent through the tagged frame, and h4rn records the uuid of the **last kept chain entry**: the assistant reply before the removed prompt, or the kept prompt itself when its turn wrote no reply (stopped, or failed first). That flag is inclusive, so the boundary is the last kept message, never the removed prompt. |
-| OpenCode, Antigravity, configured ACP agents | Handoff | These harnesses cannot truncate a live conversation through the protocol h4rn speaks. h4rn starts a fresh session and gives it a bounded handoff of the kept history, using the same builder as imported threads. |
+| Claude Code | Native | The next session resumes with `--resume-session-at <message id>`. Every prompt is sent through the tagged frame, and rein records the uuid of the **last kept chain entry**: the assistant reply before the removed prompt, or the kept prompt itself when its turn wrote no reply (stopped, or failed first). That flag is inclusive, so the boundary is the last kept message, never the removed prompt. |
+| OpenCode, Antigravity, configured ACP agents | Handoff | These harnesses cannot truncate a live conversation through the protocol rein speaks. rein starts a fresh session and gives it a bounded handoff of the kept history, using the same builder as imported threads. |
 
 When no provider session exists yet (a thread whose first turn never started a
 session), a rewind is always a handoff: there is no provider history to
@@ -79,7 +79,7 @@ even when its turn settles in that window: the text is not in the journal yet,
 and cutting now would let it land after the cut. Once the write comes back the
 text is in the turn once, with no uncertain row beside it.
 
-A boundary belongs to the provider session that recorded it. h4rn stores that
+A boundary belongs to the provider session that recorded it. rein stores that
 session id beside the boundary, and only uses it while the thread still resumes
 that same session. When a fallback starts a fresh session, the kept prompts'
 old boundaries stay recorded but are no longer native: a later rewind plans a

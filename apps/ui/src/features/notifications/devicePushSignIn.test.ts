@@ -36,7 +36,7 @@ describe("an iPhone launch that signs in after the alerts start", () => {
       };
     });
     vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
-    window.localStorage.setItem("h4rn.push.deviceAlerts", "1");
+    window.localStorage.setItem("rein.push.deviceAlerts", "1");
 
     // A real launch: the alerts start while the credentials are still loading.
     remoteStore.setState({ ...remoteStore.getState(), phase: "loading" });

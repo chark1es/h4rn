@@ -1,4 +1,4 @@
-# UI fidelity review, round 3 — h4rn Quiet native at `dev` 77b8989 (wired to backend, mock mode)
+# UI fidelity review, round 3 — rein Quiet native at `dev` 77b8989 (wired to backend, mock mode)
 
 **Score: 6.8 / 10** (r2: 8.0).
 
@@ -13,8 +13,8 @@ r2 also said the sidebar's ⌘K chip was fixed, but it still renders as `CtrlK` 
 Method: `bun run dev -- --port 1541 --strictPort`, `?mock=1`. `scripts/screenshots.mjs` was copied with OUT redirected (98/98 captured, 0 failures). Three headless Playwright probes ran at 1440×900, 1100×800, 390×844 and 360×780, in light and dark, reading computed styles, bounding boxes, overflow, focus order and keyboard behaviour. The impeccable skill was used as the critique lens. Its detector (`impeccable detect --json` on `src/components` and `src/features`) returned 1 finding, a false positive: `ide/theme.ts:72` "8px outside the radius scale", but 8 px is the `md` radius. No tracked file was edited and `git status` is clean. The dev server is stopped.
 
 Captures:
-- Script set: `/tmp/claude-1000/-home-chark1es-Github-h4rn/f0db1c64-7e42-4af7-b542-36c74ef7cb81/scratchpad/r3/script/` (98 files)
-- Probe set: `/tmp/claude-1000/-home-chark1es-Github-h4rn/f0db1c64-7e42-4af7-b542-36c74ef7cb81/scratchpad/r3/probe/`. This includes `terminal-approval-1440-light.png`, `thread-panel-1100-light.png`, `delegate-1440-light.png`, `ide-follow-web-1440-light.png`, `set-{resume,forges,account,hosts,general,appearance}-1440-{light,dark}.png` and `p-{settings,devices,providers,forges,account,error,…}-{390,360}-light.png`.
+- Script set: `/tmp/claude-1000/-home-chark1es-Github-rein/f0db1c64-7e42-4af7-b542-36c74ef7cb81/scratchpad/r3/script/` (98 files)
+- Probe set: `/tmp/claude-1000/-home-chark1es-Github-rein/f0db1c64-7e42-4af7-b542-36c74ef7cb81/scratchpad/r3/probe/`. This includes `terminal-approval-1440-light.png`, `thread-panel-1100-light.png`, `delegate-1440-light.png`, `ide-follow-web-1440-light.png`, `set-{resume,forges,account,hosts,general,appearance}-1440-{light,dark}.png` and `p-{settings,devices,providers,forges,account,error,…}-{390,360}-light.png`.
 
 ## Layout v2 checks (measured)
 
@@ -24,7 +24,7 @@ Captures:
 | Ctrl B toggles sidebar | ✅ `0/288 → none → 0/288` |
 | Ctrl Alt B toggles right panel | ✅ `absent → x1040 w400 → absent` |
 | Ctrl E Thread ↔ IDE | ✅ the heading becomes the project (`api`) in place |
-| IDE follows another project's thread | ✅ selecting *Migrate session store* switches the heading to `h4rn · orion · /home/you/code/h4rn`, chip "Migrate session store to Redis", Files tree re-rooted at `h4rn`, Agent changes footer updated; the ide-switch shot shows "Restored 3 tabs" |
+| IDE follows another project's thread | ✅ selecting *Migrate session store* switches the heading to `rein · orion · /home/you/code/rein`, chip "Migrate session store to Redis", Files tree re-rooted at `rein`, Agent changes footer updated; the ide-switch shot shows "Restored 3 tabs" |
 | Main never below 560 px | ❌ at 1100 with the panel open, main is **412 px** (see P1-1) |
 | Approval never pushed off by terminal | ❌ see P0-1 |
 
@@ -137,7 +137,7 @@ Captures:
     - **Fix:** `color: var(--warn)` for M and `var(--ok)` for A.
 
 11. **PR detail is badge soup and slop.** Compare `script/pr-1440-light.png` with `shots/pr-1440-light.png`.
-    - The breadcrumb is entirely accent blue (`Pull requests / h4rn/api / #482`).
+    - The breadcrumb is entirely accent blue (`Pull requests / rein/api / #482`).
     - There are four badges: Open, No conflicts, and the `tests` and `auth` labels.
     - Every review comment has an always-open textarea with a visible native resize grip, plus a faded Reply button.
     - Review comments don't quote their diff context, which DESIGN requires.

@@ -12,7 +12,7 @@ import { ForgeApi } from "./store";
 const repo: ForgeRepoRef = {
   forge: "github",
   base_url: "https://github.com",
-  owner: "h4rn",
+  owner: "rein",
   repo: "api",
 };
 
@@ -23,7 +23,7 @@ const thread: ThreadSummary = {
   harness: "claude_code",
   title: "Watch the PR",
   workspace_path: "/work/api",
-  branch: "h4rn/pr-watch",
+  branch: "rein/pr-watch",
   model: "claude-sonnet",
   runtime_mode: "approval_required",
   reasoning_efforts: [],
@@ -70,7 +70,7 @@ const summary: ForgePrSummary = {
   base_branch: "main",
   head_sha: "abc",
   updated_at: "2026-01-01T00:00:00Z",
-  web_url: "https://github.com/h4rn/api/pull/12",
+  web_url: "https://github.com/rein/api/pull/12",
   checks: "passing",
   review: "approved",
   draft: false,
@@ -82,7 +82,7 @@ function client(): { api: () => ForgeApi; request: ReturnType<typeof vi.fn> } {
       case "forge_detect_repo":
         return {
           type: "forge_repos",
-          repos: [{ remote: "origin", repo, url: "git@github.com:h4rn/api.git" }],
+          repos: [{ remote: "origin", repo, url: "git@github.com:rein/api.git" }],
         };
       case "forge_list_prs":
         return { type: "forge_prs", prs: [summary], page: 1, has_more: false };
@@ -137,7 +137,7 @@ describe("Link pull request dialog", () => {
     render(<LinkPullRequestDialog open thread={thread} onClose={onClose} api={api} />);
 
     fireEvent.change(screen.getByLabelText("Pull request URL"), {
-      target: { value: "https://github.com/h4rn/api/pull/42" },
+      target: { value: "https://github.com/rein/api/pull/42" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Link" }));
 
@@ -160,14 +160,14 @@ describe("Link pull request dialog in another language", () => {
 
     expect(screen.getByRole("heading", { name: "Vincular pull request" })).toBeTruthy();
     expect(
-      await screen.findByText("Pega un enlace o elige un pull request abierto de h4rn/api."),
+      await screen.findByText("Pega un enlace o elige un pull request abierto de rein/api."),
     ).toBeTruthy();
     fireEvent.change(screen.getByLabelText("URL del pull request"), {
       target: { value: "not a link" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Vincular" }));
     expect((await screen.findByRole("alert")).textContent).toContain(
-      "Ese no es un enlace de pull request que h4rn pueda leer",
+      "Ese no es un enlace de pull request que rein pueda leer",
     );
     expect(request).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "link_pull_request" }),

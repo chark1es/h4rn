@@ -72,7 +72,7 @@
   },
   "palette": {
     "title": "Command palette",
-    "description": "Search threads, run a command, or move around h4rn.",
+    "description": "Search threads, run a command, or move around rein.",
     "placeholder": "Search threads, hosts, files, or commands",
     "empty": "No commands match that. Try a thread title, a host name, or a command.",
     "groups": {

@@ -13,7 +13,7 @@ const mock = vi.hoisted(() => {
     harness: "claude_code",
     title: "Watch the PR",
     workspace_path: "/work/api",
-    branch: "h4rn/pr-watch",
+    branch: "rein/pr-watch",
     model: "claude-sonnet",
     runtime_mode: "approval_required",
     reasoning_efforts: [],

@@ -47,7 +47,7 @@ if (-not $signtool) {
   throw "signtool.exe was not found; install the Windows SDK signing tools"
 }
 
-$pfx = Join-Path ([System.IO.Path]::GetTempPath()) ("h4rn-sign-{0}.pfx" -f [guid]::NewGuid())
+$pfx = Join-Path ([System.IO.Path]::GetTempPath()) ("rein-sign-{0}.pfx" -f [guid]::NewGuid())
 try {
   [System.IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
   $timestamp = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }

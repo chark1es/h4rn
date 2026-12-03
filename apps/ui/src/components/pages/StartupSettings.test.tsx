@@ -133,11 +133,11 @@ describe("Startup settings", () => {
     );
   });
 
-  it("says closing the window keeps h4rn running, wherever the window goes", async () => {
+  it("says closing the window keeps rein running, wherever the window goes", async () => {
     bridge.current = shell();
     render(<StartupSettings />);
     expect(
-      await screen.findByText("Closing the window minimizes h4rn and threads keep running"),
+      await screen.findByText("Closing the window minimizes rein and threads keep running"),
     ).toBeTruthy();
     cleanup();
 
@@ -149,7 +149,7 @@ describe("Startup settings", () => {
       }),
     });
     render(<StartupSettings />);
-    expect(await screen.findByText(/hides h4rn in the tray and threads keep running/)).toBeTruthy();
+    expect(await screen.findByText(/hides rein in the tray and threads keep running/)).toBeTruthy();
     cleanup();
 
     bridge.current = shell({
@@ -161,11 +161,11 @@ describe("Startup settings", () => {
     });
     render(<StartupSettings />);
     expect(
-      await screen.findByText("Closing the window keeps h4rn in the Dock and threads keep running"),
+      await screen.findByText("Closing the window keeps rein in the Dock and threads keep running"),
     ).toBeTruthy();
   });
 
-  it("says a missing tray means the window is minimized, not that h4rn quits", async () => {
+  it("says a missing tray means the window is minimized, not that rein quits", async () => {
     bridge.current = shell({
       shellSettings: async () => ({
         keep_in_tray: false,
@@ -177,10 +177,10 @@ describe("Startup settings", () => {
     expect(
       await screen.findByText(/No tray icon is available, so closing the window minimizes/),
     ).toBeTruthy();
-    expect(screen.queryByText(/quits h4rn/)).toBeNull();
+    expect(screen.queryByText(/quits rein/)).toBeNull();
     // A desktop that cannot minimize keeps the window open; say what closes it.
     expect(
-      screen.getByText(/can’t minimize windows, the window stays open; Quit h4rn \(/),
+      screen.getByText(/can’t minimize windows, the window stays open; Quit rein \(/),
     ).toBeTruthy();
   });
 
@@ -188,7 +188,7 @@ describe("Startup settings", () => {
     const quit = vi.fn(async () => undefined);
     bridge.current = shell({ quit });
     render(<StartupSettings />);
-    fireEvent.click(await screen.findByRole("button", { name: "Quit h4rn" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Quit rein" }));
     await waitFor(() => expect(quit).toHaveBeenCalledTimes(1));
   });
 
@@ -199,7 +199,7 @@ describe("Startup settings", () => {
       },
     });
     render(<StartupSettings />);
-    fireEvent.click(await screen.findByRole("button", { name: "Quit h4rn" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Quit rein" }));
     expect((await screen.findByRole("alert")).textContent).toContain("the shell refused to quit");
   });
 });

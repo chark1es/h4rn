@@ -40,7 +40,7 @@ vi.mock("@/lib/platform/secrets", () => ({
 
 vi.mock("@/lib/client/wasm", () => ({ loadTransportWasm: async () => undefined }));
 
-vi.mock("@/gen/transport-wasm/h4rn_transport_wasm", () => ({
+vi.mock("@/gen/transport-wasm/rein_transport_wasm", () => ({
   connect: () => ({
     status_json: () => "{}",
     send: () => undefined,
@@ -279,22 +279,22 @@ describe("device identity", () => {
     secrets.store.clear();
     const first = await ensureDeviceIdentity();
     expect(await ensureDeviceIdentity()).toBe(first);
-    secrets.store.set("h4rn.secure.session", "{}");
+    secrets.store.set("rein.secure.session", "{}");
     secrets.store.set(remoteSessionKey("mac_1"), "{}");
     secrets.store.set(remoteSessionKey("mac_2"), "{}");
-    secrets.store.set("h4rn.secure.pin", "{}");
-    secrets.store.set("h4rn.secure.pending", "{}");
+    secrets.store.set("rein.secure.pin", "{}");
+    secrets.store.set("rein.secure.pending", "{}");
 
     const rotated = await rotateDeviceIdentity(["mac_1"]);
 
     expect(rotated).not.toBe(first);
     expect(await ensureDeviceIdentity()).toBe(rotated);
-    expect(secrets.store.has("h4rn.secure.session")).toBe(false);
+    expect(secrets.store.has("rein.secure.session")).toBe(false);
     expect(secrets.store.has(remoteSessionKey("mac_1"))).toBe(false);
     // Not named, so it clears itself after one failed resume instead.
     expect(secrets.store.has(remoteSessionKey("mac_2"))).toBe(true);
-    expect(secrets.store.has("h4rn.secure.pin")).toBe(true);
-    expect(secrets.store.has("h4rn.secure.pending")).toBe(true);
+    expect(secrets.store.has("rein.secure.pin")).toBe(true);
+    expect(secrets.store.has("rein.secure.pending")).toBe(true);
   });
 
   it("never hands out the old identity once a rotation has started", async () => {

@@ -158,7 +158,7 @@ describe("Settings → Threads → Auto-settle", () => {
     expect(merged.hasAttribute("disabled") || merged.getAttribute("aria-disabled") === "true").toBe(
       true,
     );
-    expect(screen.getByText(/Update h4rn on this machine to settle threads/)).toBeTruthy();
+    expect(screen.getByText(/Update rein on this machine to settle threads/)).toBeTruthy();
     await act(async () => {
       fireEvent.click(merged);
     });
@@ -169,7 +169,7 @@ describe("Settings → Threads → Auto-settle", () => {
     mock.lifecycle = 1;
     render(<AutoSettleSettings />);
     expect(mock.request).not.toHaveBeenCalled();
-    expect(screen.getByText(/Update h4rn on this machine to change auto-settle/)).toBeTruthy();
+    expect(screen.getByText(/Update rein on this machine to change auto-settle/)).toBeTruthy();
   });
 });
 
@@ -199,7 +199,7 @@ describe("per-device thread settings", () => {
       fireEvent.click(screen.getByRole("switch", { name: "Confirm before unpinning" }));
     });
     expect(getThreadSettings()).toMatchObject({ workingSection: false, confirmUnpin: true });
-    expect(window.localStorage.getItem("h4rn.threads")).toContain('"workingSection":false');
+    expect(window.localStorage.getItem("rein.threads")).toContain('"workingSection":false');
   });
 
   it("turns on grouping by project from Labs", async () => {

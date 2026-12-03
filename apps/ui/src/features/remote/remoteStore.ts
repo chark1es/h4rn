@@ -176,9 +176,9 @@ export type SasConfirm = {
   waiting: boolean;
 };
 
-const PENDING_LOGIN_KEY = "h4rn.remote.pending-login";
+const PENDING_LOGIN_KEY = "rein.remote.pending-login";
 const LOOPBACK_PORT = 47812;
-export const DEFAULT_CONNECT_URL = "https://h4rn.spwnd.dev";
+export const DEFAULT_CONNECT_URL = "https://rein.spwnd.dev";
 
 /** Which app shell is hosting this page; mobile has no local daemon. */
 export function shellKind(): "desktop" | "mobile" | "web" {
@@ -298,7 +298,7 @@ function defaultDeviceName(): string {
           : platform === "desktop"
             ? "Desktop"
             : "Browser";
-  return `h4rn · ${browser}`;
+  return `rein · ${browser}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -408,10 +408,10 @@ export function initializeRemote(): void {
       phase: "signed_in",
       connectUrl: MOCK_CONNECT_URL,
       user,
-      device: mockDevice("mock-web", "h4rn web", "web"),
+      device: mockDevice("mock-web", "rein web", "web"),
       devices: [
         mockDevice("mock-daemon", "atlas", "daemon"),
-        mockDevice("mock-web", "h4rn web", "web"),
+        mockDevice("mock-web", "rein web", "web"),
         mockDevice("mock-phone", "iPhone 16 Pro", "mobile"),
       ],
       machines: mockMachines(config.scenario),
@@ -424,7 +424,7 @@ export function initializeRemote(): void {
     noteMachines(remoteStore.getState().machines);
     // Mock mode mirrors a phone that just opened a pairing link, so the
     // confirmation screen (scopes, expiry, claim) is reachable in a browser.
-    pendingPairingRaw = `h4rn://pair?c=${MOCK_CONNECT_URL}&m=mock-machine-orion&k=bW9jay1ub2lzZQ&p=view,approve&e=${Math.floor(
+    pendingPairingRaw = `rein://pair?c=${MOCK_CONNECT_URL}&m=mock-machine-orion&k=bW9jay1ub2lzZQ&p=view,approve&e=${Math.floor(
       (Date.now() + 10 * 60_000) / 1_000,
     )}`;
     return;
@@ -463,11 +463,11 @@ export function initializeRemote(): void {
   startMachineSync();
 
   if (typeof window !== "undefined") {
-    window.addEventListener("h4rn-connect-pair", (event) => {
+    window.addEventListener("rein-connect-pair", (event) => {
       const detail = (event as CustomEvent<unknown>).detail;
       if (typeof detail === "string") void pairMachine(detail);
     });
-    window.addEventListener("h4rn-oidc-callback", (event) => {
+    window.addEventListener("rein-oidc-callback", (event) => {
       const detail = (event as CustomEvent<unknown>).detail;
       if (detail && typeof detail === "object") {
         void finishCallback(new URLSearchParams(detail as Record<string, string>));
@@ -976,7 +976,7 @@ async function persistAccount(user: ConnectUser, device: ConnectDevice): Promise
 
 function redirectUriForShell(): string {
   const shell = shellKind();
-  if (shell === "mobile") return "h4rn://callback";
+  if (shell === "mobile") return "rein://callback";
   if (shell === "desktop") return `http://127.0.0.1:${LOOPBACK_PORT}/auth/callback`;
   return `${window.location.origin}/auth/callback`;
 }
@@ -1047,7 +1047,7 @@ export async function signIn(provider: string): Promise<void> {
 
     if (shell === "mobile") {
       // Open the provider in the system browser so this webview keeps the app
-      // bundle. The provider redirects to `h4rn://callback`, which the OS
+      // bundle. The provider redirects to `rein://callback`, which the OS
       // hands back to the deep-link adapter.
       try {
         await tauriInvoke("plugin:opener|open_url", { url: start.authorize_url });
@@ -1310,7 +1310,7 @@ export function pendingPairing(): { raw: string; payload: ConnectPairingPayload 
   return payload ? { raw: pendingPairingRaw, payload } : null;
 }
 
-/** Parses `h4rn://pair?c=...&m=...&k=...&s=...&e=...`. */
+/** Parses `rein://pair?c=...&m=...&k=...&s=...&e=...`. */
 export function parseConnectPairing(raw: string): ConnectPairingPayload | null {
   let url: URL;
   try {
@@ -1318,7 +1318,7 @@ export function parseConnectPairing(raw: string): ConnectPairingPayload | null {
   } catch {
     return null;
   }
-  if (url.protocol !== "h4rn:" || url.hostname !== "pair") return null;
+  if (url.protocol !== "rein:" || url.hostname !== "pair") return null;
   const connectUrl = url.searchParams.get("c");
   const machineId = url.searchParams.get("m");
   const key = url.searchParams.get("k");

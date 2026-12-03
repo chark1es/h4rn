@@ -315,11 +315,11 @@ describe("HarnessSwitch", () => {
     Element.prototype.scrollIntoView = vi.fn();
     mock.state.threads = { th_1: summary() };
     const heard = vi.fn();
-    window.addEventListener("h4rn:switch-harness", heard);
+    window.addEventListener("rein:switch-harness", heard);
     render(<CommandPalette />);
     fireEvent.click(screen.getByText("Switch harness…"));
     expect(heard).toHaveBeenCalledTimes(1);
-    window.removeEventListener("h4rn:switch-harness", heard);
+    window.removeEventListener("rein:switch-harness", heard);
   });
 
   it("opens the switch panel for the focused thread without a thread header", () => {
@@ -327,7 +327,7 @@ describe("HarnessSwitch", () => {
     // No ThreadHeader anywhere: the palette's surface must still reach the
     // thread the shell is showing.
     render(<HarnessSwitchCommand />);
-    fireEvent(window, new CustomEvent("h4rn:switch-harness"));
+    fireEvent(window, new CustomEvent("rein:switch-harness"));
     const dialog = screen.getByRole("dialog", { name: "Switch harness" });
     expect(dialog.textContent).toContain("Codex");
     expect(screen.getByRole("combobox", { name: "Model for the new harness" })).toBeTruthy();

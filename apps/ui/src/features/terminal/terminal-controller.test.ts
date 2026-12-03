@@ -6,7 +6,7 @@ import {
   encodeBinaryFrame,
   ptyInputReplySeq,
 } from "@/lib/client/binary";
-import type { H4rnClient } from "@/lib/client/client";
+import type { ReinClient } from "@/lib/client/client";
 import type { TerminalShellChoice } from "./terminal-controller";
 
 /**
@@ -158,7 +158,7 @@ function fakeClient(
       const frame = decodeBinaryFrame(bytes);
       if (frame) sent.push(frame);
     },
-  } as unknown as H4rnClient;
+  } as unknown as ReinClient;
 }
 
 async function startController(

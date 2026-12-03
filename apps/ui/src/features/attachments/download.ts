@@ -1,5 +1,5 @@
 import type { AttachmentId } from "@/gen";
-import type { H4rnClient } from "@/lib/client/client";
+import type { ReinClient } from "@/lib/client/client";
 import { i18n } from "@/lib/i18n";
 
 import { BinaryKind, binaryRouter } from "./frames";
@@ -21,7 +21,7 @@ const DOWNLOAD_TIMEOUT_MS = 30_000;
  * the same tick is still collected.
  */
 export async function downloadBlob(
-  client: H4rnClient,
+  client: ReinClient,
   id: AttachmentId,
   options: { thumbnail?: boolean; signal?: AbortSignal } = {},
 ): Promise<DownloadedBlob> {
@@ -93,7 +93,7 @@ export async function downloadBlob(
 
 /** Fetches a blob and wraps it in an object URL the UI can render. */
 export async function blobObjectUrl(
-  client: H4rnClient,
+  client: ReinClient,
   id: AttachmentId,
   thumbnail = false,
 ): Promise<string> {
@@ -104,7 +104,7 @@ export async function blobObjectUrl(
 }
 
 /** Downloads a blob to the user's machine through a temporary anchor. */
-export async function saveBlob(client: H4rnClient, id: AttachmentId, name: string): Promise<void> {
+export async function saveBlob(client: ReinClient, id: AttachmentId, name: string): Promise<void> {
   const download = await downloadBlob(client, id);
   const url = URL.createObjectURL(
     new Blob([new Uint8Array(download.bytes).buffer], { type: download.mime }),

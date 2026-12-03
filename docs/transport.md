@@ -12,7 +12,7 @@ behind it are [ADR-009](decisions.md#adr-009-multipath-transport-with-a-path-agn
 ## Goals
 
 - **End-to-end confidentiality and integrity.** The daemon's host, a LAN
-  observer and the h4rn-connect relay only see opaque packets and metadata.
+  observer and the rein-connect relay only see opaque packets and metadata.
 - **Path independence.** A LAN socket, a Tailscale socket and a relay socket
   can all carry the same logical session. Switching paths does not drop,
   duplicate or reorder an application frame.
@@ -32,10 +32,10 @@ behind it are [ADR-009](decisions.md#adr-009-multipath-transport-with-a-path-agn
 
 | Crate | Responsibility |
 | --- | --- |
-| `h4rn-protocol` | `TransportStatus`, `TransportPathKind`, path/session state enums and the `Event::TransportStatus` variant. Generated TypeScript bindings live in `apps/ui/src/gen`. |
-| `h4rn-transport` | Wire framing, Noise channels, session layer, client engine, daemon session registry, native client, relay connector trait. |
-| `h4rn-transport-wasm` | `wasm-bindgen` facade over the same core for the browser. |
-| `h4rn-daemon` | `/secure` WebSocket route, `SecureService`, socket adapter into the existing protocol loop. |
+| `rein-protocol` | `TransportStatus`, `TransportPathKind`, path/session state enums and the `Event::TransportStatus` variant. Generated TypeScript bindings live in `apps/ui/src/gen`. |
+| `rein-transport` | Wire framing, Noise channels, session layer, client engine, daemon session registry, native client, relay connector trait. |
+| `rein-transport-wasm` | `wasm-bindgen` facade over the same core for the browser. |
+| `rein-daemon` | `/secure` WebSocket route, `SecureService`, socket adapter into the existing protocol loop. |
 | `apps/ui` | `SecureTransport` (`src/lib/client/secure.ts`): WebSockets, timers, persisted identity/resume token. |
 
 ## Wire format
@@ -148,7 +148,7 @@ man-in-the-middle cannot substitute its own key. With a PSK, `IKpsk2` also
 authenticates the client, which is what lets the daemon add a new device to
 the allowlist on first pairing.
 
-The prologue is `h4rn-transport/1 || session_id`, binding each Noise channel
+The prologue is `rein-transport/1 || session_id`, binding each Noise channel
 to one logical session. A channel from another session cannot be replayed onto
 this one even if keys were somehow shared.
 
@@ -179,7 +179,7 @@ see [docs/mobile.md](mobile.md#cleartext-candidates-on-mobile).
 A pairing payload is a URI:
 
 ```text
-h4rn://pair?e=<host:port>&d=<daemon x25519 public, hex>&p=<one-time psk, hex>&l=<label>
+rein://pair?e=<host:port>&d=<daemon x25519 public, hex>&p=<one-time psk, hex>&l=<label>
 ```
 
 The PSK is single-use and is consumed atomically at the moment the daemon
@@ -301,16 +301,16 @@ Configuration:
 
 | Variable | Meaning |
 | --- | --- |
-| `H4RN_SECURE=1` | Accepted for compatibility; every daemon now runs the Noise service. |
-| `H4RN_PAIRING_PSK=<64 hex chars>` | Enable one-time `IKpsk2` pairing with this PSK. |
-| `H4RN_TAILSCALE=auto\|off` | Detect Tailscale and bind/advertise the tailnet address (default `auto`). |
-| `H4RN_NETWORK_ACCESS=on\|off` | Persist and apply the direct network listener at startup (`--network-access`). |
-| `H4RN_NETWORK_PORT=<port>` | Dedicated wildcard port for the network listener (default `47810`). |
+| `REIN_SECURE=1` | Accepted for compatibility; every daemon now runs the Noise service. |
+| `REIN_PAIRING_PSK=<64 hex chars>` | Enable one-time `IKpsk2` pairing with this PSK. |
+| `REIN_TAILSCALE=auto\|off` | Detect Tailscale and bind/advertise the tailnet address (default `auto`). |
+| `REIN_NETWORK_ACCESS=on\|off` | Persist and apply the direct network listener at startup (`--network-access`). |
+| `REIN_NETWORK_PORT=<port>` | Dedicated wildcard port for the network listener (default `47810`). |
 
 The daemon's identity is persisted as `transport-identity` in its data
-directory. Requests to h4rn-connect are signed with a separate key,
+directory. Requests to rein-connect are signed with a separate key,
 `connect-identity`, first copied from `transport-identity` so an existing
-sign-in keeps working. If connect revokes the daemon's device, `h4rnd login`
+sign-in keeps working. If connect revokes the daemon's device, `reind login`
 replaces only that key; the Noise key paired clients have pinned stays the
 same.
 
@@ -338,7 +338,7 @@ for as long as the client keeps probing every 250 ms.
 
 ## Remote access glue
 
-`h4rnd` owns the host side of remote access. Connect supplies identity,
+`reind` owns the host side of remote access. Connect supplies identity,
 pairing and a relay; it never terminates Noise.
 
 ### Network access and direct pairing
@@ -348,15 +348,15 @@ through the connect relay (internet plus a signed-in session). Network access is
 the offline alternative, and the daemon owns the setting:
 
 ```sh
-h4rnd serve --network-access on     # or Settings → Remote → Network access
-h4rnd pair --direct                 # a QR a phone on the same LAN can scan
+reind serve --network-access on     # or Settings → Remote → Network access
+reind pair --direct                 # a QR a phone on the same LAN can scan
 ```
 
 The setting persists as `<data_dir>/network-access.json`
 (`{ "enabled": bool }`, default `false`). `--network-access on|off` and
-`H4RN_NETWORK_ACCESS` are one-shot startup overrides; an override is written
-through so a headless `h4rnd serve` and the desktop UI read the same value.
-`--network-port`/`H4RN_NETWORK_PORT` picks the port (default `47810`).
+`REIN_NETWORK_ACCESS` are one-shot startup overrides; an override is written
+through so a headless `reind serve` and the desktop UI read the same value.
+`--network-port`/`REIN_NETWORK_PORT` picks the port (default `47810`).
 
 Enabling binds a **dedicated wildcard listener** (`0.0.0.0:47810`, plus
 `[::]:47810` when the host has working IPv6) without restarting and without
@@ -387,8 +387,8 @@ needs `view`; changing it or opening a pairing window needs `admin`. Creating an
 offer writes `direct-pairing.json`, arms the scopes and the one-time secret
 in-process, and replaces any pairing already open: the CLI and the UI take
 turns rather than arming two secrets, and a newer file replaces an earlier one
-the watcher applied. An operator `H4RN_PAIRING_PSK` still takes precedence over
-a file. `h4rnd pair --direct` refuses with a hint when network access is off.
+the watcher applied. An operator `REIN_PAIRING_PSK` still takes precedence over
+a file. `reind pair --direct` refuses with a hint when network access is off.
 
 The client tries these candidates in order and falls back to the relay, which is
 always advertised while the daemon is signed in.
@@ -396,16 +396,16 @@ always advertised while the daemon is signed in.
 ### Login and credentials
 
 ```sh
-h4rnd login --connect https://connect.example.com [--provider orbitid] [--name HOST]
-h4rnd serve
-h4rnd logout
+reind login --connect https://connect.example.com [--provider orbitid] [--name HOST]
+reind serve
+reind logout
 ```
 
 `login` runs the OIDC device authorization grant, prints the verification URL
 and user code, and polls until the user approves it. The daemon registers as
 `kind=daemon` with its X25519 and Ed25519 public keys, so the same transport
 identity also proves possession on every connect API call (DPoP-style
-`h4rn-dpop-v1` signature over method, path, timestamp and nonce). Credentials
+`rein-dpop-v1` signature over method, path, timestamp and nonce). Credentials
 are stored in the OS keychain when one is available. On headless Linux and WSL
 the daemon falls back to `<data_dir>/connect-credentials.json`, sealed with
 ChaCha20-Poly1305 and a sibling `<path>.key` file with mode `0600`. `logout`
@@ -461,12 +461,12 @@ URI.
 ### Pairing
 
 ```sh
-h4rnd pair              # connect pairing: QR plus h4rn://pair URL
-h4rnd pair --direct     # LAN/tailnet-only pairing
+reind pair              # connect pairing: QR plus rein://pair URL
+reind pair --direct     # LAN/tailnet-only pairing
 ```
 
 The connect flow creates a pairing on the relay and renders the returned
-`h4rn://pair?...` URL as a terminal QR (Unicode half blocks, no external
+`rein://pair?...` URL as a terminal QR (Unicode half blocks, no external
 image). The claimed device is announced over the relay as **pending**: its key
 is recorded, but it holds no scopes and is not on the transport allowlist until
 the host confirms it in Settings → Devices (see below).
@@ -474,7 +474,7 @@ the host confirms it in Settings → Devices (see below).
 A connect pairing grants **scopes** and has a **short code** (ADR-042):
 
 ```sh
-h4rnd pair --scope approve --scope terminal   # view is always granted
+reind pair --scope approve --scope terminal   # view is always granted
 ```
 
 The scopes are `view`, `approve` (start/reply/approve/control runs and the forge
@@ -492,7 +492,7 @@ The daemon enforces scopes from a persisted **device registry**
 entry is denied, identity is always the handshake's key (a relay-claimed device id
 is ignored), and a relay snapshot on reconnect removes connect-paired devices it
 no longer lists and ends their sessions, and a pending device stays pending
-through every snapshot until the host decides. `h4rnd pair --direct --scope …`
+through every snapshot until the host decides. `reind pair --direct --scope …`
 writes the scopes into `direct-pairing.json`; the device that pairs holds
 exactly those (no `--scope`: `view` and `approve`). Network access must be on
 first, because the QR carries the network listener's address. Binary PTY input
@@ -548,7 +548,7 @@ transport), and the payload carries the endpoint plus the daemon's X25519 key;
 the first successful `IKpsk2` handshake consumes the PSK and allowlists the
 device. The consumed hook deletes the matching file before the device is
 authorised, so a restart cannot re-arm it; an expired file is deleted too. The
-watcher clears only the secret it installed: an operator's `H4RN_PAIRING_PSK`
+watcher clears only the secret it installed: an operator's `REIN_PAIRING_PSK`
 is never replaced or cleared by a direct file, and a direct file that would
 replace another live secret is logged and left for the operator.
 
@@ -582,7 +582,7 @@ artifact) and fails on any byte difference from the committed files.
 
 The `wasm-bindgen` CLI must match the `wasm-bindgen` crate in `Cargo.lock`
 (for example `cargo install wasm-bindgen-cli --version 0.2.130 --locked`).
-`crates/h4rn-transport-wasm/Cargo.toml` also enables `getrandom` 0.2's `js`
+`crates/rein-transport-wasm/Cargo.toml` also enables `getrandom` 0.2's `js`
 feature for `wasm32-unknown-unknown`, which a transitive `rand_core` needs
 alongside the getrandom 0.3 backend cfg in `.cargo/config.toml`.
 
@@ -603,7 +603,7 @@ AES-GCM envelopes in IndexedDB under a non-extractable `CryptoKey` on the web.
 `localStorage` and `sessionStorage` never hold a secret, and `?token=` /
 `?pair=` are stripped from the address bar on boot (ADR-041).
 
-Open the UI with `?pair=<h4rn://pair?...>`, or with `?secure=1` after a daemon
+Open the UI with `?pair=<rein://pair?...>`, or with `?secure=1` after a daemon
 has already been pinned. `?relay=<host:port>` adds a standby relay path.
 `?daemon=` alone keeps the old plaintext loopback behavior.
 
@@ -665,10 +665,10 @@ query string), wraps outgoing binary packets in `RelayFrame` JSON and unwraps
 
 | Test | What it proves |
 | --- | --- |
-| `h4rn-transport` unit tests | Framing, Noise handshake, pinned key, PSK, revocation, rekey, session acks/retransmit. |
-| `crates/h4rn-transport/tests/multipath.rs` | Reorder/duplication, failover with no loss or duplication in under 2 s, hysteretic switch-back, resume without replay. |
-| `crates/h4rn-daemon/tests/secure.rs` | Real daemon over Noise WebSocket: `CreateThread` with `FakeHarness`, revoked device, PSK pairing, a quiet session keeps its path, an idle session resumes after its path detaches. |
-| `crates/h4rn-daemon/tests/remote.rs` | Docker-backed end-to-end remote access: device grant, connect pairing, relay-only `CreateThread`, direct-to-relay failover under 2 s, revocation and audit. Run with `./scripts/test-remote.sh`. |
+| `rein-transport` unit tests | Framing, Noise handshake, pinned key, PSK, revocation, rekey, session acks/retransmit. |
+| `crates/rein-transport/tests/multipath.rs` | Reorder/duplication, failover with no loss or duplication in under 2 s, hysteretic switch-back, resume without replay. |
+| `crates/rein-daemon/tests/secure.rs` | Real daemon over Noise WebSocket: `CreateThread` with `FakeHarness`, revoked device, PSK pairing, a quiet session keeps its path, an idle session resumes after its path detaches. |
+| `crates/rein-daemon/tests/remote.rs` | Docker-backed end-to-end remote access: device grant, connect pairing, relay-only `CreateThread`, direct-to-relay failover under 2 s, revocation and audit. Run with `./scripts/test-remote.sh`. |
 | `scripts/wasm-relay-client.mjs` | The wasm core, driven from Node, completes a real Noise session over the connect relay, sends `Hello` and receives the host list. Also run by `./scripts/test-remote.sh`. |
-| `h4rn-transport-wasm` `handshake_smoke` | The same core handshake natively and under `wasm-pack test --node`. |
+| `rein-transport-wasm` `handshake_smoke` | The same core handshake natively and under `wasm-pack test --node`. |
 | `apps/ui` typecheck/lint/test/build | `SecureTransport` compiles, the wasm glue bundles, and existing client tests stay green. |

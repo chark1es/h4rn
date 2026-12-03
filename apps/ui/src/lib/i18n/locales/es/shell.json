@@ -21,7 +21,7 @@
     "nothingRunning": "No hay nada en ejecución.",
     "stillStarting": "Todavía se está iniciando en {{host}}.",
     "stillStartingHint": "Obtener la rama puede tardar unos minutos. El hilo se abrirá aquí cuando esté listo; no hace falta iniciarlo de nuevo.",
-    "stillStartingOfflineHint": "La conexión se cortó mientras se iniciaba. h4rn volverá a preguntar al servidor cuando se reconecte; no hace falta iniciarlo de nuevo."
+    "stillStartingOfflineHint": "La conexión se cortó mientras se iniciaba. rein volverá a preguntar al servidor cuando se reconecte; no hace falta iniciarlo de nuevo."
   },
   "phoneIde": {
     "title": "El IDE es una vista de escritorio.",
@@ -131,22 +131,22 @@
     "unreachable": "No se pudo contactar con el servidor de actualizaciones.",
     "downloading": "Descargando actualización…",
     "downloadingPercent": "Descargando actualización… {{percent}}",
-    "available": "h4rn {{version}} está disponible",
-    "ready": "h4rn {{version}} está lista",
+    "available": "rein {{version}} está disponible",
+    "ready": "rein {{version}} está lista",
     "restart": "Reiniciar para actualizar",
     "restarting": "Reiniciando para actualizar…",
     "download": "Descargar",
-    "downloadFailed": "h4rn {{version}} no se descargó",
-    "installFailed": "h4rn {{version}} no se instaló",
+    "downloadFailed": "rein {{version}} no se descargó",
+    "installFailed": "rein {{version}} no se instaló",
     "notApplied": "La actualización {{version}} no se instaló",
-    "notesTitle": "Novedades de h4rn {{version}}",
+    "notesTitle": "Novedades de rein {{version}}",
     "toastBody": "Reinicia cuando quieras para actualizar.",
     "toastAction": "Reiniciar",
     "confirmTitle": "¿Reiniciar para actualizar?",
-    "confirmBody_one": "{{count, number}} hilo está en ejecución. Al reiniciar se detiene su turno y h4rn vuelve con la versión {{version}}.",
-    "confirmBody_many": "{{count, number}} hilos están en ejecución. Al reiniciar se detienen sus turnos y h4rn vuelve con la versión {{version}}.",
-    "confirmBody_other": "{{count, number}} hilos están en ejecución. Al reiniciar se detienen sus turnos y h4rn vuelve con la versión {{version}}.",
-    "confirmBodyUnknown": "Los agentes en ejecución en este equipo se detendrán y h4rn volverá con la versión {{version}}.",
+    "confirmBody_one": "{{count, number}} hilo está en ejecución. Al reiniciar se detiene su turno y rein vuelve con la versión {{version}}.",
+    "confirmBody_many": "{{count, number}} hilos están en ejecución. Al reiniciar se detienen sus turnos y rein vuelve con la versión {{version}}.",
+    "confirmBody_other": "{{count, number}} hilos están en ejecución. Al reiniciar se detienen sus turnos y rein vuelve con la versión {{version}}.",
+    "confirmBodyUnknown": "Los agentes en ejecución en este equipo se detendrán y rein volverá con la versión {{version}}.",
     "confirmAction": "Reiniciar"
   },
   "errors": {
@@ -164,7 +164,7 @@
     },
     "accountLimitsUnsupported": {
       "message": "Este daemon no puede leer los límites de las cuentas.",
-      "hint": "Actualiza h4rn en esa máquina para ver cuánto queda en cada cuenta."
+      "hint": "Actualiza rein en esa máquina para ver cuánto queda en cada cuenta."
     },
     "requestTimeout": {
       "message": "El daemon no respondió a `{{request}}` en {{seconds, number}} s.",
@@ -256,7 +256,7 @@
     },
     "helloUnexpected": {
       "message": "El daemon respondió al hello con una respuesta inesperada.",
-      "hint": "Actualiza h4rn en ambos extremos."
+      "hint": "Actualiza rein en ambos extremos."
     },
     "helloFailed": {
       "message": "El handshake de hello no se completó.",
@@ -268,7 +268,7 @@
     },
     "notJson": {
       "message": "El daemon envió un frame que no era JSON.",
-      "hint": "Actualiza h4rn en ambos extremos; la conexión se reintentará."
+      "hint": "Actualiza rein en ambos extremos; la conexión se reintentará."
     },
     "closed": {
       "message": "El daemon cerró la conexión.",
@@ -292,7 +292,7 @@
     },
     "unreadable": {
       "message": "El daemon devolvió algo que el cliente no pudo leer.",
-      "hint": "Vuelve a intentarlo. Si persiste, actualiza h4rn."
+      "hint": "Vuelve a intentarlo. Si persiste, actualiza rein."
     },
     "noHost": {
       "message": "El daemon aún no ha informado de su host.",
@@ -321,7 +321,7 @@
     "interrupted": "Detenido: el turno se interrumpió.",
     "tokenLimit": "Detenido: el agente llegó a su límite de tokens.",
     "turnLimit": "Detenido: el agente llegó a su límite de turnos.",
-    "hostOffline": "Host sin conexión: h4rn ya no puede contactar con él."
+    "hostOffline": "Host sin conexión: rein ya no puede contactar con él."
   },
   "secureStorage": {
     "requestFailed": "La solicitud a IndexedDB falló.",

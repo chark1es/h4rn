@@ -14,8 +14,8 @@ import {
   PTY_INPUT_REPLY,
   ptyInputReplySeq,
 } from "@/lib/client/binary";
-import type { H4rnClient } from "@/lib/client/client";
-import { H4rnRequestError } from "@/lib/client/errors";
+import type { ReinClient } from "@/lib/client/client";
+import { ReinRequestError } from "@/lib/client/errors";
 import { i18n } from "@/lib/i18n";
 import { leavesTerminal } from "./focus-controls";
 import type { TerminalQueryReply } from "./terminal-reply";
@@ -35,7 +35,7 @@ export type TerminalStatus = {
 export type TerminalShellChoice = { path: string; args: string[] };
 
 export type TerminalControllerOptions = {
-  client: H4rnClient;
+  client: ReinClient;
   threadId: string | null;
   host: string;
   cwd: string;
@@ -64,7 +64,7 @@ const RESIZE_DEBOUNCE_MS = 120;
  * screen and the daemon may release more credit.
  */
 export class TerminalController {
-  private client: H4rnClient | null = null;
+  private client: ReinClient | null = null;
   private term: Terminal | null = null;
   private fitAddon: FitAddon | null = null;
   private searchAddon: SearchAddon | null = null;
@@ -486,7 +486,7 @@ export class TerminalController {
   }
 
   private fail(error: unknown): void {
-    const proto = error instanceof H4rnRequestError ? error.proto : null;
+    const proto = error instanceof ReinRequestError ? error.proto : null;
     if (this.streamId === 0 && this.terminalId === "") {
       this.emit({
         phase: "error",

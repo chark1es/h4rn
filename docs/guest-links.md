@@ -1,7 +1,7 @@
 # Guest links
 
 A guest link lets one teammate follow one thread in their browser. They need no
-account and no h4rn install. They see the thread as it runs and can write a
+account and no rein install. They see the thread as it runs and can write a
 message, but every message waits for you: it reaches the agent only after you
 choose **Send**.
 

@@ -5,7 +5,7 @@
  */
 export type LinearProjectTeam = { 
 /**
- * h4rn project id.
+ * rein project id.
  */
 project_id: string, 
 /**

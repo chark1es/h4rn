@@ -8,23 +8,23 @@ version = "1.3.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
-repository = "https://github.com/chark1es/h4rn"
-authors = ["h4rn contributors"]
+repository = "https://github.com/chark1es/rein"
+authors = ["rein contributors"]
 
 [workspace.dependencies]
 # Internal crates
-h4rn-connect = { path = "crates/h4rn-connect" }
-h4rn-core = { path = "crates/h4rn-core" }
-h4rn-daemon = { path = "crates/h4rn-daemon" }
-h4rn-forge = { path = "crates/h4rn-forge" }
-h4rn-harness = { path = "crates/h4rn-harness" }
-h4rn-mcp = { path = "crates/h4rn-mcp" }
-h4rn-meter = { path = "crates/h4rn-meter" }
-h4rn-protocol = { path = "crates/h4rn-protocol" }
-h4rn-proxy = { path = "crates/h4rn-proxy" }
-h4rn-skills = { path = "crates/h4rn-skills" }
-h4rn-transport = { path = "crates/h4rn-transport" }
-h4rn-vt = { path = "crates/h4rn-vt" }
+rein-connect = { path = "crates/rein-connect" }
+rein-core = { path = "crates/rein-core" }
+rein-daemon = { path = "crates/rein-daemon" }
+rein-forge = { path = "crates/rein-forge" }
+rein-harness = { path = "crates/rein-harness" }
+rein-mcp = { path = "crates/rein-mcp" }
+rein-meter = { path = "crates/rein-meter" }
+rein-protocol = { path = "crates/rein-protocol" }
+rein-proxy = { path = "crates/rein-proxy" }
+rein-skills = { path = "crates/rein-skills" }
+rein-transport = { path = "crates/rein-transport" }
+rein-vt = { path = "crates/rein-vt" }
 
 # Shared third-party dependencies. Versions are pinned so every crate in the
 # workspace resolves the same implementation (ADR-017).

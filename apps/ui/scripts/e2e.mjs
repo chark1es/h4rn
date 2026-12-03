@@ -1,6 +1,6 @@
 // End-to-end smoke test for the thread UI against a real daemon.
 //
-// Starts `h4rnd serve` with the fake harness on ephemeral ports, serves the
+// Starts `reind serve` with the fake harness on ephemeral ports, serves the
 // built UI with `vite preview`, then drives a real browser: create a thread,
 // watch streamed text, settle it, reload, delegate and cancel a subagent, and
 // check usage, limits, MCP and skills wiring against a real daemon.
@@ -20,7 +20,7 @@ const repoRoot = resolve(uiRoot, "..", "..");
 // Cargo honours CARGO_TARGET_DIR, so the binaries we launch have to come from
 // the same directory it built into rather than a hardcoded `<repo>/target`.
 const targetDir = resolve(repoRoot, process.env.CARGO_TARGET_DIR ?? "target");
-const daemonBin = process.env.H4RN_DAEMON_BIN ?? join(targetDir, "debug", "h4rnd");
+const daemonBin = process.env.REIN_DAEMON_BIN ?? join(targetDir, "debug", "reind");
 const cargoBin =
   process.env.CARGO ??
   (existsSync(join(homedir(), ".cargo", "bin", "cargo"))
@@ -61,7 +61,7 @@ async function waitForHttp(url, timeoutMs = 15_000) {
 
 /** Playwright-core may expect a build older than the one installed. */
 function findChromium() {
-  if (process.env.H4RN_CHROMIUM) return process.env.H4RN_CHROMIUM;
+  if (process.env.REIN_CHROMIUM) return process.env.REIN_CHROMIUM;
   const browsers = join(homedir(), ".cache", "ms-playwright");
   if (existsSync(browsers)) {
     const builds = readdirSync(browsers).sort().reverse();
@@ -128,10 +128,10 @@ async function startFakeProxy() {
 }
 
 async function main() {
-  const dataDir = mkdtempSync(join(tmpdir(), "h4rn-e2e-data-"));
-  const workspace = mkdtempSync(join(tmpdir(), "h4rn-e2e-work-"));
-  const homeDir = mkdtempSync(join(tmpdir(), "h4rn-e2e-home-"));
-  const skillDir = mkdtempSync(join(tmpdir(), "h4rn-e2e-skill-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "rein-e2e-data-"));
+  const workspace = mkdtempSync(join(tmpdir(), "rein-e2e-work-"));
+  const homeDir = mkdtempSync(join(tmpdir(), "rein-e2e-home-"));
+  const skillDir = mkdtempSync(join(tmpdir(), "rein-e2e-skill-"));
   const children = [];
   let browser = null;
   let page = null;
@@ -139,7 +139,7 @@ async function main() {
 
   try {
     run("git", ["init", "--quiet", "-b", "main", workspace]);
-    run("git", ["-C", workspace, "config", "user.email", "e2e@h4rn.dev"]);
+    run("git", ["-C", workspace, "config", "user.email", "e2e@rein.dev"]);
     run("git", ["-C", workspace, "config", "user.name", "E2E"]);
     writeFileSync(join(workspace, "README.md"), "# e2e workspace\n");
     run("git", ["-C", workspace, "add", "README.md"]);
@@ -150,10 +150,10 @@ async function main() {
       "---\nname: e2e-skill\ndescription: Proves the Skills screen installs a local folder\n---\n\nWhen this skill is invoked, reply with exactly: e2e.\n",
     );
 
-    run(cargoBin, ["build", "--quiet", "-p", "h4rn-daemon", "--bin", "h4rnd"], {
+    run(cargoBin, ["build", "--quiet", "-p", "rein-daemon", "--bin", "reind"], {
       cwd: repoRoot,
     });
-    run(cargoBin, ["build", "--quiet", "-p", "h4rn-mcp", "--bin", "mcp-fixture"], {
+    run(cargoBin, ["build", "--quiet", "-p", "rein-mcp", "--bin", "mcp-fixture"], {
       cwd: repoRoot,
     });
     const fixtureBin = join(targetDir, "debug", "mcp-fixture");
@@ -173,9 +173,9 @@ async function main() {
         // turn through events instead of waiting for its first send.
         env: {
           ...process.env,
-          H4RN_FAKE_HARNESS: "1",
-          H4RN_FAKE_LIMIT_MS: "120000",
-          H4RN_FAKE_HARNESS_DELAY_MS: "12000",
+          REIN_FAKE_HARNESS: "1",
+          REIN_FAKE_LIMIT_MS: "120000",
+          REIN_FAKE_HARNESS_DELAY_MS: "12000",
           HOME: homeDir,
           XDG_CONFIG_HOME: join(homeDir, ".config"),
           XDG_DATA_HOME: join(homeDir, ".local", "share"),
@@ -390,7 +390,7 @@ async function main() {
     await page.locator("#new-thread-workspace").fill(workspace);
     await page.locator("#new-thread-harness").click();
     await page.getByRole("option", { name: "Claude Code" }).click();
-    await page.locator("#new-thread-task").fill("Keep going [h4rn-limit]");
+    await page.locator("#new-thread-task").fill("Keep going [rein-limit]");
     await page.waitForFunction(() => {
       const button = [...document.querySelectorAll("button")].find(
         (candidate) => candidate.textContent?.trim() === "Start",
@@ -415,7 +415,7 @@ async function main() {
     // Cancel cleared the schedule; a new limited turn arms a fresh one so the
     // Resume now path can be exercised too.
     const composer = page.getByRole("textbox", { name: /Reply to/ });
-    await composer.fill("Try once more [h4rn-limit]");
+    await composer.fill("Try once more [rein-limit]");
     await composer.press("Enter");
     await page.locator(".q-resume").first().waitFor({ timeout: 20_000 });
 
@@ -451,7 +451,7 @@ async function main() {
     await page.locator("#new-thread-workspace").fill(workspace);
     await page.locator("#new-thread-harness").click();
     await page.getByRole("option", { name: "Claude Code" }).click();
-    await page.locator("#new-thread-task").fill("Fail me over [h4rn-limit]");
+    await page.locator("#new-thread-task").fill("Fail me over [rein-limit]");
     await page.waitForFunction(() => {
       const button = [...document.querySelectorAll("button")].find(
         (candidate) => candidate.textContent?.trim() === "Start",

@@ -106,7 +106,7 @@
     "title": "Recent limit hits",
     "settings": "Auto-resume settings",
     "unavailable": "Limits are unavailable right now. {{detail}}",
-    "none": "No limits observed. h4rn reads them from the harness or the proxy when they appear.",
+    "none": "No limits observed. rein reads them from the harness or the proxy when they appear.",
     "account": "account",
     "limited": "Limited",
     "limitedAt": "Limited · {{percent}}",
@@ -229,7 +229,7 @@
   "error": {
     "hint": "Try a wider range or refresh."
   },
-  "footnote": "Usage is counted by h4rn itself; a missing price shows “—” rather than $0.00. Costs are estimates, not billing.",
+  "footnote": "Usage is counted by rein itself; a missing price shows “—” rather than $0.00. Costs are estimates, not billing.",
   "time": {
     "now": "now",
     "unknown": "unknown"

@@ -1,6 +1,6 @@
-# Google Antigravity — headless / programmatic interface for h4rn
+# Google Antigravity — headless / programmatic interface for rein
 
-Question: can h4rn drive Google Antigravity programmatically, and if so, how?
+Question: can rein drive Google Antigravity programmatically, and if so, how?
 
 **Verdict: yes.** Antigravity ships a first-party headless CLI, `agy`, and it is installed on
 this machine. It exposes three usable programmatic surfaces, all verified running locally in
@@ -38,7 +38,7 @@ Profile layout (`~/.gemini/antigravity-cli/`) — **verified** by listing:
 
 ```
 antigravity-oauth-token        # saved Google credential (present)
-settings.json                  # {"colorScheme":"light","trustedWorkspaces":["~/Github/h4rn"]}
+settings.json                  # {"colorScheme":"light","trustedWorkspaces":["~/Github/rein"]}
 conversations/<uuid>.db        # one SQLite DB per conversation
 conversation_summaries.db      # index of conversations
 builtin/skills/…               # bundled skills (agy-customizations, antigravity_guide, native_swarm, …)
@@ -94,7 +94,7 @@ Subcommands: `acp`, `agent[s]`, `changelog`, `help`, `install`, `mcp`, `mic-serv
 Behavioural note from `agy changelog` for 1.5.7: **the default Agent Mode changed from Default
 to Auto** — headless `-p` runs now start in Auto where available. `"agentMode": ""` in
 `settings.json` restores Default, and `Tool Permission: strict` overrides Auto/accept-edits so
-edits still ask. This matters for h4rn: a headless run is *auto-approving* by default, which is
+edits still ask. This matters for rein: a headless run is *auto-approving* by default, which is
 a different risk posture than "it prompts and nobody answers".
 
 ---
@@ -131,8 +131,8 @@ agy -p "And now?" --continue --output-format json
 ```
 
 Context is genuinely reused: `num_turns` increments and `cache_read_tokens` grows across
-invocations. `--continue` picks the most recent conversation — convenient, but racy if h4rn
-runs more than one agent per profile. **h4rn should always use `--conversation <uuid>`**, never
+invocations. `--continue` picks the most recent conversation — convenient, but racy if rein
+runs more than one agent per profile. **rein should always use `--conversation <uuid>`**, never
 `--continue`, unless it serializes runs per profile.
 
 Conversations persist as `~/.gemini/antigravity-cli/conversations/<uuid>.db`, so resume works
@@ -173,7 +173,7 @@ plus `"permission_mode":"request-review"`.
 after it fails with `flag needs an argument: -p`. The working form is
 `agy --input-format stream-json --output-format stream-json -p ""` — all flags first, then
 `-p` with an explicitly empty string. This is a real integration trap worth hard-coding in
-h4rn's spawn builder.
+rein's spawn builder.
 
 ---
 
@@ -191,7 +191,7 @@ A probe sent:
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
   "protocolVersion":2,
   "clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true},
-  "clientInfo":{"name":"h4rn-probe","version":"0.0.1"}}}
+  "clientInfo":{"name":"rein-probe","version":"0.0.1"}}}
 ```
 
 and received:
@@ -248,15 +248,15 @@ exist as client→agent methods (T3 wires both: `packages/effect-acp/src/rpc.ts:
 `session/load` (and `session/resume` where advertised) is how ACP resumes; `session/list` and
 `session/close` are advertised and supported.
 
-Client-side methods the server will call, which h4rn must implement or decline:
+Client-side methods the server will call, which rein must implement or decline:
 
 - `session/request_permission` — tool approval; in ACP the **client** decides.
 - `fs/read_text_file`, `fs/write_text_file` — only if advertised.
 - `terminal/*` — create/output/wait/kill/release, only if advertised.
 
-Because the client owns permissions, h4rn can enforce its own approval UI and even auto-deny,
+Because the client owns permissions, rein can enforce its own approval UI and even auto-deny,
 rather than relying on `--dangerously-skip-permissions`. That is the cleanest path to
-"waiting for approval" as a first-class h4rn state.
+"waiting for approval" as a first-class rein state.
 
 ### 4.3 ACP process flags — **read** from `agy help acp`
 
@@ -276,7 +276,7 @@ rather than relying on `--dangerously-skip-permissions`. That is the cleanest pa
 | `--worker` | Internal single-session worker for an ACP front process |
 
 Multiple profiles are therefore possible via `--app-data-dir` / `--gemini-dir`, which is how
-h4rn can keep two Google accounts isolated without a container.
+rein can keep two Google accounts isolated without a container.
 
 ---
 
@@ -304,7 +304,7 @@ Flags must precede the server name; `--` is required before commands/args beginn
 `agy mcp list` on this machine returns `No MCP servers configured.` — consistent with the empty
 file.
 
-Because `mcp_config.json` is plain JSON and `agy` reads it at startup, h4rn can either shell out
+Because `mcp_config.json` is plain JSON and `agy` reads it at startup, rein can either shell out
 to `agy mcp add` (safer, validates) or write the file atomically before spawning. Prefer the
 former for user-visible settings and the latter for ephemeral per-session servers, which are
 better passed through ACP `session/new` than written to disk.
@@ -354,8 +354,8 @@ call `agy models` or read `session/new`'s `availableModels`.
 ## 7. How T3 Code integrates Antigravity
 
 Source read: `pingdotgg/t3code`, commit `8a1811e269e81ba0ebc59db34d4dc4e24986df2c`
-(2026-11-12), cloned read-only to `/tmp/h4rn-research/t3code-ag`. This is the strongest available
-reference implementation because it is a shipping product doing exactly what h4rn wants.
+(2026-11-12), cloned read-only to `/tmp/rein-research/t3code-ag`. This is the strongest available
+reference implementation because it is a shipping product doing exactly what rein wants.
 
 | Aspect | T3 Code | Where |
 |---|---|---|
@@ -375,12 +375,12 @@ reference implementation because it is a shipping product doing exactly what h4r
 | Utility text generation | Reuses the same ACP runtime for structured JSON (titles, commit messages), gated on `~/.gemini/config/{hooks.json,mcp_config.json}` being empty | `apps/server/src/textGeneration/AntigravityTextGeneration.ts` |
 | Limits | Google five-hourly/weekly Gemini limits plus separate shared Claude/GPT limits, visible in usage UI | `docs/user/providers-antigravity.md` |
 
-Two lessons h4rn should take directly:
+Two lessons rein should take directly:
 
 1. **The empty-directory side effect is a real bug source.** Antigravity creates
    `.gemini/skills` and `.agents/skills` in the working directory. They are empty so git ignores
    them, but a `git status --porcelain`-clean check or a workspace-diff feature will trip over
-   them. T3 special-cases the exact allow-list; h4rn must too.
+   them. T3 special-cases the exact allow-list; rein must too.
 2. **Utility calls deserve a separate gate.** T3 only allows Antigravity for title/commit-message
    generation when global hooks and MCP config are empty, because global hooks and MCP servers can
    run before a helper can deny a tool request. That is a sensible safety rule to copy: an
@@ -392,15 +392,15 @@ the method surface did not), same four `authMethods`, same capability block.
 
 ---
 
-## 8. Recommendation for h4rn
+## 8. Recommendation for rein
 
 **Primary: ACP stdio.** Spawn `agy acp` as a long-lived child per Antigravity provider instance,
 speak JSON-RPC 2.0 NDJSON, and implement the client half (`session/request_permission`,
-`fs/*`, `terminal/*`). This gives h4rn, in order of value:
+`fs/*`, `terminal/*`). This gives rein, in order of value:
 
 - **approval as a first-class state** — the client decides, so "waiting for approval" is a real
-  state h4rn owns rather than a TTY prompt nobody can answer;
-- **streaming** — `session/update` notifications map to h4rn's event log without a second parser;
+  state rein owns rather than a TTY prompt nobody can answer;
+- **streaming** — `session/update` notifications map to rein's event log without a second parser;
 - **resume** — `session/load` / `session/resume` plus `session/list` for a thread picker;
 - **model switching** — `session/set_model` / `session/set_mode`, with the account's model list
   coming back from `session/new`.
@@ -408,14 +408,14 @@ speak JSON-RPC 2.0 NDJSON, and implement the client half (`session/request_permi
 Practical spawn line:
 
 ```
-agy acp --process-per-session --app-data-dir <h4rn-profile-dir> --gemini-dir <dir>
+agy acp --process-per-session --app-data-dir <rein-profile-dir> --gemini-dir <dir>
 ```
 
-Add `--sandbox` and **omit** `--dangerously-skip-permissions` if h4rn wants to enforce its own
+Add `--sandbox` and **omit** `--dangerously-skip-permissions` if rein wants to enforce its own
 approvals; add `--disable-telemetry` if the product policy requires it. Use one
 `--app-data-dir` per Google account to isolate credentials and conversations.
 
-**Secondary: `stream-json` print mode** when h4rn wants a turn-shaped subprocess without an ACP
+**Secondary: `stream-json` print mode** when rein wants a turn-shaped subprocess without an ACP
 client — e.g. a one-off "explain this diff" button, or a harness that cannot hold a long-lived
 child. Remember the `-p ""` ordering trap (§3.3).
 
@@ -431,7 +431,7 @@ IDE sidecar — neither is a documented contract, and both are more surface than
 | Need | Mechanism |
 |---|---|
 | Resume one known conversation | CLI: `--conversation <uuid>`; ACP: `session/load` (or `session/resume`) |
-| Resume "whatever ran last" | CLI: `--continue` — **avoid** in h4rn, it is per-profile and racy |
+| Resume "whatever ran last" | CLI: `--continue` — **avoid** in rein, it is per-profile and racy |
 | Enumerate conversations | ACP: `session/list`; on disk: `~/.gemini/antigravity-cli/conversations/*.db` (do not parse the DBs) |
 | Start fresh | Omit both; a new `conversation_id` is minted |
 | Close cleanly | ACP: `session/close` (must cancel in-flight work) |
@@ -447,7 +447,7 @@ test them against the account type in use before relying on them.
 
 `stream-json` mode is a complete fallback and needs no protocol client. The standalone **Gemini
 CLI is not installed here** (`which gemini` empty) and is not needed: `agy` is a superset for the
-surfaces h4rn wants, and installing a second Google agent would duplicate auth and quota for no
+surfaces rein wants, and installing a second Google agent would duplicate auth and quota for no
 gain. Keep Gemini CLI as a last resort, not a plan.
 
 ### Cautions
@@ -457,13 +457,13 @@ gain. Keep Gemini CLI as a last resort, not a plan.
 - **Auto is the default mode** in 1.5.7 headless runs. For an unattended daemon, set the mode
   explicitly (`--mode plan` or `--mode accept-edits`) and/or enforce permissions client-side.
 - **No rewind.** Reverting a thread or editing-and-resending an earlier turn is not available.
-  h4rn's UI must not offer it for Antigravity sessions.
+  rein's UI must not offer it for Antigravity sessions.
 - **No manual compaction over ACP.** The CLI has `/compact`; the ACP path does not expose it.
   Plan for `/clear` + a new session, or budget context accordingly.
 - **Workspace mutation on session start** (`.gemini/skills`, `.agents/skills`) — allow-list it in
   any diff/clean-tree check.
 - **Binary size.** ~268 MiB, plus T3 reserves ≥1.25 GiB free disk for a managed install and
-  update staging. That is a real installer decision for h4rn; a manual `agy` on `PATH` avoids it.
+  update staging. That is a real installer decision for rein; a manual `agy` on `PATH` avoids it.
 - **Telemetry and UA.** `--disable-telemetry` and `--override_user_agent_name` exist; set them
   deliberately rather than by default.
 

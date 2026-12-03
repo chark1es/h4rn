@@ -212,8 +212,8 @@ export function ThreadStream({
       focusTurn.current = next;
       virtualizer.scrollToIndex(next, { align: "start" });
     };
-    window.addEventListener("h4rn:turn", handler);
-    return () => window.removeEventListener("h4rn:turn", handler);
+    window.addEventListener("rein:turn", handler);
+    return () => window.removeEventListener("rein:turn", handler);
   }, [realTurns, virtualizer]);
 
   return (

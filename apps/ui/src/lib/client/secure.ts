@@ -1,13 +1,13 @@
 import type { TransportStatus } from "@/gen";
-import type { SecureTransport as WasmSecureTransport } from "@/gen/transport-wasm/h4rn_transport_wasm";
+import type { SecureTransport as WasmSecureTransport } from "@/gen/transport-wasm/rein_transport_wasm";
 import {
   connect as connectTransport,
   generate_identity,
   parse_pairing,
-} from "@/gen/transport-wasm/h4rn_transport_wasm";
+} from "@/gen/transport-wasm/rein_transport_wasm";
 import { forgetSecret, getSecret, peekSecret, setSecret } from "@/lib/platform/secrets";
 
-import { type ClientErrorSource, clientProto, clientSource, H4rnRequestError } from "./errors";
+import { type ClientErrorSource, clientProto, clientSource, ReinRequestError } from "./errors";
 import type { Transport, TransportContext, TransportFactory, TransportHandlers } from "./types";
 import { loadTransportWasm } from "./wasm";
 
@@ -15,21 +15,21 @@ import { loadTransportWasm } from "./wasm";
  * Browser adapter for the Rust Noise/multipath transport.
  *
  * Every cryptographic operation, the Noise handshake, the session layer and
- * path selection live in `h4rn-transport-wasm`. This file only owns the two
+ * path selection live in `rein-transport-wasm`. This file only owns the two
  * things a browser must own: WebSockets and timers. No key material is ever
  * read or produced by TypeScript beyond moving opaque strings between the
  * platform secret store and wasm (ADR-001, ADR-009, ADR-010, ADR-038).
  *
- * The daemon issues a resume token once per logical session. `H4rnClient`
+ * The daemon issues a resume token once per logical session. `ReinClient`
  * throws away and recreates a `Transport` on every reconnect, so the token and
  * the session id are persisted here, outside the transport instance.
  */
 
-const IDENTITY_KEY = "h4rn.secure.identity";
-const PIN_KEY = "h4rn.secure.pin";
-const PENDING_KEY = "h4rn.secure.pending";
-const SESSION_KEY = "h4rn.secure.session";
-const PAIRING_URI_KEY = "h4rn.secure.pairing-uri";
+const IDENTITY_KEY = "rein.secure.identity";
+const PIN_KEY = "rein.secure.pin";
+const PENDING_KEY = "rein.secure.pending";
+const SESSION_KEY = "rein.secure.session";
+const PAIRING_URI_KEY = "rein.secure.pairing-uri";
 
 /** How often the wasm core runs probes, retransmits and path selection. */
 const TICK_MS = 50;
@@ -39,7 +39,7 @@ const TICK_MS = 50;
  *
  * Chromium can leave a WebSocket to an unroutable address connecting for
  * minutes. Without this bound the engine keeps a path in `Probing` and the
- * session never reports offline, so `H4rnClient` never reconnects.
+ * session never reports offline, so `ReinClient` never reconnects.
  */
 const OPEN_TIMEOUT_MS = 8_000;
 
@@ -65,7 +65,7 @@ export type PathConfig = {
 };
 
 /**
- * A machine selected from h4rn-connect.
+ * A machine selected from rein-connect.
  *
  * Unlike a QR pairing this carries no one-time PSK: the device's Noise key was
  * already allowlisted by the daemon when the pairing was claimed. The relay
@@ -84,7 +84,7 @@ export type RemoteTransportConfig = {
 };
 
 export type SecureTransportOptions = {
-  /** Raw `h4rn://pair?...` URI from the URL or a QR scan. */
+  /** Raw `rein://pair?...` URI from the URL or a QR scan. */
   pairing?: string | null;
   /** Optional relay standby endpoint (`host:port` or `wss://...`). */
   relay?: string | null;
@@ -104,7 +104,7 @@ export type SecureTransportOptions = {
 };
 
 /**
- * Creates a factory that `H4rnClient` calls once per reconnect attempt.
+ * Creates a factory that `ReinClient` calls once per reconnect attempt.
  *
  * The returned transport keeps its own socket set; session continuity comes
  * from the persisted identity and resume token, not from object identity.
@@ -154,7 +154,7 @@ export class SecureTransport implements Transport {
   }
 
   send(data: string | ArrayBuffer | Uint8Array): void {
-    if (!this.wasm) throw new H4rnRequestError(clientProto("internal", "transportStarting"));
+    if (!this.wasm) throw new ReinRequestError(clientProto("internal", "transportStarting"));
     if (typeof data === "string") {
       this.wasm.send(new TextEncoder().encode(data), false, nowMs());
       return;
@@ -307,7 +307,7 @@ export class SecureTransport implements Transport {
         };
         psk = fresh.psk;
       } catch (error) {
-        throw new H4rnRequestError(
+        throw new ReinRequestError(
           error instanceof Error
             ? clientProto("internal", "invalidPairingCode", { params: { detail: error.message } })
             : clientProto("internal", "invalidPairingCodeBare"),
@@ -635,7 +635,7 @@ export class SecureTransport implements Transport {
     const handlers = this.handlers;
     // `degraded` means the session was established but no path is usable any
     // more. Nothing in this adapter reopens a socket, so hand the session back
-    // to `H4rnClient` to reconnect with fresh paths instead of hanging.
+    // to `ReinClient` to reconnect with fresh paths instead of hanging.
     const lost = status.state === "offline" || status.state === "degraded";
     queueMicrotask(() => {
       if (!this.notifiedClose) handlers?.onTransportStatus?.(status);
@@ -713,7 +713,7 @@ export class SecureTransport implements Transport {
 
   private reportFailure(error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
-    const client = error instanceof H4rnRequestError ? clientSource(error.proto) : null;
+    const client = error instanceof ReinRequestError ? clientSource(error.proto) : null;
     this.handlers?.onError(client ?? { kind: "transportFailed", message });
     this.finishClose(1011, message, false);
   }
@@ -733,7 +733,7 @@ export class SecureTransport implements Transport {
 /**
  * Maps an engine close reason to a WebSocket close code.
  *
- * `H4rnClient` treats 4401 and 4403 as fatal, so a stale resume token or a
+ * `ReinClient` treats 4401 and 4403 as fatal, so a stale resume token or a
  * stale one-time PSK must not immediately become fatal while a fresh session
  * can still be attempted.
  */
@@ -836,7 +836,7 @@ export function remoteSessionKey(machineId: string): string {
 }
 
 /**
- * Replaces this device's identity after h4rn-connect revoked it.
+ * Replaces this device's identity after rein-connect revoked it.
  *
  * Connect refuses a revoked proof key for good, and every daemon that knew
  * this device through connect has revoked its Noise key too, so the only way
