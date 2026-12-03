@@ -13,6 +13,7 @@ import type {
   ConnectDeviceKind,
   ConnectUser,
   DeviceRegistration,
+  LoginStartResponse,
   MachineSummary,
   PairingInfo,
   PairScope,
@@ -29,7 +30,7 @@ import {
   withHostEnabled,
 } from "@/lib/host-switch";
 import { i18n } from "@/lib/i18n";
-import { isAppProtocol } from "@/lib/legacy";
+import { isAppProtocol, LEGACY_MOBILE_REDIRECT, MOBILE_REDIRECT } from "@/lib/legacy";
 import { takeConnectPair, takeOidcCallback } from "@/lib/platform/pending";
 import {
   readSessionState,
@@ -52,6 +53,7 @@ import {
 import {
   base64UrlToHex,
   ConnectClient,
+  type ConnectError,
   clearCredentials,
   completeLogin,
   deviceRegistration,
@@ -977,7 +979,7 @@ async function persistAccount(user: ConnectUser, device: ConnectDevice): Promise
 
 function redirectUriForShell(): string {
   const shell = shellKind();
-  if (shell === "mobile") return "rein://callback";
+  if (shell === "mobile") return MOBILE_REDIRECT;
   if (shell === "desktop") return `http://127.0.0.1:${LOOPBACK_PORT}/auth/callback`;
   return `${window.location.origin}/auth/callback`;
 }
@@ -1008,6 +1010,32 @@ async function startWithUsableKey<T>(
   }
 }
 
+/** A relay's answer to a redirect that is not on its provider's list. */
+const REDIRECT_NOT_ALLOWED = "redirect_uri_not_allowed";
+
+/**
+ * Starts a sign-in and returns the redirect the relay accepted.
+ *
+ * A 1.x relay lists only the phone's 1.x redirect and refuses the rein one,
+ * so that refusal is answered by starting again with `h4rn://callback`
+ * (ADR-066). The accepted redirect must also be the one completion sends.
+ */
+async function startLoginFor(
+  connectUrl: string,
+  provider: string,
+  redirectUri: string,
+): Promise<{ start: LoginStartResponse; redirectUri: string }> {
+  const begin = (redirect: string) =>
+    startWithUsableKey((device) => startLogin(connectUrl, provider, redirect, device));
+  try {
+    return { start: await begin(redirectUri), redirectUri };
+  } catch (error) {
+    const refused = (error as Partial<ConnectError> | null)?.code === REDIRECT_NOT_ALLOWED;
+    if (!refused || redirectUri !== MOBILE_REDIRECT) throw error;
+    return { start: await begin(LEGACY_MOBILE_REDIRECT), redirectUri: LEGACY_MOBILE_REDIRECT };
+  }
+}
+
 /**
  * Starts an OIDC sign-in.
  *
@@ -1019,9 +1047,10 @@ export async function signIn(provider: string): Promise<void> {
   const shell = shellKind();
   patch({ phase: "signing_in", busy: { kind: "openingSignIn" }, error: null });
   try {
-    const redirectUri = redirectUriForShell();
-    const start = await startWithUsableKey((device) =>
-      startLogin(state.connectUrl, provider, redirectUri, device),
+    const { start, redirectUri } = await startLoginFor(
+      state.connectUrl,
+      provider,
+      redirectUriForShell(),
     );
     writePendingLogin({
       provider,
@@ -1048,7 +1077,8 @@ export async function signIn(provider: string): Promise<void> {
 
     if (shell === "mobile") {
       // Open the provider in the system browser so this webview keeps the app
-      // bundle. The provider redirects to `rein://callback`, which the OS
+      // bundle. The provider redirects to `rein://callback` (`h4rn://callback`
+      // for a 1.x relay), which the OS
       // hands back to the deep-link adapter.
       try {
         await tauriInvoke("plugin:opener|open_url", { url: start.authorize_url });

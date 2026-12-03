@@ -17,6 +17,17 @@ export const SCHEME = "rein";
  */
 export const LEGACY_SCHEME = "h4rn";
 
+/** The phone's OAuth redirect. */
+export const MOBILE_REDIRECT = `${SCHEME}://callback`;
+
+/**
+ * The phone's 1.x OAuth redirect. A 1.x relay compares redirects exactly
+ * against its configured list, which names only this one, and refuses
+ * `rein://callback`; the phone then signs in with this redirect. Both schemes
+ * are registered, so the provider's redirect comes back either way.
+ */
+export const LEGACY_MOBILE_REDIRECT = `${LEGACY_SCHEME}://callback`;
+
 /** Whether a parsed URL's `protocol` (`"rein:"`) is one of the app's schemes. */
 export function isAppProtocol(protocol: string): boolean {
   const scheme = protocol.toLowerCase();
