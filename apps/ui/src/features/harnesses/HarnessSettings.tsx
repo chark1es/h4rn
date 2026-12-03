@@ -30,7 +30,10 @@ import {
 } from "./harnessStore";
 
 /** One sentence naming where the row stands; the version numbers sit beside it. */
-function statusText(row: HarnessVersionInfo): string {
+export function statusText(row: HarnessVersionInfo): string {
+  if (row.installed === null && row.version_timed_out) {
+    return i18n.t("settings:harnesses.status.versionUnavailable");
+  }
   if (row.installed === null) return i18n.t("settings:harnesses.status.notInstalled");
   if (row.update_available) return i18n.t("settings:harnesses.status.updateAvailable");
   if (row.latest === null) return i18n.t("settings:harnesses.status.latestUnknown");

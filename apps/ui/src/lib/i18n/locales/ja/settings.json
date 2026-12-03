@@ -719,6 +719,7 @@
     "checkAgain": "再確認",
     "status": {
       "notInstalled": "未インストール",
+      "versionUnavailable": "インストール済み · バージョンの応答がありませんでした",
       "updateAvailable": "アップデートあり",
       "latestUnknown": "最新バージョン不明",
       "upToDate": "最新"

@@ -29,4 +29,10 @@ method: HarnessUpdateMethod,
 /**
  * Absolute path of the detected CLI, for provenance.
  */
-path: string | null, };
+path: string | null, 
+/**
+ * `true` when the CLI is on disk but did not report its version in
+ * time, and no earlier answer is known: it is installed, its version
+ * unknown. Absent (false) from an older daemon.
+ */
+version_timed_out?: boolean, };

@@ -719,6 +719,7 @@
     "checkAgain": "重新检查",
     "status": {
       "notInstalled": "未安装",
+      "versionUnavailable": "已安装 · 版本信息未及时返回",
       "updateAvailable": "有可用更新",
       "latestUnknown": "最新版本未知",
       "upToDate": "已是最新"

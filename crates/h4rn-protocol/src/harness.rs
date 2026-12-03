@@ -68,6 +68,12 @@ pub struct HarnessVersionInfo {
     pub method: HarnessUpdateMethod,
     /// Absolute path of the detected CLI, for provenance.
     pub path: Option<String>,
+    /// `true` when the CLI is on disk but did not report its version in
+    /// time, and no earlier answer is known: it is installed, its version
+    /// unknown. Absent (false) from an older daemon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub version_timed_out: bool,
 }
 
 /// Which output stream one line came from.

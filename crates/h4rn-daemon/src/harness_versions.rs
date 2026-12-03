@@ -271,6 +271,7 @@ impl HarnessVersionService {
                     latest,
                     update_available,
                     method,
+                    version_timed_out: install.is_none() && timed_out.contains(&kind),
                     path: install.map(|install| install.path.display().to_string()),
                 }
             })
@@ -606,6 +607,10 @@ mod tests {
                 .find(|row| row.harness == HarnessKind::Codex)
                 .and_then(|row| row.installed.clone())
         };
+        let timed_out = |rows: &[HarnessVersionInfo]| {
+            rows.iter()
+                .any(|row| row.harness == HarnessKind::Codex && row.version_timed_out)
+        };
 
         // Listed at startup; the version listing answers normally first.
         hosts.set_installed([HarnessKind::Codex]);
@@ -618,6 +623,8 @@ mod tests {
         let rows = versions.list_into(&hosts).await;
         assert_eq!(hosts.installed_harnesses(), [HarnessKind::Codex]);
         assert_eq!(installed(&rows), Some(version));
+        // A last version is known, so the row is an ordinary installed one.
+        assert!(!timed_out(&rows));
         // A slow answer is not kept for three hours.
         let valid_until = versions
             .cache
@@ -632,6 +639,8 @@ mod tests {
         let versions = service(&catalog);
         let rows = versions.list_into(&hosts).await;
         assert_eq!(installed(&rows), None);
+        // The row says installed with its version unknown, not missing.
+        assert!(timed_out(&rows));
         assert_eq!(hosts.installed_harnesses(), [HarnessKind::Codex]);
         // Not brought back once a detection found it missing.
         hosts.set_installed([]);

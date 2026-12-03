@@ -739,6 +739,7 @@
     "checkAgain": "Volver a comprobar",
     "status": {
       "notInstalled": "No instalado",
+      "versionUnavailable": "Instalado · la versión no respondió a tiempo",
       "updateAvailable": "Actualización disponible",
       "latestUnknown": "Última versión desconocida",
       "upToDate": "Actualizado"
