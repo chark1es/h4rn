@@ -309,6 +309,91 @@ async function erase(key: string): Promise<void> {
   } catch {
     // Ignore: a missing entry is not an error.
   }
+  await eraseLegacyWebCopies(key);
+}
+
+/**
+ * Removes every 1.x copy of a web secret that is being cleared on purpose.
+ *
+ * While `h4rn-secrets` survives a failed move (`migrateLegacyWebSecrets`), it
+ * still holds the old record, and the next start would carry it over again: a
+ * sign-out would come back on reload. So the legacy record goes too, along with
+ * any `h4rn.*` / `rein.*` copy left in Web Storage. If the legacy record cannot
+ * be deleted, its name is written to a tombstone list that the move honours
+ * (ADR-066).
+ */
+async function eraseLegacyWebCopies(key: string): Promise<void> {
+  const oldName = legacyKey(key);
+  if (oldName === null) return;
+  if (typeof window !== "undefined") {
+    for (const area of ["localStorage", "sessionStorage"] as const) {
+      try {
+        window[area].removeItem(oldName);
+        if (isLegacySecretKey(key)) window[area].removeItem(key);
+      } catch {
+        // A blocked storage area holds nothing to remove.
+      }
+    }
+  }
+  if (!(await legacyWebDatabaseExists())) return;
+  try {
+    const legacy = await openSecretDatabase(LEGACY_SECRET_DB);
+    if (!legacy) throw new Error(i18n.t("shell:secureStorage.unavailable"));
+    try {
+      const transaction = legacy.transaction(RECORD_STORE, "readwrite");
+      transaction.objectStore(RECORD_STORE).delete(oldName);
+      await transactionDone(transaction);
+    } finally {
+      legacy.close();
+    }
+  } catch {
+    addTombstone(oldName);
+  }
+}
+
+/**
+ * `localStorage` key listing 1.x secret names cleared while the legacy
+ * database could not be changed. Names only, never values.
+ */
+const TOMBSTONE_KEY = "rein.secrets.cleared-legacy";
+
+function readTombstones(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(TOMBSTONE_KEY);
+    const parsed: unknown = raw === null ? [] : JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.filter((v) => typeof v === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function addTombstone(oldName: string): void {
+  try {
+    const names = readTombstones();
+    names.add(oldName);
+    window.localStorage.setItem(TOMBSTONE_KEY, JSON.stringify([...names]));
+  } catch {
+    // Nowhere durable to record it; the in-memory delete still holds for this load.
+  }
+}
+
+function clearTombstones(): void {
+  try {
+    window.localStorage.removeItem(TOMBSTONE_KEY);
+  } catch {
+    // Ignore.
+  }
+}
+
+/** Whether 1.x's secret database exists, without creating it by opening it. */
+async function legacyWebDatabaseExists(): Promise<boolean> {
+  if (typeof indexedDB === "undefined") return false;
+  if (typeof indexedDB.databases !== "function") return true;
+  try {
+    return (await indexedDB.databases()).some((info) => info.name === LEGACY_SECRET_DB);
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -573,10 +658,7 @@ async function migrateLegacyWebSecrets(): Promise<void> {
   if (typeof indexedDB === "undefined") return;
   try {
     // Opening a database that does not exist would create it.
-    if (typeof indexedDB.databases === "function") {
-      const names = (await indexedDB.databases()).map((info) => info.name);
-      if (!names.includes(LEGACY_SECRET_DB)) return;
-    }
+    if (!(await legacyWebDatabaseExists())) return;
     const legacy = await openSecretDatabase(LEGACY_SECRET_DB);
     if (!legacy) return;
     let records: Map<string, string>;
@@ -593,10 +675,12 @@ async function migrateLegacyWebSecrets(): Promise<void> {
     } finally {
       legacy.close();
     }
+    // Secrets the person cleared while this database could not be changed.
+    const cleared = typeof window === "undefined" ? new Set<string>() : readTombstones();
     for (const [oldName, value] of records) {
       const name = currentKey(oldName);
       // A rein record loaded from the rein database is already durable.
-      if (name === null || memory.has(name)) continue;
+      if (name === null || memory.has(name) || cleared.has(oldName)) continue;
       memory.set(name, value);
       try {
         await writeWebSecret(name, value);
@@ -604,7 +688,10 @@ async function migrateLegacyWebSecrets(): Promise<void> {
         complete = false;
       }
     }
-    if (complete) indexedDB.deleteDatabase(LEGACY_SECRET_DB);
+    if (complete) {
+      indexedDB.deleteDatabase(LEGACY_SECRET_DB);
+      if (typeof window !== "undefined") clearTombstones();
+    }
   } catch {
     // The legacy store stays for the next start.
   }
