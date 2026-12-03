@@ -191,6 +191,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Where h4rn 1.x's login item lives, when it is a file (macOS, Linux).
+#[cfg(not(windows))]
 pub fn legacy_login_item_file(home: &Path) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         Some(
