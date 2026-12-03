@@ -209,7 +209,7 @@ fn fold_hubs(entries: &mut [Entry]) {
         // never shown under the account the credential holds now.
         for account in &mut entry.source.accounts {
             if let Some(listed) = listing.accounts.get(&account.id)
-                && kinship(account, listed) == Kinship::Peers
+                && !known_same_account(account, listed)
             {
                 account.clone_from(listed);
             }
@@ -461,6 +461,19 @@ fn kinship(a: &AccountLimit, b: &AccountLimit) -> Kinship {
         (Some(a_id), Some(b_id)) if refines(a, a_id, b_id) => Kinship::Stronger,
         (Some(a_id), Some(b_id)) if refines(b, b_id, a_id) => Kinship::Weaker,
         _ => Kinship::Peers,
+    }
+}
+
+/// Whether an older reading of a hub credential is known to name the same
+/// account as the latest listing's reading of it. Two different accounts
+/// (peer identities) are not; nor is a pair where only one side names an
+/// account at all, since nothing then shows the credential was not signed
+/// in to another account in between. Two readings that both name no account
+/// carry nothing to tell them apart and count as the same.
+fn known_same_account(older: &AccountLimit, listed: &AccountLimit) -> bool {
+    match (older.identity.is_some(), listed.identity.is_some()) {
+        (true, false) | (false, true) => false,
+        _ => kinship(older, listed) != Kinship::Peers,
     }
 }
 
@@ -968,6 +981,87 @@ mod tests {
             &[snapshot("orion", vec![fresh])],
             None,
         ));
+    }
+
+    #[test]
+    fn an_older_reading_without_an_account_never_lends_quota_across_a_new_sign_in() {
+        let bob = email_identity("claude", &address("bob"));
+        let reading = |identity: Option<String>, label: &str, used: f64, minute: i64| {
+            let mut account = account("3", identity, used, minute);
+            account.provider = "claude".into();
+            account.label = Some(address(label));
+            account
+        };
+        // Each case: the older reading, the latest listing's reading, and
+        // what the row must show.
+        let cases = [
+            // An auth file with no account name was read; the credential
+            // was then signed in to bob and his quota timed out.
+            (reading(None, "unnamed", 20.0, 5), {
+                let mut latest = reading(bob.clone(), "bob", 0.0, 10);
+                latest.state = AccountLimitState::Error;
+                latest.windows.clear();
+                latest
+            }),
+            // The other way round: alice's old reading must not put her name
+            // on the quota of whatever the credential holds now.
+            (
+                reading(
+                    email_identity("claude", &address("alice")),
+                    "alice",
+                    20.0,
+                    5,
+                ),
+                {
+                    let mut latest = reading(None, "unnamed", 0.0, 10);
+                    latest.state = AccountLimitState::Error;
+                    latest.windows.clear();
+                    latest
+                },
+            ),
+        ];
+        for (older, latest) in cases {
+            let mut old = proxy("office", Some("hub-1"), vec![older.clone()]);
+            old.checked_at = at(5);
+            let mut new = proxy("home", Some("hub-1"), vec![latest.clone()]);
+            new.checked_at = at(10);
+            let mut theirs = new.clone();
+            theirs.id = "lab".into();
+            for (name, merged) in [
+                (
+                    "this machine's listing is the latest",
+                    merge(
+                        &report(vec![new.clone()]),
+                        &this(),
+                        &[snapshot("orion", vec![old.clone()])],
+                        None,
+                    ),
+                ),
+                (
+                    "orion's listing is the latest",
+                    merge(
+                        &report(vec![old.clone()]),
+                        &this(),
+                        &[snapshot("orion", vec![theirs])],
+                        None,
+                    ),
+                ),
+            ] {
+                let hub = merged
+                    .sources
+                    .iter()
+                    .find(|source| source.hub.is_some())
+                    .unwrap_or_else(|| panic!("{name}: the hub's row is listed: {merged:?}"));
+                let row = &hub.accounts[0];
+                assert_eq!(row.identity, latest.identity, "{name}");
+                assert_eq!(row.label, latest.label, "{name}");
+                assert_eq!(row.state, AccountLimitState::Error, "{name}");
+                assert!(
+                    row.windows.is_empty(),
+                    "{name}: no allowance from the older reading"
+                );
+            }
+        }
     }
 
     #[test]
