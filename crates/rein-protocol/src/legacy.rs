@@ -53,22 +53,47 @@ pub fn legacy_env_to_promote() -> Vec<(OsString, OsString)> {
 
 /// [`legacy_env_to_promote`] over a given environment. A service that sets
 /// both names (rein's units and launch agents do, for a 1.3 rollback) yields
-/// nothing, so it logs no deprecation warning.
+/// nothing, so it logs no deprecation warning. Names compare the way the
+/// platform does: case-insensitively on Windows (`rein_data_dir` set in
+/// PowerShell is `REIN_DATA_DIR`), exactly elsewhere.
 pub fn legacy_env_to_promote_in(vars: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
+    legacy_env_to_promote_with(vars, cfg!(windows))
+}
+
+/// [`legacy_env_to_promote_in`] with the name comparison chosen by the
+/// caller, so both platform rules can be tested on any host.
+fn legacy_env_to_promote_with(
+    vars: &[(OsString, OsString)],
+    case_insensitive: bool,
+) -> Vec<(OsString, OsString)> {
+    let same = |a: &str, b: &str| {
+        if case_insensitive {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
     let mut pairs = Vec::new();
     for (key, _) in vars {
         let Some(name) = key.to_str() else {
             continue;
         };
-        let Some(rest) = name.strip_prefix(LEGACY_ENV_PREFIX) else {
+        let Some(head) = name.get(..LEGACY_ENV_PREFIX.len()) else {
             continue;
         };
+        if !same(head, LEGACY_ENV_PREFIX) {
+            continue;
+        }
+        let rest = &name[LEGACY_ENV_PREFIX.len()..];
         if rest.is_empty() {
             continue;
         }
-        let new = OsString::from(format!("{ENV_PREFIX}{rest}"));
-        if !vars.iter().any(|(key, _)| *key == new) {
-            pairs.push((key.clone(), new));
+        let new = format!("{ENV_PREFIX}{rest}");
+        let already_set = vars
+            .iter()
+            .any(|(other, _)| other.to_str().is_some_and(|other| same(other, &new)));
+        if !already_set {
+            pairs.push((key.clone(), OsString::from(new)));
         }
     }
     pairs.sort();
@@ -91,6 +116,12 @@ pub fn legacy_env_to_promote_in(vars: &[(OsString, OsString)]) -> Vec<(OsString,
 pub unsafe fn promote_legacy_env() -> Vec<String> {
     let mut promoted = Vec::new();
     for (legacy, new) in legacy_env_to_promote() {
+        // The platform lookup is the authority on whether the rein name is
+        // set (case-insensitive on Windows); the enumeration above already
+        // agrees, this keeps it so whatever the enumeration's spelling.
+        if std::env::var_os(&new).is_some() {
+            continue;
+        }
         if let Some(value) = std::env::var_os(&legacy) {
             // SAFETY: the caller guarantees no other thread exists yet.
             unsafe { std::env::set_var(&new, value) };
@@ -102,10 +133,13 @@ pub unsafe fn promote_legacy_env() -> Vec<String> {
 
 /// The log line for a promoted variable. Names only, never the value.
 pub fn env_deprecation_message(legacy: &str) -> String {
-    let new = legacy
-        .strip_prefix(LEGACY_ENV_PREFIX)
-        .map(|rest| format!("{ENV_PREFIX}{rest}"))
-        .unwrap_or_else(|| legacy.to_owned());
+    // Windows names may arrive in any case (`h4rn_bind`).
+    let new = match legacy.get(..LEGACY_ENV_PREFIX.len()) {
+        Some(head) if head.eq_ignore_ascii_case(LEGACY_ENV_PREFIX) => {
+            format!("{ENV_PREFIX}{}", &legacy[LEGACY_ENV_PREFIX.len()..])
+        }
+        _ => legacy.to_owned(),
+    };
     format!(
         "{legacy} is deprecated; rename it to {new} (rein reads {legacy} only while {new} is unset)"
     )
@@ -335,6 +369,7 @@ mod tests {
         assert_eq!(legacy_env_name("PATH"), None);
         let message = env_deprecation_message("H4RN_BIND");
         assert!(message.contains("H4RN_BIND") && message.contains("REIN_BIND"));
+        assert!(env_deprecation_message("h4rn_bind").contains("rename it to REIN_bind"));
     }
 
     #[test]
@@ -365,6 +400,40 @@ mod tests {
                 OsString::from("H4RN_DATA_DIR"),
                 OsString::from("REIN_DATA_DIR")
             )]
+        );
+    }
+
+    #[test]
+    fn windows_env_names_compare_case_insensitively() {
+        let env = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+                .collect::<Vec<_>>()
+        };
+        // A Windows user kept H4RN_DATA_DIR and set rein_data_dir in
+        // PowerShell: Windows reads that as REIN_DATA_DIR, so it wins.
+        let mixed = env(&[
+            ("H4RN_DATA_DIR", "C:\\old"),
+            ("rein_data_dir", "C:\\new"),
+            ("h4rn_bind", "127.0.0.1:1"),
+        ]);
+        assert_eq!(
+            legacy_env_to_promote_with(&mixed, true),
+            vec![(OsString::from("h4rn_bind"), OsString::from("REIN_bind"))]
+        );
+        // Elsewhere names are exact: rein_data_dir is a different variable
+        // and h4rn_bind is not one of ours.
+        assert_eq!(
+            legacy_env_to_promote_with(&mixed, false),
+            vec![(
+                OsString::from("H4RN_DATA_DIR"),
+                OsString::from("REIN_DATA_DIR")
+            )]
+        );
+        assert_eq!(
+            legacy_env_to_promote_in(&mixed),
+            legacy_env_to_promote_with(&mixed, cfg!(windows))
         );
     }
 
