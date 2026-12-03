@@ -454,6 +454,36 @@ async fn a_rejected_management_key_is_reported() {
 }
 
 #[tokio::test]
+async fn a_credential_list_without_files_is_not_read_as_an_empty_pool() {
+    // A 200 that is not a listing (a gateway page, a changed shape) is not
+    // a confirmed listing, so it can never make the hub's credentials look
+    // removed; an empty `files` array is a real, empty pool.
+    for (body, state, empty) in [
+        (
+            json!({"status": "ok"}),
+            AccountLimitSourceState::Unsupported,
+            true,
+        ),
+        (
+            json!({"files": "none"}),
+            AccountLimitSourceState::Unsupported,
+            true,
+        ),
+        (json!({"files": []}), AccountLimitSourceState::Ok, true),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v0/management/auth-files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body.clone()))
+            .mount(&server)
+            .await;
+        let source = read(&server.uri(), Some(management_key())).await;
+        assert_eq!(source.state, state, "{body}");
+        assert_eq!(source.accounts.is_empty(), empty, "{body}");
+    }
+}
+
+#[tokio::test]
 async fn a_proxy_with_management_off_is_unsupported() {
     let server = MockServer::start().await;
     // Every management route 404s when the management API is disabled.

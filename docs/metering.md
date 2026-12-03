@@ -169,8 +169,11 @@ lists each account once across machines and sources, with `machines` and
 `also_in` saying where else it was seen and `remote_state` whether other
 machines could be included. The daemon reads every source in the background on
 this machine's interval (`GetAccountLimitsSettings` / `SetAccountLimitsSettings`;
-off, 1, 5 — the default — or 15 minutes), retries a failed source once after
-30 s, and pushes each report as an `AccountLimitsChanged` frame.
+off, 1, 5 — the default — or 15 minutes), re-reads a source whose failure a
+retry could fix after 30 s, backing off (60 s, 120 s, … up to 1 h) while it keeps
+failing and never retrying a permanent one (an expired sign-in, a rejected key,
+a too-old CLI), and pushes each report as an `AccountLimitsChanged` frame
+(ADR-064).
 
 ### Scheduling
 

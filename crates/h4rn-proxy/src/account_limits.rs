@@ -479,11 +479,19 @@ impl Management<'_> {
             }
         }
         match fetch {
-            Fetch::Json(value) => Ok(value
+            // Only a `files` array is a listing: a 200 without one (a
+            // gateway page, a changed shape) must not read as an empty pool,
+            // which would make every credential look removed.
+            Fetch::Json(value) => value
                 .get("files")
                 .and_then(Value::as_array)
                 .cloned()
-                .unwrap_or_default()),
+                .ok_or_else(|| {
+                    (
+                        AccountLimitSourceState::Unsupported,
+                        "the credential list has no `files` array".into(),
+                    )
+                }),
             Fetch::Invalid => Err((
                 AccountLimitSourceState::Unsupported,
                 "the credential list was not valid JSON".into(),
