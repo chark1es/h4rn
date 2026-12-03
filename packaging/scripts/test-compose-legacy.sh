@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# The compose files keep an h4rn 1.x deployment on its database (ADR-066).
+#
+# Renders deploy/coolify.compose.yml and deploy/docker-compose.yml with
+# `docker compose config` for an h4rn deployment's variables (H4RN_* only, as
+# prod's Coolify app has them), a new install's (REIN_* only) and both, and
+# checks the relay's database URL, the Postgres role/database choice and the
+# volume. With neither set, rendering must stop at the required variables.
+# Nothing is started.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+fail() {
+  echo "test-compose-legacy: $*" >&2
+  exit 1
+}
+
+OLD=(H4RN_PG_PASSWORD=oldpw H4RN_CONNECT_KEK=oldkek H4RN_CONNECT_SIGNING_KEY=oldsig
+  H4RN_CONNECT_PUBLIC_BASE_URL=https://h4rn.example
+  'H4RN_CONNECT_OIDC_PROVIDERS=[{"id":"orbitid"}]')
+NEW=(REIN_PG_PASSWORD=newpw REIN_CONNECT_KEK=newkek REIN_CONNECT_SIGNING_KEY=newsig
+  REIN_CONNECT_PUBLIC_BASE_URL=https://rein.example)
+
+# Renders one file as JSON with only the given variables in the environment.
+render() {
+  local file=$1
+  shift
+  env -i PATH="$PATH" HOME="${HOME:-/tmp}" "$@" \
+    docker compose -f "$file" config --format json
+}
+
+# The value at a path of keys (`services connect environment X`), or "".
+value() {
+  local json=$1
+  shift
+  python3 -c '
+import json, sys
+node = json.loads(sys.stdin.read())
+for key in sys.argv[1:]:
+    node = node.get(key) if isinstance(node, dict) else None
+print("" if node is None else node)
+' "$@" <<<"$json"
+}
+
+expect() {
+  local label=$1 got=$2 want=$3
+  [[ "$got" == "$want" ]] || fail "$label: got '$got', want '$want'"
+}
+
+# The role/database the Postgres entrypoint picks for a rendered config.
+postgres_names() {
+  local json=$1
+  local legacy user database default=rein
+  legacy=$(value "$json" services postgres environment REIN_PG_LEGACY)
+  user=$(value "$json" services postgres environment REIN_PG_USER)
+  database=$(value "$json" services postgres environment REIN_PG_DATABASE)
+  [[ -n "$legacy" ]] && default=h4rn
+  echo "${user:-$default}/${database:-$default}"
+}
+
+# The URL the relay uses: REIN_CONNECT_DATABASE_URL, else DATABASE_URL.
+relay_url() {
+  local json=$1 url
+  url=$(value "$json" services connect environment REIN_CONNECT_DATABASE_URL)
+  [[ -n "$url" ]] || url=$(value "$json" services connect environment DATABASE_URL)
+  echo "$url"
+}
+
+for file in deploy/coolify.compose.yml deploy/docker-compose.yml; do
+  json=$(render "$file" "${OLD[@]}")
+  expect "$file old: relay URL" "$(relay_url "$json")" "postgres://h4rn:oldpw@postgres:5432/h4rn"
+  expect "$file old: postgres" "$(postgres_names "$json")" "h4rn/h4rn"
+  expect "$file old: password" "$(value "$json" services postgres environment POSTGRES_PASSWORD)" oldpw
+  expect "$file old: KEK" "$(value "$json" services connect environment REIN_CONNECT_KEK)" oldkek
+  expect "$file old: providers" \
+    "$(value "$json" services connect environment REIN_CONNECT_OIDC_PROVIDERS)" '[{"id":"orbitid"}]'
+
+  json=$(render "$file" "${NEW[@]}")
+  expect "$file new: relay URL" "$(relay_url "$json")" "postgres://rein:newpw@postgres:5432/rein"
+  expect "$file new: postgres" "$(postgres_names "$json")" "rein/rein"
+  expect "$file new: KEK" "$(value "$json" services connect environment REIN_CONNECT_KEK)" newkek
+
+  json=$(render "$file" "${OLD[@]}" "${NEW[@]}")
+  expect "$file both: relay URL" "$(relay_url "$json")" "postgres://h4rn:newpw@postgres:5432/h4rn"
+  expect "$file both: postgres" "$(postgres_names "$json")" "h4rn/h4rn"
+  expect "$file both: KEK" "$(value "$json" services connect environment REIN_CONNECT_KEK)" newkek
+
+  json=$(render "$file" "${OLD[@]}" REIN_PG_USER=custom REIN_PG_DATABASE=customdb)
+  expect "$file explicit: relay URL" "$(relay_url "$json")" "postgres://custom:oldpw@postgres:5432/customdb"
+  expect "$file explicit: postgres" "$(postgres_names "$json")" "custom/customdb"
+
+  if render "$file" >/dev/null 2>&1; then
+    fail "$file: rendering with no variables must stop at the required ones"
+  fi
+done
+
+# The standalone file keeps the 1.x project name, so its volume stays attached.
+json=$(render deploy/docker-compose.yml "${OLD[@]}")
+expect "docker-compose volume" "$(value "$json" volumes postgres-data name)" h4rn_postgres-data
+# Coolify names the project itself; the volume key is what must not change.
+json=$(render deploy/coolify.compose.yml "${OLD[@]}")
+[[ -n "$(value "$json" volumes postgres-data name)" ]] || fail "coolify: postgres-data volume key missing"
+
+echo "test-compose-legacy: ok"

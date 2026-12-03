@@ -796,6 +796,35 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_database_url_from_compose_falls_back_to_database_url() {
+        // deploy/*.compose.yml renders REIN_CONNECT_DATABASE_URL only for an
+        // h4rn deployment and leaves it empty otherwise (ADR-066).
+        // SAFETY: this is the only test that touches these variables.
+        unsafe {
+            std::env::set_var("REIN_CONNECT_DATABASE_URL", "");
+            std::env::set_var("DATABASE_URL", "postgres://rein:pw@postgres:5432/rein");
+        }
+        let mut config = base();
+        let applied = config.apply_env();
+        unsafe {
+            std::env::set_var(
+                "REIN_CONNECT_DATABASE_URL",
+                "postgres://h4rn:pw@postgres:5432/h4rn",
+            );
+        }
+        let mut legacy = base();
+        let applied_legacy = legacy.apply_env();
+        unsafe {
+            std::env::remove_var("REIN_CONNECT_DATABASE_URL");
+            std::env::remove_var("DATABASE_URL");
+        }
+        applied.expect("apply env");
+        applied_legacy.expect("apply env");
+        assert_eq!(config.database_url, "postgres://rein:pw@postgres:5432/rein");
+        assert_eq!(legacy.database_url, "postgres://h4rn:pw@postgres:5432/h4rn");
+    }
+
+    #[test]
     fn normalises_public_url_and_issuer() {
         let mut config = base();
         config.public_base_url = "http://localhost:8787/".to_string();

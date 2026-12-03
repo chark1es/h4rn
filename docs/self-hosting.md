@@ -67,24 +67,33 @@ across upgrades. Pass `config.oidcProviders` as the same JSON array described be
 ### Upgrading an h4rn deployment
 
 rein was called h4rn up to 1.3 (ADR-066). A 2.0 relay reads the same database: no table,
-column or migration changed. What changed are the names around it, and three of them point
-at the existing data, so an h4rn deployment sets them explicitly:
+column or migration changed. The compose files carry an h4rn deployment over with its
+variables as they are:
 
-| Deployment | Keep the database | Set |
-|---|---|---|
-| `deploy/docker-compose.yml` | the volume is `h4rn_postgres-data` (project `h4rn`) | `COMPOSE_PROJECT_NAME=h4rn`, `REIN_PG_USER=h4rn`, `REIN_PG_DATABASE=h4rn` in `deploy/.env` |
-| `deploy/coolify.compose.yml` | the `postgres-data` volume key is unchanged | `REIN_PG_USER=h4rn`, `REIN_PG_DATABASE=h4rn` in Coolify |
-| Helm, in-chart Postgres | the release keeps its StatefulSet, PVC and Secret | `--set nameOverride=h4rn-connect --set postgres.auth.username=h4rn --set postgres.auth.database=h4rn` |
-| Helm or compose, external database | the URL names the database | nothing, beyond renaming the variables |
+- Every `REIN_*` variable in `deploy/docker-compose.yml` and `deploy/coolify.compose.yml`
+  falls back to its `H4RN_*` name (`H4RN_PG_PASSWORD`, `H4RN_CONNECT_KEK`, and so on). The
+  only exception is `H4RN_CONNECT_IMAGE`: it names a 1.x image, which reads only `H4RN_*`.
+- While `H4RN_PG_PASSWORD` is set, the Postgres role and database default to `h4rn`; without
+  it they default to `rein`. `REIN_PG_USER`/`REIN_PG_DATABASE` (or 1.x's
+  `H4RN_PG_USER`/`H4RN_PG_DATABASE`) always win. Compose cannot choose between two defaults,
+  so the Postgres entrypoint and health check make that choice, and the relay gets one
+  database URL per case and reads `REIN_CONNECT_DATABASE_URL` before `DATABASE_URL`.
+- The volume stays attached: `deploy/coolify.compose.yml` keeps the `postgres-data` key, and
+  `deploy/docker-compose.yml` keeps the project name `h4rn`, so its volume is still
+  `h4rn_postgres-data`.
 
-Then rename every `H4RN_*` variable to `REIN_*` (`H4RN_PG_PASSWORD` → `REIN_PG_PASSWORD`,
-`H4RN_CONNECT_KEK` → `REIN_CONNECT_KEK`, and so on). Keep the KEK and signing key values:
-they decrypt stored provider tokens and sign live sessions. The relay process itself still
-reads any `H4RN_CONNECT_*` variable whose `REIN_CONNECT_*` name is unset, and logs a
-deprecation warning naming it, but the compose files only pass the `REIN_*` names through.
-An old `.env` therefore stops `docker compose` at `REIN_PG_PASSWORD` instead of starting a
-second, empty database. A missed `REIN_PG_USER`/`REIN_PG_DATABASE` fails to connect for the
-same reason: Postgres only creates a role and database when its volume is empty.
+Renaming the variables to `REIN_*` later is optional. Once `H4RN_PG_PASSWORD` is gone, set
+`REIN_PG_USER=h4rn` and `REIN_PG_DATABASE=h4rn` so the role and database stay the old ones.
+Keep the KEK and signing key values: they decrypt stored provider tokens and sign live
+sessions. The relay process also reads any `H4RN_CONNECT_*` variable whose `REIN_CONNECT_*`
+name is unset, and logs a deprecation warning naming it.
+
+Helm has no such fallback, and the chart's resources were named after `h4rn-connect`. Upgrade
+an h4rn-connect 1.x release with `--set nameOverride=h4rn-connect --set
+postgres.auth.username=h4rn --set postgres.auth.database=h4rn` so it keeps its StatefulSet,
+volume, Secret and database. Without the name override the chart refuses to render while the
+1.x release's Deployment is in the namespace, rather than starting a second, empty database.
+An external database needs nothing: its URL names it.
 
 Phone pushes: Android devices keep the package name they registered with, so 1.x phones still
 get alerts as long as the Firebase project lists both `dev.h4rn.app` and `dev.rein.app`. iPhones

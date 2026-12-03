@@ -127,6 +127,7 @@ jobs:
               - '.github/**'
               - 'packaging/**'
               - 'scripts/**'
+              - 'deploy/*.yml'
             # Everything deploy/Dockerfile copies, plus the Dockerfile itself.
             docker:
               - *ci
@@ -484,6 +485,8 @@ jobs:
           '
       - name: Release manifests render from per-architecture DMGs
         run: bash packaging/scripts/test-release-scripts.sh
+      - name: Compose files keep an h4rn deployment on its database
+        run: bash packaging/scripts/test-compose-legacy.sh
       - name: actionlint
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest -color

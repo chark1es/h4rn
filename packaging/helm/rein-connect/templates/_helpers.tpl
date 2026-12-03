@@ -71,3 +71,27 @@ this helper is only used by templates that need it for display or probes.
 {{- printf "postgres://%s:%s@%s:%v/%s" .Values.externalDatabase.user (urlquery .Values.externalDatabase.password) .Values.externalDatabase.host .Values.externalDatabase.port .Values.externalDatabase.database }}
 {{- end }}
 {{- end }}
+
+{{/*
+Refuses to install over an h4rn-connect 1.x release without its names (ADR-066).
+
+The chart was called h4rn-connect up to 1.3 and its resources were named after
+it. Upgrading that release with the rein-connect defaults would create a second
+StatefulSet and PVC and start the relay on an empty database. When the 1.x
+release's Deployment is still there and no name override is set, rendering stops
+and says which values keep the old StatefulSet, PVC, role and database.
+`helm template` cannot look anything up, so it renders as a new install.
+*/}}
+{{- define "rein-connect.legacyGuard" -}}
+{{- if and (not .Values.nameOverride) (not .Values.fullnameOverride) }}
+{{- $legacyFull := printf "%s-%s" .Release.Name "h4rn-connect" }}
+{{- if contains "h4rn-connect" .Release.Name }}
+{{- $legacyFull = .Release.Name }}
+{{- end }}
+{{- $legacyFull = $legacyFull | trunc 63 | trimSuffix "-" }}
+{{- $legacyRelay := lookup "apps/v1" "Deployment" .Release.Namespace $legacyFull }}
+{{- if $legacyRelay }}
+{{- fail (printf "this namespace holds the h4rn-connect 1.x release %s; upgrade it with --set nameOverride=h4rn-connect --set postgres.auth.username=h4rn --set postgres.auth.database=h4rn so it keeps its StatefulSet, volume and database (docs/self-hosting.md, \"Upgrading an h4rn deployment\")" $legacyFull) }}
+{{- end }}
+{{- end }}
+{{- end }}

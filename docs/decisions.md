@@ -3699,7 +3699,7 @@ and the CHANGELOG's history is a bug.
 | `h4rn_alert` push data key | Sent | The relay sends `h4rn_alert` beside `rein_alert`. |
 | Push targets `dev.h4rn.app` | Accepted | Android: each device's registered package name is stored and used, so 1.x phones keep getting pushes (the Firebase project must list both apps). iOS: a 2.0 iPhone registers its bundle id (`package_name`, a column that already existed; no new migration) and the relay sends under that topic when it is in `REIN_CONNECT_APNS_TOPICS` (default `dev.rein.app,dev.h4rn.app`), refusing the registration otherwise. A registration with no bundle id is a 1.x iPhone and goes out under `REIN_CONNECT_APNS_TOPIC`, whose default stays `dev.h4rn.app`; that default moves to `dev.rein.app` when this fallback is removed. A 1.x relay sends every iPhone under its one topic, so 2.0 iPhones need a 2.0 relay for alerts. |
 | `h4rn://` scheme (`pair`, `connect`, `callback`, `thread`) | Accepted | Registered on desktop and mobile beside `rein://`; every parser (Rust and view) accepts it. New links, QR codes and the mobile OAuth redirect use `rein://`, so a 1.x phone cannot read a 2.0 QR code: install the 2.0 phone app. Relays match `h4rn://callback` and `rein://callback` redirects as the same app redirect. A 1.x relay lists only `h4rn://callback` and answers `redirect_uri_not_allowed` to `rein://callback`; the 2.0 phone then starts again with `h4rn://callback` and completes with the redirect that was accepted. |
-| `H4RN_*` environment | Accepted | `reind` and `rein-connect` copy each set `H4RN_*` to its unset `REIN_*` name at start and log one warning per name (never the value). Build scripts, test scripts, UI node scripts, `build.rs` and Gradle do the same. Compose files pass only `REIN_*` on purpose (see relay deploy). |
+| `H4RN_*` environment | Accepted | `reind` and `rein-connect` copy each set `H4RN_*` to its unset `REIN_*` name at start and log one warning per name (never the value). Build scripts, test scripts, UI node scripts, `build.rs` and Gradle do the same, and so do the compose files, at interpolation (`${REIN_X:-${H4RN_X:-…}}`; see relay deploy). |
 | `RUST_LOG=h4rn_daemon=…` | Accepted | `h4rn_*` targets are mapped to `rein_*`. |
 | `<data>/h4rn` daemon folder | Accepted | Moved to `<data>/rein` on start (atomic rename) when no daemon holds its lock and no `rein` folder exists; otherwise used in place and logged. After the move `<data>/h4rn` is left as a link to `<data>/rein` (symlink on Unix, directory junction on Windows), so a daemon rolled back to 1.3 (`reind update --rollback`, `--version 1.3.0`) and paths 1.x stored there (git's worktree records) still resolve. The link is recognised and never moved, deleted or counted as a second folder, even when `rein` is gone; a 1.x folder that was itself a symlink still moves. Removed with the other fallbacks. An explicit path to the 1.x default folder (every 1.x service names it) follows the move. `REIN_DATA_DIR` wins, then `H4RN_DATA_DIR`. |
 | `~/Library/Logs/h4rn` | Accepted | Moved to `~/Library/Logs/rein` by `reind service install`. |
@@ -3734,11 +3734,21 @@ and the CHANGELOG's history is a bug.
 ### Relay deploy
 
 Compose volume keys and the database are unchanged; SQL migrations are byte-identical.
-The default role and database for new installs are `rein`, so an h4rn deployment sets
-`REIN_PG_USER=h4rn` and `REIN_PG_DATABASE=h4rn` (plus `COMPOSE_PROJECT_NAME=h4rn` for
-`deploy/docker-compose.yml`, `nameOverride=h4rn-connect` for Helm). The compose files read
-only `REIN_*`, so an old `.env` stops at `REIN_PG_PASSWORD` instead of silently starting an
-empty database; `docs/self-hosting.md` has the steps.
+An h4rn deployment's variables keep working as they are. Every `REIN_*` variable in both
+compose files falls back to its `H4RN_*` name at interpolation (except `H4RN_CONNECT_IMAGE`,
+which names a 1.x image). While `H4RN_PG_PASSWORD` is set, the role and database default
+to `h4rn`, otherwise `rein`; `REIN_PG_USER`/`REIN_PG_DATABASE` always win. Compose
+interpolation cannot choose between two defaults (it has no "if unset, this constant,
+otherwise that one"), so the Postgres entrypoint and health check make the choice in a
+shell, and the relay gets `REIN_CONNECT_DATABASE_URL` only for an h4rn deployment and
+`DATABASE_URL` otherwise (an empty value counts as unset). Checked with
+`docker compose config` and a real Postgres for old-only, new-only and both:
+`h4rn`/`h4rn`, `rein`/`rein` and `h4rn`/`h4rn`. `deploy/docker-compose.yml` keeps the
+project name `h4rn` (Permanent, like the volume key), because compose names volumes after
+it. Helm has no environment fallback; its resources were named after `h4rn-connect`, so a
+1.x release upgrades with `nameOverride=h4rn-connect` and the `h4rn` role and database, and
+the chart refuses to render without the override while the 1.x Deployment is there.
+`docs/self-hosting.md` has the steps.
 
 ### Phone
 

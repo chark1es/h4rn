@@ -24,9 +24,10 @@ set up with h4rn carries over on its own (ADR-066):
   `h4rn://` pairing links and QR codes still open.
 - **Clones, worktrees and branches** made under `~/h4rn` and `h4rn/` stay manageable; new ones use
   `~/rein` and `rein/`.
-- **Relay.** No database change. A deployment keeps its database by setting `REIN_PG_USER` and
-  `REIN_PG_DATABASE` to `h4rn` (and, for docker compose, `COMPOSE_PROJECT_NAME=h4rn`); the compose
-  files now read only `REIN_*` names. See "Upgrading an h4rn deployment" in docs/self-hosting.md.
+- **Relay.** No database change, and the compose files keep an h4rn deployment on its database
+  with its `H4RN_*` variables as they are. Helm releases upgrade with
+  `nameOverride=h4rn-connect` and the `h4rn` role and database. See "Upgrading an h4rn
+  deployment" in docs/self-hosting.md.
 - **Phone.** The phone app is a new app, `dev.rein.app`: install it and pair again. A 1.3 phone app
   cannot read rein's new `rein://` QR codes. A 2.0 relay sends alerts to both the 1.3 and the 2.0 iPhone
   app (each under its own APNs topic), and the 2.0 phone signs in through a 1.3 relay too.

@@ -7,29 +7,47 @@
 # runs a local IdP for development; production deployments normally point at
 # their existing provider instead. `/relay` is the same port as the REST API.
 #
-# Upgrading an h4rn deployment (ADR-066): its volume is `h4rn_postgres-data`
-# (the project was named `h4rn`) and its role and database are `h4rn`. Keep
-# them by adding COMPOSE_PROJECT_NAME=h4rn, REIN_PG_USER=h4rn and
-# REIN_PG_DATABASE=h4rn to `.env` and renaming its H4RN_* variables to REIN_*
-# (docs/self-hosting.md). An old `.env` stops here, at REIN_PG_PASSWORD, rather
-# than starting a second, empty database.
+# Upgrading an h4rn deployment (ADR-066): an old `.env` keeps working. Every
+# REIN_* variable falls back to its H4RN_* name, the role and database default
+# to `h4rn` while H4RN_PG_PASSWORD is set, and the project keeps the name
+# `h4rn` below, so its volume (`h4rn_postgres-data`) stays attached. Only
+# H4RN_CONNECT_IMAGE is ignored: it names a 1.x image, which reads only H4RN_*.
 
-name: rein
+# The 1.x project name, kept on purpose: compose names volumes after it, and
+# a new name would start an empty database beside the old one (ADR-066).
+name: h4rn
 
 services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    # The role and database default to `h4rn` for an h4rn deployment (one that
+    # still sets H4RN_PG_PASSWORD) and to `rein` otherwise; REIN_PG_USER and
+    # REIN_PG_DATABASE (or 1.x's H4RN_PG_USER/H4RN_PG_DATABASE) always win.
+    # Compose interpolation cannot pick between two defaults, so the official
+    # entrypoint is wrapped to choose, and the health check repeats the choice.
     environment:
-      POSTGRES_USER: ${REIN_PG_USER:-rein}
-      POSTGRES_PASSWORD: ${REIN_PG_PASSWORD:?set REIN_PG_PASSWORD in .env (upgrading from h4rn? see docs/self-hosting.md)}
-      POSTGRES_DB: ${REIN_PG_DATABASE:-rein}
+      POSTGRES_PASSWORD: ${REIN_PG_PASSWORD:-${H4RN_PG_PASSWORD:?set REIN_PG_PASSWORD in .env}}
+      REIN_PG_USER: ${REIN_PG_USER:-${H4RN_PG_USER:-}}
+      REIN_PG_DATABASE: ${REIN_PG_DATABASE:-${H4RN_PG_DATABASE:-}}
+      REIN_PG_LEGACY: ${H4RN_PG_PASSWORD:+1}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        d=rein; [ -n "$$REIN_PG_LEGACY" ] && d=h4rn;
+        export POSTGRES_USER="$${REIN_PG_USER:-$$d}" POSTGRES_DB="$${REIN_PG_DATABASE:-$$d}";
+        exec docker-entrypoint.sh postgres
     ports:
-      - "${REIN_PG_PORT:-5432}:5432"
+      - "${REIN_PG_PORT:-${H4RN_PG_PORT:-5432}}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${REIN_PG_USER:-rein} -d ${REIN_PG_DATABASE:-rein}"]
+      test:
+        - CMD-SHELL
+        - >-
+          d=rein; [ -n "$$REIN_PG_LEGACY" ] && d=h4rn;
+          pg_isready -U "$${REIN_PG_USER:-$$d}" -d "$${REIN_PG_DATABASE:-$$d}"
       interval: 5s
       timeout: 3s
       retries: 20
@@ -43,19 +61,23 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "${REIN_CONNECT_PORT:-8787}:8787"
+      - "${REIN_CONNECT_PORT:-${H4RN_CONNECT_PORT:-8787}}:8787"
     environment:
       REIN_CONNECT_BIND: 0.0.0.0:8787
-      REIN_CONNECT_PUBLIC_BASE_URL: ${REIN_CONNECT_PUBLIC_BASE_URL:?set the URL clients use}
-      REIN_CONNECT_DATABASE_URL: postgres://${REIN_PG_USER:-rein}:${REIN_PG_PASSWORD}@postgres:5432/${REIN_PG_DATABASE:-rein}
-      REIN_CONNECT_KEK: ${REIN_CONNECT_KEK:?set a 32-byte base64/hex key}
-      REIN_CONNECT_SIGNING_KEY: ${REIN_CONNECT_SIGNING_KEY:?set a 32-byte base64/hex seed}
-      REIN_CONNECT_MODE: ${REIN_CONNECT_MODE:-self_hosted}
-      REIN_CONNECT_CORS_ORIGINS: ${REIN_CONNECT_CORS_ORIGINS:-}
-      REIN_CONNECT_WEB_DIR: ${REIN_CONNECT_WEB_DIR:-}
-      REIN_CONNECT_ALLOW_INSECURE: ${REIN_CONNECT_ALLOW_INSECURE:-false}
-      REIN_CONNECT_TRUST_FORWARDED_FOR: ${REIN_CONNECT_TRUST_FORWARDED_FOR:-false}
-      REIN_CONNECT_OIDC_PROVIDERS: ${REIN_CONNECT_OIDC_PROVIDERS:-[]}
+      REIN_CONNECT_PUBLIC_BASE_URL: ${REIN_CONNECT_PUBLIC_BASE_URL:-${H4RN_CONNECT_PUBLIC_BASE_URL:?set REIN_CONNECT_PUBLIC_BASE_URL (the URL clients use)}}
+      # The same choice for the relay: an h4rn deployment's URL is rendered
+      # only when H4RN_PG_PASSWORD is set, and the relay reads
+      # REIN_CONNECT_DATABASE_URL first and DATABASE_URL when it is empty.
+      REIN_CONNECT_DATABASE_URL: ${H4RN_PG_PASSWORD:+postgres://${REIN_PG_USER:-${H4RN_PG_USER:-h4rn}}:${REIN_PG_PASSWORD:-${H4RN_PG_PASSWORD}}@postgres:5432/${REIN_PG_DATABASE:-${H4RN_PG_DATABASE:-h4rn}}}
+      DATABASE_URL: postgres://${REIN_PG_USER:-${H4RN_PG_USER:-rein}}:${REIN_PG_PASSWORD:-}@postgres:5432/${REIN_PG_DATABASE:-${H4RN_PG_DATABASE:-rein}}
+      REIN_CONNECT_KEK: ${REIN_CONNECT_KEK:-${H4RN_CONNECT_KEK:?set REIN_CONNECT_KEK (a 32-byte base64/hex key)}}
+      REIN_CONNECT_SIGNING_KEY: ${REIN_CONNECT_SIGNING_KEY:-${H4RN_CONNECT_SIGNING_KEY:?set REIN_CONNECT_SIGNING_KEY (a 32-byte base64/hex seed)}}
+      REIN_CONNECT_MODE: ${REIN_CONNECT_MODE:-${H4RN_CONNECT_MODE:-self_hosted}}
+      REIN_CONNECT_CORS_ORIGINS: ${REIN_CONNECT_CORS_ORIGINS:-${H4RN_CONNECT_CORS_ORIGINS:-}}
+      REIN_CONNECT_WEB_DIR: ${REIN_CONNECT_WEB_DIR:-${H4RN_CONNECT_WEB_DIR:-}}
+      REIN_CONNECT_ALLOW_INSECURE: ${REIN_CONNECT_ALLOW_INSECURE:-${H4RN_CONNECT_ALLOW_INSECURE:-false}}
+      REIN_CONNECT_TRUST_FORWARDED_FOR: ${REIN_CONNECT_TRUST_FORWARDED_FOR:-${H4RN_CONNECT_TRUST_FORWARDED_FOR:-false}}
+      REIN_CONNECT_OIDC_PROVIDERS: ${REIN_CONNECT_OIDC_PROVIDERS:-${H4RN_CONNECT_OIDC_PROVIDERS:-[]}}
       RUST_LOG: ${RUST_LOG:-rein_connect=info,tower_http=info}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/healthz"]
