@@ -107,10 +107,14 @@ pub fn peek_default_data_dir(base: &Path) -> PathBuf {
     peek_moved_dir(&base.join(LEGACY_APP_DIR), &base.join(APP_DIR))
 }
 
-/// The folder [`resolve_moved_dir`] would use, without changing anything on
-/// disk: `legacy` while it holds 1.x data that has not moved yet, else `new`.
+/// Where the folder [`resolve_moved_dir`] would use is right now, without
+/// changing anything on disk: `legacy` while resolving would move it to `new`
+/// (or keep using it), else `new`. Same rule as the move: a missing `new`
+/// lets any `legacy` folder through, and an empty `new` gives way only to a
+/// `legacy` folder with data in it.
 pub fn peek_moved_dir(legacy: &Path, new: &Path) -> PathBuf {
-    let legacy_waits = legacy_dir_exists(legacy, new) && (!exists(new) || is_empty_dir(new));
+    let legacy_waits =
+        legacy_dir_exists(legacy, new) && (!exists(new) || (is_empty_dir(new) && has_data(legacy)));
     if legacy_waits {
         legacy.to_path_buf()
     } else {
@@ -469,10 +473,72 @@ mod tests {
         std::fs::create_dir_all(other.path().join("h4rn")).unwrap();
         std::fs::create_dir_all(other.path().join("rein")).unwrap();
         assert_eq!(
+            peek_default_data_dir(other.path()),
+            other.path().join("rein")
+        );
+        assert_eq!(
             resolve_default_data_dir(other.path()),
             other.path().join("rein")
         );
         assert!(other.path().join("h4rn").is_dir());
+    }
+
+    /// For every mix of a missing, empty or populated 1.x and rein folder,
+    /// the peek names where the data that resolving then uses is now: the
+    /// rein folder it settles on, or the 1.x folder it moves there.
+    #[test]
+    fn peek_agrees_with_resolve() {
+        #[derive(Clone, Copy, Debug)]
+        enum State {
+            Missing,
+            Empty,
+            Data,
+        }
+        let states = [State::Missing, State::Empty, State::Data];
+        let make = |dir: &Path, state: State, marker: &str| match state {
+            State::Missing => {}
+            State::Empty => std::fs::create_dir_all(dir).unwrap(),
+            State::Data => {
+                std::fs::create_dir_all(dir).unwrap();
+                std::fs::write(dir.join(marker), marker).unwrap();
+            }
+        };
+        let contents = |dir: &Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .map(|entries| {
+                    entries
+                        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                        // The move takes the daemon lock, which leaves its file.
+                        .filter(|name| !name.ends_with(".lock"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            names
+        };
+        for old in states {
+            for current in states {
+                let base = tempfile::tempdir().unwrap();
+                let legacy = base.path().join("h4rn");
+                let new = base.path().join("rein");
+                make(&legacy, old, "from-h4rn");
+                make(&new, current, "from-rein");
+                let peeked = peek_default_data_dir(base.path());
+                let before = contents(&peeked);
+                let resolved = resolve_default_data_dir(base.path());
+                let case = format!("h4rn {old:?}, rein {current:?}");
+                if peeked == new {
+                    assert_eq!(resolved, new, "{case}");
+                } else {
+                    assert_eq!(peeked, legacy, "{case}");
+                    assert!(
+                        resolved == legacy || is_rollback_link(&legacy, &new),
+                        "{case}: the peeked 1.x folder was neither kept nor moved"
+                    );
+                }
+                assert_eq!(contents(&resolved), before, "{case}");
+            }
+        }
     }
 
     #[test]
