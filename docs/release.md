@@ -218,6 +218,12 @@ signature over the checksum file against the compiled key, and then checks the
 archive's SHA-256. The signature is required: a release that only signs the
 archive does not bind the version or the target, so it is refused.
 
+Going back to h4rn 1.3 after 2.0 moved the data folder (`--rollback` from a
+2.0 binary that replaced 1.3, or `--version 1.3.0`) keeps the daemon's data:
+2.0 leaves `<data>/h4rn` as a link to `<data>/rein` (a symlink, or a directory
+junction on Windows), so the 1.3 daemon opens the same folder. Its lock file has
+the same name, so a 1.3 and a 2.0 daemon never run on that folder at once.
+
 Replacement is serialized per installation by a lock file beside the binary. A
 second invocation (`update`, `--rollback` or startup recovery) exits with an
 explanation instead of racing, and staging files are created exclusively under

@@ -5,6 +5,9 @@
 //!
 //! Nothing here deletes data. A legacy directory is moved, never copied and
 //! removed; a legacy service is replaced only by `reind service install`.
+//! A moved data directory leaves a link at its 1.x path, so a daemon rolled
+//! back to 1.x (or paths 1.x stored, such as git's worktree records) still
+//! find it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -103,7 +106,7 @@ pub enum DirMigration {
 pub fn peek_default_data_dir(base: &Path) -> PathBuf {
     let new = base.join(APP_DIR);
     let legacy = base.join(LEGACY_APP_DIR);
-    if !exists(&new) && exists(&legacy) {
+    if !exists(&new) && legacy_dir_exists(&legacy, &new) {
         legacy
     } else {
         new
@@ -158,7 +161,14 @@ pub fn is_legacy_default_data_dir(path: &Path, base: &Path) -> bool {
 ///
 /// A running 1.x daemon holds the lock file inside it; moving the folder
 /// under it would split its files between two paths, so the folder stays.
+///
+/// After a move, `legacy` becomes a link to `new` ([`link_moved_dir`]). That
+/// link is never a second data directory: it is not moved again, and with it
+/// in place `new` is the only folder.
 pub fn migrate_data_dir(legacy: &Path, new: &Path) -> DirMigration {
+    if is_rollback_link(legacy, new) {
+        return DirMigration::Nothing;
+    }
     if exists(new) {
         return if exists(legacy) {
             DirMigration::BothExist
@@ -177,7 +187,82 @@ pub fn migrate_data_dir(legacy: &Path, new: &Path) -> DirMigration {
             return DirMigration::KeptLegacy("an h4rn daemon is still running on it".to_owned());
         }
     }
-    migrate_dir(legacy, new)
+    let outcome = migrate_dir(legacy, new);
+    if outcome == DirMigration::Moved
+        && let Err(error) = link_moved_dir(legacy, new)
+    {
+        notice(format!(
+            "could not leave a link from {} to {} ({error}); an h4rn 1.x daemon started \
+             again would not find its data",
+            legacy.display(),
+            new.display()
+        ));
+    }
+    outcome
+}
+
+/// Leaves `legacy` as a link to `new` after the move: a symlink on Unix, a
+/// directory junction on Windows (which, unlike a symlink, needs no
+/// privilege). A 1.x daemon that `reind update` rolls back, or that
+/// `reind update --version 1.3.0` installs, still runs on `<data>/h4rn`, and
+/// paths 1.x stored there (git's worktree records among them) keep
+/// resolving. Remove with the rest of ADR-066's fallbacks.
+pub fn link_moved_dir(legacy: &Path, new: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(new, legacy)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // `mklink` is a cmd builtin; the paths are quoted for cmd, and a
+        // Windows path cannot contain `"`.
+        let status = std::process::Command::new("cmd")
+            .args(["/D", "/C", "mklink", "/J"])
+            .raw_arg(format!("\"{}\"", legacy.display()))
+            .raw_arg(format!("\"{}\"", new.display()))
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "mklink /J exited with {status}"
+            )))
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (legacy, new);
+        Ok(())
+    }
+}
+
+/// Whether `legacy` is the link a move left behind: a symlink or junction
+/// that points at `new`, even when `new` is gone.
+pub fn is_rollback_link(legacy: &Path, new: &Path) -> bool {
+    let is_link = std::fs::symlink_metadata(legacy).is_ok_and(|meta| meta.file_type().is_symlink());
+    if !is_link {
+        return false;
+    }
+    if std::fs::read_link(legacy).is_ok_and(|target| target == new) {
+        return true;
+    }
+    // A junction's target can read back in another spelling (`\\?\C:\...`).
+    matches!(
+        (std::fs::canonicalize(legacy), std::fs::canonicalize(new)),
+        (Ok(resolved), Ok(current)) if resolved == current
+    )
+}
+
+/// Whether a 1.x data directory is there to carry over: a link the move left
+/// behind does not count.
+fn legacy_dir_exists(legacy: &Path, new: &Path) -> bool {
+    exists(legacy) && !is_rollback_link(legacy, new)
 }
 
 /// Renames `legacy` to `new` when only `legacy` exists. Same volume, so the
@@ -291,7 +376,8 @@ mod tests {
             "token"
         );
         assert!(resolved.join("threads").is_dir());
-        assert!(!legacy.exists());
+        // Only the link a rolled-back 1.x daemon needs is left at the old path.
+        assert!(is_rollback_link(&legacy, &resolved));
         // A second start finds nothing left to move.
         assert_eq!(resolve_default_data_dir(base.path()), resolved);
         assert_eq!(peek_default_data_dir(base.path()), resolved);
@@ -347,6 +433,76 @@ mod tests {
         assert_eq!(
             resolve_default_data_dir(base.path()),
             base.path().join("rein")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_moved_dir_leaves_a_link_a_rolled_back_1x_daemon_can_use() {
+        let base = tempfile::tempdir().unwrap();
+        let legacy = base.path().join("h4rn");
+        let new = base.path().join("rein");
+        std::fs::create_dir_all(legacy.join("worktrees")).unwrap();
+        std::fs::write(legacy.join("access_token"), "token").unwrap();
+
+        assert_eq!(resolve_default_data_dir(base.path()), new);
+        assert!(new.is_dir() && !new.is_symlink());
+        assert!(legacy.is_symlink());
+        assert!(is_rollback_link(&legacy, &new));
+        // A 1.x daemon still started on `<data>/h4rn` reads and writes the
+        // same files, and its lock excludes a 2.x daemon on the rein folder.
+        assert_eq!(
+            std::fs::read_to_string(legacy.join("access_token")).unwrap(),
+            "token"
+        );
+        std::fs::write(legacy.join("written-by-1x"), "x").unwrap();
+        assert!(new.join("written-by-1x").is_file());
+        let held = crate::daemon::DataDirLock::acquire(&legacy).unwrap();
+        assert!(crate::daemon::DataDirLock::acquire(&new).is_err());
+        drop(held);
+
+        // The link is never a second data directory or something to move.
+        assert_eq!(migrate_data_dir(&legacy, &new), DirMigration::Nothing);
+        assert_eq!(resolve_default_data_dir(base.path()), new);
+        assert_eq!(peek_default_data_dir(base.path()), new);
+        assert!(legacy.is_symlink());
+        assert!(new.join("access_token").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_rollback_link_is_not_moved() {
+        let base = tempfile::tempdir().unwrap();
+        let legacy = base.path().join("h4rn");
+        let new = base.path().join("rein");
+        // The rein folder was removed by hand; its link stays behind.
+        std::os::unix::fs::symlink(&new, &legacy).unwrap();
+        assert!(is_rollback_link(&legacy, &new));
+        assert_eq!(peek_default_data_dir(base.path()), new);
+        assert_eq!(migrate_data_dir(&legacy, &new), DirMigration::Nothing);
+        assert!(legacy.is_symlink(), "the link itself is left alone");
+        assert!(!new.exists(), "nothing is moved through the link");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_1x_folder_that_was_itself_a_symlink_still_moves() {
+        // Someone kept h4rn's data on another disk behind a symlink.
+        let base = tempfile::tempdir().unwrap();
+        let elsewhere = base.path().join("disk").join("h4rn-data");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("access_token"), "token").unwrap();
+        let legacy = base.path().join("h4rn");
+        let new = base.path().join("rein");
+        std::os::unix::fs::symlink(&elsewhere, &legacy).unwrap();
+        assert!(!is_rollback_link(&legacy, &new));
+
+        assert_eq!(migrate_data_dir(&legacy, &new), DirMigration::Moved);
+        assert_eq!(std::fs::read_link(&new).unwrap(), elsewhere);
+        assert!(is_rollback_link(&legacy, &new));
+        assert_eq!(
+            std::fs::read_to_string(legacy.join("access_token")).unwrap(),
+            "token"
         );
     }
 
