@@ -3669,13 +3669,30 @@ some old names stay, in three kinds:
 - **Sent**: still sent, beside or instead of the rein name, because a 1.x peer only
   understands the old one. Removable when 1.x peers are no longer supported (same rule).
 
-Every legacy name lives in one place per component: `rein_protocol::legacy` (wire names,
-env helper, secret carry-over rule), `rein_daemon::legacy` (data folder, keychain,
-services), `apps/desktop/src-tauri/src/legacy.rs` (app folders, WebView storage, login
-item), `apps/ui/src/lib/legacy.ts` (view storage, schemes, headers),
-`apps/desktop/src-tauri/windows/hooks.nsh`, `scripts/lib/legacy-env.sh` and
-`apps/ui/scripts/legacy-env.mjs`. `git grep -i h4rn` outside those, tests of them, this ADR
-and the CHANGELOG's history is a bug.
+Legacy names are kept where they are used, but always named as such. The shared rules live
+in `rein_protocol::legacy` (wire names, env helper, secret carry-over rule),
+`rein_daemon::legacy` (data folder and its rollback link, keychain, services),
+`apps/desktop/src-tauri/src/legacy.rs` (app folders, WebView storage, login item),
+`apps/ui/src/lib/legacy.ts` and `legacyStorage.ts` (view storage, schemes, headers, the
+phone's 1.x OAuth redirect), `scripts/lib/legacy-env.sh` and `apps/ui/scripts/legacy-env.mjs`.
+A component that needs one more 1.x name keeps it as a `LEGACY_*` constant beside its use:
+`rein_connect::config` (`LEGACY_CONFIG_FILE`, `LEGACY_APNS_TOPIC`), `rein_mcp::hub`
+(`LEGACY_RESOURCE_SCHEME`), `rein_mcp::secrets` (`LEGACY_KEYCHAIN_SERVICE`),
+`rein_daemon::worktrees::create` (`LEGACY_OWNER_MARKER`), `rein_daemon::update`
+(`LEGACY_DAEMON_BINARY`) and `crates/rein-daemon/build.rs` (`LEGACY_NAMES`). These `h4rn`
+occurrences are deliberate as well:
+
+- the SQL migrations, which must stay byte-identical (sqlx checksums them and prod has them
+  applied), so their comments still say h4rn;
+- deploy and packaging files whose job is the carry-over: the compose fallbacks, the Helm guard,
+  `windows/hooks.nsh`, the launchd `install.sh`, the Windows task scripts, the AUR and deb
+  `conflicts`/`replaces`, the release workflow's legacy archives and secret fallback, and their
+  tests (`packaging/scripts/test-*.sh`);
+- comments that say why a 1.x name is read, and tests of each carry-over;
+- this ADR, the CHANGELOG's history, and the upgrade sections of `README.md`,
+  `docs/self-hosting.md`, `docs/release.md` and `docs/mobile-notifications.md`.
+
+`git grep -i h4rn` outside those is a bug.
 
 ### Compatibility table
 
