@@ -15,6 +15,8 @@
 # The GitHub test is read-only and only runs with --github and a token in
 # REIN_GITHUB_TOKEN; it never writes to the repository.
 set -euo pipefail
+# shellcheck source=lib/legacy-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/legacy-env.sh"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"

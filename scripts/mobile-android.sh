@@ -53,6 +53,8 @@
 # faster than NAT and the same URL a desktop/dev browser uses.
 
 set -euo pipefail
+# shellcheck source=lib/legacy-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/legacy-env.sh"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MOBILE_DIR="${REPO_ROOT}/apps/mobile"

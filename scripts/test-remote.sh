@@ -12,6 +12,8 @@
 # $HOME/.t3/projects/orbitid). Everything is torn down with
 # `docker compose down -v --remove-orphans`, including on failure.
 set -euo pipefail
+# shellcheck source=lib/legacy-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/legacy-env.sh"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"

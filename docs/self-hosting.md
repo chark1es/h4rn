@@ -64,6 +64,36 @@ Set `secrets.existingSecret` to a Secret containing `database-url`, `kek`, `sign
 `postgres-password` when Postgres is in-cluster); otherwise the chart generates and reuses them
 across upgrades. Pass `config.oidcProviders` as the same JSON array described below.
 
+### Upgrading an h4rn deployment
+
+rein was called h4rn up to 1.3 (ADR-066). A 2.0 relay reads the same database: no table,
+column or migration changed. What changed are the names around it, and three of them point
+at the existing data, so an h4rn deployment sets them explicitly:
+
+| Deployment | Keep the database | Set |
+|---|---|---|
+| `deploy/docker-compose.yml` | the volume is `h4rn_postgres-data` (project `h4rn`) | `COMPOSE_PROJECT_NAME=h4rn`, `REIN_PG_USER=h4rn`, `REIN_PG_DATABASE=h4rn` in `deploy/.env` |
+| `deploy/coolify.compose.yml` | the `postgres-data` volume key is unchanged | `REIN_PG_USER=h4rn`, `REIN_PG_DATABASE=h4rn` in Coolify |
+| Helm, in-chart Postgres | the release keeps its StatefulSet, PVC and Secret | `--set nameOverride=h4rn-connect --set postgres.auth.username=h4rn --set postgres.auth.database=h4rn` |
+| Helm or compose, external database | the URL names the database | nothing, beyond renaming the variables |
+
+Then rename every `H4RN_*` variable to `REIN_*` (`H4RN_PG_PASSWORD` → `REIN_PG_PASSWORD`,
+`H4RN_CONNECT_KEK` → `REIN_CONNECT_KEK`, and so on). Keep the KEK and signing key values:
+they decrypt stored provider tokens and sign live sessions. The relay process itself still
+reads any `H4RN_CONNECT_*` variable whose `REIN_CONNECT_*` name is unset, and logs a
+deprecation warning naming it, but the compose files only pass the `REIN_*` names through.
+An old `.env` therefore stops `docker compose` at `REIN_PG_PASSWORD` instead of starting a
+second, empty database. A missed `REIN_PG_USER`/`REIN_PG_DATABASE` fails to connect for the
+same reason: Postgres only creates a role and database when its volume is empty.
+
+A `RUST_LOG` that names `h4rn_connect` keeps working (the relay maps it to `rein_connect`),
+and an `./h4rn-connect.toml` file is still read when there is no `./rein-connect.toml`.
+
+Clients need nothing: 1.x apps and daemons keep working against a 2.0 relay, and 2.0 apps and
+daemons against a 1.x relay (the wire names that changed are sent and accepted under both
+names; ADR-066 lists them). OIDC providers that list `h4rn://callback` as a redirect keep
+working for 1.x phones; add `rein://callback` for 2.0 phones.
+
 ## 2. Configuration
 
 Environment variables win over the optional TOML file. The file is read from

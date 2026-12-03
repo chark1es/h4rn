@@ -14,6 +14,8 @@
 #
 # Output: apps/desktop/src-tauri/tauri.release.conf.json (gitignored).
 set -euo pipefail
+# shellcheck source=../../scripts/lib/legacy-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/legacy-env.sh"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${ROOT}/apps/desktop/src-tauri/tauri.release.conf.json"

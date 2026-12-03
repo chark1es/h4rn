@@ -22,6 +22,8 @@
 # sidecar exited.
 
 set -euo pipefail
+# shellcheck source=lib/legacy-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/legacy-env.sh"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WIN_BUILD_DIR="${REIN_WIN_BUILD_DIR:-/mnt/c/Users/chark1es/rein-build}"

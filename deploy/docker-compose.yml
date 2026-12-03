@@ -6,6 +6,13 @@
 # Postgres is the system of record (ADR-012). The optional `orbitid` profile
 # runs a local IdP for development; production deployments normally point at
 # their existing provider instead. `/relay` is the same port as the REST API.
+#
+# Upgrading an h4rn deployment (ADR-066): its volume is `h4rn_postgres-data`
+# (the project was named `h4rn`) and its role and database are `h4rn`. Keep
+# them by adding COMPOSE_PROJECT_NAME=h4rn, REIN_PG_USER=h4rn and
+# REIN_PG_DATABASE=h4rn to `.env` and renaming its H4RN_* variables to REIN_*
+# (docs/self-hosting.md). An old `.env` stops here, at REIN_PG_PASSWORD, rather
+# than starting a second, empty database.
 
 name: rein
 
@@ -15,7 +22,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${REIN_PG_USER:-rein}
-      POSTGRES_PASSWORD: ${REIN_PG_PASSWORD:?set REIN_PG_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${REIN_PG_PASSWORD:?set REIN_PG_PASSWORD in .env (upgrading from h4rn? see docs/self-hosting.md)}
       POSTGRES_DB: ${REIN_PG_DATABASE:-rein}
     ports:
       - "${REIN_PG_PORT:-5432}:5432"

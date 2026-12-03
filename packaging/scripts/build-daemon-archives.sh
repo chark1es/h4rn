@@ -7,6 +7,8 @@
 # so a user can install it without cloning the repository. Checksums are
 # written beside each archive and consumed by update-manifests.sh.
 set -euo pipefail
+# shellcheck source=../../scripts/lib/legacy-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/legacy-env.sh"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TARGET="${1:?usage: build-daemon-archives.sh <target-triple|universal-apple-darwin> [output-dir]}"

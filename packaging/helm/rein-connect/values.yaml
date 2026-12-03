@@ -13,6 +13,8 @@ image:
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
+# An h4rn-connect 1.x release keeps its StatefulSet, PVC and Secret with
+# nameOverride=h4rn-connect (docs/self-hosting.md, "Upgrading an h4rn deployment").
 nameOverride: ""
 fullnameOverride: ""
 
