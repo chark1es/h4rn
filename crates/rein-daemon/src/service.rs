@@ -328,11 +328,15 @@ pub fn install(config: &Config, force: bool) -> Result<()> {
     // h4rn 1.x's service goes first, so its daemon has stopped (and released
     // the port and its data folder) before this one starts (ADR-066).
     let legacy_data_dir = retire_legacy_service()?;
-    let data_dir = install_data_dir(
-        &config.data_dir,
-        legacy_data_dir,
-        home_dir().ok().as_deref(),
-    );
+    let home = home_dir().ok();
+    let data_dir = install_data_dir(DataDirSources {
+        configured: &config.data_dir,
+        explicit: false,
+        legacy_service: legacy_data_dir,
+        installed_service: home.as_deref().and_then(installed_service_data_dir),
+        base: &crate::config::platform_data_dir(),
+        home: home.as_deref(),
+    });
     let data_dir = absolute_path(&data_dir)?;
     crate::config::create_private_dir(&data_dir)?;
 
@@ -344,28 +348,46 @@ pub fn install(config: &Config, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// What `reind service install` knows when it picks the data directory.
+struct DataDirSources<'a> {
+    /// The directory `--data-dir`/`REIN_DATA_DIR` or the default resolved to.
+    configured: &'a Path,
+    /// Whether the person named it (`--data-dir`, `REIN_DATA_DIR`).
+    explicit: bool,
+    /// The folder h4rn 1.x's service ran with, if it named one.
+    legacy_service: Option<PathBuf>,
+    /// The folder rein's own installed service runs with, if it names one.
+    installed_service: Option<PathBuf>,
+    /// The platform data directory (`<base>/rein` is the default).
+    base: &'a Path,
+    home: Option<&'a Path>,
+}
+
 /// The data directory a new service runs with.
 ///
-/// An explicit one is kept. The default one is resolved again now that a 1.x
-/// daemon may have stopped, so its folder can move to the rein name; a 1.x
-/// service that ran a custom folder keeps that folder. The folder 1.x's macOS
-/// `install.sh` launch agent used (`~/.local/share/h4rn`) was that installer's
-/// default, so it follows the move to `~/.local/share/rein` (ADR-066).
-fn install_data_dir(
-    configured: &Path,
-    legacy_service_dir: Option<PathBuf>,
-    home: Option<&Path>,
-) -> PathBuf {
-    let base = crate::config::platform_data_dir();
+/// An explicit one is kept, even when it is the default spelling: it wins over
+/// whatever a 1.x service used. Otherwise the default is resolved again now
+/// that a 1.x daemon may have stopped, so its folder can move to the rein
+/// name; a 1.x service that ran a custom folder keeps that folder, and so does
+/// a rein service being reinstalled. The folder 1.x's macOS `install.sh` launch
+/// agent used (`~/.local/share/h4rn`) was that installer's default, so it
+/// follows the move to `~/.local/share/rein` (ADR-066).
+fn install_data_dir(sources: DataDirSources<'_>) -> PathBuf {
+    let DataDirSources {
+        configured,
+        explicit,
+        legacy_service,
+        installed_service,
+        base,
+        home,
+    } = sources;
     let new_default = base.join(crate::config::APP_DIR);
     let legacy_default = base.join(rein_protocol::legacy::LEGACY_APP_DIR);
-    if configured != new_default && configured != legacy_default {
+    let is_default = |path: &Path| path == new_default || path == legacy_default;
+    if explicit || !is_default(configured) {
         return configured.to_path_buf();
     }
-    if let Some(custom) = legacy_service_dir
-        && custom != new_default
-        && custom != legacy_default
-    {
+    if let Some(custom) = legacy_service.filter(|custom| !is_default(custom)) {
         if let Some((installer_legacy, installer_new)) =
             home.map(crate::legacy::launchd_installer_dirs)
             && custom == installer_legacy
@@ -384,7 +406,32 @@ fn install_data_dir(
         );
         return custom;
     }
-    crate::legacy::resolve_default_data_dir(&base)
+    if let Some(current) = installed_service.filter(|current| !is_default(current)) {
+        println!(
+            "Keeping the data directory the installed service uses: {}",
+            current.display()
+        );
+        return current;
+    }
+    crate::legacy::resolve_default_data_dir(base)
+}
+
+/// The data directory rein's installed systemd unit or launch agent names,
+/// so reinstalling (or rerunning `install.sh`) keeps it. Windows' task is
+/// rewritten with the default unless `--data-dir` names another.
+fn installed_service_data_dir(home: &Path) -> Option<PathBuf> {
+    match ServicePlatform::current() {
+        ServicePlatform::Systemd => {
+            let path = systemd_unit_path_named(home, xdg_config_home().as_deref(), UNIT_NAME);
+            let unit = SystemdUnitText::read(&path).ok()?;
+            data_dir_in(&unit.environment(home))
+        }
+        ServicePlatform::Launchd => {
+            let plist = std::fs::read_to_string(launchd_plist_path_in(home)).ok()?;
+            data_dir_in(&launchd_environment(&plist))
+        }
+        ServicePlatform::Windows => None,
+    }
 }
 
 /// Stops and removes h4rn 1.x's service, returning the data directory it ran
@@ -4766,20 +4813,75 @@ mod tests {
         assert_eq!(data_dir_in(&both), Some(PathBuf::from("/srv/rein")));
     }
 
+    /// `install_data_dir`'s inputs for a test: implicit, no services, no home.
+    fn sources<'a>(configured: &'a Path, base: &'a Path) -> DataDirSources<'a> {
+        DataDirSources {
+            configured,
+            explicit: false,
+            legacy_service: None,
+            installed_service: None,
+            base,
+            home: None,
+        }
+    }
+
     #[test]
     fn a_1x_service_that_used_the_default_folder_moves_with_it() {
-        let base = crate::config::platform_data_dir();
-        let legacy_default = base.join("h4rn");
-        let new_default = base.join("rein");
+        let base = tempfile::tempdir().unwrap();
+        let legacy_default = base.path().join("h4rn");
+        let new_default = base.path().join("rein");
         // An explicit custom folder always wins.
         assert_eq!(
-            install_data_dir(Path::new("/srv/custom"), Some(legacy_default.clone()), None),
+            install_data_dir(DataDirSources {
+                explicit: true,
+                legacy_service: Some(legacy_default.clone()),
+                ..sources(Path::new("/srv/custom"), base.path())
+            }),
             PathBuf::from("/srv/custom")
         );
         // A 1.x service's custom folder is kept.
         assert_eq!(
-            install_data_dir(&new_default, Some(PathBuf::from("/srv/h4rn-data")), None),
+            install_data_dir(DataDirSources {
+                legacy_service: Some(PathBuf::from("/srv/h4rn-data")),
+                ..sources(&new_default, base.path())
+            }),
             PathBuf::from("/srv/h4rn-data")
+        );
+        // A 1.x service on the default folder: the folder moves to the rein name.
+        std::fs::create_dir_all(&legacy_default).unwrap();
+        std::fs::write(legacy_default.join("access_token"), "token").unwrap();
+        assert_eq!(
+            install_data_dir(DataDirSources {
+                legacy_service: Some(legacy_default.clone()),
+                ..sources(&legacy_default, base.path())
+            }),
+            new_default
+        );
+        assert_eq!(
+            std::fs::read_to_string(new_default.join("access_token")).unwrap(),
+            "token"
+        );
+    }
+
+    #[test]
+    fn reinstalling_keeps_the_folder_the_rein_service_uses() {
+        let base = tempfile::tempdir().unwrap();
+        let new_default = base.path().join("rein");
+        let current = PathBuf::from("/Users/a/.local/share/rein");
+        assert_eq!(
+            install_data_dir(DataDirSources {
+                installed_service: Some(current.clone()),
+                ..sources(&new_default, base.path())
+            }),
+            current
+        );
+        // A service on the default folder resolves the default as usual.
+        assert_eq!(
+            install_data_dir(DataDirSources {
+                installed_service: Some(new_default.clone()),
+                ..sources(&new_default, base.path())
+            }),
+            new_default
         );
     }
 
@@ -4820,13 +4922,21 @@ mod tests {
         let kept = legacy_windows_data_dir_with("rein-alice", true, &run).unwrap();
         assert_eq!(kept, Some(PathBuf::from("D:\\h4rn data")));
         // The new task gets it, unless an explicit --data-dir says otherwise.
-        let new_default = crate::config::platform_data_dir().join("rein");
+        let base = tempfile::tempdir().unwrap();
+        let new_default = base.path().join("rein");
         assert_eq!(
-            install_data_dir(&new_default, kept.clone(), None),
+            install_data_dir(DataDirSources {
+                legacy_service: kept.clone(),
+                ..sources(&new_default, base.path())
+            }),
             PathBuf::from("D:\\h4rn data")
         );
         assert_eq!(
-            install_data_dir(Path::new("E:\\chosen"), kept, None),
+            install_data_dir(DataDirSources {
+                explicit: true,
+                legacy_service: kept,
+                ..sources(Path::new("E:\\chosen"), base.path())
+            }),
             PathBuf::from("E:\\chosen")
         );
 
@@ -4879,9 +4989,18 @@ mod tests {
         let (legacy, new) = crate::legacy::launchd_installer_dirs(home.path());
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::write(legacy.join("access_token"), "token").unwrap();
-        let new_default = crate::config::platform_data_dir().join("rein");
+        let base = tempfile::tempdir().unwrap();
+        let new_default = base.path().join("rein");
+        let launch_agent = |explicit, configured: &Path, legacy: &Path| {
+            install_data_dir(DataDirSources {
+                explicit,
+                legacy_service: Some(legacy.to_path_buf()),
+                home: Some(home.path()),
+                ..sources(configured, base.path())
+            })
+        };
 
-        let resolved = install_data_dir(&new_default, Some(legacy.clone()), Some(home.path()));
+        let resolved = launch_agent(false, &new_default, &legacy);
         assert_eq!(resolved, new);
         assert_eq!(
             std::fs::read_to_string(new.join("access_token")).unwrap(),
@@ -4891,9 +5010,44 @@ mod tests {
         assert!(crate::legacy::is_rollback_link(&legacy, &new));
         // An explicit --data-dir still wins.
         assert_eq!(
-            install_data_dir(Path::new("/srv/chosen"), Some(legacy), Some(home.path())),
+            launch_agent(true, Path::new("/srv/chosen"), &legacy),
             PathBuf::from("/srv/chosen")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_1x_launch_agent_folder_that_is_a_symlink_keeps_its_data() {
+        // h4rn 1.x's ~/.local/share/h4rn pointing at another disk.
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(elsewhere.path().join("access_token"), "token").unwrap();
+        let (legacy, new) = crate::legacy::launchd_installer_dirs(home.path());
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), &legacy).unwrap();
+        let base = tempfile::tempdir().unwrap();
+
+        let resolved = install_data_dir(DataDirSources {
+            legacy_service: Some(legacy.clone()),
+            home: Some(home.path()),
+            ..sources(&base.path().join("rein"), base.path())
+        });
+        // The link itself moves, so the data stays on the other disk and both
+        // names reach it.
+        assert_eq!(resolved, new);
+        assert_eq!(
+            std::fs::read_link(&new).unwrap(),
+            elsewhere.path().to_path_buf()
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("access_token")).unwrap(),
+            "token"
+        );
+        assert_eq!(
+            std::fs::read_to_string(legacy.join("access_token")).unwrap(),
+            "token"
+        );
+        assert!(crate::legacy::is_rollback_link(&legacy, &new));
     }
 
     #[test]

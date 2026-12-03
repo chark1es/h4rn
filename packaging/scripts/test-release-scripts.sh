@@ -147,4 +147,28 @@ old="${WORK}/daemon/h4rnd-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
 tar -tzf "${old}" | grep -q 'contrib/reind.service' || fail "legacy archive contrib"
 (cd "${WORK}/daemon" && sha256sum -c --quiet ./*.sha256) || fail "archive checksums"
 
+# --- macOS launch agent installer -----------------------------------------
+# install.sh hands everything to `reind service install`, which carries h4rn
+# 1.x's launch agent and its data folder over (ADR-066); it must not keep its
+# own copy of those rules.
+fake="${WORK}/fake-reind"
+cat >"${fake}" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"${FAKE_ARGS}"
+FAKE
+chmod +x "${fake}"
+FAKE_ARGS="${WORK}/args" HOME="${WORK}/home" \
+  bash "${ROOT}/packaging/daemon/launchd/install.sh" "${fake}" --data-dir "${WORK}/data dir" --force
+[[ "$(cat "${WORK}/args")" == "$(printf 'service\ninstall\n--data-dir\n%s\n--force' "${WORK}/data dir")" ]] ||
+  fail "install.sh does not run reind service install with its options: $(cat "${WORK}/args")"
+FAKE_ARGS="${WORK}/args" HOME="${WORK}/home" bash "${ROOT}/packaging/daemon/launchd/install.sh" "${fake}"
+[[ "$(cat "${WORK}/args")" == "$(printf 'service\ninstall')" ]] || fail "install.sh without options"
+[[ ! -e "${WORK}/home" ]] || fail "install.sh touched the home folder itself"
+if bash "${ROOT}/packaging/daemon/launchd/install.sh" "${WORK}/missing" 2>/dev/null; then
+  fail "install.sh accepted a missing binary"
+fi
+if grep -q '^[^#]*\(mv \|ln -s\|launchctl\)' "${ROOT}/packaging/daemon/launchd/install.sh"; then
+  fail "install.sh moves folders or drives launchctl itself"
+fi
+
 printf 'release scripts: ok\n'
