@@ -3707,15 +3707,29 @@
 }
 /* The dirty dot and the close control share the same slot: the dot marks
    unsaved changes at rest, the × takes its place on hover or focus. */
-/* While the dot shows, the hidden × under it must not take a tap: on a
-   touch screen, tapping the dot would otherwise ask to close the file. */
 .q-etab-wrap.dirty:not(:hover, :focus-within) > .q-ttab-x {
   opacity: 0;
-  pointer-events: none;
 }
 .q-ttab-wrap:hover .q-etab .dirty,
 .q-ttab-wrap:focus-within .q-etab .dirty {
   display: none;
+}
+/* A tap sets :hover before it lands, so on touch the dot cannot share the
+   ×'s slot: it would reveal the × under the finger and close the file.
+   As in the terminal list, every tab shows its ×, and the dot moves back
+   beside the name. */
+@media (any-pointer: coarse), (hover: none) {
+  .q-etab-wrap > .q-ttab-x,
+  .q-etab-wrap.dirty:not(:hover, :focus-within) > .q-ttab-x {
+    opacity: 1;
+  }
+  .q-etab .dirty,
+  .q-ttab-wrap:hover .q-etab .dirty,
+  .q-ttab-wrap:focus-within .q-etab .dirty {
+    display: block;
+    position: static;
+    margin-top: 0;
+  }
 }
 .q-code > .cm-editor {
   height: 100%;
