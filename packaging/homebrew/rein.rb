@@ -23,8 +23,18 @@ cask "rein" do
   end
 
   depends_on macos: ">= :big_sur"
+  # rein was the `h4rn` cask up to 1.3 (ADR-066). Uninstall that one first,
+  # without --zap, so rein.app is the only copy and your data stays.
+  conflicts_with cask: "h4rn"
 
   app "rein.app"
+
+  caveats <<~EOS
+    rein was called h4rn up to 1.3. If the h4rn cask is installed, run
+      brew uninstall --cask h4rn
+    first (not --zap): rein carries h4rn's settings and paired hosts over on
+    its first start.
+  EOS
 
   zap trash: [
     "~/Library/Application Support/dev.rein.desktop",

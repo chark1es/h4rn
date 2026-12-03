@@ -28,6 +28,10 @@ set up with h4rn carries over on its own (ADR-066):
   with its `H4RN_*` variables as they are. Helm releases upgrade with
   `nameOverride=h4rn-connect` and the `h4rn` role and database. See "Upgrading an h4rn
   deployment" in docs/self-hosting.md.
+- **Package managers.** Homebrew and winget see rein as a new package. Homebrew: run
+  `brew uninstall --cask h4rn` (not `--zap`), then `brew install --cask rein`; the rein cask
+  refuses to install beside h4rn. winget: the ID changed from `H4rn.h4rn` to `Rein.rein`;
+  installing `Rein.rein` replaces the h4rn install in place (the MSI keeps h4rn's upgrade code).
 - **Phone.** The phone app is a new app, `dev.rein.app`: install it and pair again. A 1.3 phone app
   cannot read rein's new `rein://` QR codes. A 2.0 relay sends alerts to both the 1.3 and the 2.0 iPhone
   app (each under its own APNs topic), and the 2.0 phone signs in through a 1.3 relay too.

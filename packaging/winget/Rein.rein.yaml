@@ -1,7 +1,7 @@
 # winget version manifest (template).
 #
 # `packaging/scripts/update-manifests.sh` fills __VERSION__ and writes the
-# three-file manifest set into `packaging-out/winget/manifests/h/Rein/rein/`.
+# three-file manifest set into `packaging-out/winget/manifests/r/Rein/rein/`.
 # Submit that directory as a PR to microsoft/winget-pkgs; nothing here is
 # published automatically.
 PackageIdentifier: Rein.rein

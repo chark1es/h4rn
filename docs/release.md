@@ -468,11 +468,19 @@ secrets across upgrades via `lookup`; back up the Secret alongside Postgres.
 `packaging/scripts/update-manifests.sh` fills the checked-in templates from the
 release artifacts and writes `packaging-out/`:
 
-- `winget/manifests/h/Rein/rein/<version>/` — three-file manifest for a
-  `microsoft/winget-pkgs` PR. It points at the MSI URL and hash.
+- `winget/manifests/r/Rein/rein/<version>/` — three-file manifest for a
+  `microsoft/winget-pkgs` PR. It points at the MSI URL and hash. The package
+  was `H4rn.h4rn` up to 1.3; `Rein.rein` is a new identifier, so
+  `winget upgrade` does not move an `H4rn.h4rn` install to it. The rein MSI
+  keeps h4rn's upgrade code, so installing `Rein.rein` (or updating in the app)
+  replaces the h4rn install in place; `winget uninstall H4rn.h4rn` afterwards
+  only drops winget's stale entry if one remains.
 - `homebrew/rein.rb` — cask for a tap or `homebrew-cask` PR. It uses `arch`
   to pick `rein_<version>_aarch64.dmg` or `rein_<version>_x64.dmg`, with a
-  hash for each.
+  hash for each. It `conflicts_with cask: "h4rn"`: Homebrew does not move a
+  cask to a new token, so an h4rn user runs `brew uninstall --cask h4rn` (not
+  `--zap`, which would delete the data rein carries over) and then
+  `brew install --cask rein`. The cask's caveats say so.
 - `aur/PKGBUILD` and `.SRCINFO` — `rein-bin`, which repackages the x86_64
   `.deb` (desktop app plus bundled `reind`). x86_64 only.
 

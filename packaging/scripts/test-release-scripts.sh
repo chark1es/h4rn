@@ -57,11 +57,13 @@ for arch in aarch64 x64; do
   [[ -f "${DIST}/rein_${VERSION}_${arch}.dmg" ]] || fail "no ${arch} DMG"
 done
 grep -q 'rein_#{version}_#{arch}.dmg' "${cask}" || fail "cask URL pattern"
+# h4rn 1.x's cask installs h4rn.app; both must not be installed at once (ADR-066).
+grep -q 'conflicts_with cask: "h4rn"' "${cask}" || fail "cask does not conflict with h4rn"
 if command -v ruby >/dev/null 2>&1; then
   ruby -c "${cask}" >/dev/null || fail "cask is not valid Ruby"
 fi
 
-installer="${WORK}/out/winget/manifests/h/Rein/rein/${VERSION}/Rein.rein.installer.yaml"
+installer="${WORK}/out/winget/manifests/r/Rein/rein/${VERSION}/Rein.rein.installer.yaml"
 grep -q "rein_${VERSION}_x64_en-US.msi" "${installer}" || fail "winget MSI URL"
 grep -q "$(sha "${DIST}/rein_${VERSION}_x64_en-US.msi")" "${installer}" || fail "winget MSI sha256"
 grep -q "$(sha "${DIST}/rein_${VERSION}_amd64.deb")" "${WORK}/out/aur/PKGBUILD" || fail "AUR deb sha256"

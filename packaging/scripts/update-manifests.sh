@@ -106,7 +106,7 @@ def render(source: pathlib.Path, destination: pathlib.Path) -> None:
 
 
 # winget: version, locale and installer manifests, addressed by version.
-winget_out = out / "winget" / "manifests" / "h" / "Rein" / "rein" / version
+winget_out = out / "winget" / "manifests" / "r" / "Rein" / "rein" / version
 for name in ("Rein.rein.yaml", "Rein.rein.locale.en-US.yaml", "Rein.rein.installer.yaml"):
     render(templates / "winget" / name, winget_out / name)
 
