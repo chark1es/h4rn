@@ -45,7 +45,7 @@ export type ProjectsState = {
   prefs: Prefs;
 };
 
-const PREFS_KEY = "h4rn.sidebar.projects";
+const PREFS_KEY = "rein.sidebar.projects";
 const DEFAULT_PREFS: Prefs = { projectSort: "activity", threadSort: "activity", order: [] };
 
 function loadPrefs(): Prefs {
@@ -326,7 +326,7 @@ export function shortPath(path: string, home?: string | null): string {
  * project, sorted by preference. A registered project keeps its folder (its
  * menu and "New thread here") even when none of its threads is Active, for
  * example when its only thread is pinned above the folders or settled below
- * them: T3 keeps a folder for a project it is told to keep, and h4rn keeps
+ * them: T3 keeps a folder for a project it is told to keep, and rein keeps
  * the ones the person added. `visible` comes already in
  * section order (Active by the last send, as T3's folders list it), which a
  * folder keeps unless threads are sorted by name.

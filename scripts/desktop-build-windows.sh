@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and verify the h4rn Windows desktop app (Tauri v2) from WSL2.
+# Build and verify the rein Windows desktop app (Tauri v2) from WSL2.
 #
 # Tauri cannot be built on Linux in this environment (no WebKitGTK), and the
 # Windows toolchain cannot build from a \\wsl$ UNC path, so this script mirrors
@@ -9,12 +9,12 @@
 #   scripts/desktop-build-windows.sh [all|sync|lint|build|verify]
 #
 # Environment:
-#   H4RN_WIN_BUILD_DIR        Windows-local build directory
-#                             (default: /mnt/c/Users/chark1es/h4rn-build)
-#   H4RN_WIN_TOOLCHAIN        rustup toolchain override for Windows; empty uses
+#   REIN_WIN_BUILD_DIR        Windows-local build directory
+#                             (default: /mnt/c/Users/chark1es/rein-build)
+#   REIN_WIN_TOOLCHAIN        rustup toolchain override for Windows; empty uses
 #                             rust-toolchain.toml (1.99.1)
-#   H4RN_CARGO / H4RN_BUN     explicit Windows executables
-#   H4RN_SKIP_CLIPPY=1        skip fmt/clippy (faster iteration)
+#   REIN_CARGO / REIN_BUN     explicit Windows executables
+#   REIN_SKIP_CLIPPY=1        skip fmt/clippy (faster iteration)
 #
 # Artifacts land in <build dir>/apps/desktop/src-tauri/target/release/bundle.
 # Verification launches the built exe, waits for the sidecar daemon on
@@ -22,13 +22,15 @@
 # sidecar exited.
 
 set -euo pipefail
+# shellcheck source=lib/legacy-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/legacy-env.sh"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WIN_BUILD_DIR="${H4RN_WIN_BUILD_DIR:-/mnt/c/Users/chark1es/h4rn-build}"
-WIN_CARGO="${H4RN_CARGO:-C:\\Users\\chark1es\\.cargo\\bin\\cargo.exe}"
-WIN_BUN="${H4RN_BUN:-C:\\Users\\chark1es\\.bun\\bin\\bun.exe}"
+WIN_BUILD_DIR="${REIN_WIN_BUILD_DIR:-/mnt/c/Users/chark1es/rein-build}"
+WIN_CARGO="${REIN_CARGO:-C:\\Users\\chark1es\\.cargo\\bin\\cargo.exe}"
+WIN_BUN="${REIN_BUN:-C:\\Users\\chark1es\\.bun\\bin\\bun.exe}"
 TARGET_TRIPLE="x86_64-pc-windows-msvc"
-SIDECAR="${WIN_BUILD_DIR}/apps/desktop/src-tauri/binaries/h4rnd-${TARGET_TRIPLE}.exe"
+SIDECAR="${WIN_BUILD_DIR}/apps/desktop/src-tauri/binaries/reind-${TARGET_TRIPLE}.exe"
 SCREENSHOT_NAME="desktop-windows.png"
 
 if [[ ! -d "${WIN_BUILD_DIR}" ]]; then
@@ -36,9 +38,9 @@ if [[ ! -d "${WIN_BUILD_DIR}" ]]; then
 fi
 WIN_PATH="$(wslpath -w "${WIN_BUILD_DIR}")"
 WIN_PATH="${WIN_PATH%\\}"
-APP_EXE="${WIN_PATH}\\apps\\desktop\\src-tauri\\target\\release\\h4rn.exe"
+APP_EXE="${WIN_PATH}\\apps\\desktop\\src-tauri\\target\\release\\rein.exe"
 SCREENSHOT_WIN="${WIN_PATH}\\apps\\desktop\\screenshots\\${SCREENSHOT_NAME}"
-SHELL_LOG_WIN="${LOCALAPPDATA_WIN:-C:\\Users\\chark1es\\AppData\\Local}\\dev.h4rn.desktop\\logs\\shell.log"
+SHELL_LOG_WIN="${LOCALAPPDATA_WIN:-C:\\Users\\chark1es\\AppData\\Local}\\dev.rein.desktop\\logs\\shell.log"
 
 log() {
   printf '\n== %s ==\n' "$*"
@@ -50,8 +52,8 @@ die() {
 }
 
 toolchain_prefix() {
-  if [[ -n "${H4RN_WIN_TOOLCHAIN:-}" ]]; then
-    printf 'set RUSTUP_TOOLCHAIN=%s && ' "${H4RN_WIN_TOOLCHAIN}"
+  if [[ -n "${REIN_WIN_TOOLCHAIN:-}" ]]; then
+    printf 'set RUSTUP_TOOLCHAIN=%s && ' "${REIN_WIN_TOOLCHAIN}"
   fi
 }
 
@@ -74,15 +76,15 @@ sync_tree() {
     --exclude='node_modules' \
     --exclude='.git' \
     --exclude='dist' \
-    --exclude='binaries/h4rnd-*' \
-    --exclude='*/binaries/h4rnd-*' \
+    --exclude='binaries/reind-*' \
+    --exclude='*/binaries/reind-*' \
     --exclude='desktop-windows.png' \
     -cf - . | tar -C "${WIN_BUILD_DIR}" -xf -
 }
 
 format_and_lint() {
-  if [[ "${H4RN_SKIP_CLIPPY:-0}" == "1" ]]; then
-    log "Skipping fmt/clippy (H4RN_SKIP_CLIPPY=1)"
+  if [[ "${REIN_SKIP_CLIPPY:-0}" == "1" ]]; then
+    log "Skipping fmt/clippy (REIN_SKIP_CLIPPY=1)"
     return
   fi
   log "cargo fmt --check (desktop crate)"
@@ -92,10 +94,10 @@ format_and_lint() {
 }
 
 build_sidecar() {
-  log "Building h4rnd.exe (${TARGET_TRIPLE}, release)"
-  win "${WIN_CARGO} build --release --manifest-path crates/h4rn-daemon/Cargo.toml"
-  [[ -f "${WIN_BUILD_DIR}/target/release/h4rnd.exe" ]] || die "h4rnd.exe was not produced"
-  cp "${WIN_BUILD_DIR}/target/release/h4rnd.exe" "${SIDECAR}"
+  log "Building reind.exe (${TARGET_TRIPLE}, release)"
+  win "${WIN_CARGO} build --release --manifest-path crates/rein-daemon/Cargo.toml"
+  [[ -f "${WIN_BUILD_DIR}/target/release/reind.exe" ]] || die "reind.exe was not produced"
+  cp "${WIN_BUILD_DIR}/target/release/reind.exe" "${SIDECAR}"
   log "Sidecar staged at apps/desktop/src-tauri/binaries/$(basename "${SIDECAR}")"
 }
 
@@ -112,15 +114,15 @@ build_app() {
   log "Artifacts"
   find "${WIN_BUILD_DIR}/apps/desktop/src-tauri/target/release/bundle" \
     -maxdepth 2 -type f \( -name '*.msi' -o -name '*.exe' \) -print 2>/dev/null || true
-  ls -l "${WIN_BUILD_DIR}/apps/desktop/src-tauri/target/release/h4rn.exe"
+  ls -l "${WIN_BUILD_DIR}/apps/desktop/src-tauri/target/release/rein.exe"
 }
 
 owned_daemon_pids() {
-  powershell "Get-CimInstance Win32_Process -Filter \"Name = 'h4rnd.exe'\" | Where-Object { \$_.ExecutablePath -like '${WIN_PATH}\\*' } | ForEach-Object { \$_.ProcessId }"
+  powershell "Get-CimInstance Win32_Process -Filter \"Name = 'reind.exe'\" | Where-Object { \$_.ExecutablePath -like '${WIN_PATH}\\*' } | ForEach-Object { \$_.ProcessId }"
 }
 
 stop_owned_daemons() {
-  powershell "Get-CimInstance Win32_Process -Filter \"Name = 'h4rnd.exe'\" | Where-Object { \$_.ExecutablePath -like '${WIN_PATH}\\*' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }" >/dev/null 2>&1 || true
+  powershell "Get-CimInstance Win32_Process -Filter \"Name = 'reind.exe'\" | Where-Object { \$_.ExecutablePath -like '${WIN_PATH}\\*' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }" >/dev/null 2>&1 || true
 }
 
 health_status() {
@@ -132,7 +134,7 @@ verify() {
 
   # A daemon from an earlier run would make the sidecar look healthy when it is
   # not the one this launch spawned. Stop only daemons living inside the build
-  # tree; never touch the user's own h4rnd.
+  # tree; never touch the user's own reind.
   local stale
   stale="$(owned_daemon_pids | tr -d '\r' || true)"
   if [[ -n "${stale}" ]]; then
@@ -166,7 +168,7 @@ verify() {
   log "Sidecar health"
   powershell "& curl.exe -s http://127.0.0.1:47800/healthz"
   printf '\n'
-  powershell "Get-CimInstance Win32_Process -Filter \"Name = 'h4rnd.exe'\" | Select-Object ProcessId, ExecutablePath | Format-List"
+  powershell "Get-CimInstance Win32_Process -Filter \"Name = 'reind.exe'\" | Select-Object ProcessId, ExecutablePath | Format-List"
 
   mkdir -p "${WIN_BUILD_DIR}/apps/desktop/screenshots"
   local script="${WIN_BUILD_DIR}/apps/desktop/screenshots/capture.ps1"
@@ -177,24 +179,24 @@ Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
-public class H4rnWindow {
+public class ReinWindow {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 }
 "@
 
-$process = Get-Process h4rn | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if (-not $process) { throw "the h4rn window was not found" }
+$process = Get-Process rein | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if (-not $process) { throw "the rein window was not found" }
 
-[void][H4rnWindow]::SetForegroundWindow($process.MainWindowHandle)
+[void][ReinWindow]::SetForegroundWindow($process.MainWindowHandle)
 Start-Sleep -Milliseconds 900
 
-$rect = New-Object H4rnWindow+RECT
-[void][H4rnWindow]::GetWindowRect($process.MainWindowHandle, [ref]$rect)
+$rect = New-Object ReinWindow+RECT
+[void][ReinWindow]::GetWindowRect($process.MainWindowHandle, [ref]$rect)
 $width = $rect.Right - $rect.Left
 $height = $rect.Bottom - $rect.Top
-if ($width -le 0 -or $height -le 0) { throw "the h4rn window has no area" }
+if ($width -le 0 -or $height -le 0) { throw "the rein window has no area" }
 
 $bitmap = New-Object System.Drawing.Bitmap $width, $height
 $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
@@ -213,27 +215,27 @@ POWERSHELL
     "${REPO_ROOT}/apps/desktop/screenshots/${SCREENSHOT_NAME}"
 
   log "Closing the app and checking that the sidecar exits"
-  powershell "Get-Process h4rn | ForEach-Object { [void]\$_.CloseMainWindow() }"
+  powershell "Get-Process rein | ForEach-Object { [void]\$_.CloseMainWindow() }"
 
   local closed=""
   for _ in $(seq 1 15); do
-    if [[ -z "$(powershell "Get-Process h4rn -ErrorAction SilentlyContinue" || true)" ]]; then
+    if [[ -z "$(powershell "Get-Process rein -ErrorAction SilentlyContinue" || true)" ]]; then
       closed="yes"
       break
     fi
     sleep 1
   done
-  [[ -n "${closed}" ]] || die "h4rn did not close after CloseMainWindow"
+  [[ -n "${closed}" ]] || die "rein did not close after CloseMainWindow"
 
   local lingering=""
   for _ in $(seq 1 10); do
-    lingering="$(powershell "Get-Process h4rnd -ErrorAction SilentlyContinue" || true)"
+    lingering="$(powershell "Get-Process reind -ErrorAction SilentlyContinue" || true)"
     [[ -z "${lingering}" ]] && break
     sleep 1
   done
   if [[ -n "${lingering}" ]]; then
-    printf 'warning: h4rnd is still running after the shell exited:\n%s\n' "${lingering}" >&2
-    powershell "Get-Process h4rnd -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"
+    printf 'warning: reind is still running after the shell exited:\n%s\n' "${lingering}" >&2
+    powershell "Get-Process reind -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"
     die "the sidecar did not exit with the shell (leftover process killed)"
   fi
 }

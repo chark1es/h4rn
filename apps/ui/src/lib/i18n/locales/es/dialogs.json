@@ -41,7 +41,7 @@
     "ignoredMore_many": "{{count, number}} más",
     "ignoredMore_other": "{{count, number}} más",
     "method": {
-      "handoff": "Este mensaje no se puede descartar de forma nativa, así que h4rn inicia una sesión nueva con un traspaso.",
+      "handoff": "Este mensaje no se puede descartar de forma nativa, así que rein inicia una sesión nueva con un traspaso.",
       "native": "{{harness}} descarta este mensaje y todos los turnos posteriores de su propio historial.",
       "unsupported": "{{harness}} no puede rebobinar esta conversación."
     },
@@ -196,7 +196,7 @@
     "description": "Un hilo, un navegador, sin cuenta. El enlace caduca a las 24 horas, y cada mensaje que escribe el invitado espera tu aprobación.",
     "copyFallback": {
       "title": "Copia el enlace del campo de arriba.",
-      "description": "Este navegador no deja que h4rn escriba en el portapapeles."
+      "description": "Este navegador no deja que rein escriba en el portapapeles."
     },
     "off": {
       "title": "Los enlaces de invitado están desactivados.",
@@ -390,7 +390,7 @@
     },
     "import": {
       "title": "Importar desde un harness",
-      "description": "h4rn lee los archivos del propio harness y muestra una vista previa. No se escribe nada hasta que importes, y los conflictos necesitan una respuesta explícita.",
+      "description": "rein lee los archivos del propio harness y muestra una vista previa. No se escribe nada hasta que importes, y los conflictos necesitan una respuesta explícita.",
       "read": "Leer configuración",
       "reading": "Leyendo…",
       "noFiles": "No se encontraron archivos de configuración",
@@ -402,7 +402,7 @@
       "importOne": "Importar {{name}}",
       "alreadyAdded": "Ya añadido",
       "conflictTitle": "{{name}} ya existe",
-      "conflictBody": "h4rn tiene una configuración distinta con este nombre. Elige cuál conservar.",
+      "conflictBody": "rein tiene una configuración distinta con este nombre. Elige cuál conservar.",
       "resolutionFor": "Resolución para {{name}}",
       "keepMine": "Conservar la mía",
       "useTheirs": "Usar la suya",
@@ -470,7 +470,7 @@
     }
   },
   "skills": {
-    "secretRefusal": "h4rn analiza cada archivo de una skill y rechaza los paquetes que contienen credenciales. Quita el secreto (o léelo de una variable de entorno en tiempo de ejecución) y vuelve a añadirla.",
+    "secretRefusal": "rein analiza cada archivo de una skill y rechaza los paquetes que contienen credenciales. Quita el secreto (o léelo de una variable de entorno en tiempo de ejecución) y vuelve a añadirla.",
     "source": {
       "folder": "Carpeta · {{path}}",
       "git": "Git · {{url}}",
@@ -480,7 +480,7 @@
     },
     "add": {
       "title": "Añadir una skill",
-      "description": "h4rn copia el paquete en el directorio de skills de cada harness y conserva la fila del registro. La carpeta original nunca se modifica.",
+      "description": "rein copia el paquete en el directorio de skills de cada harness y conserva la fila del registro. La carpeta original nunca se modifica.",
       "source": "Origen",
       "sourceLabel": "Origen de la skill",
       "folder": "Carpeta",
@@ -504,15 +504,15 @@
     },
     "import": {
       "title": "Skills que ya están en esta máquina",
-      "description": "h4rn analizó la carpeta de skills de cada harness. Añadir una skill la pone en tu registro, que se sincroniza con tus otras máquinas a través de h4rn-connect.",
+      "description": "rein analizó la carpeta de skills de cada harness. Añadir una skill la pone en tu registro, que se sincroniza con tus otras máquinas a través de rein-connect.",
       "kinds": {
         "new": "Nueva",
-        "unmanaged": "En h4rn, sin gestionar",
+        "unmanaged": "En rein, sin gestionar",
         "managed": "Gestionada",
         "conflict": "Conflicto"
       },
-      "manageTitle": "Dejar que h4rn gestione estas carpetas",
-      "manageBody": "h4rn marca cada carpeta como suya sin cambiar los archivos de la skill. Así, una versión más nueva sincronizada desde otra máquina la reemplaza, y quitar la skill en h4rn borra la carpeta. Si lo desactivas, las carpetas siguen siendo tuyas y solo se sincroniza la copia del registro.",
+      "manageTitle": "Dejar que rein gestione estas carpetas",
+      "manageBody": "rein marca cada carpeta como suya sin cambiar los archivos de la skill. Así, una versión más nueva sincronizada desde otra máquina la reemplaza, y quitar la skill en rein borra la carpeta. Si lo desactivas, las carpetas siguen siendo tuyas y solo se sincroniza la copia del registro.",
       "found": "Encontradas",
       "scanning": "Analizando…",
       "summary": "{{pending, number}} por traer · {{handled, number}} ya gestionadas",
@@ -561,7 +561,7 @@
         "modified": "Modificado"
       },
       "removeTitle": "¿Quitar {{name}}?",
-      "removeBody": "Se borran la fila del registro y todas las copias gestionadas por h4rn. Una copia propia del usuario con el mismo nombre se queda donde está.",
+      "removeBody": "Se borran la fila del registro y todas las copias gestionadas por rein. Una copia propia del usuario con el mismo nombre se queda donde está.",
       "removeSkill": "Quitar skill",
       "problems": {
         "compare": "No se pudieron comparar estas versiones.",

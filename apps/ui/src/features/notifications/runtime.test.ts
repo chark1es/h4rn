@@ -51,7 +51,7 @@ function threadSummary(
     host: "host_atlas",
     harness: "claude_code",
     title: "Fix the flaky auth test",
-    workspace_path: "/work/h4rn",
+    workspace_path: "/work/rein",
     model: "claude-sonnet",
     tab: "working",
     placed_by_user: false,
@@ -102,7 +102,7 @@ function device(machineId: string | null, kind: ConnectDevice["kind"] = "web"): 
   return {
     id: kind === "daemon" ? "daemon-device-1" : "device-1",
     kind,
-    name: kind === "daemon" ? "atlas" : "h4rn web",
+    name: kind === "daemon" ? "atlas" : "rein web",
     machine_id: machineId,
     proof_public_key: "proof",
     noise_static_public_key: null,
@@ -816,7 +816,7 @@ describe("host offline delivery", () => {
     expect(h.shown[0]).toMatchObject({
       key: "host:m_atlas",
       title: "atlas",
-      body: "Host offline: h4rn can no longer reach it.",
+      body: "Host offline: rein can no longer reach it.",
     });
   });
 

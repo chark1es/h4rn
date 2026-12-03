@@ -1,23 +1,24 @@
 [workspace]
 
 [package]
-name = "h4rn-desktop"
-version = "1.3.0"
+name = "rein-desktop"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
-authors = ["h4rn contributors"]
-description = "The h4rn desktop shell"
+authors = ["rein contributors"]
+description = "The rein desktop shell"
 publish = false
 
 [lib]
-name = "h4rn_desktop_lib"
+name = "rein_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.7.0", features = [] }
 
 [dependencies]
+dirs = "6.0.0"
 getrandom = "0.3.4"
 keyring = { version = "4.2.0", features = ["v1"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -37,6 +38,7 @@ tokio = { version = "1.54.1", features = ["sync", "time", "net", "io-util"] }
 [dev-dependencies]
 # The stall watchdog's tests drive their own runtime.
 tokio = { version = "1.54.1", features = ["rt"] }
+tempfile = "3.27.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

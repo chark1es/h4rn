@@ -26,7 +26,7 @@ describe("preview origin", () => {
     installShell(async (command, args) => {
       calls.push({ command, args });
       if (command === "preview_prepare") {
-        return { url: "h4rn-preview://localhost/abc123" };
+        return { url: "rein-preview://localhost/abc123" };
       }
       return null;
     });
@@ -35,13 +35,13 @@ describe("preview origin", () => {
     const prepared = await preparePreviewFrame("<p>hi</p>");
     // The bridge token is already in the document; the shell does not mint a
     // second one for the frame.
-    expect(prepared).toEqual({ url: "h4rn-preview://localhost/abc123" });
+    expect(prepared).toEqual({ url: "rein-preview://localhost/abc123" });
     expect(calls[0]).toEqual({ command: "preview_prepare", args: { html: "<p>hi</p>" } });
 
     await releasePreviewFrame(prepared?.url ?? null);
     expect(calls[1]).toEqual({
       command: "preview_release",
-      args: { url: "h4rn-preview://localhost/abc123" },
+      args: { url: "rein-preview://localhost/abc123" },
     });
   });
 
@@ -88,7 +88,7 @@ describe("preview origin", () => {
     expect(await preparePreviewFrame("<p>hi</p>")).toBeNull();
     expect(await previewCapabilities()).toBeNull();
     // Releasing without a shell is a no-op, never a throw.
-    await releasePreviewFrame("h4rn-preview://localhost/abc123");
+    await releasePreviewFrame("rein-preview://localhost/abc123");
   });
 
   it("falls back when the shell refuses the document", async () => {

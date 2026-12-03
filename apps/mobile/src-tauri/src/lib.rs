@@ -1,4 +1,4 @@
-//! h4rn mobile shell.
+//! rein mobile shell.
 //!
 //! Same contract as the desktop shell (ADR-001): a thin Tauri layer over the
 //! shared React bundle. Product behaviour stays behind the daemon's WebSocket
@@ -6,8 +6,8 @@
 //!
 //! - `secret_get` / `secret_set` / `secret_delete`: Android Keystore- and iOS
 //!   Keychain-backed storage for the daemon pairing token (ADR-016);
-//! - `deep_link_current`: the `h4rn://` URL that cold-started the app, so the
-//!   connect screen can pair from `h4rn://connect?daemon=…&token=…` and the
+//! - `deep_link_current`: the `rein://` URL that cold-started the app, so the
+//!   connect screen can pair from `rein://connect?daemon=…&token=…` and the
 //!   OIDC callback can be forwarded to the UI;
 //! - QR scanning through the barcode-scanner plugin (called by the UI);
 //! - the Android back button, mapped onto WebView history in MainActivity.
@@ -23,9 +23,9 @@ use tauri::plugin::PluginHandle;
 mod preview;
 
 #[cfg(target_os = "ios")]
-tauri::ios_plugin_binding!(init_plugin_h4rn_secret_store);
+tauri::ios_plugin_binding!(init_plugin_rein_secret_store);
 #[cfg(target_os = "ios")]
-tauri::ios_plugin_binding!(init_plugin_h4rn_push);
+tauri::ios_plugin_binding!(init_plugin_rein_push);
 
 /// Upper bound for a logical secret key.
 const MAX_SECRET_KEY: usize = 256;
@@ -385,7 +385,7 @@ fn push_take_pending_link(app: tauri::AppHandle) -> Result<PendingPushLink, Stri
     }
 }
 
-/// Returns the `h4rn://` URLs that launched this process, if any.
+/// Returns the `rein://` URLs that launched this process, if any.
 ///
 /// Android delivers a cold-start deep link through the launching intent rather
 /// than the plugin's new-URL event, so the connect screen asks for it once at
@@ -426,17 +426,17 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(
-            tauri::plugin::Builder::<tauri::Wry>::new("h4rn-secret-store")
+            tauri::plugin::Builder::<tauri::Wry>::new("rein-secret-store")
                 .setup(|app, api| {
                     #[cfg(target_os = "android")]
                     {
                         let handle =
-                            api.register_android_plugin("dev.h4rn.app", "SecretStorePlugin")?;
+                            api.register_android_plugin("dev.rein.app", "SecretStorePlugin")?;
                         app.manage(SecretStore(handle));
                     }
                     #[cfg(target_os = "ios")]
                     {
-                        let handle = api.register_ios_plugin(init_plugin_h4rn_secret_store)?;
+                        let handle = api.register_ios_plugin(init_plugin_rein_secret_store)?;
                         app.manage(SecretStore(handle));
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -448,16 +448,16 @@ pub fn run() {
                 .build(),
         )
         .plugin(
-            tauri::plugin::Builder::<tauri::Wry>::new("h4rn-push")
+            tauri::plugin::Builder::<tauri::Wry>::new("rein-push")
                 .setup(|app, api| {
                     #[cfg(target_os = "android")]
                     {
-                        let handle = api.register_android_plugin("dev.h4rn.app", "PushPlugin")?;
+                        let handle = api.register_android_plugin("dev.rein.app", "PushPlugin")?;
                         app.manage(PushBridge(handle));
                     }
                     #[cfg(target_os = "ios")]
                     {
-                        let handle = api.register_ios_plugin(init_plugin_h4rn_push)?;
+                        let handle = api.register_ios_plugin(init_plugin_rein_push)?;
                         app.manage(PushBridge(handle));
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -499,10 +499,10 @@ pub fn run() {
                     let urls: Vec<String> =
                         event.urls().into_iter().map(|url| url.to_string()).collect();
                     if let Some(window) = handle.get_webview_window("main") {
-                        let _ = window.emit("h4rn://deep-link", urls.clone());
+                        let _ = window.emit("rein://deep-link", urls.clone());
                         if let Ok(detail) = serde_json::to_string(&urls) {
                             let _ = window.eval(format!(
-                                "window.dispatchEvent(new CustomEvent('h4rn-deep-link', {{ detail: {detail} }}));"
+                                "window.dispatchEvent(new CustomEvent('rein-deep-link', {{ detail: {detail} }}));"
                             ));
                         }
                     }
@@ -516,7 +516,7 @@ pub fn run() {
 
     builder
         .run(tauri::generate_context!())
-        .expect("error while running the h4rn mobile shell");
+        .expect("error while running the rein mobile shell");
 }
 
 #[cfg(test)]
@@ -528,10 +528,10 @@ mod tests {
         let none = serde_json::to_value(PendingPushLink::default()).expect("serialise");
         assert_eq!(none["url"], serde_json::Value::Null);
         let link = serde_json::to_value(PendingPushLink {
-            url: Some("h4rn://thread/th_1".to_string()),
+            url: Some("rein://thread/th_1".to_string()),
         })
         .expect("serialise");
-        assert_eq!(link["url"], "h4rn://thread/th_1");
+        assert_eq!(link["url"], "rein://thread/th_1");
     }
 
     #[test]

@@ -1,17 +1,17 @@
-# Self-hosting h4rn-connect
+# Self-hosting rein-connect
 
-`h4rn-connect` is the relay: OIDC login, device/user/machine records, pairing, presence,
+`rein-connect` is the relay: OIDC login, device/user/machine records, pairing, presence,
 the opaque `/relay` WebSocket, audit and usage. It never sees prompt or terminal content
 (ADR-010). There is no hosted default and no compiled-in issuer (ADR-018, ADR-025); a
 deployment must supply a public URL, Postgres, a key-encryption key (KEK) and at least one
 OIDC provider.
 
 The image is built from `deploy/Dockerfile` and published on release tags to
-`ghcr.io/chark1es/h4rn-connect` for `linux/amd64` and `linux/arm64`; the reference stack is
+`ghcr.io/chark1es/rein-connect` for `linux/amd64` and `linux/arm64`; the reference stack is
 `deploy/docker-compose.yml`, pinned to that image. Everything below is deployment configuration,
 not code.
 
-A Helm chart for Kubernetes lives at [`packaging/helm/h4rn-connect`](../packaging/helm/h4rn-connect/values.yaml)
+A Helm chart for Kubernetes lives at [`packaging/helm/rein-connect`](../packaging/helm/rein-connect/values.yaml)
 (Deployment, Service, Ingress, PodDisruptionBudget, optional in-chart Postgres or external
 database, chart-managed or existing Secret). The release process is in
 [release.md](release.md).
@@ -20,7 +20,7 @@ database, chart-managed or existing Secret). The release process is in
 
 ```bash
 cp deploy/.env.example deploy/.env
-# Fill H4RN_PG_PASSWORD, H4RN_CONNECT_KEK and H4RN_CONNECT_SIGNING_KEY:
+# Fill REIN_PG_PASSWORD, REIN_CONNECT_KEK and REIN_CONNECT_SIGNING_KEY:
 openssl rand -base64 32   # KEK
 openssl rand -base64 32   # signing seed
 
@@ -30,10 +30,10 @@ curl -fsS http://localhost:8787/readyz     # {"status":"ready"}
 ```
 
 The compose file starts `postgres:17-alpine` and the relay. Postgres is the system of record
-(ADR-012); the relay applies `crates/h4rn-connect/migrations/` at boot, so there is no
+(ADR-012); the relay applies `crates/rein-connect/migrations/` at boot, so there is no
 separate migrate step and no SQLite file to back up.
 
-`H4RN_CONNECT_ALLOW_INSECURE=true` is required when the public URL is `http://` or when an
+`REIN_CONNECT_ALLOW_INSECURE=true` is required when the public URL is `http://` or when an
 OIDC issuer is not HTTPS. Do not use it in production.
 
 ### Build from the working tree
@@ -46,13 +46,13 @@ docker compose -f deploy/docker-compose.yml \
                -f deploy/docker-compose.build.yml up -d --build
 ```
 
-Set `H4RN_CONNECT_IMAGE` to tag the local build differently from the published image.
+Set `REIN_CONNECT_IMAGE` to tag the local build differently from the published image.
 
 ### Kubernetes
 
 ```bash
-helm install h4rn packaging/helm/h4rn-connect \
-  --namespace h4rn --create-namespace \
+helm install rein packaging/helm/rein-connect \
+  --namespace rein --create-namespace \
   --set config.publicBaseUrl=https://connect.example.com \
   --set config.allowInsecure=false \
   --set ingress.enabled=true --set ingress.hosts[0].host=connect.example.com
@@ -64,53 +64,130 @@ Set `secrets.existingSecret` to a Secret containing `database-url`, `kek`, `sign
 `postgres-password` when Postgres is in-cluster); otherwise the chart generates and reuses them
 across upgrades. Pass `config.oidcProviders` as the same JSON array described below.
 
+### Upgrading an h4rn deployment
+
+rein was called h4rn up to 1.3 (ADR-066). A 2.0 relay reads the same database: no table,
+column or migration changed. The compose files carry an h4rn deployment over with its
+variables as they are:
+
+- Every `REIN_*` variable in `deploy/docker-compose.yml` and `deploy/coolify.compose.yml`
+  falls back to its `H4RN_*` name (`H4RN_PG_PASSWORD`, `H4RN_CONNECT_KEK`, and so on, and
+  the optional OrbitID profiles' `H4RN_ORBITID_IMAGE`, `H4RN_ORBITID_PORT` and
+  `H4RN_ORBITID_ALT_PORT`). The
+  only exception is `H4RN_CONNECT_IMAGE`: it names a 1.x image, which reads only `H4RN_*`.
+- While `H4RN_PG_PASSWORD` is set, the Postgres role and database default to `h4rn`; without
+  it they default to `rein`. `REIN_PG_USER`/`REIN_PG_DATABASE` (or 1.x's
+  `H4RN_PG_USER`/`H4RN_PG_DATABASE`) always win. Compose cannot choose between two defaults,
+  so the Postgres entrypoint and health check make that choice, and the relay gets one
+  database URL per case and reads `REIN_CONNECT_DATABASE_URL` before `DATABASE_URL`.
+- The volume stays attached: `deploy/coolify.compose.yml` keeps the `postgres-data` key, and
+  `deploy/docker-compose.yml` keeps the project name `h4rn`, so its volume is still
+  `h4rn_postgres-data`.
+
+Renaming the variables to `REIN_*` later is optional. Once `H4RN_PG_PASSWORD` is gone, set
+`REIN_PG_USER=h4rn` and `REIN_PG_DATABASE=h4rn` so the role and database stay the old ones.
+Keep the KEK and signing key values: they decrypt stored provider tokens and sign live
+sessions. The relay process also reads any `H4RN_CONNECT_*` variable whose `REIN_CONNECT_*`
+name is unset, and logs a deprecation warning naming it.
+
+Helm has no such fallback, and the chart's resources were named after `h4rn-connect`. Upgrade
+an h4rn-connect 1.x release with `--set nameOverride=h4rn-connect --set
+postgres.auth.username=h4rn --set postgres.auth.database=h4rn` so it keeps its StatefulSet,
+volume, Secret and database. Without the name override the chart refuses to render while the
+1.x release's Deployment is in the namespace, rather than starting a second, empty database.
+An external database needs nothing: its URL names it.
+
+Phone pushes: Android devices keep the package name they registered with, so 1.x phones still
+get alerts as long as the Firebase project lists both `dev.h4rn.app` and `dev.rein.app`. iPhones
+work the same way: a 2.0 iPhone registers its bundle id and gets alerts under that APNs topic, and
+a 1.x iPhone, which registers none, gets them under `REIN_CONNECT_APNS_TOPIC` (default
+`dev.h4rn.app`, as in 1.x). A relay that set `H4RN_CONNECT_APNS_TOPIC` for its own build keeps it,
+and adds the 2.0 build's bundle id to `REIN_CONNECT_APNS_TOPICS`. A 1.x relay sends every iPhone
+under its one topic, so 2.0 iPhones get alerts once the relay runs 2.0.
+
+A `RUST_LOG` that names `h4rn_connect` keeps working (the relay maps it to `rein_connect`),
+and an `./h4rn-connect.toml` file is still read when there is no `./rein-connect.toml`.
+
+Clients need nothing: 1.x apps and daemons keep working against a 2.0 relay, and 2.0 apps and
+daemons against a 1.x relay (the wire names that changed are sent and accepted under both
+names; ADR-066 lists them). OIDC providers that list `h4rn://callback` as a redirect keep
+working for 1.x phones; add `rein://callback` for 2.0 phones.
+
+#### Renaming your relay's domain: keep the old one as an alias
+
+Apps and daemons store the relay URL they signed in with. When you move the relay to a new
+domain (h4rn.example to rein.example, say), keep serving the old domain from the same relay and
+list it as an alias:
+
+```bash
+REIN_CONNECT_PUBLIC_BASE_URL=https://rein.example
+REIN_CONNECT_PUBLIC_BASE_URL_ALIASES=https://h4rn.example
+```
+
+- The relay treats a pairing made for either domain as its own, so a daemon still signed in on
+  the old domain can be paired from a phone signed in on the new one, and the reverse. Pairing
+  QR codes and links the relay hands out always name `REIN_CONNECT_PUBLIC_BASE_URL`, so make
+  that the domain new apps use (2.0 apps default to it). A 2.0 app compares a QR's relay with
+  the one it is signed in to before claiming it, so an app signed in on the old domain asks to
+  sign in on the new one when it scans such a QR.
+- Sign-in through the relay's own callback works on both domains: the flow is kept in the
+  database, so it finishes on whichever domain the provider redirects to. Register
+  `https://<each domain>/v1/auth/<id>/callback` on the provider for every domain a client may
+  sign in through.
+- Everything else (sessions, guest links, the relay socket) already works on any domain that
+  reaches the relay. Aliases must use the same scheme as the base URL (https in hosted mode).
+  A browser that loads a web UI from both domains needs both in `REIN_CONNECT_CORS_ORIGINS`.
+- Keep the alias while 1.x apps and daemons that stored the old domain are in use.
+
 ## 2. Configuration
 
 Environment variables win over the optional TOML file. The file is read from
-`H4RN_CONNECT_CONFIG`, otherwise `./h4rn-connect.toml` when present. The same keys work in
+`REIN_CONNECT_CONFIG`, otherwise `./rein-connect.toml` when present. The same keys work in
 both, using the snake_case names shown below.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `H4RN_CONNECT_PUBLIC_BASE_URL` | required | URL clients use, no trailing slash. Must be HTTPS in hosted mode. |
-| `H4RN_CONNECT_BIND` | `127.0.0.1:8787` | Listen address. Containers set `0.0.0.0:8787`. |
-| `H4RN_CONNECT_DATABASE_URL` (or `DATABASE_URL`) | required | Postgres connection string. |
-| `H4RN_CONNECT_KEK` | required | 32 bytes, base64 or hex. Envelope-encrypts provider refresh tokens and the refresh-successor window (ADR-016). |
-| `H4RN_CONNECT_SIGNING_KEY` | generated per boot in self-hosted mode | 32-byte Ed25519 seed for h4rn access tokens. Required in hosted mode so sessions survive a restart. |
-| `H4RN_CONNECT_MODE` | `self_hosted` | `self_hosted` or `hosted`. Hosted requires HTTPS and a stable signing key. |
-| `H4RN_CONNECT_CORS_ORIGINS` | empty | Comma-separated browser origins. Empty disables CORS. Native clients do not need it. |
-| `H4RN_CONNECT_WEB_DIR` | empty | Directory with the built web UI; served at `/`. Empty disables static serving. |
-| `H4RN_CONNECT_OIDC_PROVIDERS` | `[]` | JSON array of provider objects (below). |
-| `H4RN_CONNECT_TRUST_FORWARDED_FOR` | `false` | Use `X-Forwarded-For` for rate limiting. Only behind a proxy that overwrites it. |
-| `H4RN_CONNECT_ALLOW_INSECURE` | `false` | Allow HTTP public URLs/issuers. Local development only. |
-| `H4RN_CONNECT_SESSION_TTL_SECS` | `600` | h4rn access-token lifetime. |
-| `H4RN_CONNECT_REFRESH_TTL_SECS` | `2592000` | Refresh-token lifetime (30 days). |
-| `H4RN_CONNECT_PAIRING_TTL_SECS` | `300` | Pairing lifetime. The product contract is five minutes; values above one hour are rejected. |
-| `H4RN_CONNECT_REFRESH_GRACE_SECS` | `30` | Window in which a retried rotation receives the same successor (ADR-011). |
-| `H4RN_CONNECT_RATE_PER_IP_PER_MINUTE` | `240` | General API requests per IP per minute. `0` disables. |
-| `H4RN_CONNECT_RATE_AUTH_PER_MINUTE` | `30` | Login/device-grant requests per IP per minute. |
-| `H4RN_CONNECT_RATE_PAIRING_PER_HOUR` | `60` | Pairing creates and claims per IP per hour. |
-| `H4RN_CONNECT_RATE_RELAY_CONNECTS_PER_MINUTE` | `120` | Relay upgrades per IP per minute. |
-| `H4RN_CONNECT_RATE_PAIRING_CODE_PER_HOUR` | `10` | Short-code claim attempts per user and per IP per hour. |
-| `H4RN_CONNECT_PAIRING_ATTEMPTS` | `10` | Failed claims before a pairing is burned. |
-| `H4RN_CONNECT_FCM_SERVICE_ACCOUNT` | unset | Firebase service-account JSON, or a path to that file. Unset means Android push is off (ADR-051). |
-| `H4RN_CONNECT_FCM_TOKEN_URL` | `https://oauth2.googleapis.com/token` | OAuth2 token endpoint; tests point it at a mock. |
-| `H4RN_CONNECT_FCM_URL` | `https://fcm.googleapis.com` | FCM v1 base URL; tests point it at a mock. |
-| `H4RN_CONNECT_APNS_KEY` | unset | APNs auth key (`.p8` PEM), or a path to that file. With the key id and team id it enables iOS push (ADR-052); any of the three unset means iOS push is off. |
-| `H4RN_CONNECT_APNS_KEY_ID` | unset | Key ID of `H4RN_CONNECT_APNS_KEY`. |
-| `H4RN_CONNECT_APNS_TEAM_ID` | unset | Apple Developer team id that owns the key. |
-| `H4RN_CONNECT_APNS_TOPIC` | `dev.h4rn.app` | APNs topic (the app's bundle id). |
-| `H4RN_CONNECT_APNS_URL` | `https://api.push.apple.com` | APNs base URL; tests point it at a mock, and a development build needs `https://api.sandbox.push.apple.com`. |
-| `H4RN_CONNECT_PUSH_GROUP_WINDOW_MS` | `1000` | Window that groups simultaneous transitions into one alert. |
-| `H4RN_CONNECT_PUSH_COMPLETION_MAX_AGE_SECS` | `120` | Finished work older than this never alerts. |
-| `H4RN_CONNECT_GUEST_ANSWER_TIMEOUT_SECS` | `120` | How long Connect waits for a relayed guest exchange's answer before forgetting the exchange. |
+| `REIN_CONNECT_PUBLIC_BASE_URL` | required | URL clients use, no trailing slash. Must be HTTPS in hosted mode. Links the relay hands out name it. |
+| `REIN_CONNECT_PUBLIC_BASE_URL_ALIASES` | empty | Comma-separated further URLs that reach this relay, such as its domain before a rename. Pairings and login callbacks on them are accepted. Same scheme as the base URL. See "Renaming your relay's domain". |
+| `REIN_CONNECT_BIND` | `127.0.0.1:8787` | Listen address. Containers set `0.0.0.0:8787`. |
+| `REIN_CONNECT_DATABASE_URL` (or `DATABASE_URL`) | required | Postgres connection string. |
+| `REIN_CONNECT_KEK` | required | 32 bytes, base64 or hex. Envelope-encrypts provider refresh tokens and the refresh-successor window (ADR-016). |
+| `REIN_CONNECT_SIGNING_KEY` | generated per boot in self-hosted mode | 32-byte Ed25519 seed for rein access tokens. Required in hosted mode so sessions survive a restart. |
+| `REIN_CONNECT_MODE` | `self_hosted` | `self_hosted` or `hosted`. Hosted requires HTTPS and a stable signing key. |
+| `REIN_CONNECT_CORS_ORIGINS` | empty | Comma-separated browser origins. Empty disables CORS. Native clients do not need it. |
+| `REIN_CONNECT_WEB_DIR` | empty | Directory with the built web UI; served at `/`. Empty disables static serving. |
+| `REIN_CONNECT_OIDC_PROVIDERS` | `[]` | JSON array of provider objects (below). |
+| `REIN_CONNECT_TRUST_FORWARDED_FOR` | `false` | Use `X-Forwarded-For` for rate limiting. Only behind a proxy that overwrites it. |
+| `REIN_CONNECT_ALLOW_INSECURE` | `false` | Allow HTTP public URLs/issuers. Local development only. |
+| `REIN_CONNECT_SESSION_TTL_SECS` | `600` | rein access-token lifetime. |
+| `REIN_CONNECT_REFRESH_TTL_SECS` | `2592000` | Refresh-token lifetime (30 days). |
+| `REIN_CONNECT_PAIRING_TTL_SECS` | `300` | Pairing lifetime. The product contract is five minutes; values above one hour are rejected. |
+| `REIN_CONNECT_REFRESH_GRACE_SECS` | `30` | Window in which a retried rotation receives the same successor (ADR-011). |
+| `REIN_CONNECT_RATE_PER_IP_PER_MINUTE` | `240` | General API requests per IP per minute. `0` disables. |
+| `REIN_CONNECT_RATE_AUTH_PER_MINUTE` | `30` | Login/device-grant requests per IP per minute. |
+| `REIN_CONNECT_RATE_PAIRING_PER_HOUR` | `60` | Pairing creates and claims per IP per hour. |
+| `REIN_CONNECT_RATE_RELAY_CONNECTS_PER_MINUTE` | `120` | Relay upgrades per IP per minute. |
+| `REIN_CONNECT_RATE_PAIRING_CODE_PER_HOUR` | `10` | Short-code claim attempts per user and per IP per hour. |
+| `REIN_CONNECT_PAIRING_ATTEMPTS` | `10` | Failed claims before a pairing is burned. |
+| `REIN_CONNECT_FCM_SERVICE_ACCOUNT` | unset | Firebase service-account JSON, or a path to that file. Unset means Android push is off (ADR-051). |
+| `REIN_CONNECT_FCM_TOKEN_URL` | `https://oauth2.googleapis.com/token` | OAuth2 token endpoint; tests point it at a mock. |
+| `REIN_CONNECT_FCM_URL` | `https://fcm.googleapis.com` | FCM v1 base URL; tests point it at a mock. |
+| `REIN_CONNECT_APNS_KEY` | unset | APNs auth key (`.p8` PEM), or a path to that file. With the key id and team id it enables iOS push (ADR-052); any of the three unset means iOS push is off. |
+| `REIN_CONNECT_APNS_KEY_ID` | unset | Key ID of `REIN_CONNECT_APNS_KEY`. |
+| `REIN_CONNECT_APNS_TEAM_ID` | unset | Apple Developer team id that owns the key. |
+| `REIN_CONNECT_APNS_TOPIC` | `dev.h4rn.app` | APNs topic for an iPhone registration that names no app; only h4rn 1.x phones do (ADR-066). |
+| `REIN_CONNECT_APNS_TOPICS` | `dev.rein.app,dev.h4rn.app` | Bundle ids an iPhone may register with; each phone's alerts go out under its own as the APNs topic. `REIN_CONNECT_APNS_TOPIC` is always allowed. |
+| `REIN_CONNECT_APNS_URL` | `https://api.push.apple.com` | APNs base URL; tests point it at a mock, and a development build needs `https://api.sandbox.push.apple.com`. |
+| `REIN_CONNECT_PUSH_GROUP_WINDOW_MS` | `1000` | Window that groups simultaneous transitions into one alert. |
+| `REIN_CONNECT_PUSH_COMPLETION_MAX_AGE_SECS` | `120` | Finished work older than this never alerts. |
+| `REIN_CONNECT_GUEST_ANSWER_TIMEOUT_SECS` | `120` | How long Connect waits for a relayed guest exchange's answer before forgetting the exchange. |
 
 `RUST_LOG` controls tracing. The relay logs metadata (ids, status,
 frame sizes), never payloads or secrets.
 
 ### OIDC providers
 
-`H4RN_CONNECT_OIDC_PROVIDERS` is a JSON array:
+`REIN_CONNECT_OIDC_PROVIDERS` is a JSON array:
 
 ```json
 [
@@ -123,7 +200,7 @@ frame sizes), never payloads or secrets.
     "scopes": ["openid", "profile", "email", "offline_access"],
     "redirect_uris": [
       "http://127.0.0.1:53682/callback",
-      "h4rn://callback"
+      "rein://callback"
     ],
     "device_grant": true
   }
@@ -137,12 +214,13 @@ frame sizes), never payloads or secrets.
 - `scopes`: `openid` and `offline_access` are added automatically. OrbitID treats scopes as an
   allowlist, so register the same set on the application.
 - `redirect_uris` is an exact-match allowlist. Register the fixed desktop loopback port and
-  the mobile `h4rn://callback` deep link on the provider as well.
+  the mobile `rein://callback` deep link on the provider as well.
 - `device_grant` only enables the local policy; the provider must also advertise
   `device_authorization_endpoint` (OrbitID has it off by default).
 
 The relay also accepts its own callback `${PUBLIC_BASE_URL}/v1/auth/<id>/callback` for
-server-side code exchange.
+server-side code exchange, and the same path under each of
+`REIN_CONNECT_PUBLIC_BASE_URL_ALIASES`. Register each one the provider should redirect to.
 
 ### OrbitID
 
@@ -153,8 +231,8 @@ URIs):
 SK=sk_...                                   # orbitid keys / derived secret
 curl -sS -X POST "$ORBITID_URL/v1/oauth_applications" \
   -H "Authorization: Bearer $SK" -H "Content-Type: application/json" \
-  -d '{"name":"h4rn-connect",
-       "redirect_uris":["http://127.0.0.1:53682/callback","h4rn://callback"],
+  -d '{"name":"rein-connect",
+       "redirect_uris":["http://127.0.0.1:53682/callback","rein://callback"],
        "scopes":"openid profile email offline_access",
        "public":false,"consent_screen_enabled":false,"pkce_required":true}'
 ```
@@ -185,14 +263,14 @@ both `/` and `/relay` to the same port. WebSocket upgrades need `Connection`/`Up
 forwarding; no other special routing is required.
 
 Set `public_base_url` to the externally visible HTTPS URL. If the proxy does not overwrite
-`X-Forwarded-For`, leave `H4RN_CONNECT_TRUST_FORWARDED_FOR=false` so clients cannot spoof
+`X-Forwarded-For`, leave `REIN_CONNECT_TRUST_FORWARDED_FOR=false` so clients cannot spoof
 their source address and evade rate limits.
 
 To serve the UI from the relay, build it and mount the output read-only:
 
 ```bash
-bun install && bun run --filter @h4rn/web build   # or your publish step
-H4RN_CONNECT_WEB_DIR=/srv/h4rn/web
+bun install && bun run --filter @rein/web build   # or your publish step
+REIN_CONNECT_WEB_DIR=/srv/rein/web
 ```
 
 The relay answers unknown non-API paths with `index.html` for client-side routing; API paths
@@ -227,18 +305,18 @@ still return the JSON error envelope.
 Point a daemon at this deployment and complete the OIDC device grant:
 
 ```bash
-h4rnd login --connect https://connect.example.com --provider orbitid --name workstation
-h4rnd serve
-h4rnd service install   # run the same daemon as a per-user service instead
-h4rnd update            # install a signed release and restart the service
-h4rnd pair              # QR for a device, via connect
-h4rnd pair --direct     # QR with a LAN/tailnet endpoint and one-time PSK (view and approve unless --scope is given)
-h4rnd pair --scope approve --scope files   # restrict what the new device may do
+reind login --connect https://connect.example.com --provider orbitid --name workstation
+reind serve
+reind service install   # run the same daemon as a per-user service instead
+reind update            # install a signed release and restart the service
+reind pair              # QR for a device, via connect
+reind pair --direct     # QR with a LAN/tailnet endpoint and one-time PSK (view and approve unless --scope is given)
+reind pair --scope approve --scope files   # restrict what the new device may do
 ```
 
 A pairing also prints an 8-character code (`ABCD-EFGH`) for a device that
 cannot scan. It is single use and expires with the QR. Claiming by code is
-rate limited per user and per IP (`H4RN_CONNECT_RATE_PAIRING_CODE_PER_HOUR`,
+rate limited per user and per IP (`REIN_CONNECT_RATE_PAIRING_CODE_PER_HOUR`,
 default `10`). Pairings carry scopes (`view`, `approve`, `terminal`, `files`,
 `admin`); only a device holding `admin` *on that machine* can create or revoke its pairings
 or revoke a device linked to it (admin on one machine does not carry to another).
@@ -258,7 +336,7 @@ publishes presence and mirrors audit records.
 
 `PUT /v1/machines/{id}/addresses` stores the candidates a client should probe:
 LAN, tailnet when Tailscale is up, and `relay:<public base URL>` last. The
-daemon republishes them on startup and on new `h4rnd login`. Addresses are
+daemon republishes them on startup and on new `reind login`. Addresses are
 metadata; nothing about the relay payload is stored.
 
 `PUT /v1/machines/{id}/hosts/{host_id}/enabled` with `{ "enabled": false }`
@@ -289,8 +367,8 @@ OrbitID end-to-end test (needs a running instance and an application; skipped un
 configured):
 
 ```bash
-H4RN_TEST_ORBITID_URL=http://localhost:4000 \
-H4RN_TEST_OIDC_CLIENT_ID=oa_... \
+REIN_TEST_ORBITID_URL=http://localhost:4000 \
+REIN_TEST_OIDC_CLIENT_ID=oa_... \
 ./scripts/test-connect.sh --orbitid
 ```
 
@@ -306,14 +384,14 @@ pairing, relay thread creation, direct-to-relay failover and revocation):
 ```
 
 The script starts both stacks on free ports, runs the ignored
-`crates/h4rn-daemon/tests/remote.rs` end-to-end test, and always removes its containers and
+`crates/rein-daemon/tests/remote.rs` end-to-end test, and always removes its containers and
 volumes with `compose down -v`.
 
 Build and publish the image directly (the release workflow does this for both architectures):
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -f deploy/Dockerfile -t ghcr.io/chark1es/h4rn-connect:<version> --push .
+  -f deploy/Dockerfile -t ghcr.io/chark1es/rein-connect:<version> --push .
 ```
 
 ## 6. What the relay does not do

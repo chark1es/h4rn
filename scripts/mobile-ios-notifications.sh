@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Add h4rn's Notification Service Extension to the generated iOS project.
+# Add rein's Notification Service Extension to the generated iOS project.
 #
 # `tauri ios init` writes apps/mobile/src-tauri/gen/apple from Tauri's own
 # XcodeGen template, and the tree is git-ignored and recreated by every init.
@@ -32,8 +32,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GEN_DIR="${REPO_ROOT}/apps/mobile/src-tauri/gen/apple"
 SPEC="${GEN_DIR}/project.yml"
-FRAGMENT="h4rn-notifications.yml"
-TARGET="H4rnNotifications"
+FRAGMENT="rein-notifications.yml"
+TARGET="ReinNotifications"
 # From gen/apple to apps/mobile/native/ios-notifications; XcodeGen resolves
 # an included spec's paths against the directory it lives in.
 SOURCES="../../../native/ios-notifications"
@@ -95,12 +95,12 @@ targets:
     type: app-extension
     platform: iOS
     sources:
-      - path: ${SOURCES}/Sources/H4rnAlertWords
+      - path: ${SOURCES}/Sources/ReinAlertWords
       - path: ${SOURCES}/NotificationService
     info:
       path: ${TARGET}/Info.plist
       properties:
-        CFBundleDisplayName: h4rn
+        CFBundleDisplayName: rein
         CFBundleShortVersionString: "${short_version}"
         CFBundleVersion: "${version}"
         NSExtension:
@@ -125,8 +125,8 @@ else
   {
     printf 'include:\n  - %s\n' "${FRAGMENT}"
     cat "${SPEC}"
-  } >"${SPEC}.h4rn"
-  mv "${SPEC}.h4rn" "${SPEC}"
+  } >"${SPEC}.rein"
+  mv "${SPEC}.rein" "${SPEC}"
 fi
 
 command -v xcodegen >/dev/null ||

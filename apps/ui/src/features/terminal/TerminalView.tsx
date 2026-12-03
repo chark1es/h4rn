@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { H4rnClient } from "@/lib/client/client";
+import type { ReinClient } from "@/lib/client/client";
 import { useKeybindingsVersion } from "@/lib/keybindings";
 import { cn } from "@/lib/utils";
 import { focusControlsHint } from "./focus-controls";
@@ -53,7 +53,7 @@ export function TerminalView({
   onController,
   onDimensions,
 }: {
-  client: H4rnClient;
+  client: ReinClient;
   threadId: string | null;
   host: string;
   cwd: string;

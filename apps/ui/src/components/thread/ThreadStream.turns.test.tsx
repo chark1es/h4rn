@@ -152,7 +152,7 @@ const rows: StreamTurn[] = [
 /** Runs the keyboard shortcut the app turns into this event. */
 function jump(direction: number) {
   act(() => {
-    window.dispatchEvent(new CustomEvent("h4rn:turn", { detail: { direction } }));
+    window.dispatchEvent(new CustomEvent("rein:turn", { detail: { direction } }));
   });
 }
 

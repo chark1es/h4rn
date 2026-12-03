@@ -1,37 +1,41 @@
-# h4rn
+# rein
 
 A cross-harness, cross-machine control surface for coding agents — the prompt book above the work.
 
-h4rn is one instrument for every agent you run: Claude Code, Codex, OpenCode, Antigravity, any
+rein is one instrument for every agent you run: Claude Code, Codex, OpenCode, Antigravity, any
 local ACP command ([docs/acp.md](docs/acp.md)) and whatever comes next, on this machine or another
 one. The desktop, mobile and browser clients are
 pure views over a single Rust daemon and one typed WebSocket protocol.
 
-> **Status: v1.3.0.** The daemon, the typed protocol, the Noise transport,
+> **Status: v2.0.0.** The daemon, the typed protocol, the Noise transport,
 > the relay, MCP sharing, skills, metering, forges and packaging are implemented and tested; the
 > desktop, mobile and browser clients are pure views over the daemon. Two paths are deliberately
 > not implemented yet — see [Known limits](#known-limits). The detailed history is in
 > [CHANGELOG.md](CHANGELOG.md).
 
+> **rein was called h4rn up to 1.3.** Updating an h4rn install keeps its data, settings, pairings
+> and sign-ins; [ADR-066](docs/decisions.md) lists what carries over and how, and
+> [docs/self-hosting.md](docs/self-hosting.md) covers an h4rn relay deployment.
+
 ## What is here
 
 | Path | What it is |
 |---|---|
-| `crates/h4rn-protocol` | The wire contract: IDs, client/server frames, events, projections, PTY framing. TypeScript is generated from it. |
-| `crates/h4rn-core` | ADR-004 lifecycle state machine, thread projections, event store (SQLite + in-memory). |
-| `crates/h4rn-harness` | The async `Harness`/`HarnessSession` trait, normalized harness events, and a `FakeHarness` for tests. |
-| `crates/h4rn-daemon` | The process that owns threads, sessions, files, terminals, MCP, skills, proxy routing and the local store. |
-| `crates/h4rn-connect` | The self-hostable relay (axum + Postgres): OIDC/DPoP auth, pairing scopes, enrollment and skill/usage sync. |
-| `crates/h4rn-transport` | Noise end-to-end encrypted multipath transport: session layer, path selection and relay connector (ADR-009/010/031/032). |
-| `crates/h4rn-transport-wasm` | `wasm-bindgen` facade over the same transport for the browser. |
-| `crates/h4rn-vt` | Terminal (VT) handling for PTY output. |
-| `crates/h4rn-mcp`, `h4rn-skills` | The in-tree MCP hub with cross-machine sharing, and skill bundles with registry sync. |
-| `crates/h4rn-proxy`, `h4rn-meter` | CLIProxyAPI routing and failover, and the durable usage ledger. |
-| `crates/h4rn-forge` | Forge integration (branches, PRs). |
+| `crates/rein-protocol` | The wire contract: IDs, client/server frames, events, projections, PTY framing. TypeScript is generated from it. |
+| `crates/rein-core` | ADR-004 lifecycle state machine, thread projections, event store (SQLite + in-memory). |
+| `crates/rein-harness` | The async `Harness`/`HarnessSession` trait, normalized harness events, and a `FakeHarness` for tests. |
+| `crates/rein-daemon` | The process that owns threads, sessions, files, terminals, MCP, skills, proxy routing and the local store. |
+| `crates/rein-connect` | The self-hostable relay (axum + Postgres): OIDC/DPoP auth, pairing scopes, enrollment and skill/usage sync. |
+| `crates/rein-transport` | Noise end-to-end encrypted multipath transport: session layer, path selection and relay connector (ADR-009/010/031/032). |
+| `crates/rein-transport-wasm` | `wasm-bindgen` facade over the same transport for the browser. |
+| `crates/rein-vt` | Terminal (VT) handling for PTY output. |
+| `crates/rein-mcp`, `rein-skills` | The in-tree MCP hub with cross-machine sharing, and skill bundles with registry sync. |
+| `crates/rein-proxy`, `rein-meter` | CLIProxyAPI routing and failover, and the durable usage ledger. |
+| `crates/rein-forge` | Forge integration (branches, PRs). |
 | `apps/ui` | React 19 + Vite + Tailwind v4 shell; shadcn primitives, design tokens from `DESIGN.md`. |
 | `apps/desktop`, `apps/mobile` | Tauri v2 shells. Excluded from the Cargo workspace; they consume `apps/ui/dist`. |
 | `apps/web` | Static publish step that copies the UI build into `apps/web/dist`. |
-| `deploy/` | `h4rn-connect` container image and compose file. |
+| `deploy/` | `rein-connect` container image and compose file. |
 
 Architecture decisions live in [docs/decisions.md](docs/decisions.md); product intent is in
 [PRODUCT.md](PRODUCT.md) and the design system in [DESIGN.md](DESIGN.md). Diff review scopes and
@@ -39,7 +43,7 @@ line comments are in [docs/diffs.md](docs/diffs.md); scheduled tasks and webhook
 [docs/scheduled-tasks.md](docs/scheduled-tasks.md); thread titles written by a model are described
 in [docs/text-generation.md](docs/text-generation.md). Packaging and the tag-driven release process
 are in [docs/release.md](docs/release.md); relay deployment is in
-[docs/self-hosting.md](docs/self-hosting.md). Tools for agents h4rn runs, and OAuth access for
+[docs/self-hosting.md](docs/self-hosting.md). Tools for agents rein runs, and OAuth access for
 outside agents, are in [docs/outside-agents.md](docs/outside-agents.md).
 
 ## Known limits
@@ -83,48 +87,48 @@ bun run web                      # copy the UI build into apps/web/dist
 
 ## Background daemon
 
-Build and install `h4rnd` outside the build directory, then let it manage its
+Build and install `reind` outside the build directory, then let it manage its
 own per-user service and updates:
 
 ```sh
-cargo build --release -p h4rn-daemon
-install -m 0755 target/release/h4rnd ~/.local/bin/h4rnd   # Linux/macOS
+cargo build --release -p rein-daemon
+install -m 0755 target/release/reind ~/.local/bin/reind   # Linux/macOS
 
-h4rnd service install      # log-in service; idempotent
-h4rnd service status       # installed / active / enabled
-h4rnd service restart
-h4rnd service logs
-h4rnd service uninstall    # keeps the data directory
+reind service install      # log-in service; idempotent
+reind service status       # installed / active / enabled
+reind service restart
+reind service logs
+reind service uninstall    # keeps the data directory
 
-h4rnd update --check       # current vs latest release
-h4rnd update               # signed update; restarts the service
+reind update --check       # current vs latest release
+reind update               # signed update; restarts the service
 ```
 
 The service runs as your user, not root, because the agents it supervises need
 your credentials. On Linux, `service status` says when lingering is off and
 prints the `loginctl enable-linger` command to keep the daemon running after
-logout. On Windows the task is named per account (`h4rn-<user>`), `status`
+logout. On Windows the task is named per account (`rein-<user>`), `status`
 reports `enabled: unknown`, and `logs` prints guidance because the task has no
-console. Development builds have no updater key, so `h4rnd update` refuses to
+console. Development builds have no updater key, so `reind update` refuses to
 self-update and prints the manual steps; release builds require a minisign
 signature over `SHA256SUMS` before replacing the binary, hold a per-installation
 lock while they do it, and refuse while a turn is running (or while a daemon
 cannot be checked) unless you pass `--force`. The busy check follows the
 registered service's own endpoint, starting with a `--bind` in its command line
-and then its `H4RN_BIND`, not the `--bind` of the update command.
+and then its `REIN_BIND`, not the `--bind` of the update command.
 A rollback backup is staged and renamed into place, so a failed publication
 leaves the previous one usable, and `--rollback` refuses a backup that is
 missing, empty or damaged. If a turn starts
 after the new binary is installed but before the restart, the update keeps the
-binary and asks you to run `h4rnd service restart` when the turn finishes.
+binary and asks you to run `reind service restart` when the turn finishes.
 
 ## Protocol bindings
 
-`h4rn-protocol` is the single source of truth. TypeScript under `apps/ui/src/gen/` is generated,
+`rein-protocol` is the single source of truth. TypeScript under `apps/ui/src/gen/` is generated,
 committed, and never edited by hand:
 
 ```sh
-cargo test -p h4rn-protocol      # regenerate
+cargo test -p rein-protocol      # regenerate
 ./scripts/check-bindings.sh      # fail if the working tree differs
 ```
 

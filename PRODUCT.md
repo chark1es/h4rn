@@ -23,7 +23,7 @@ Two real situations, both first-class:
 
 ## Product Purpose
 
-h4rn is the control surface above coding-agent harnesses. It runs agents on machines the user owns, streams their work, and lets the user supervise from any device — web, desktop, phone — over h4rn-connect (relay) or Tailscale.
+rein is the control surface above coding-agent harnesses. It runs agents on machines the user owns, streams their work, and lets the user supervise from any device — web, desktop, phone — over rein-connect (relay) or Tailscale.
 
 Success means: **nothing is silently stuck, and the user always knows what ran where.** A turn that needs approval surfaces in Working; a finished turn becomes Done until acknowledged; a thread left alone settles quietly. The user can leave and come back without reconstructing state from logs.
 
@@ -42,7 +42,7 @@ A neighboring agent product could copy a feature, but not the operating model: t
 ## Operating Context
 
 - Agents run as child processes (or shared app-servers) on a host daemon; one host can expose several harnesses and, on Windows, several WSL distros as separate hosts.
-- Transport is either a direct/tailnet connection or the h4rn-connect relay. Both can drop. Offline is normal, not exceptional.
+- Transport is either a direct/tailnet connection or the rein-connect relay. Both can drop. Offline is normal, not exceptional.
 - Sign-in to the relay is OIDC via a self-hosted OrbitID issuer; hosts are paired to devices, not to accounts alone.
 - The user is often mid-task with several threads running, and approvals arrive as interruptions. Snooze and settlement exist because attention is finite.
 - CLIProxyAPI can sit in front of harnesses as a multi-credential upstream; setup is per host, with optional per-harness overrides and custom model aliases.
@@ -84,15 +84,15 @@ A neighboring agent product could copy a feature, but not the operating model: t
 
 ## Brand Commitments
 
-- Name is **h4rn**, lowercase, always.
+- Name is **rein**, lowercase, always.
 - Voice: precise, quiet, technical without cosplay. Short sentences, concrete nouns, no hype, no exclamation marks, no anthropomorphizing the agent beyond its actual state.
 - No mascots, no illustration system, no decorative gradients. Identity comes from deterministic blobatars and live agent state, not from brand characters.
 - The product should read as an instrument: restrained surfaces, one working accent, and information density where the user is competent.
 
-**Anti-references** (what h4rn must not look or sound like):
+**Anti-references** (what rein must not look or sound like):
 - The rejected "Prompt Book" look: a stage-manager metaphor with an amber cue gutter, numbered turns, a stage-black rail, a black status bar in both themes, pill/chip provenance rows, and an orange logo block. Direction A (Quiet native) replaced it because it made the user learn theatre to read an inbox.
 - A generic SaaS analytics dashboard: hero KPI cards, gradient chart fills, friendly empty-state illustrations, purple accent.
-- A terminal costume: phosphor green on black, scanlines, monospace everywhere, "hacker" chrome. h4rn runs terminals; it is not one.
+- A terminal costume: phosphor green on black, scanlines, monospace everywhere, "hacker" chrome. rein runs terminals; it is not one.
 - An IDE cosplay: VS Code's blue, a permanent activity bar with twenty icons, a minimap on every surface.
 - The "AI product" aesthetic: neon glow, glassmorphism, orbit/particle backgrounds, a chatbot bubble as the primary metaphor.
 - Warm-cream editorial or broadsheet pastiche: serif headlines, italic pull quotes, ruled-paper tables.

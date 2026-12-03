@@ -36,7 +36,7 @@ function view(overrides: Partial<SubagentView> = {}): SubagentView {
     host: "atlas",
     model: "gpt-5.1-codex",
     isolation: "shared",
-    workspace_path: "/home/you/code/h4rn",
+    workspace_path: "/home/you/code/rein",
     branch: null,
     depth: 1,
     state: "running",

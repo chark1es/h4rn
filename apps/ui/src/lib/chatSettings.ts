@@ -8,8 +8,8 @@ import { useSyncExternalStore } from "react";
  */
 export type FollowUpBehavior = "queue" | "steer";
 
-const FOLLOW_UP_KEY = "h4rn.chat.followUp";
-const MULTILINE_KEY = "h4rn.chat.multilineEnter";
+const FOLLOW_UP_KEY = "rein.chat.followUp";
+const MULTILINE_KEY = "rein.chat.multilineEnter";
 
 function readFollowUp(): FollowUpBehavior {
   try {

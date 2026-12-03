@@ -599,8 +599,8 @@ export function Composer({ summary }: { summary: ThreadSummary }) {
       if (!detail || detail.threadId !== summary.thread_id) return;
       beginEditRef.current(detail.message);
     };
-    window.addEventListener("h4rn:edit-queued", handler);
-    return () => window.removeEventListener("h4rn:edit-queued", handler);
+    window.addEventListener("rein:edit-queued", handler);
+    return () => window.removeEventListener("rein:edit-queued", handler);
   }, [summary.thread_id]);
 
   // A message can start (or be removed elsewhere) while it is open here. The

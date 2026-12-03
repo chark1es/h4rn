@@ -4,27 +4,28 @@
  * Usage: node scripts/keyboard-audit.mjs [baseURL]
  *
  * Requires `bun run dev` and a Playwright Chromium in ~/.cache/ms-playwright
- * (override with H4RN_CHROMIUM). Every surface is driven with the keyboard
+ * (override with REIN_CHROMIUM). Every surface is driven with the keyboard
  * only: Tab to the trigger, open it, move with arrows or typeahead, act with
  * Enter or Space, close with Escape, and check that focus lands back on the
  * trigger with a visible ring. One pass per surface; this is an audit, not an
- * e2e suite. Focus-ring screenshots go to H4RN_KB_OUT (default
+ * e2e suite. Focus-ring screenshots go to REIN_KB_OUT (default
  * ../screenshots/keyboard/). Prints a Markdown table and exits 1 on a failure.
  */
+import "./legacy-env.mjs";
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 
 const BASE = process.argv[2] ?? "http://127.0.0.1:1420";
-const OUT = process.env.H4RN_KB_OUT
-  ? `${process.env.H4RN_KB_OUT.replace(/\/$/, "")}/`
+const OUT = process.env.REIN_KB_OUT
+  ? `${process.env.REIN_KB_OUT.replace(/\/$/, "")}/`
   : fileURLToPath(new URL("../screenshots/keyboard/", import.meta.url));
 const EXECUTABLE =
-  process.env.H4RN_CHROMIUM ??
+  process.env.REIN_CHROMIUM ??
   `${process.env.HOME}/.cache/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell`;
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
-const ONLY = process.env.H4RN_KB?.split(",").map((s) => s.trim());
+const ONLY = process.env.REIN_KB?.split(",").map((s) => s.trim());
 
 /** @param {string} path @param {string} [theme] */
 const url = (path, theme = "light") =>

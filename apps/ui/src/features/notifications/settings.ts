@@ -20,7 +20,7 @@ export const NOTIFICATION_DEFAULTS: NotificationSettings = {
   hostOffline: false,
 };
 
-const STORAGE_KEY = "h4rn.notifications";
+const STORAGE_KEY = "rein.notifications";
 
 function coerce(value: unknown): NotificationSettings {
   if (typeof value !== "object" || value === null) return { ...NOTIFICATION_DEFAULTS };

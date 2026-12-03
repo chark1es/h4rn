@@ -2,7 +2,7 @@
 # Write the desktop updater manifest (`latest.json`) from the signed bundles.
 #
 #   packaging/scripts/generate-latest-json.sh --version 1.2.0 --dist dist \
-#     --base-url https://github.com/chark1es/h4rn/releases/download/v1.2.0 \
+#     --base-url https://github.com/chark1es/rein/releases/download/v1.2.0 \
 #     --out dist/latest.json
 #
 # Each desktop job used to read, extend and re-upload `latest.json` itself

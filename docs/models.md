@@ -1,6 +1,6 @@
 # Harness models
 
-h4rn never names a model. Every model a picker offers comes from the harness itself (or, for a
+rein never names a model. Every model a picker offers comes from the harness itself (or, for a
 harness routed through CLIProxyAPI, from that profile's catalogue), and a new thread starts on the
 harness's own default.
 
@@ -81,7 +81,7 @@ Every catalogue carries a `revision` that rises on every change, so a client kee
 reply and an event. The app reads every list as soon as its connection comes online and after
 every reconnect, and re-reads once if a list is still detecting after the slowest deadline.
 
-h4rn 1.2.0 clients sent `ListHarnessModels { host, harness }` and read a flat `models` list. That
+rein 1.2.0 clients sent `ListHarnessModels { host, harness }` and read a flat `models` list. That
 form still parses and the reply still carries `models` for the one requested harness, answered
 from the cache instead of a fresh probe; a harness this daemon does not run now lists nothing
 instead of failing.

@@ -22,7 +22,7 @@ vi.mock("@/lib/store/appStore", async (importOriginal) => {
                     {
                       id: "project_1",
                       host: "host_1",
-                      path: "/src/h4rn",
+                      path: "/src/rein",
                       name: "Harness",
                       created_at: "2026-01-01T00:00:00Z",
                       git: true,
@@ -49,7 +49,7 @@ const thread = {
   host: "host_1",
   harness: "claude_code",
   title: "Fix the parser",
-  workspace_path: "/src/h4rn",
+  workspace_path: "/src/rein",
   model: "claude-sonnet",
   runtime_mode: "approval_required",
   reasoning_efforts: [],

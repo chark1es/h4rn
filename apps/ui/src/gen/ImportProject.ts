@@ -36,6 +36,6 @@ importable: number,
  * Whether this project is offered already checked.
  *
  * A git repository with at least three conversations, active in the last
- * 30 days, that is not already registered as a project in h4rn.
+ * 30 days, that is not already registered as a project in rein.
  */
 recommended: boolean, };

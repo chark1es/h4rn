@@ -1,5 +1,5 @@
 ---
-name: h4rn — Editorial workbench
+name: rein — Editorial workbench
 description: A calm, precise control surface for coding agents across machines.
 colors:
   paper: "oklch(97% .009 85)"
@@ -138,7 +138,7 @@ components:
     padding: "18px 20px"
 ---
 
-# Design System: h4rn / Direction B
+# Design System: rein / Direction B
 
 ## Overview
 

@@ -2,7 +2,7 @@
 
 A new thread appears as soon as its first prompt is accepted, with the first line of that prompt
 (or the workspace folder name when the prompt starts with a blank line) as its title. A moment
-later, h4rn can replace that title with a shorter one written by a model.
+later, rein can replace that title with a shorter one written by a model.
 
 Picked in **Settings → Threads → Title model**:
 
@@ -56,7 +56,7 @@ Only two things:
 1. the text of the thread's **first prompt**, and
 2. the **name of the workspace folder** (the last path component).
 
-The prompt is capped at 4,000 characters. h4rn sends no files, diffs, paths, environment variables
+The prompt is capped at 4,000 characters. rein sends no files, diffs, paths, environment variables
 or thread history. The Claude Code CLI adds its own short environment note to each request (its
 working directory, which is the empty temp directory, plus platform, shell and OS version).
 
@@ -64,7 +64,7 @@ The trusted instruction ("write one short title…") is kept apart from that tex
 it as its system prompt (`--system-prompt`). The prompt itself is wrapped once in
 `<untrusted_request>` tags and is never repeated, so a prompt that looks like an instruction is
 still only data. Any spelling of `</untrusted_request` in the prompt or the folder name is escaped
-to `&lt;` before the wrap, so the block can only end where h4rn ends it; text after a forged closing
+to `&lt;` before the wrap, so the block can only end where rein ends it; text after a forged closing
 tag stays inside the block.
 
 ## How Claude Code is isolated
@@ -94,7 +94,7 @@ directory. It is not a claim that the CLI process is sandboxed beyond those flag
 **Why not Codex.** On codex-cli 0.171.0 the `--disable` flags remove nothing model-visible:
 `codex debug prompt-input` renders the same `functions.exec` over `tools.exec_command` with or
 without them, so a prompt injection could read host files inside the read-only sandbox. A `--help`
-probe cannot detect that, because an unknown feature still exits 0. h4rn therefore does not offer
+probe cannot detect that, because an unknown feature still exits 0. rein therefore does not offer
 Codex as a title agent at all: Codex threads keep their first-line title, or you pick a text
 generator.
 
@@ -122,14 +122,14 @@ loopback host: `localhost`, `127.0.0.1` or `[::1]`. A local server is reached fr
 on a remote host `localhost` means that host, not the device showing the settings.
 
 For an OpenAI-compatible generator the base URL includes the API prefix, for example
-`https://api.openai.com/v1`; h4rn appends `/chat/completions`. For Anthropic h4rn appends
+`https://api.openai.com/v1`; rein appends `/chat/completions`. For Anthropic rein appends
 `/v1/messages` (or `/messages` when the base already ends in `/v1`).
 
 No redirect is ever followed. A `3xx` answer is reported as an error, so a key and a prompt can
 never be forwarded to a host the person did not configure.
 
 OpenAI-compatible requests do not send `max_tokens`; the title sanitizer caps the output anyway.
-For OpenAI's own API (`api.openai.com`) h4rn sends `max_completion_tokens: 64`, the name that
+For OpenAI's own API (`api.openai.com`) rein sends `max_completion_tokens: 64`, the name that
 endpoint uses. Local servers get no cap field at all.
 
 A generator's base URL, kind, model and key are read as **one snapshot**, and an update writes the
@@ -153,7 +153,7 @@ a reply that is not a title; anything shorter is cut to 60 characters. Wrapping 
   saving an untouched draft still records your rename when the title changed underneath.
 - A generated title that lands while a client is still creating the thread is not rolled back by
   the create reply: the client keeps the newer summary. Both arrival orders show the same title.
-- Subagent threads keep the title their delegation task gave them; h4rn does not start a second
+- Subagent threads keep the title their delegation task gave them; rein does not start a second
   generation for them.
 - Only one generation runs per thread.
 

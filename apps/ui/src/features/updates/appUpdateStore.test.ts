@@ -122,7 +122,7 @@ describe("app update store", () => {
     applyUpdateState(downloaded);
     expect(pushToast).toHaveBeenCalledTimes(1);
     const toast = pushToast.mock.calls[0]?.[0];
-    expect(toast.title).toBe("h4rn 1.1.0 is ready");
+    expect(toast.title).toBe("rein 1.1.0 is ready");
     expect(toast.action.label).toBe("Restart");
 
     // A later check that keeps the download does not announce it again.

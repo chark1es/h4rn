@@ -121,7 +121,7 @@ export function InboxStart() {
               <Trans
                 t={t}
                 i18nKey="start.noHostYet"
-                values={{ command: "h4rn host" }}
+                values={{ command: "rein host" }}
                 components={{
                   pair: (
                     <button

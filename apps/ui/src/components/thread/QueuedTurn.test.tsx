@@ -159,9 +159,9 @@ describe("QueuedTurn", () => {
 
     const heard: CustomEvent[] = [];
     const listener = (event: Event) => heard.push(event as CustomEvent);
-    window.addEventListener("h4rn:edit-queued", listener);
+    window.addEventListener("rein:edit-queued", listener);
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    window.removeEventListener("h4rn:edit-queued", listener);
+    window.removeEventListener("rein:edit-queued", listener);
     expect(heard[0]?.detail).toMatchObject({ threadId: "th_one", message: { message_id: "qm_0" } });
 
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));

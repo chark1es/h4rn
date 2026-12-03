@@ -2,7 +2,7 @@
  * One platform secret store for every credential the view handles.
  *
  * The UI is a view over the daemon (ADR-001), so the only secrets it ever
- * touches are the values it moves between the daemon, h4rn-connect and the
+ * touches are the values it moves between the daemon, rein-connect and the
  * platform. They all go through this module:
  *
  * - Tauri mobile: Android Keystore / iOS Keychain behind `secret_*` (ADR-016).
@@ -19,9 +19,16 @@
  */
 
 import { i18n } from "@/lib/i18n";
+import {
+  currentKey,
+  LEGACY_KEYCHAIN_SERVICE,
+  LEGACY_SECRET_DB,
+  legacyKey,
+  OLDEST_KEYCHAIN_SERVICE,
+} from "@/lib/legacy";
 
-const SERVICE = "h4rn";
-const DB_NAME = "h4rn-secrets";
+const SERVICE = "rein";
+const DB_NAME = "rein-secrets";
 const DB_VERSION = 1;
 const RECORD_STORE = "records";
 const META_STORE = "meta";
@@ -29,18 +36,19 @@ const WRAP_KEY_ID = "wrap";
 
 /** Keys boot needs synchronously. Dynamic per-machine keys load on demand. */
 const KNOWN_KEYS = [
-  "h4rn.token",
-  "h4rn.pairing",
-  "h4rn.remote.credentials",
-  "h4rn.secure.identity",
-  "h4rn.secure.pin",
-  "h4rn.secure.pending",
-  "h4rn.secure.session",
-  "h4rn.secure.pairing-uri",
+  "rein.token",
+  "rein.pairing",
+  "rein.remote.credentials",
+  "rein.secure.identity",
+  "rein.secure.pin",
+  "rein.secure.pending",
+  "rein.secure.session",
+  "rein.secure.pairing-uri",
 ] as const;
 
-const LEGACY_KEYCHAIN_SERVICE = "h4rn-connect";
-const LEGACY_KEYCHAIN_ACCOUNT = "credentials";
+const OLDEST_KEYCHAIN_ACCOUNT = "credentials";
+/** The desktop keychain entry from before ADR-038, carried into `rein.remote.credentials`. */
+const OLDEST_SLOT = { service: OLDEST_KEYCHAIN_SERVICE, account: OLDEST_KEYCHAIN_ACCOUNT };
 
 type TauriInternals = {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
@@ -50,7 +58,22 @@ type SecretResponse = { value: string | null } | null;
 
 export type SecretShell = "mobile" | "desktop" | "web";
 
+/**
+ * How long start and sign-out wait on 1.x's `h4rn-secrets` database. A 1.3
+ * tab still open on the same origin, or a deletion queued behind one, can hold
+ * an open of it indefinitely; the app must start and sign out regardless.
+ */
+const LEGACY_DB_TIMEOUT_MS = 1500;
+let legacyTimeoutMs = LEGACY_DB_TIMEOUT_MS;
+
 const memory = new Map<string, string>();
+/**
+ * Per key, how many explicit writes and deletes this page load has started.
+ * A write that prepared its value under an older generation was superseded
+ * and must not land: otherwise a carry-over or `setSecret` that finishes
+ * after a sign-out would bring the credential back.
+ */
+const generations = new Map<string, number>();
 let prepared: Promise<void> | null = null;
 let webDb: Promise<IDBDatabase | null> | null = null;
 let webKey: Promise<CryptoKey | null> | null = null;
@@ -95,7 +118,10 @@ export function forgetSecret(key: string): void {
 export async function getSecret(key: string): Promise<string | null> {
   await prepareSecrets();
   if (memory.has(key)) return memory.get(key) ?? null;
-  const value = await readBackend(key);
+  const since = generation(key);
+  const value = await readCarryingOver(key);
+  // A write or delete made during the read is newer than what was read.
+  if (generation(key) !== since) return memory.get(key) ?? null;
   if (value !== null) memory.set(key, value);
   return value;
 }
@@ -129,18 +155,26 @@ export function prepareSecrets(): Promise<void> {
 /** Clears the in-memory cache between tests. */
 export function resetSecretStoreForTests(): void {
   memory.clear();
+  generations.clear();
   prepared = null;
   webDb = null;
   webKey = null;
+  legacyTimeoutMs = LEGACY_DB_TIMEOUT_MS;
+}
+
+/** Shortens the wait on 1.x's database so tests of a stuck one run fast. */
+export function setLegacyDatabaseTimeoutForTests(ms: number): void {
+  legacyTimeoutMs = ms;
 }
 
 async function loadAll(): Promise<void> {
   const shell = secretShell();
   if (shell === "web") {
     await loadWebSecrets();
+    await migrateLegacyWebSecrets();
   } else {
     for (const key of KNOWN_KEYS) {
-      const value = await readBackend(key);
+      const value = await readCarryingOver(key);
       if (value !== null) memory.set(key, value);
     }
   }
@@ -164,15 +198,15 @@ async function ingestBootSecrets(): Promise<void> {
     let changed = false;
     const token = url.searchParams.get("token");
     if (token) {
-      memory.set("h4rn.token", token);
-      await persist("h4rn.token", token);
+      memory.set("rein.token", token);
+      await persist("rein.token", token);
       url.searchParams.delete("token");
       changed = true;
     }
     const pairing = url.searchParams.get("pair");
     if (pairing) {
-      memory.set("h4rn.secure.pairing-uri", pairing);
-      await persist("h4rn.secure.pairing-uri", pairing);
+      memory.set("rein.secure.pairing-uri", pairing);
+      await persist("rein.secure.pairing-uri", pairing);
       url.searchParams.delete("pair");
       changed = true;
     }
@@ -188,65 +222,279 @@ async function ingestBootSecrets(): Promise<void> {
 // Backend selection
 // ---------------------------------------------------------------------------
 
+/** Where one entry lives in a native store: 1.x used other names. */
+type Slot = { service: string; account: string };
+
+function currentSlot(key: string): Slot {
+  return { service: SERVICE, account: key };
+}
+
+/**
+ * Where 1.x kept the same secret: the `h4rn` keychain service and an
+ * `h4rn.*` account (ADR-066). Null for a key 1.x never had.
+ */
+function legacySlot(key: string): Slot | null {
+  const account = legacyKey(key);
+  return account === null ? null : { service: LEGACY_KEYCHAIN_SERVICE, account };
+}
+
 async function readBackend(key: string): Promise<string | null> {
   const shell = secretShell();
-  const shellInternals = internals();
-  if (shell !== "web" && shellInternals) {
-    try {
-      if (shell === "mobile") {
-        const response = await shellInternals.invoke<SecretResponse>("secret_get", { key });
-        return response?.value ?? null;
-      }
-      return await shellInternals.invoke<string | null>("keychain_get", {
-        service: SERVICE,
-        account: key,
-      });
-    } catch {
-      return null;
-    }
-  }
   if (shell === "web") return readWebSecret(key);
-  return memory.get(key) ?? null;
+  return readSlot(currentSlot(key));
+}
+
+/**
+ * Reads a secret, carrying a 1.x copy over: read the rein entry, else the
+ * h4rn one; a legacy hit is written under the rein name and deleted only
+ * after that write succeeded (ADR-066).
+ */
+async function readCarryingOver(key: string): Promise<string | null> {
+  const since = generation(key);
+  const value = await readBackend(key);
+  if (value !== null || secretShell() === "web") return value;
+  const legacy = legacySlot(key);
+  if (legacy === null) return null;
+  const old = await readSlot(legacy);
+  if (old === null) return null;
+  // Written or cleared while the old entry was read: the copy is stale.
+  if (generation(key) !== since) return null;
+  if (await writeSlot(currentSlot(key), old)) await deleteSlot(legacy);
+  return old;
+}
+
+async function readSlot(slot: Slot): Promise<string | null> {
+  const shell = secretShell();
+  const shellInternals = internals();
+  if (shell === "web" || !shellInternals) return null;
+  try {
+    if (shell === "mobile") {
+      const response = await shellInternals.invoke<SecretResponse>("secret_get", {
+        key: slot.account,
+      });
+      return response?.value ?? null;
+    }
+    return await shellInternals.invoke<string | null>("keychain_get", slot);
+  } catch {
+    return null;
+  }
+}
+
+/** Writes one native entry; false when the store refused it. */
+async function writeSlot(slot: Slot, value: string): Promise<boolean> {
+  const shell = secretShell();
+  const shellInternals = internals();
+  if (shell === "web" || !shellInternals) return false;
+  try {
+    if (shell === "mobile") {
+      await shellInternals.invoke("secret_set", { key: slot.account, value });
+    } else {
+      await shellInternals.invoke("keychain_set", { ...slot, secret: value });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function deleteSlot(slot: Slot): Promise<void> {
+  const shell = secretShell();
+  const shellInternals = internals();
+  if (shell === "web" || !shellInternals) return;
+  try {
+    if (shell === "mobile") {
+      await shellInternals.invoke("secret_delete", { key: slot.account });
+    } else {
+      await shellInternals.invoke("keychain_delete", slot);
+    }
+  } catch {
+    // Ignore: a missing entry is not an error.
+  }
+}
+
+/** The number of explicit writes and deletes of `key` started so far. */
+function generation(key: string): number {
+  return generations.get(key) ?? 0;
+}
+
+/** Starts a new explicit write or delete of `key`; returns its generation. */
+function nextGeneration(key: string): number {
+  const next = generation(key) + 1;
+  generations.set(key, next);
+  return next;
 }
 
 async function persist(key: string, value: string): Promise<void> {
-  const shell = secretShell();
-  const shellInternals = internals();
-  try {
-    if (shell === "mobile" && shellInternals) {
-      await shellInternals.invoke("secret_set", { key, value });
-      return;
-    }
-    if (shell === "desktop" && shellInternals) {
-      await shellInternals.invoke("keychain_set", {
-        service: SERVICE,
-        account: key,
-        secret: value,
-      });
-      return;
-    }
-    if (shell === "web") await writeWebSecret(key, value);
-  } catch {
+  // Synchronously, before any await, so a later delete supersedes this write.
+  const own = nextGeneration(key);
+  if (secretShell() !== "web") {
     // The cache still serves this page load; a keychain that rejects a write
     // must not make the caller believe a credential is durable.
+    await writeSlot(currentSlot(key), value);
+    return;
+  }
+  try {
+    await writeWebSecret(key, value, () => generation(key) === own);
+  } catch {
+    // Same as above.
   }
 }
 
 async function erase(key: string): Promise<void> {
-  const shell = secretShell();
-  const shellInternals = internals();
+  // Before any await: every write prepared earlier is now superseded, and one
+  // whose transaction already opened commits before this delete's (IndexedDB
+  // runs overlapping read-write transactions in the order they were created).
+  nextGeneration(key);
+  if (secretShell() !== "web") {
+    await deleteSlot(currentSlot(key));
+    // A 1.x copy that was never carried over must not come back.
+    const legacy = legacySlot(key);
+    if (legacy !== null) await deleteSlot(legacy);
+    // The pre-ADR-038 entry carries over into this one at every desktop
+    // start, so it must go too or a sign-out would come back.
+    if (key === "rein.remote.credentials" && secretShell() === "desktop") {
+      await deleteSlot(OLDEST_SLOT);
+    }
+    return;
+  }
   try {
-    if (shell === "mobile" && shellInternals) {
-      await shellInternals.invoke("secret_delete", { key });
-      return;
-    }
-    if (shell === "desktop" && shellInternals) {
-      await shellInternals.invoke("keychain_delete", { service: SERVICE, account: key });
-      return;
-    }
-    if (shell === "web") await deleteWebSecret(key);
+    await deleteWebSecret(key);
   } catch {
     // Ignore: a missing entry is not an error.
+  }
+  await eraseLegacyWebCopies(key);
+}
+
+/**
+ * Removes every 1.x copy of a web secret that is being cleared on purpose.
+ *
+ * While `h4rn-secrets` still holds the old record, the next start would carry
+ * it over again: a sign-out would come back on reload. So the legacy record
+ * goes too, along with any `h4rn.*` / `rein.*` copy left in Web Storage. The
+ * name goes on a tombstone list first, which the move honours, and comes off
+ * only once the record's delete has committed; a legacy database that is slow
+ * or stuck therefore never holds up the sign-out (ADR-066).
+ */
+async function eraseLegacyWebCopies(key: string): Promise<void> {
+  const oldName = legacyKey(key);
+  if (oldName === null) return;
+  if (typeof window !== "undefined") {
+    for (const area of ["localStorage", "sessionStorage"] as const) {
+      try {
+        window[area].removeItem(oldName);
+        if (isLegacySecretKey(key)) window[area].removeItem(key);
+      } catch {
+        // A blocked storage area holds nothing to remove.
+      }
+    }
+  }
+  if (typeof indexedDB === "undefined") return;
+  addTombstone(oldName);
+  await withDeadline(async () => {
+    if (await deleteLegacyRecords([oldName])) removeTombstones([oldName]);
+  }, undefined);
+}
+
+/**
+ * Deletes `names` from 1.x's database in one transaction. True once that
+ * transaction committed, or when there is no such database; false when it
+ * could not be opened or changed.
+ */
+async function deleteLegacyRecords(names: Iterable<string>): Promise<boolean> {
+  try {
+    if (!(await legacyWebDatabaseExists())) return true;
+    const legacy = await openSecretDatabase(LEGACY_SECRET_DB, legacyTimeoutMs);
+    if (!legacy) return false;
+    try {
+      const transaction = legacy.transaction(RECORD_STORE, "readwrite");
+      const store = transaction.objectStore(RECORD_STORE);
+      for (const name of names) store.delete(name);
+      await transactionDone(transaction);
+      return true;
+    } finally {
+      legacy.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Runs `work` for at most the legacy wait, then returns `fallback` whether or
+ * not it finished. `live()` turns false at the deadline, so work that is still
+ * running stops before it changes anything else.
+ */
+function withDeadline<T>(work: (live: () => boolean) => Promise<T>, fallback: T): Promise<T> {
+  let expired = false;
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => {
+      expired = true;
+      resolve(fallback);
+    }, legacyTimeoutMs);
+    work(() => !expired).then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
+/**
+ * `localStorage` key listing 1.x secret names cleared while the legacy
+ * database could not be changed. Names only, never values.
+ */
+const TOMBSTONE_KEY = "rein.secrets.cleared-legacy";
+
+function readTombstones(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(TOMBSTONE_KEY);
+    const parsed: unknown = raw === null ? [] : JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.filter((v) => typeof v === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function addTombstone(oldName: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const names = readTombstones();
+    names.add(oldName);
+    window.localStorage.setItem(TOMBSTONE_KEY, JSON.stringify([...names]));
+  } catch {
+    // Nowhere durable to record it; the in-memory delete still holds for this load.
+  }
+}
+
+/** Drops `done` from the tombstone list; names added meanwhile stay. */
+function removeTombstones(done: Iterable<string>): void {
+  try {
+    const names = readTombstones();
+    for (const name of done) names.delete(name);
+    if (names.size === 0) {
+      window.localStorage.removeItem(TOMBSTONE_KEY);
+    } else {
+      window.localStorage.setItem(TOMBSTONE_KEY, JSON.stringify([...names]));
+    }
+  } catch {
+    // Ignore: the list is retried on the next start.
+  }
+}
+
+/** Whether 1.x's secret database exists, without creating it by opening it. */
+async function legacyWebDatabaseExists(): Promise<boolean> {
+  if (typeof indexedDB === "undefined") return false;
+  if (typeof indexedDB.databases !== "function") return true;
+  try {
+    return (await indexedDB.databases()).some((info) => info.name === LEGACY_SECRET_DB);
+  } catch {
+    return false;
   }
 }
 
@@ -260,10 +508,10 @@ async function erase(key: string): Promise<void> {
  */
 function isLegacySecretKey(key: string): boolean {
   return (
-    key === "h4rn.token" ||
-    key === "h4rn.pairing" ||
-    key === "h4rn.remote.credentials" ||
-    key.startsWith("h4rn.secure.")
+    key === "rein.token" ||
+    key === "rein.pairing" ||
+    key === "rein.remote.credentials" ||
+    key.startsWith("rein.secure.")
   );
 }
 
@@ -289,11 +537,11 @@ async function migrateLegacyBrowserStorage(): Promise<void> {
 
   try {
     const session = window.sessionStorage;
-    const credentials = session.getItem("h4rn.remote.credentials");
+    const credentials = session.getItem("rein.remote.credentials");
     if (credentials !== null) {
-      memory.set("h4rn.remote.credentials", credentials);
-      await persist("h4rn.remote.credentials", credentials);
-      session.removeItem("h4rn.remote.credentials");
+      memory.set("rein.remote.credentials", credentials);
+      await persist("rein.remote.credentials", credentials);
+      session.removeItem("rein.remote.credentials");
     }
   } catch {
     // Same as above.
@@ -303,19 +551,16 @@ async function migrateLegacyBrowserStorage(): Promise<void> {
 async function migrateLegacyKeychain(): Promise<void> {
   const shellInternals = internals();
   if (!shellInternals) return;
-  if (memory.has("h4rn.remote.credentials")) {
+  if (memory.has("rein.remote.credentials")) {
     // A localStorage copy already won; drop the old service entry.
     await deleteLegacyKeychain(shellInternals);
     return;
   }
   try {
-    const value = await shellInternals.invoke<string | null>("keychain_get", {
-      service: LEGACY_KEYCHAIN_SERVICE,
-      account: LEGACY_KEYCHAIN_ACCOUNT,
-    });
+    const value = await shellInternals.invoke<string | null>("keychain_get", OLDEST_SLOT);
     if (!value) return;
-    memory.set("h4rn.remote.credentials", value);
-    await persist("h4rn.remote.credentials", value);
+    memory.set("rein.remote.credentials", value);
+    await persist("rein.remote.credentials", value);
     await deleteLegacyKeychain(shellInternals);
   } catch {
     // No legacy entry, or a locked keychain; both are fine.
@@ -324,10 +569,7 @@ async function migrateLegacyKeychain(): Promise<void> {
 
 async function deleteLegacyKeychain(shellInternals: TauriInternals): Promise<void> {
   try {
-    await shellInternals.invoke("keychain_delete", {
-      service: LEGACY_KEYCHAIN_SERVICE,
-      account: LEGACY_KEYCHAIN_ACCOUNT,
-    });
+    await shellInternals.invoke("keychain_delete", OLDEST_SLOT);
   } catch {
     // Ignore.
   }
@@ -353,13 +595,35 @@ function browserCrypto(): Crypto | null {
 }
 
 function openWebDatabase(): Promise<IDBDatabase | null> {
-  webDb ??= new Promise((resolve) => {
+  webDb ??= openSecretDatabase(DB_NAME);
+  return webDb;
+}
+
+/**
+ * Opens one secret database, or resolves null when it cannot be opened. With
+ * `timeoutMs`, gives up after that long. A connection that arrives after the
+ * caller gave up (timed out or blocked) is closed at once, so it never holds
+ * up another tab's upgrade or deletion.
+ */
+function openSecretDatabase(name: string, timeoutMs?: number): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
     if (typeof indexedDB === "undefined") {
       resolve(null);
       return;
     }
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (database: IDBDatabase | null) => {
+      if (settled) {
+        database?.close();
+        return;
+      }
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(database);
+    };
     try {
-      const request = indexedDB.open(DB_NAME, DB_VERSION);
+      const request = indexedDB.open(name, DB_VERSION);
       request.onupgradeneeded = () => {
         const database = request.result;
         if (!database.objectStoreNames.contains(RECORD_STORE)) {
@@ -369,14 +633,14 @@ function openWebDatabase(): Promise<IDBDatabase | null> {
           database.createObjectStore(META_STORE, { keyPath: "id" });
         }
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
-      request.onblocked = () => resolve(null);
+      request.onsuccess = () => settle(request.result);
+      request.onerror = () => settle(null);
+      request.onblocked = () => settle(null);
+      if (timeoutMs !== undefined) timer = setTimeout(() => settle(null), timeoutMs);
     } catch {
-      resolve(null);
+      settle(null);
     }
   });
-  return webDb;
 }
 
 function requestResult<T>(request: IDBRequest<T>): Promise<T> {
@@ -400,17 +664,29 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
 async function wrappingKey(database: IDBDatabase): Promise<CryptoKey | null> {
   const cryptoApi = browserCrypto();
   if (!cryptoApi?.subtle) return null;
-  webKey ??= (async () => {
-    try {
-      const transaction = database.transaction(META_STORE, "readonly");
-      const existing = await requestResult<WrapRecord | undefined>(
-        transaction.objectStore(META_STORE).get(WRAP_KEY_ID),
-      );
-      if (existing?.key) return existing.key;
-    } catch {
-      // Fall through and create a fresh key.
-    }
+  webKey ??= readOrCreateWrappingKey(database, cryptoApi);
+  return webKey;
+}
 
+async function readWrappingKey(database: IDBDatabase): Promise<CryptoKey | null> {
+  try {
+    const transaction = database.transaction(META_STORE, "readonly");
+    const existing = await requestResult<WrapRecord | undefined>(
+      transaction.objectStore(META_STORE).get(WRAP_KEY_ID),
+    );
+    return existing?.key ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readOrCreateWrappingKey(
+  database: IDBDatabase,
+  cryptoApi: Crypto,
+): Promise<CryptoKey | null> {
+  return (async () => {
+    const existing = await readWrappingKey(database);
+    if (existing) return existing;
     try {
       const key = await cryptoApi.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
         "encrypt",
@@ -424,7 +700,6 @@ async function wrappingKey(database: IDBDatabase): Promise<CryptoKey | null> {
       return null;
     }
   })();
-  return webKey;
 }
 
 async function loadWebSecrets(): Promise<void> {
@@ -432,6 +707,16 @@ async function loadWebSecrets(): Promise<void> {
   if (!database) return;
   const key = await wrappingKey(database);
   if (!key) return;
+  for (const [name, value] of await decryptAll(database, key)) memory.set(name, value);
+}
+
+/**
+ * Every record in one secret database that `key` can open. A record that
+ * fails to decrypt is skipped (and so stays where it is); a store that cannot
+ * be read yields nothing.
+ */
+async function decryptAll(database: IDBDatabase, key: CryptoKey): Promise<Map<string, string>> {
+  const values = new Map<string, string>();
   try {
     const transaction = database.transaction(RECORD_STORE, "readonly");
     const records = await requestResult<StoredRecord[]>(
@@ -448,9 +733,7 @@ async function loadWebSecrets(): Promise<void> {
           key,
           record.data,
         );
-        if (plaintext) {
-          memory.set(record.key, new TextDecoder().decode(plaintext));
-        }
+        if (plaintext) values.set(record.key, new TextDecoder().decode(plaintext));
       } catch {
         // A record from another key (for example after a profile reset) is
         // skipped rather than failing the whole store.
@@ -459,27 +742,119 @@ async function loadWebSecrets(): Promise<void> {
   } catch {
     // An unavailable database degrades to memory for this page load.
   }
+  return values;
+}
+
+/**
+ * Carries the web secrets 1.x kept in its own `h4rn-secrets` database over
+ * (ADR-066): each `h4rn.*` record is stored under its `rein.*` name unless
+ * one exists, and deleted from `h4rn-secrets` only after that copy committed.
+ * A record that could not be read or copied stays for the next start, and
+ * this page load still uses what it read.
+ *
+ * Records are deleted one by one and the emptied database is left in place:
+ * deleting a whole database waits for every 1.3 tab that still has it open,
+ * and every later open of it queues behind that wait. Every step is bounded
+ * by the legacy wait, so the app starts whatever state the database is in.
+ */
+async function migrateLegacyWebSecrets(): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  await withDeadline(moveLegacyWebSecrets, undefined);
+}
+
+async function moveLegacyWebSecrets(live: () => boolean): Promise<void> {
+  // Secrets the person cleared while their 1.x record could not be deleted.
+  const cleared = readTombstones();
+  try {
+    // Opening a database that does not exist would create it.
+    if (!(await legacyWebDatabaseExists())) {
+      // Nothing is left that a tombstone could keep from coming back.
+      if (cleared.size > 0) removeTombstones(cleared);
+      return;
+    }
+    const legacy = await openSecretDatabase(LEGACY_SECRET_DB, legacyTimeoutMs);
+    if (!legacy) return;
+    try {
+      const key = await readWrappingKey(legacy);
+      // Without its key nothing can be read; the records stay.
+      const records = key ? await decryptAll(legacy, key) : new Map<string, string>();
+      // Legacy names whose value is safely elsewhere, or that were cleared.
+      const done = new Set(cleared);
+      for (const [oldName, value] of records) {
+        if (!live()) return;
+        const name = currentKey(oldName);
+        if (name === null || done.has(oldName)) continue;
+        // A rein record loaded from the rein database is already durable, and
+        // one written or cleared since this page loaded is newer than 1.x's.
+        const since = generation(name);
+        if (memory.has(name) || since > 0) {
+          done.add(oldName);
+          continue;
+        }
+        memory.set(name, value);
+        try {
+          // Lands only while start is still waiting and nothing wrote or
+          // cleared the key meanwhile; checked again right before the write
+          // transaction opens, after the encryption it awaited.
+          if (await writeWebSecret(name, value, () => live() && generation(name) === since)) {
+            done.add(oldName);
+          } else if (generation(name) !== since) {
+            // A newer write or a sign-out owns the key now.
+            done.add(oldName);
+          }
+        } catch {
+          // Stays in h4rn-secrets for the next start.
+        }
+      }
+      if (done.size === 0 || !live()) return;
+      const transaction = legacy.transaction(RECORD_STORE, "readwrite");
+      const store = transaction.objectStore(RECORD_STORE);
+      for (const name of done) store.delete(name);
+      await transactionDone(transaction);
+      removeTombstones(cleared);
+    } finally {
+      legacy.close();
+    }
+  } catch {
+    // What could not be deleted stays, with its tombstones, for the next start.
+  }
 }
 
 async function readWebSecret(key: string): Promise<string | null> {
   return memory.get(key) ?? null;
 }
 
-async function writeWebSecret(key: string, value: string): Promise<void> {
+/**
+ * Commits one encrypted record; throws when it could not be stored durably.
+ *
+ * `current` is asked once more right before the write transaction opens, with
+ * no await in between; false there means the write was superseded, and it
+ * resolves false without writing. Anything that supersedes it later creates
+ * its own transaction afterwards, so it runs after this one.
+ */
+async function writeWebSecret(
+  key: string,
+  value: string,
+  current: () => boolean,
+): Promise<boolean> {
   const database = await openWebDatabase();
   const cryptoApi = browserCrypto();
-  if (!database || !cryptoApi?.subtle) return;
+  if (!database || !cryptoApi?.subtle) {
+    throw new Error(i18n.t("shell:secureStorage.unavailable"));
+  }
   const wrapping = await wrappingKey(database);
-  if (!wrapping) return;
+  if (!wrapping) throw new Error(i18n.t("shell:secureStorage.unavailable"));
   const iv = cryptoApi.getRandomValues(new Uint8Array(12));
   const data = await cryptoApi.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(key) },
     wrapping,
     new TextEncoder().encode(value),
   );
+  if (!current()) return false;
   const transaction = database.transaction(RECORD_STORE, "readwrite");
   transaction.objectStore(RECORD_STORE).put({ key, iv, data } satisfies StoredRecord);
   await transactionDone(transaction);
+  return true;
 }
 
 async function deleteWebSecret(key: string): Promise<void> {

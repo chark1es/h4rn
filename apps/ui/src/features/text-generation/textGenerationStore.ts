@@ -268,7 +268,7 @@ export function validateGeneratorDraft(draft: TextGeneratorDraft): GeneratorFiel
 }
 
 /**
- * Installed coding agents h4rn runs for titles.
+ * Installed coding agents rein runs for titles.
  *
  * Only Claude Code is here. Codex is not offered as a title agent: its
  * `--disable` flags do not remove the model-visible shell, so a Codex thread

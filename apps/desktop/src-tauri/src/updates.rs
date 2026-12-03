@@ -16,7 +16,7 @@
 //!   cleared and the error is reported; the app keeps working.
 //!
 //! Check, download and install are single-flight. The view only renders: it
-//! calls the `app_update_*` commands and listens for one `h4rn://update-state`
+//! calls the `app_update_*` commands and listens for one `rein://update-state`
 //! event that carries the whole [`UpdateStatus`].
 
 use std::path::PathBuf;
@@ -47,7 +47,7 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The one event the view listens to.
-pub const EVENT_STATE: &str = "h4rn://update-state";
+pub const EVENT_STATE: &str = "rein://update-state";
 
 /// Logged reasons; the view words each failure itself, by `errorContext`.
 const CHECK_FAILED: &str = "The update server could not be reached.";
@@ -254,7 +254,7 @@ async fn check_held(app: &AppHandle) -> Option<Update> {
 /// any other, so a dead connection cannot hold the action slot forever.
 async fn download_held(app: &AppHandle, update: Update) -> Result<String, ()> {
     update_status(app, machine::on_download_start);
-    diagnostics::info(&format!("downloading h4rn {}", update.version));
+    diagnostics::info(&format!("downloading rein {}", update.version));
 
     let mut received = 0_u64;
     let mut last_percent = Some(0);
@@ -281,7 +281,7 @@ async fn download_held(app: &AppHandle, update: Update) -> Result<String, ()> {
         let mut inner = state.lock();
         let ready = match result {
             Ok(bytes) => {
-                diagnostics::info(&format!("downloaded h4rn {}", update.version));
+                diagnostics::info(&format!("downloaded rein {}", update.version));
                 let version = update.version.clone();
                 inner.apply(|status| machine::on_download_complete(status, &version));
                 inner.download = Some(Downloaded {
@@ -413,7 +413,7 @@ async fn install_held(app: &AppHandle, authorized: &str) -> UpdateStatus {
     };
 
     diagnostics::info(&format!(
-        "stopping h4rnd before installing h4rn {}",
+        "stopping reind before installing rein {}",
         downloaded.version
     ));
     let stopper = app.clone();
@@ -428,11 +428,11 @@ async fn install_held(app: &AppHandle, authorized: &str) -> UpdateStatus {
         )))
     });
     // The installer runs only on a verified exit. Otherwise it would fail to
-    // replace a running h4rnd.exe on Windows, or relaunch onto the old
+    // replace a running reind.exe on Windows, or relaunch onto the old
     // daemon; keep the download and let the person try again.
     if let Err(error) = stopped {
         diagnostics::warn(&format!(
-            "not installing h4rn {}: {error}",
+            "not installing rein {}: {error}",
             downloaded.version
         ));
         return recover_failed_install(app, None, downloaded);
@@ -452,7 +452,7 @@ async fn install_held(app: &AppHandle, authorized: &str) -> UpdateStatus {
         }
     }
 
-    diagnostics::info(&format!("installing h4rn {}", downloaded.version));
+    diagnostics::info(&format!("installing rein {}", downloaded.version));
     // Windows: the plugin starts the installer and exits this process inside
     // `install`, skipping `RunEvent::Exit`; that is why the daemon was
     // stopped above. Elsewhere the new bundle is in place when this returns.
@@ -509,7 +509,7 @@ fn recover_failed_install(
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 if !daemon::restart_after_failed_install(&handle).await {
-                    diagnostics::warn("h4rnd did not come back after the failed update install");
+                    diagnostics::warn("reind did not come back after the failed update install");
                 }
             });
         },

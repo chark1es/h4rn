@@ -1,10 +1,10 @@
-import { clientProto, H4rnRequestError } from "./errors";
+import { clientProto, ReinRequestError } from "./errors";
 import type { Transport, TransportHandlers } from "./types";
 
 /**
  * One browser WebSocket attempt.
  *
- * Auth is offered as subprotocols (`h4rn.v1`, `bearer`, `<token>`) because a
+ * Auth is offered as subprotocols (`rein.v1`, `bearer`, `<token>`) because a
  * custom header is impossible from a browser WebSocket. Tokens that cannot be
  * a WebSocket protocol token (spaces, separators, non-ASCII) fall back to the
  * `?token=` query parameter.
@@ -22,7 +22,7 @@ export class WebSocketTransport implements Transport {
   connect(handlers: TransportHandlers): void {
     this.closedByUs = false;
 
-    const protocols = ["h4rn.v1"];
+    const protocols = ["rein.v1"];
     let url = this.url;
 
     if (this.token) {
@@ -80,7 +80,7 @@ export class WebSocketTransport implements Transport {
 
   send(data: string | ArrayBuffer | Uint8Array): void {
     if (this.socket?.readyState !== WebSocket.OPEN) {
-      throw new H4rnRequestError(clientProto("internal", "socketClosed"));
+      throw new ReinRequestError(clientProto("internal", "socketClosed"));
     }
     this.socket.send(data);
   }

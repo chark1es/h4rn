@@ -10,7 +10,7 @@ export type ThinkingSupport = {
 /**
  * The reasoning control each harness offers when the chosen model reports no
  * levels of its own (a proxy-routed list, or an id typed by hand). The model
- * list itself always comes from the harness: h4rn names no model here.
+ * list itself always comes from the harness: rein names no model here.
  */
 export const HARNESS_THINKING: Record<HarnessKind, ThinkingSupport | null> = {
   claude_code: { kind: "Effort", levels: ["low", "medium", "high", "xhigh", "max"] },

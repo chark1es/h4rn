@@ -2,7 +2,7 @@
  * Settings → Sharing & access.
  *
  * Two groups: outside agents that signed in through OAuth, and the switches
- * that decide which harnesses get h4rn's own tools. The daemon owns the state;
+ * that decide which harnesses get rein's own tools. The daemon owns the state;
  * this page is the view and the two actions people need (copy the URL, revoke).
  */
 import { CheckIcon, CopyIcon, KeyRoundIcon } from "lucide-react";
@@ -192,7 +192,7 @@ export function AccessSettings() {
   const error = useAccess((state) => state.error);
   const pending = useAccess((state) => state.pending);
   const [revoking, setRevoking] = useState<OutsideAgentView | null>(null);
-  // A client's page says "approve this in h4rn"; this page polls so the request
+  // A client's page says "approve this in rein"; this page polls so the request
   // is already here by the time the person looks.
   const [remote] = useState(() => readActiveRemote());
 

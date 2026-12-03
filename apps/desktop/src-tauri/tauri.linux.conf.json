@@ -1,5 +1,12 @@
 {
   "bundle": {
-    "targets": ["appimage", "deb"]
+    "targets": ["appimage", "deb"],
+    "linux": {
+      "deb": {
+        "conflicts": ["h4rn"],
+        "replaces": ["h4rn"],
+        "provides": ["h4rn"]
+      }
+    }
   }
 }

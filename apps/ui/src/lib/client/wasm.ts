@@ -1,4 +1,4 @@
-import initWasm from "@/gen/transport-wasm/h4rn_transport_wasm";
+import initWasm from "@/gen/transport-wasm/rein_transport_wasm";
 
 /**
  * One shared initialization promise for the Rust transport module.

@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "h4rn",
-  "mainBinaryName": "h4rn",
-  "version": "1.3.0",
-  "identifier": "dev.h4rn.desktop",
+  "productName": "rein",
+  "mainBinaryName": "rein",
+  "version": "2.0.0",
+  "identifier": "dev.rein.desktop",
   "build": {
     "beforeDevCommand": "bun run --cwd ../ui dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "h4rn",
+        "title": "rein",
         "width": 1440,
         "height": 900,
         "minWidth": 960,
@@ -27,32 +27,40 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws: wss: http: https:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'; frame-src 'self' h4rn-preview: http://h4rn-preview.localhost"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws: wss: http: https:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'; frame-src 'self' rein-preview: http://rein-preview.localhost"
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/h4rnd"],
+    "externalBin": ["binaries/reind"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "wix": {
+        "upgradeCode": "bb120fdc-648c-51ae-b8f7-5261c5eecc20"
+      },
+      "nsis": {
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    }
   },
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["h4rn"]
+        "schemes": ["rein", "h4rn"]
       }
     },
     "updater": {
       "endpoints": [
-        "https://github.com/chark1es/h4rn/releases/latest/download/latest.json"
+        "https://github.com/chark1es/rein/releases/latest/download/latest.json"
       ],
-      "pubkey": "__H4RN_UPDATER_PUBKEY__",
+      "pubkey": "__REIN_UPDATER_PUBKEY__",
       "windows": {
         "installMode": "passive"
       }

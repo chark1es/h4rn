@@ -91,7 +91,7 @@ function WorktreeRow({
   );
 }
 
-/** Settings → Worktrees: what h4rn tracks, what is in use, and a way to clear the rest. */
+/** Settings → Worktrees: what rein tracks, what is in use, and a way to clear the rest. */
 export function WorktreeSettings() {
   const { t } = useTranslation(["settings", "common"]);
   const online = useApp((state) => state.connection.status) === "online";
@@ -117,7 +117,7 @@ export function WorktreeSettings() {
   const settingsCurrent = worktreeClientCurrent(settingsSource);
 
   const [location, setLocation] = useState(settings?.location ?? "");
-  const [prefix, setPrefix] = useState(settings?.branch_prefix ?? "h4rn/");
+  const [prefix, setPrefix] = useState(settings?.branch_prefix ?? "rein/");
 
   useEffect(() => {
     if (online) void loadWorktreeSettings();
@@ -225,7 +225,7 @@ export function WorktreeSettings() {
               className="q-input q-mono"
               value={prefix}
               disabled={!online || !settingsCurrent || settingsLoading || settingsSaving}
-              placeholder="h4rn/"
+              placeholder="rein/"
               spellCheck={false}
               onChange={(event) => setPrefix(event.target.value)}
             />
@@ -267,7 +267,7 @@ export function WorktreeSettings() {
         </div>
       </div>
 
-      {/* The other folder h4rn manages on this machine: where clones go. */}
+      {/* The other folder rein manages on this machine: where clones go. */}
       <ManagedFolderSettings />
 
       {page.kind === "groups" && inUse.length > 0 ? (

@@ -16,7 +16,7 @@
     "didNotOpen": "{{name}} 未能打开。",
     "binary": "这是一个二进制文件。",
     "tooLarge": "此文件太大，编辑器无法打开。",
-    "leftToTerminal": "h4rn 将此文件留给终端或你的完整 IDE 处理。",
+    "leftToTerminal": "rein 将此文件留给终端或你的完整 IDE 处理。",
     "viewDiff": "查看差异",
     "pickAnother": "选择其他文件",
     "deletedOnDisk": "此文件已在磁盘上被删除。",

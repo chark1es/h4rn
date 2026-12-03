@@ -13,6 +13,7 @@ import type {
   ConnectDeviceKind,
   ConnectUser,
   DeviceRegistration,
+  LoginStartResponse,
   MachineSummary,
   PairingInfo,
   PairScope,
@@ -29,6 +30,7 @@ import {
   withHostEnabled,
 } from "@/lib/host-switch";
 import { i18n } from "@/lib/i18n";
+import { isAppProtocol, LEGACY_MOBILE_REDIRECT, MOBILE_REDIRECT } from "@/lib/legacy";
 import { takeConnectPair, takeOidcCallback } from "@/lib/platform/pending";
 import {
   readSessionState,
@@ -51,6 +53,7 @@ import {
 import {
   base64UrlToHex,
   ConnectClient,
+  type ConnectError,
   clearCredentials,
   completeLogin,
   deviceRegistration,
@@ -176,9 +179,9 @@ export type SasConfirm = {
   waiting: boolean;
 };
 
-const PENDING_LOGIN_KEY = "h4rn.remote.pending-login";
+const PENDING_LOGIN_KEY = "rein.remote.pending-login";
 const LOOPBACK_PORT = 47812;
-export const DEFAULT_CONNECT_URL = "https://h4rn.spwnd.dev";
+export const DEFAULT_CONNECT_URL = "https://rein.spwnd.dev";
 
 /** Which app shell is hosting this page; mobile has no local daemon. */
 export function shellKind(): "desktop" | "mobile" | "web" {
@@ -298,7 +301,7 @@ function defaultDeviceName(): string {
           : platform === "desktop"
             ? "Desktop"
             : "Browser";
-  return `h4rn · ${browser}`;
+  return `rein · ${browser}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -408,10 +411,10 @@ export function initializeRemote(): void {
       phase: "signed_in",
       connectUrl: MOCK_CONNECT_URL,
       user,
-      device: mockDevice("mock-web", "h4rn web", "web"),
+      device: mockDevice("mock-web", "rein web", "web"),
       devices: [
         mockDevice("mock-daemon", "atlas", "daemon"),
-        mockDevice("mock-web", "h4rn web", "web"),
+        mockDevice("mock-web", "rein web", "web"),
         mockDevice("mock-phone", "iPhone 16 Pro", "mobile"),
       ],
       machines: mockMachines(config.scenario),
@@ -424,7 +427,7 @@ export function initializeRemote(): void {
     noteMachines(remoteStore.getState().machines);
     // Mock mode mirrors a phone that just opened a pairing link, so the
     // confirmation screen (scopes, expiry, claim) is reachable in a browser.
-    pendingPairingRaw = `h4rn://pair?c=${MOCK_CONNECT_URL}&m=mock-machine-orion&k=bW9jay1ub2lzZQ&p=view,approve&e=${Math.floor(
+    pendingPairingRaw = `rein://pair?c=${MOCK_CONNECT_URL}&m=mock-machine-orion&k=bW9jay1ub2lzZQ&p=view,approve&e=${Math.floor(
       (Date.now() + 10 * 60_000) / 1_000,
     )}`;
     return;
@@ -463,11 +466,11 @@ export function initializeRemote(): void {
   startMachineSync();
 
   if (typeof window !== "undefined") {
-    window.addEventListener("h4rn-connect-pair", (event) => {
+    window.addEventListener("rein-connect-pair", (event) => {
       const detail = (event as CustomEvent<unknown>).detail;
       if (typeof detail === "string") void pairMachine(detail);
     });
-    window.addEventListener("h4rn-oidc-callback", (event) => {
+    window.addEventListener("rein-oidc-callback", (event) => {
       const detail = (event as CustomEvent<unknown>).detail;
       if (detail && typeof detail === "object") {
         void finishCallback(new URLSearchParams(detail as Record<string, string>));
@@ -976,7 +979,7 @@ async function persistAccount(user: ConnectUser, device: ConnectDevice): Promise
 
 function redirectUriForShell(): string {
   const shell = shellKind();
-  if (shell === "mobile") return "h4rn://callback";
+  if (shell === "mobile") return MOBILE_REDIRECT;
   if (shell === "desktop") return `http://127.0.0.1:${LOOPBACK_PORT}/auth/callback`;
   return `${window.location.origin}/auth/callback`;
 }
@@ -1007,6 +1010,32 @@ async function startWithUsableKey<T>(
   }
 }
 
+/** A relay's answer to a redirect that is not on its provider's list. */
+const REDIRECT_NOT_ALLOWED = "redirect_uri_not_allowed";
+
+/**
+ * Starts a sign-in and returns the redirect the relay accepted.
+ *
+ * A 1.x relay lists only the phone's 1.x redirect and refuses the rein one,
+ * so that refusal is answered by starting again with `h4rn://callback`
+ * (ADR-066). The accepted redirect must also be the one completion sends.
+ */
+async function startLoginFor(
+  connectUrl: string,
+  provider: string,
+  redirectUri: string,
+): Promise<{ start: LoginStartResponse; redirectUri: string }> {
+  const begin = (redirect: string) =>
+    startWithUsableKey((device) => startLogin(connectUrl, provider, redirect, device));
+  try {
+    return { start: await begin(redirectUri), redirectUri };
+  } catch (error) {
+    const refused = (error as Partial<ConnectError> | null)?.code === REDIRECT_NOT_ALLOWED;
+    if (!refused || redirectUri !== MOBILE_REDIRECT) throw error;
+    return { start: await begin(LEGACY_MOBILE_REDIRECT), redirectUri: LEGACY_MOBILE_REDIRECT };
+  }
+}
+
 /**
  * Starts an OIDC sign-in.
  *
@@ -1018,9 +1047,10 @@ export async function signIn(provider: string): Promise<void> {
   const shell = shellKind();
   patch({ phase: "signing_in", busy: { kind: "openingSignIn" }, error: null });
   try {
-    const redirectUri = redirectUriForShell();
-    const start = await startWithUsableKey((device) =>
-      startLogin(state.connectUrl, provider, redirectUri, device),
+    const { start, redirectUri } = await startLoginFor(
+      state.connectUrl,
+      provider,
+      redirectUriForShell(),
     );
     writePendingLogin({
       provider,
@@ -1047,7 +1077,8 @@ export async function signIn(provider: string): Promise<void> {
 
     if (shell === "mobile") {
       // Open the provider in the system browser so this webview keeps the app
-      // bundle. The provider redirects to `h4rn://callback`, which the OS
+      // bundle. The provider redirects to `rein://callback` (`h4rn://callback`
+      // for a 1.x relay), which the OS
       // hands back to the deep-link adapter.
       try {
         await tauriInvoke("plugin:opener|open_url", { url: start.authorize_url });
@@ -1310,7 +1341,7 @@ export function pendingPairing(): { raw: string; payload: ConnectPairingPayload 
   return payload ? { raw: pendingPairingRaw, payload } : null;
 }
 
-/** Parses `h4rn://pair?c=...&m=...&k=...&s=...&e=...`. */
+/** Parses `rein://pair?c=...&m=...&k=...&s=...&e=...`. */
 export function parseConnectPairing(raw: string): ConnectPairingPayload | null {
   let url: URL;
   try {
@@ -1318,7 +1349,7 @@ export function parseConnectPairing(raw: string): ConnectPairingPayload | null {
   } catch {
     return null;
   }
-  if (url.protocol !== "h4rn:" || url.hostname !== "pair") return null;
+  if (!isAppProtocol(url.protocol) || url.hostname !== "pair") return null;
   const connectUrl = url.searchParams.get("c");
   const machineId = url.searchParams.get("m");
   const key = url.searchParams.get("k");

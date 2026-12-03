@@ -8,7 +8,7 @@ function remote(patch: Partial<McpServerView> = {}): McpServerView {
   return {
     id: "remote:fixture",
     name: "fixture",
-    transport: { type: "http", url: "h4rn-remote://host_owner/fixture", header_keys: [] },
+    transport: { type: "http", url: "rein-remote://host_owner/fixture", header_keys: [] },
     tags: [],
     enabled: { by_harness: [], by_machine: [] },
     status: "stopped",

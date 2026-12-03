@@ -14,14 +14,14 @@ import type { HostId, ThreadId } from "@/gen";
  * webview keeps working with drafts in memory only.
  */
 
-export const DRAFT_KEY_PREFIX = "h4rn.draft.v2.";
+export const DRAFT_KEY_PREFIX = "rein.draft.v2.";
 export const DRAFT_WRITE_DELAY_MS = 300;
 export const MAX_STORED_DRAFTS = 200;
 /** An unsent draft older than this is dropped when the app loads. */
 export const DRAFT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const DEFAULT_NEW_THREAD_WORKSPACE = "~/code";
 
-const LAST_WORKSPACE_KEY_PREFIX = "h4rn.newThread.workspace.";
+const LAST_WORKSPACE_KEY_PREFIX = "rein.newThread.workspace.";
 
 export type DraftScope = "thread" | "new-thread";
 

@@ -49,7 +49,7 @@ describe("web secret store", () => {
 
     expect(local.length).toBe(0);
     expect(session.length).toBe(0);
-    expect(local.getItem("h4rn.remote.credentials")).toBeNull();
+    expect(local.getItem("rein.remote.credentials")).toBeNull();
     expect(local.getItem("refresh-token")).toBeNull();
 
     await deleteSecret("credentials");
@@ -62,7 +62,7 @@ describe("desktop secret store", () => {
     const store = new Map<string, string>();
     const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
       if (command === "keychain_get") {
-        if (args?.service === "h4rn-connect") return null;
+        if (args?.service === "rein-connect") return null;
         return store.get(String(args?.account)) ?? null;
       }
       if (command === "keychain_set") {
@@ -81,17 +81,17 @@ describe("desktop secret store", () => {
     });
 
     await setSecret("credentials", "refresh-token");
-    expect(store.get("h4rn.remote.credentials")).toBe("refresh-token");
+    expect(store.get("rein.remote.credentials")).toBe("refresh-token");
     expect(invoke).toHaveBeenCalledWith("keychain_set", {
-      service: "h4rn",
-      account: "h4rn.remote.credentials",
+      service: "rein",
+      account: "rein.remote.credentials",
       secret: "refresh-token",
     });
 
     await expect(getSecret("credentials")).resolves.toBe("refresh-token");
 
     await deleteSecret("credentials");
-    expect(store.has("h4rn.remote.credentials")).toBe(false);
+    expect(store.has("rein.remote.credentials")).toBe(false);
     expect(local.length).toBe(0);
     expect(session.length).toBe(0);
   });
@@ -109,16 +109,16 @@ describe("mobile secret store", () => {
     });
 
     await expect(getSecret("credentials")).resolves.toBeNull();
-    expect(invoke).toHaveBeenCalledWith("secret_get", { key: "h4rn.remote.credentials" });
+    expect(invoke).toHaveBeenCalledWith("secret_get", { key: "rein.remote.credentials" });
 
     await setSecret("credentials", "refresh-token");
     expect(invoke).toHaveBeenCalledWith("secret_set", {
-      key: "h4rn.remote.credentials",
+      key: "rein.remote.credentials",
       value: "refresh-token",
     });
 
     await deleteSecret("credentials");
-    expect(invoke).toHaveBeenCalledWith("secret_delete", { key: "h4rn.remote.credentials" });
+    expect(invoke).toHaveBeenCalledWith("secret_delete", { key: "rein.remote.credentials" });
 
     expect(local.length).toBe(0);
     expect(session.length).toBe(0);

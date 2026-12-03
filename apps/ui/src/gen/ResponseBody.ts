@@ -801,7 +801,7 @@ error: string | null, } | { "type": "direct_devices",
  */
 devices: Array<DirectDevice>, } | { "type": "direct_pairing_offer", 
 /**
- * `h4rn://pair?...` payload to render as a QR.
+ * `rein://pair?...` payload to render as a QR.
  */
 uri: string, 
 /**
@@ -966,7 +966,7 @@ replay_through: number, } | { "type": "harness_models",
 catalogs: Array<HarnessModelCatalog>, 
 /**
  * The ids of the one requested built-in harness's cached list, for
- * h4rn 1.2.0 clients that read only this flat list. Empty when no
+ * rein 1.2.0 clients that read only this flat list. Empty when no
  * single harness was requested.
  */
 models: Array<string>, } | { "type": "ack" };

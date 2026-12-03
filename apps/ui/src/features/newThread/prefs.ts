@@ -4,7 +4,7 @@
  */
 export const CHAT_DRAFT_SLOT = "::chat";
 
-const ORIGIN_KEY = "h4rn.newThread.startFromOrigin";
+const ORIGIN_KEY = "rein.newThread.startFromOrigin";
 
 /**
  * Whether a new worktree starts from the remote's default branch, as this

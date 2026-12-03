@@ -72,7 +72,7 @@
   },
   "palette": {
     "title": "Paleta de comandos",
-    "description": "Busca hilos, ejecuta un comando o muévete por h4rn.",
+    "description": "Busca hilos, ejecuta un comando o muévete por rein.",
     "placeholder": "Busca hilos, hosts, archivos o comandos",
     "empty": "Ningún comando coincide. Prueba con el título de un hilo, el nombre de un host o un comando.",
     "groups": {

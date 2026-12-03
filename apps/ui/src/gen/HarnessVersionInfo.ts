@@ -23,7 +23,7 @@ latest: string | null,
  */
 update_available: boolean, 
 /**
- * How h4rn would update it.
+ * How rein would update it.
  */
 method: HarnessUpdateMethod, 
 /**

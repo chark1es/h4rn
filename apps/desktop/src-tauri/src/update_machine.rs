@@ -4,7 +4,7 @@
 //! daemon, installing); every change to what the view sees goes through one of
 //! these reducers, so the rules can be tested without a network or an app.
 //!
-//! The view receives the whole [`UpdateStatus`] in one `h4rn://update-state`
+//! The view receives the whole [`UpdateStatus`] in one `rein://update-state`
 //! event and renders from it alone.
 
 use std::path::Path;
@@ -738,7 +738,7 @@ mod tests {
     #[test]
     fn the_install_record_file_is_kept_only_while_the_update_did_not_apply() {
         let directory = std::env::temp_dir().join(format!(
-            "h4rn-install-record-{}-{}",
+            "rein-install-record-{}-{}",
             std::process::id(),
             line!()
         ));

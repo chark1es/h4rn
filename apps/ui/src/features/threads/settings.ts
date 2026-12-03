@@ -38,7 +38,7 @@ export const THREAD_SETTINGS_DEFAULTS: ThreadSettings = {
   openSections: { working: false, snoozed: false, settled: false },
 };
 
-const STORAGE_KEY = "h4rn.threads";
+const STORAGE_KEY = "rein.threads";
 
 const MODES: RuntimeMode[] = ["approval_required", "auto_accept_edits", "plan", "full_access"];
 

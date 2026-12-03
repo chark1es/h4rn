@@ -26,7 +26,7 @@ vi.mock("@/lib/client/config", () => ({
 
 import { onManualPlacement } from "@/features/notifications/placement";
 import { setConfirmUnpin } from "@/features/threads/settings";
-import { clientProto, H4rnRequestError, protoError } from "@/lib/client/errors";
+import { clientProto, protoError, ReinRequestError } from "@/lib/client/errors";
 import type { EventEnvelope } from "@/lib/client/types";
 import { drafts, flushDrafts, readThreadDraft } from "@/lib/drafts";
 import { publishHostSwitches } from "@/lib/host-switch";
@@ -535,12 +535,12 @@ describe("new-thread draft starts", () => {
   });
 
   it("sends a chat and start-from-origin only when asked", async () => {
-    fake.request.mockRejectedValueOnce(new H4rnRequestError(protoError("internal", "no")));
+    fake.request.mockRejectedValueOnce(new ReinRequestError(protoError("internal", "no")));
     await startThread({ ...input, chat: true, workspacePath: "" });
     expect(fake.request.mock.calls[0]?.[0]).toMatchObject({ chat: true, workspace_path: "" });
     expect(fake.request.mock.calls[0]?.[0]).not.toHaveProperty("start_from_origin");
 
-    fake.request.mockRejectedValueOnce(new H4rnRequestError(protoError("internal", "no")));
+    fake.request.mockRejectedValueOnce(new ReinRequestError(protoError("internal", "no")));
     await startThread({ ...input, worktree: true, startFromOrigin: true });
     expect(fake.request.mock.calls[1]?.[0]).toMatchObject({
       worktree: true,
@@ -550,7 +550,7 @@ describe("new-thread draft starts", () => {
   });
 
   it("gives a worktree start the daemon's fetch budget, not the 10 s default", async () => {
-    fake.request.mockRejectedValueOnce(new H4rnRequestError(protoError("internal", "no")));
+    fake.request.mockRejectedValueOnce(new ReinRequestError(protoError("internal", "no")));
     await startThread({ ...input, worktree: true, startFromOrigin: true });
     expect(fake.request.mock.calls[0]?.[1]).toEqual({ timeoutMs: WORKTREE_START_TIMEOUT_MS });
     // Two minutes of ls-remote and two of fetch must fit.
@@ -560,7 +560,7 @@ describe("new-thread draft starts", () => {
   it("keeps a start whose reply timed out, and finishes it when the daemon announces the thread", async () => {
     openNewThread({ host: "draft_host", workspace: "/tmp/project" });
     fake.request.mockRejectedValueOnce(
-      new H4rnRequestError(
+      new ReinRequestError(
         clientProto("internal", "requestTimeout", {
           params: { request: "create_thread", seconds: 300 },
         }),
@@ -604,7 +604,7 @@ describe("new-thread draft starts", () => {
     openNewThread({ host: "draft_host", workspace: "/tmp/project" });
     const before = shownToasts().length;
     fake.request.mockRejectedValueOnce(
-      new H4rnRequestError(
+      new ReinRequestError(
         protoError("origin_unavailable", "could not reach the remote `origin`: offline"),
       ),
     );
@@ -657,7 +657,7 @@ describe("idempotent starts (ADR-062)", () => {
 
   it("asks again with the same start id after a timeout and ends with one thread", async () => {
     fake.request.mockRejectedValueOnce(
-      new H4rnRequestError(
+      new ReinRequestError(
         clientProto("internal", "requestTimeout", {
           params: { request: "create_thread", seconds: 900 },
         }),
@@ -682,7 +682,7 @@ describe("idempotent starts (ADR-062)", () => {
     let resent = false;
     fake.request.mockImplementationOnce(async () => {
       setConnection("offline");
-      throw new H4rnRequestError(clientProto("internal", "closed"));
+      throw new ReinRequestError(clientProto("internal", "closed"));
     });
     fake.request.mockImplementationOnce(async (body: unknown) => {
       resent = true;
@@ -709,14 +709,14 @@ describe("idempotent starts (ADR-062)", () => {
 
   it("ends the start with the daemon's real refusal when it is asked again", async () => {
     fake.request.mockRejectedValueOnce(
-      new H4rnRequestError(
+      new ReinRequestError(
         clientProto("internal", "requestTimeout", {
           params: { request: "create_thread", seconds: 900 },
         }),
       ),
     );
     fake.request.mockRejectedValueOnce(
-      new H4rnRequestError(protoError("invalid_request", "the branch is checked out elsewhere")),
+      new ReinRequestError(protoError("invalid_request", "the branch is checked out elsewhere")),
     );
 
     const result = await startThread({ ...input, startId: "start-refused" });
@@ -1605,7 +1605,7 @@ describe("queued messages", () => {
 
   it("reports an unclear steer as possibly delivered and keeps the draft", async () => {
     fake.request.mockRejectedValueOnce(
-      new H4rnRequestError(
+      new ReinRequestError(
         protoError("delivery_unclear", "the message may have reached the agent: timed out"),
         null,
       ),
@@ -1626,7 +1626,7 @@ describe("queued messages", () => {
 
   it("says a queued send may have landed rather than reporting it failed", async () => {
     fake.request.mockRejectedValueOnce(
-      new H4rnRequestError(
+      new ReinRequestError(
         protoError("delivery_unclear", "the message may have reached the agent: timed out"),
         null,
       ),
@@ -1859,7 +1859,7 @@ describe("dragging and moving threads (T3's drop and Move up/down)", () => {
       ["b", { active_order_key: "m" }],
     ]);
     fake.request.mockImplementation(async () => {
-      throw new H4rnRequestError(protoError("invalid_request", "no"));
+      throw new ReinRequestError(protoError("invalid_request", "no"));
     });
     expect(await moveThread("b", "up", flat)).toBe(false);
     expect(getState().dropOverlay).toBeNull();
@@ -1978,8 +1978,8 @@ describe("dragging and moving threads (T3's drop and Move up/down)", () => {
     let calls = 0;
     fake.request.mockImplementation(async () => {
       calls += 1;
-      if (calls > 1) throw new H4rnRequestError(protoError("conflict", "a second step"));
-      throw new H4rnRequestError(protoError("conflict", "thread c is not in Active"));
+      if (calls > 1) throw new ReinRequestError(protoError("conflict", "a second step"));
+      throw new ReinRequestError(protoError("conflict", "thread c is not in Active"));
     });
     expect(await dropThread("p", plan, "active")).toBe(false);
     // One request carried the unpin, p's key and both neighbours' keys;
@@ -2000,7 +2000,7 @@ describe("dragging and moving threads (T3's drop and Move up/down)", () => {
     fake.request.mockClear();
     fake.request.mockImplementation(async () => {
       if (fake.request.mock.calls.length > 1) {
-        throw new H4rnRequestError(protoError("conflict", "a second step"));
+        throw new ReinRequestError(protoError("conflict", "a second step"));
       }
       return { type: "ack" };
     });

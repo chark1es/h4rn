@@ -44,7 +44,7 @@ consumed: number,
  */
 limit: number, 
 /**
- * When h4rn observed it.
+ * When rein observed it.
  */
 observed_at: string, 
 /**

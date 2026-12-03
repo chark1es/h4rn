@@ -8,7 +8,7 @@ import type { ConnectUser } from "./ConnectUser";
  */
 export type LoginCompleteResponse = { 
 /**
- * h4rn-issued tokens.
+ * rein-issued tokens.
  */
 tokens: ConnectSessionTokens, 
 /**

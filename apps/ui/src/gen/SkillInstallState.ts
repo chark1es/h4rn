@@ -14,7 +14,7 @@ harness: HarnessKind,
  */
 installed: boolean, 
 /**
- * Whether the installed copy is owned by h4rn.
+ * Whether the installed copy is owned by rein.
  *
  * A user-owned skill with the same name is never overwritten or removed.
  */

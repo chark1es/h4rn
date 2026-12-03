@@ -1,6 +1,6 @@
 # Cross-harness subagents
 
-A subagent is a **child thread**: an ordinary h4rn conversation with a
+A subagent is a **child thread**: an ordinary rein conversation with a
 `parent_thread_id`. It gets its own harness session, journal, usage accounting,
 approvals and resume id, and can run on any harness this daemon can launch —
 Claude Code, Codex, OpenCode or Antigravity — regardless of the parent's
@@ -18,8 +18,8 @@ but disables them with that reason.
 
 ### From a parent agent
 
-Every harness session is injected with the `h4rn` MCP server. A model calls the
-five delegation tools under that namespace, for example `h4rn__spawn_subagent`:
+Every harness session is injected with the `rein` MCP server. A model calls the
+five delegation tools under that namespace, for example `rein__spawn_subagent`:
 
 | Tool | Purpose |
 | --- | --- |
@@ -95,7 +95,7 @@ is what "waiting on a child" means.
   both immediately. Use this for read-only investigation and for work the
   parent will review as it happens.
 - **worktree** — the child gets `git worktree` at
-  `<data_dir>/subagents/<subagent id>/worktree` on branch `h4rn/sa-<short id>`.
+  `<data_dir>/subagents/<subagent id>/worktree` on branch `rein/sa-<short id>`.
   On success the worktree is removed and the branch is kept so the parent can
   merge or inspect it. On cancel or a budget overrun the branch is deleted too.
 
@@ -166,15 +166,15 @@ shell out and block, so a worktree spawn runs them on a blocking thread
 
 ## Tracking and clearing worktrees
 
-h4rn keeps track of the git worktrees it makes and the ones its threads use, so
+rein keeps track of the git worktrees it makes and the ones its threads use, so
 Settings → Worktrees can show what is in use and clear the leftovers.
 
 A tracked worktree has one of three origins:
 
-- `subagent`: h4rn created it for a worktree-isolated child. h4rn owns the
-  directory and its `h4rn/sa-*` branch.
+- `subagent`: rein created it for a worktree-isolated child. rein owns the
+  directory and its `rein/sa-*` branch.
 - `thread`: a thread's (or subagent child's) workspace is a linked worktree:
-  either one h4rn created because the thread asked to run in a new worktree
+  either one rein created because the thread asked to run in a new worktree
   (see [docs/worktrees.md](worktrees.md)), or one it did not create, for
   example one made by an editor.
 - `harness`: a linked worktree of a thread's repository that the agent or its
@@ -223,7 +223,7 @@ anything) is listed with `exists: false`.
 
 **What is stored.** Only observations that cannot be derived live go to
 `<data_dir>/worktrees.db`: `harness` worktrees and which threads used them, plus
-the checkout h4rn created for a thread that asked to run in a new worktree.
+the checkout rein created for a thread that asked to run in a new worktree.
 Subagent worktrees come from the supervisor and thread workspaces from the
 thread list, and the list is recomputed on every request. The stored thread
 checkout is why its row survives the thread being deleted. An observed worktree
@@ -331,7 +331,7 @@ path git prints (`rev-parse --show-toplevel`, `--git-dir`, `--git-common-dir`)
 is read as bytes with only git's single trailing newline stripped, never other
 whitespace, so sibling checkouts named `checkout` and `checkout ` stay distinct;
 output that is not valid UTF-8 is skipped, never decoded lossily.
-h4rn's own
+rein's own
 `<data_dir>/subagents/*/worktree` paths and the main worktree are never recorded
 as `harness`. Write failures are logged and never interrupt the watcher.
 
@@ -525,7 +525,7 @@ selection does no filesystem work at all.
   worktree shares them, and they can be set by hand; a `false` on a filesystem
   that supports the feature would hide a `chmod +x` or a symlink replaced by a
   plain file. A checkout on a different filesystem from its admin dir gets both
-  forced; otherwise h4rn probes like `git init` does — a scratch file and a
+  forced; otherwise rein probes like `git init` does — a scratch file and a
   scratch symlink in the admin dir (git's own directory on the same
   filesystem, never the working tree), cached per admin dir — and forces each
   setting the filesystem supports. As with git's own probe, the executable bit
@@ -565,7 +565,7 @@ selection does no filesystem work at all.
 - Without `force`, an existing checkout must still be on the branch the listing
   gave it. If the current branch differs, the entry is skipped as
   `checkout is no longer on <branch>`; force removes the replacement checkout
-  anyway (and branch deletion still applies only to an owned `h4rn/` branch).
+  anyway (and branch deletion still applies only to an owned `rein/` branch).
 - A detached HEAD is skipped as `detached HEAD has commits on no branch` unless
   its commit is reachable from some branch, remote-tracking branch or tag;
   otherwise removing the checkout would leave that work unreachable. When the
@@ -698,7 +698,7 @@ selection does no filesystem work at all.
   neither the dirty check nor git's removal backstop would see it. Only
   skip-worktree files absent on disk (a sparse checkout) do not count.
 - Removal is plain `git worktree remove`, with `--force` only when the request
-  asked for it, never merely because h4rn owns the checkout. Git's own contract
+  asked for it, never merely because rein owns the checkout. Git's own contract
   applies: a removable checkout takes ignored files (build output, caches) with
   it, which the confirmation dialog says. There is no repository-wide
   `git worktree prune`: `git worktree remove` drops the selected worktree's own
@@ -719,8 +719,8 @@ selection does no filesystem work at all.
   A timeout while checking or removing the checkout skips the entry as
   `git timed out after 30s`. After the checkout is gone, a timeout deleting the
   branch is reported as the branch failure.
-- For owned entries the branch is deleted, but only when it starts with `h4rn/`,
-  and the empty `<data_dir>/subagents/<id>` directory is removed. A branch h4rn
+- For owned entries the branch is deleted, but only when it starts with `rein/`,
+  and the empty `<data_dir>/subagents/<id>` directory is removed. A branch rein
   did not create is never deleted. Preflight resolves the branch to a sha first
   (after checking it is not a symbolic ref) and refuses an unmerged tip, so the
   early skip reads `branch <b> has unmerged commits` (forceable). After the
@@ -758,7 +758,7 @@ selection does no filesystem work at all.
   `rebase-merge/update-refs` naming `refs/heads/<b>`, or when `BISECT_START`
   names the branch. Those files are matched by whole whitespace-trimmed line
   (and by whole whitespace-separated token for `update-refs`), never as
-  substrings, so a rebase on `h4rn/sa-abc2` does not protect `h4rn/sa-abc`.
+  substrings, so a rebase on `rein/sa-abc2` does not protect `rein/sa-abc`.
   Those refusals are reported as
   `checkout removed, but branch <b> could not be deleted: <why>`. A symbolic
   owned ref is never deleted: the checkout still goes, and the path is skipped
@@ -779,32 +779,32 @@ cleared; `restore` itself still folds a running child into `Failed` and does not
 touch the directory.
 
 Known limitation: a worktree-isolated spawn whose request is dropped (the client
-disconnects mid-spawn) can still finish creating its checkout and `h4rn/sa-*`
+disconnects mid-spawn) can still finish creating its checkout and `rein/sa-*`
 branch inside `spawn_blocking`, which cannot be aborted, before any subagent
 record exists. Such a checkout is not listed (subagent rows come only from
 recorded subagents) and has to be removed with `git worktree remove`.
 
 Known limitation: git compares a file's ctime in whole seconds. An edit made in
 the same second as the index last recorded that file, with its mtime forged
-back, is invisible to any stat comparison, so neither h4rn's dirty check nor
+back, is invisible to any stat comparison, so neither rein's dirty check nor
 git's removal backstop can see it (the forced `core.trustctime=true` and
 `core.checkStat=default` close every case with a later ctime).
 
 ## Tests
 
-`crates/h4rn-daemon/tests/e2e_subagents.rs` drives the real `/mcp` endpoint with
+`crates/rein-daemon/tests/e2e_subagents.rs` drives the real `/mcp` endpoint with
 a token minted for the parent thread and covers spawn, status, result, cancel,
 approval mirroring/cleanup, worktree create/remove and wall-time enforcement
 using `FakeHarness`. The ignored
 `real_claude_delegates_to_codex` test runs a real Claude Code parent delegating
 "Reply with exactly: pong" to a real Codex child.
 
-`crates/h4rn-daemon/tests/e2e_worktrees.rs` lists and clears a settled subagent
-worktree over the wire, and the unit tests in `crates/h4rn-daemon/src/worktrees/`
+`crates/rein-daemon/tests/e2e_worktrees.rs` lists and clears a settled subagent
+worktree over the wire, and the unit tests in `crates/rein-daemon/src/worktrees/`
 use real temporary git repositories.
 
 ```text
-cargo test -p h4rn-daemon --test e2e_subagents
-cargo test -p h4rn-daemon --test e2e_worktrees
-cargo test -p h4rn-daemon --test e2e_subagents -- --ignored --nocapture
+cargo test -p rein-daemon --test e2e_subagents
+cargo test -p rein-daemon --test e2e_worktrees
+cargo test -p rein-daemon --test e2e_subagents -- --ignored --nocapture
 ```

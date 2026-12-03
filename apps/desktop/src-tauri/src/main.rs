@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    h4rn_desktop_lib::run();
+    rein_desktop_lib::run();
 }

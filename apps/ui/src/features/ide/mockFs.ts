@@ -467,7 +467,7 @@ export class MockFs {
           result: {
             path: request.path,
             trash_id: trashId,
-            trashed_to: `/tmp/h4rn-trash/${trashId}`,
+            trashed_to: `/tmp/rein-trash/${trashId}`,
           },
         });
         return true;
@@ -568,7 +568,7 @@ export class MockFs {
         bytes_omitted: null,
         content_omitted: null,
         modified_at: new Date().toISOString(),
-        hint: "This looks like a binary file. h4rn does not edit binaries; use a terminal or your IDE.",
+        hint: "This looks like a binary file. rein does not edit binaries; use a terminal or your IDE.",
       };
     }
     return {

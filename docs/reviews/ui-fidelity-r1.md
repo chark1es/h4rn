@@ -1,7 +1,7 @@
 # UI fidelity review, round 1 (Opus, designer of Quiet native) — branch ui-quiet-native @ b51f14b
 
 Score: 6.5/10. Tokens match DESIGN.md; Library/Devices/Providers/PR near pixel-faithful. Most deviations come from ~6 structural causes.
-Side-by-side composites: /tmp/claude-1000/-home-chark1es-Github-h4rn/ea2688f0-8945-4573-8836-edd97ab1ab48/scratchpad/cmp/ ; 360 px renders: same scratchpad, p360-*.png
+Side-by-side composites: /tmp/claude-1000/-home-chark1es-Github-rein/ea2688f0-8945-4573-8836-edd97ab1ab48/scratchpad/cmp/ ; 360 px renders: same scratchpad, p360-*.png
 
 ## P0
 1. Command palette broken: renders at x=154,y=-183, 512px wide, under its own scrim (z 21 vs overlay 50), clicks hit overlay. Prototype: top:96px, 620px wide, centered, above scrim. Cause: Tailwind v4 uses `translate` property not cancelled by `.q-palette{transform:none}`; `sm:max-w-lg` caps width; `.q-palette{z-index:21}`. Fix: `.q-palette{translate:none;max-width:none;z-index:51}` in quiet.css or drop the utilities in ui/command.tsx:38. Group "This thread" must come first (currently third after Threads and Recent threads).
@@ -96,7 +96,7 @@ Branch `ui-quiet-native`, based on `b51f14b`. Item-by-item.
 - **Providers probe glyphs** — Fixed. Ok-coloured check circles.
 - **Phone back / usage legend** — Fixed. Back reads `‹ Inbox`; the 360px usage legend is a two-column grid and Antigravity is not clipped.
 - **Loading state** — Fixed. Skeleton line widths vary, tool-row skeletons are present, the header reads "Connecting to atlas…", and Hosts shows cached "3 of 4".
-- **Leftover Prompt Book naming** — Fixed. `StandbyBar` is `ApprovalCard`, `cueNumber()` is gone, the `--stage/--cue/--standby/--strike/--prompt` aliases are removed, `.text-micro` is `.text-small`, and `bg-panel` / `rounded-sm` / font-mono latency usages were replaced with Quiet-native tokens and surfaces. The old `h4rn:cue` event is `h4rn:turn` and the shortcut reads "Previous / next message".
+- **Leftover Prompt Book naming** — Fixed. `StandbyBar` is `ApprovalCard`, `cueNumber()` is gone, the `--stage/--cue/--standby/--strike/--prompt` aliases are removed, `.text-micro` is `.text-small`, and `bg-panel` / `rounded-sm` / font-mono latency usages were replaced with Quiet-native tokens and surfaces. The old `rein:cue` event is `rein:turn` and the shortcut reads "Previous / next message".
 - **Safe-area insets** — Fixed. `env(safe-area-inset-top)` and the home-indicator inset are applied to the phone shell, tab bar, dock and sheets.
 - **Avatar legibility / seeds** — Fixed. Subagent seeds use `subagentSeed(...)` with `kind="subagent"`; machine and harness seeds are prefixed and verified.
 

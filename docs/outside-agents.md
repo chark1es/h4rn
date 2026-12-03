@@ -1,7 +1,7 @@
 # Agents and MCP
 
-h4rn is an MCP server in two directions. Agents h4rn runs get tools for the thread they are working
-in. Agents h4rn did **not** start — Claude Code or Codex in your own terminal, and other local MCP
+rein is an MCP server in two directions. Agents rein runs get tools for the thread they are working
+in. Agents rein did **not** start — Claude Code or Codex in your own terminal, and other local MCP
 clients — can connect to the daemon over OAuth, once you approve a level, and work with your
 projects and threads.
 
@@ -14,7 +14,7 @@ Outside-agent access is not on until you turn it on: **Settings → Labs → Out
 
 - the OAuth and discovery routes (`/.well-known/oauth-*` and `/oauth/*`) answer **404**, so a
   client cannot discover or start a sign-in;
-- an outside-agent bearer token is refused on `/mcp`, while h4rn's own sessions keep their tools;
+- an outside-agent bearer token is refused on `/mcp`, while rein's own sessions keep their tools;
 - no sign-in request can be created;
 - Settings → Sharing & access hides the outside-agent section and says the feature is in Labs.
 
@@ -23,7 +23,7 @@ waiting sign-in is dropped. The setting and the revocations are one durable writ
 cannot leave a grant that comes back when the switch is turned on again. Turning it back on does
 not revive anything; each agent signs in again.
 
-## Tools for agents h4rn runs
+## Tools for agents rein runs
 
 Every harness session is already given the hub endpoint and a bearer token minted for that one
 session (ADR-006). The same token is bound to the session's thread, so the tools below act on
@@ -85,7 +85,7 @@ The daemon is its own OAuth 2.1 authorization server:
 - `POST /oauth/revoke` — revocation.
 
 There is no unauthenticated approve endpoint. The client's browser cannot grant anything: the
-person answers the request inside h4rn.
+person answers the request inside rein.
 
 Redirect URIs are admitted only when they are `https`, or plain `http` to `localhost`,
 `127.0.0.1` or `[::1]`, with no embedded credential and no fragment. Everything else is refused at
@@ -100,15 +100,15 @@ spent.
 For Claude Code:
 
 ```sh
-claude mcp add --transport http h4rn http://127.0.0.1:<port>/mcp
-claude mcp login h4rn
+claude mcp add --transport http rein http://127.0.0.1:<port>/mcp
+claude mcp login rein
 ```
 
 For Codex:
 
 ```sh
-codex mcp add h4rn --url http://127.0.0.1:<port>/mcp
-codex mcp login h4rn
+codex mcp add rein --url http://127.0.0.1:<port>/mcp
+codex mcp login rein
 ```
 
 The first request without a token answers `401` with a `WWW-Authenticate` header pointing at the
@@ -117,10 +117,10 @@ protected-resource metadata, so a client that supports OAuth discovers the rest.
 ### Approving a sign-in
 
 The authorize page names the client, labels that name **unverified (the app chose it)**, shows the
-exact callback origin the browser will return to, and says: approve this in h4rn. It never offers a
+exact callback origin the browser will return to, and says: approve this in rein. It never offers a
 level and has no form.
 
-Open h4rn → Settings → Sharing & access. The request is listed under **Waiting for you** with the
+Open rein → Settings → Sharing & access. The request is listed under **Waiting for you** with the
 same callback. Pick one of:
 
 - **Read only** — list projects, threads, providers and models, and read a thread.
@@ -152,7 +152,7 @@ never spends a rate-limit hit.
   supervised grants keep the ordinary refresh lifetime.
 - The grant's level lives on the sign-in (the token family), not on an individual token, and is read
   again on every request. Lowering a family's level therefore applies to tokens already issued.
-- Both are random 256-bit values with a recognisable prefix (`h4rn_at_`, `h4rn_rt_`).
+- Both are random 256-bit values with a recognisable prefix (`rein_at_`, `rein_rt_`).
 - Only a BLAKE3 digest is written to `outside_agents.json`; a copy of the file is not a copy of the
   credentials. No token is ever logged or returned in a tool result. An approval's redirect carries
   the one-time code, so it is kept in memory only: the store file never contains a live code, and a
@@ -195,7 +195,7 @@ never spends a rate-limit hit.
 `list_providers`. It never creates a worktree. A thread it starts cannot run with more permission
 than its grant allows: a supervised grant always starts at `approval_required`, and a message it
 sends to an existing thread is clamped to that mode for the turn without changing the person's own
-thread setting. There is no tool that stops the person's work: stopping a turn stays in h4rn.
+thread setting. There is no tool that stops the person's work: stopping a turn stays in rein.
 
 The grant is a `(client, token family, ceiling)` triple, and every piece of work that can start a
 turn later carries it: a queued message, a prompt parked by a provider limit, the resume schedule, a
@@ -233,11 +233,11 @@ parked prompt or a resume) registers itself before the adapter call; the revoke 
 side and waits for both. Every revoke path is the same one: Settings → Revoke, `POST /oauth/revoke`
 and `DELETE /mcp`. When any of them returns, no admitted call and no in-flight prompt under that
 family is still reaching an agent. A turn that already delivered its prompt may finish, but its
-harness session loses the tool token at revocation, so it cannot call h4rn's tools any more.
+harness session loses the tool token at revocation, so it cannot call rein's tools any more.
 
 Only a session with a turn in flight under the revoked family loses its token. A session that last
 delivered that family's turn but is idle keeps its token: its next turn belongs to another, live
-grant or is the person's own, and ending an unrelated grant must not leave that turn without h4rn's
+grant or is the person's own, and ending an unrelated grant must not leave that turn without rein's
 tools. A session that *did* lose its token cannot be handed another one — the harness reads it at
 start — so its next turn starts a fresh session, which mints a fresh token; the provider
 conversation is resumed as usual.
@@ -256,7 +256,7 @@ call.
 
 `get_thread` and `list_threads` redact credentials before they build either output form, including
 the thread title (which is the first line of the person's first prompt): the daemon's own access
-token, `h4rn_`-prefixed tokens, and the forge token shapes h4rn already recognises (`ghp_`,
+token, `rein_`-prefixed tokens, and the forge token shapes rein already recognises (`ghp_`,
 `glpat-`, `ATATT` and the rest).
 
 ## Removal
@@ -272,16 +272,16 @@ first, but its session loses the tool token; see
 
 The Connect relay carries the daemon's Noise transport (ADR-018/031), not an HTTP MCP endpoint, so
 this phase offers the copied URL only on the local machine. A hosted agent needs a future HTTP
-route on the relay; the UI does not pretend one exists: when h4rn is open as a remote client, the
+route on the relay; the UI does not pretend one exists: when rein is open as a remote client, the
 Copy button is not shown and the page says the URL is the loopback address of the other computer
 and cannot be reached by an agent on the internet yet.
 
 ## Known limitations
 
 - A turn that has already delivered its prompt keeps running when its grant's family is revoked or
-  the Labs switch is turned off. Its session loses the tool token, so it can no longer call h4rn's
+  the Labs switch is turned off. Its session loses the tool token, so it can no longer call rein's
   tools, but the harness itself is not stopped: only the next delivery is refused. The next turn
-  starts a fresh session, so it has h4rn's tools again.
+  starts a fresh session, so it has rein's tools again.
 - A grant's level cannot be changed from Settings yet. The level is stored with the family and is
   read again on every request, so a future level change applies at once; today the way to change it
   is to revoke the grant and sign in again.
@@ -291,7 +291,7 @@ and cannot be reached by an agent on the internet yet.
 
 ## Tests
 
-- `crates/h4rn-daemon/tests/mcp_server.rs` boots a real daemon: a FakeHarness session receives the
+- `crates/rein-daemon/tests/mcp_server.rs` boots a real daemon: a FakeHarness session receives the
   thread-bound token; the hub lists and calls the tools; OAuth registration, PKCE (including a
   rejected `plain` challenge), the sign-in answered over the protocol, the page's redirect shape,
   level enforcement, aggregate and per-client rate limits, revocation, hashed storage and the
@@ -306,14 +306,14 @@ and cannot be reached by an agent on the internet yet.
   `DELETE /mcp` spends the aggregate bucket, that an idle revoke leaves another grant's next turn
   its tools, that a running turn's dropped session gets a fresh token on its next turn, and that the
   outside tool list has no `stop_thread`.
-- Unit tests in `crates/h4rn-daemon/src/mcp_server/` cover redirect allow-listing, PKCE vectors,
+- Unit tests in `crates/rein-daemon/src/mcp_server/` cover redirect allow-listing, PKCE vectors,
   expiry, one-time codes, replay revocation, resource binding at the token endpoint, the
   revocation-versus-use race, a revocation freeing its registration slot, an approval never writing
   its code to disk, sign-in caps, registration caps, the bounded rate limiter, quarantine of an
   unreadable store, the directory fsync after a rename, the Full-access 24-hour ceiling, a level
   re-read at admission, a rotated refresh record kept for its live family, and the page having no
   form.
-- `crates/h4rn-daemon/src/threads.rs` covers the ceiling through a capped turn, across a mode change,
+- `crates/rein-daemon/src/threads.rs` covers the ceiling through a capped turn, across a mode change,
   on a reused session, and through a usage limit and restart.
 - `apps/ui/src/features/access/` covers the Sharing & access list, the waiting sign-in (unverified
   name, callback origin, no preselected level), copy, revoke, and the remote-copy explanation.

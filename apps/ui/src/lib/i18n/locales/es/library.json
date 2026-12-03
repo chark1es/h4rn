@@ -14,7 +14,7 @@
     "import": "Importar",
     "empty": {
       "title": "Aún no hay servidores MCP",
-      "body": "Añade un servidor una vez y h4rn lo entrega a los harnesses y máquinas que elijas. Los secretos se quedan en la máquina que lo ejecuta."
+      "body": "Añade un servidor una vez y rein lo entrega a los harnesses y máquinas que elijas. Los secretos se quedan en la máquina que lo ejecuta."
     },
     "detail": "Detalle del servidor MCP",
     "loading": "Cargando servidor",
@@ -100,7 +100,7 @@
       "harness": "Harness",
       "resolution": "Resolución",
       "hints": {
-        "keep_mine": "El servidor de h4rn se queda; se ignora la copia del harness",
+        "keep_mine": "El servidor de rein se queda; se ignora la copia del harness",
         "use_theirs": "La configuración del harness sustituye a la mía",
         "rename": "Importa el servidor del harness con otro nombre",
         "skip": "Decide más tarde; no cambia nada"
@@ -129,7 +129,7 @@
     "config": {
       "title": "Configuración",
       "importedFrom": "Importado desde {{source}}",
-      "managed": "Gestionado por h4rn",
+      "managed": "Gestionado por rein",
       "transport": "Transporte",
       "transportHint": "Cómo lo inicia o lo alcanza el hub",
       "cwd": "cwd {{path}}"
@@ -180,10 +180,10 @@
       "syncNow": "Sincronizar ahora"
     },
     "found": {
-      "one": "{{name}} está en una carpeta de harness, pero h4rn no la gestiona.",
-      "many_one": "{{count, number}} skill está en tus carpetas de harness, pero h4rn no la gestiona.",
-      "many_many": "{{count, number}} skills están en tus carpetas de harness, pero h4rn no las gestiona.",
-      "many_other": "{{count, number}} skills están en tus carpetas de harness, pero h4rn no las gestiona.",
+      "one": "{{name}} está en una carpeta de harness, pero rein no la gestiona.",
+      "many_one": "{{count, number}} skill está en tus carpetas de harness, pero rein no la gestiona.",
+      "many_many": "{{count, number}} skills están en tus carpetas de harness, pero rein no las gestiona.",
+      "many_other": "{{count, number}} skills están en tus carpetas de harness, pero rein no las gestiona.",
       "bringOne": "Tráela para sincronizarla entre tus máquinas.",
       "bringMany": "Tráelas para sincronizarlas entre tus máquinas.",
       "notNow": "Ahora no",
@@ -222,7 +222,7 @@
     },
     "directories": {
       "title": "Directorios de los harnesses",
-      "aside": "Dónde instala h4rn las copias gestionadas en esta máquina",
+      "aside": "Dónde instala rein las copias gestionadas en esta máquina",
       "noUserRoot": "Sin directorio de skills del usuario",
       "detected": "Detectado",
       "notInstalled": "No instalado"

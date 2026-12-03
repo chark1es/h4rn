@@ -12,7 +12,7 @@ import { i18n } from "@/lib/i18n";
 import { HARNESS_THINKING } from "@/lib/models";
 
 type ModeEntry = {
-  /** h4rn's permission mode; its label is `common:permissionModes.<value>`. */
+  /** rein's permission mode; its label is `common:permissionModes.<value>`. */
   value: RuntimeMode;
   /** The harness's own mode id, when it has one. */
   modeId: string;
@@ -23,7 +23,7 @@ export type ModeChoice = ModeEntry & {
   label: string;
 };
 
-/** Every permission mode h4rn knows, with the id harnesses use for it. */
+/** Every permission mode rein knows, with the id harnesses use for it. */
 export const MODE_CHOICES: readonly ModeEntry[] = [
   { value: "approval_required", modeId: "default" },
   { value: "auto_accept_edits", modeId: "accept-edits" },
@@ -32,11 +32,11 @@ export const MODE_CHOICES: readonly ModeEntry[] = [
 ];
 
 /**
- * The ACP mode ids h4rn reads as each permission mode.
+ * The ACP mode ids rein reads as each permission mode.
  *
  * This mirrors the daemon's `runtime_mode_for_id`. An agent names its modes
  * itself (`acceptEdits`, `bypassPermissions`, `read-only`), and the picker must
- * map those onto the same h4rn mode the daemon does: offering a second table
+ * map those onto the same rein mode the daemon does: offering a second table
  * here would offer labels the daemon refuses, or hide modes it accepts.
  */
 const MODE_IDS: Record<RuntimeMode, readonly string[]> = {
@@ -46,7 +46,7 @@ const MODE_IDS: Record<RuntimeMode, readonly string[]> = {
   full_access: ["auto", "full-access", "full_access", "bypass", "bypasspermissions"],
 };
 
-/** The h4rn mode an advertised ACP mode id maps to, when it maps to one. */
+/** The rein mode an advertised ACP mode id maps to, when it maps to one. */
 export function runtimeModeForModeId(id: string): RuntimeMode | undefined {
   const normalized = id.trim().toLowerCase();
   return (Object.keys(MODE_IDS) as RuntimeMode[]).find((mode) =>
@@ -84,7 +84,7 @@ export function threadModeChoices(
     return labelled(MODE_CHOICES.filter((choice) => offered.includes(choice.value)));
   }
   // A configured agent's catalogue is authoritative, and an empty or unknown
-  // one is not a licence to offer everything: h4rn cannot map a mode it was not
+  // one is not a licence to offer everything: rein cannot map a mode it was not
   // told about, so there is no choice to show until the agent names its modes.
   if (!advertisedAgentModes || advertisedAgentModes.length === 0) return [];
   // Never offer a label the agent did not name, and use the daemon's id mapping
@@ -236,7 +236,7 @@ const KNOWN_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultr
 type KnownEffort = (typeof KNOWN_EFFORTS)[number];
 
 /**
- * A human label for one effort value, in the active language. A value h4rn
+ * A human label for one effort value, in the active language. A value rein
  * does not know (an ACP agent names its own) is shown as the agent sent it,
  * capitalised.
  */
@@ -253,7 +253,7 @@ export function effortLabel(effort: string): string {
  *
  * A live session is the truth: Codex publishes `model/list` at session start
  * and a configured ACP agent names its own models. Before that, the daemon's
- * detected list for the harness stands in. h4rn never adds a model of its own.
+ * detected list for the harness stands in. rein never adds a model of its own.
  */
 export function threadModelChoices(
   harness: HarnessKind,

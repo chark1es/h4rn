@@ -4,7 +4,7 @@ import { setLocalePreference } from "@/lib/i18n";
 
 const signed = vi.hoisted(() => [] as { method: string; path: string }[]);
 
-vi.mock("@/gen/transport-wasm/h4rn_transport_wasm", () => ({
+vi.mock("@/gen/transport-wasm/rein_transport_wasm", () => ({
   connect_proof: (
     _identity: string,
     method: string,
@@ -185,7 +185,7 @@ describe("signed request path", () => {
           status: 200,
           headers: {
             "content-type": "application/json",
-            "x-h4rn-machine-filter": "linked",
+            "x-rein-machine-filter": "linked",
           },
         }),
     );
@@ -221,9 +221,9 @@ describe("connect errors", () => {
     const failure = await listProviders("http://relay.test").catch((error: unknown) => error);
     const remote = toRemoteError(failure);
     expect(remote).toEqual({ kind: "connectStatus", params: { status: 502 } });
-    expect(remoteErrorText(remote)).toBe("h4rn-connect answered 502.");
+    expect(remoteErrorText(remote)).toBe("rein-connect answered 502.");
     await setLocalePreference("ja");
-    expect(remoteErrorText(remote)).toBe("h4rn-connect が 502 を返しました。");
+    expect(remoteErrorText(remote)).toBe("rein-connect が 502 を返しました。");
   });
 
   it("shows the relay's own message as sent", async () => {

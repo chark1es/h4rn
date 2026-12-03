@@ -12,7 +12,7 @@ import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it } from "vitest";
 
 const pageHtml = readFileSync(
-  new URL("../../../../../crates/h4rn-protocol/src/guest-page.html", import.meta.url),
+  new URL("../../../../../crates/rein-protocol/src/guest-page.html", import.meta.url),
   "utf8",
 );
 

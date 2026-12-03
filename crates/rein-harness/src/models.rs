@@ -1,0 +1,1720 @@
+//! Native model detection.
+//!
+//! Every harness CLI can list the models its account may run, each in its own
+//! dialect:
+//!
+//! - Claude Code answers an SDK `initialize` control request with `models`;
+//! - Codex's `app-server` answers `model/list` (paged by `nextCursor`);
+//! - OpenCode prints one `provider/model` per line from `opencode models`;
+//! - Antigravity's ACP `session/new` reply carries `models.availableModels`.
+//!
+//! A probe is a short-lived child in its own process group. It has a hard
+//! deadline, and the group is killed when the probe finishes, fails, times out
+//! or is dropped. Its stderr is kept (bounded) so a failure can say why, with
+//! anything that looks like a credential redacted.
+//!
+//! rein never hard-codes a model, and starting the picker must never override
+//! the person's own harness configuration. So every native list starts with a
+//! `default` alias entry, the only one marked `is_default`: a thread on it
+//! passes no model flag, variable or ACP `session/set_model`, and the harness
+//! runs on whatever its configuration says at that moment, even if it was
+//! edited after the list was read. The alias is labelled with what it
+//! resolves to when the CLI says (Claude Code's own alias name, Codex's
+//! configured `model` or `isDefault`, OpenCode's configured `model`,
+//! Antigravity's `currentModelId`); every concrete entry stays selectable and
+//! unmarked.
+//!
+//! Where the CLI says which reasoning efforts a model takes (Claude Code's
+//! `supportedEffortLevels`, Codex's `supportedReasoningEfforts`), the model
+//! carries them, so the effort control follows the model rather than a table.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rein_protocol::{HarnessKind, HarnessModel};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdout};
+use tokio::task::JoinHandle;
+
+use crate::HarnessError;
+#[cfg(unix)]
+use crate::claude_code::process::{GroupSignal, signal_group};
+
+/// How long a fast probe (Claude Code, Codex, OpenCode) may take.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long the Antigravity probe may take; opening an ACP session is slow.
+pub const SLOW_PROBE_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Upper bound on Codex `model/list` pages, so a looping cursor cannot hang.
+const MAX_CODEX_PAGES: usize = 20;
+
+/// How much of a probe's stderr is kept: only its tail is ever shown.
+const STDERR_KEEP: usize = 4096;
+
+/// How long a failed probe waits for the rest of its stderr.
+const STDERR_GRACE: Duration = Duration::from_millis(250);
+
+/// A probe child that is killed, with its process group, when dropped.
+pub(crate) struct ProbeChild {
+    child: Child,
+    pid: Option<u32>,
+    stderr: Arc<Mutex<String>>,
+    stderr_reader: Option<JoinHandle<()>>,
+}
+
+impl ProbeChild {
+    /// Spawns `program args` in its own process group with piped stdio.
+    pub(crate) fn spawn(
+        program: &Path,
+        args: &[&str],
+        scrubbed: &[&str],
+        env: &[(&str, &str)],
+    ) -> std::io::Result<Self> {
+        let mut command = command_for(program);
+        command
+            .args(args)
+            .current_dir(probe_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for key in scrubbed {
+            command.env_remove(key);
+        }
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            // No console window flashes up on every model refresh.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        }
+        let mut command = tokio::process::Command::from(command);
+        command.kill_on_drop(true);
+        let mut child = command.spawn()?;
+        let pid = child.id();
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let stderr_reader = child.stderr.take().map(|pipe| {
+            let buffer = Arc::clone(&stderr);
+            tokio::spawn(keep_tail(BufReader::new(pipe), buffer))
+        });
+        Ok(Self {
+            child,
+            pid,
+            stderr,
+            stderr_reader,
+        })
+    }
+
+    /// The stderr read so far, after a short wait for the rest of it.
+    pub(crate) async fn stderr(&mut self) -> String {
+        if let Some(reader) = self.stderr_reader.as_mut() {
+            if tokio::time::timeout(STDERR_GRACE, reader).await.is_ok() {
+                self.stderr_reader = None;
+            }
+        }
+        self.stderr
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// `error`, with a short redacted tail of the CLI's stderr appended.
+    pub(crate) async fn describe(&mut self, error: HarnessError) -> HarnessError {
+        let stderr = self.stderr().await;
+        with_stderr(error, &stderr)
+    }
+
+    pub(crate) fn take_stdout(&mut self) -> Option<Lines<BufReader<ChildStdout>>> {
+        self.child
+            .stdout
+            .take()
+            .map(|stdout| BufReader::new(stdout).lines())
+    }
+
+    pub(crate) async fn write_line(&mut self, value: &Value) -> std::io::Result<()> {
+        let stdin = self
+            .child
+            .stdin
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("stdin is closed"))?;
+        let mut line = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+        line.push(b'\n');
+        stdin.write_all(&line).await?;
+        stdin.flush().await
+    }
+}
+
+impl Drop for ProbeChild {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid {
+            kill_tree(pid);
+        }
+        let _ = self.child.start_kill();
+        if let Some(reader) = self.stderr_reader.take() {
+            reader.abort();
+        }
+    }
+}
+
+/// Reads `pipe` to the end, keeping only its last [`STDERR_KEEP`] bytes.
+async fn keep_tail(mut pipe: impl AsyncBufRead + Unpin, buffer: Arc<Mutex<String>>) {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match pipe.read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let mut kept = buffer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.push_str(&String::from_utf8_lossy(&line));
+        if kept.len() > STDERR_KEEP {
+            let cut = kept.len() - STDERR_KEEP;
+            let cut = (cut..kept.len())
+                .find(|index| kept.is_char_boundary(*index))
+                .unwrap_or(kept.len());
+            kept.drain(..cut);
+        }
+    }
+}
+
+/// Appends a stderr summary to a spawn, transport or protocol error.
+pub(crate) fn with_stderr(error: HarnessError, stderr: &str) -> HarnessError {
+    let Some(summary) = stderr_summary(stderr) else {
+        return error;
+    };
+    match error {
+        HarnessError::Spawn { harness, message } => HarnessError::Spawn {
+            harness,
+            message: format!("{message} ({summary})"),
+        },
+        HarnessError::Transport { harness, message } => HarnessError::Transport {
+            harness,
+            message: format!("{message} ({summary})"),
+        },
+        HarnessError::Protocol { harness, message } => HarnessError::Protocol {
+            harness,
+            message: format!("{message} ({summary})"),
+        },
+        other => other,
+    }
+}
+
+/// At most this many stderr lines are shown.
+const SUMMARY_LINES: usize = 2;
+
+/// Each shown stderr line is cut to this many characters.
+const SUMMARY_LINE_CHARS: usize = 200;
+
+/// The last couple of non-empty stderr lines, colour codes stripped, each
+/// cut short and with anything that looks like a credential redacted.
+pub fn stderr_summary(stderr: &str) -> Option<String> {
+    let mut lines: Vec<String> = stderr
+        .lines()
+        .rev()
+        .map(|line| strip_ansi(line).trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .take(SUMMARY_LINES)
+        .map(|line| {
+            let line = redact(&line);
+            match line.char_indices().nth(SUMMARY_LINE_CHARS) {
+                Some((cut, _)) => format!("{}…", &line[..cut]),
+                None => line,
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    lines.reverse();
+    Some(lines.join(" | "))
+}
+
+/// Replaces anything that looks like a secret with `[redacted]`: the value
+/// of a `key=`/`token=`-style pair or after `Bearer`, a known key prefix, or
+/// any long run of letters and digits.
+fn redact(line: &str) -> String {
+    const SECRET_NAMES: &[&str] = &["key", "token", "secret", "password", "auth", "bearer"];
+    const SECRET_PREFIXES: &[&str] = &["sk-", "ghp_", "gho_", "github_pat_", "xox", "AIza"];
+    let mut redact_next = false;
+    line.split(' ')
+        .map(|word| {
+            if std::mem::take(&mut redact_next) && !word.is_empty() {
+                return "[redacted]".to_owned();
+            }
+            let lower = word.to_ascii_lowercase();
+            let core = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            if lower.trim_end_matches(':') == "bearer" {
+                redact_next = true;
+                return word.to_owned();
+            }
+            if let Some((name, value)) = word.split_once(['=', ':'])
+                && !value.is_empty()
+                && SECRET_NAMES
+                    .iter()
+                    .any(|secret| name.to_ascii_lowercase().contains(secret))
+            {
+                let separator = &word[name.len()..=name.len()];
+                return format!("{name}{separator}[redacted]");
+            }
+            if SECRET_NAMES
+                .iter()
+                .any(|secret| lower.trim_end_matches(':') == *secret)
+                && word.ends_with(':')
+            {
+                redact_next = true;
+                return word.to_owned();
+            }
+            let looks_random = core.len() >= 24
+                && core.chars().any(|c| c.is_ascii_digit())
+                && core.chars().any(|c| c.is_ascii_alphabetic());
+            if looks_random
+                || SECRET_PREFIXES
+                    .iter()
+                    .any(|prefix| core.starts_with(prefix) && core.len() >= 12)
+            {
+                return word.replace(core, "[redacted]");
+            }
+            word.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Kills the probe's whole process group.
+#[cfg(unix)]
+pub(crate) fn kill_tree(pid: u32) {
+    signal_group(pid, GroupSignal::Kill);
+}
+
+/// Kills the probe's process tree without blocking.
+///
+/// `Drop` runs on an async worker, so `taskkill` is started and not waited
+/// for (dropping a `std::process::Child` neither kills nor blocks on it), and
+/// with `CREATE_NO_WINDOW` so no console flashes up on every model refresh.
+#[cfg(windows)]
+pub(crate) fn kill_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn kill_tree(_pid: u32) {}
+
+/// The command that runs `program`, going through `cmd /C` for a Windows
+/// `.cmd`/`.bat` shim (npm installs CLIs that way).
+pub(crate) fn command_for(program: &Path) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        let extension = program
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase);
+        if matches!(extension.as_deref(), Some("cmd" | "bat")) {
+            let mut command = std::process::Command::new("cmd");
+            command.arg("/C").arg(program);
+            return command;
+        }
+    }
+    std::process::Command::new(program)
+}
+
+/// Where probes run: the home directory, so no project config is picked up
+/// from wherever the daemon was started, falling back to the temp directory.
+pub(crate) fn probe_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Runs `probe` under `deadline`, turning a timeout into a transport error.
+pub(crate) async fn with_deadline<F>(
+    harness: HarnessKind,
+    deadline: Duration,
+    probe: F,
+) -> Result<Vec<HarnessModel>, HarnessError>
+where
+    F: std::future::Future<Output = Result<Vec<HarnessModel>, HarnessError>>,
+{
+    match tokio::time::timeout(deadline, probe).await {
+        Ok(result) => result,
+        Err(_) => Err(HarnessError::Transport {
+            harness,
+            message: format!(
+                "the CLI did not list its models within {}s",
+                deadline.as_secs()
+            ),
+        }),
+    }
+}
+
+pub(crate) fn spawn_error(
+    harness: HarnessKind,
+    program: &Path,
+    error: std::io::Error,
+) -> HarnessError {
+    HarnessError::Spawn {
+        harness,
+        message: format!("failed to run {}: {error}", program.display()),
+    }
+}
+
+pub(crate) fn transport(harness: HarnessKind, message: impl Into<String>) -> HarnessError {
+    HarnessError::Transport {
+        harness,
+        message: message.into(),
+    }
+}
+
+pub(crate) fn protocol(harness: HarnessKind, message: impl Into<String>) -> HarnessError {
+    HarnessError::Protocol {
+        harness,
+        message: message.into(),
+    }
+}
+
+/// Reads the next JSON line, skipping blank and non-JSON lines.
+async fn next_json(
+    harness: HarnessKind,
+    lines: &mut Lines<BufReader<ChildStdout>>,
+) -> Result<Value, HarnessError> {
+    loop {
+        let line = lines
+            .next_line()
+            .await
+            .map_err(|error| transport(harness, format!("could not read the CLI: {error}")))?
+            .ok_or_else(|| transport(harness, "the CLI exited before it listed its models"))?;
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(line) {
+            return Ok(value);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Claude Code
+// ---------------------------------------------------------------------------
+
+const CLAUDE_REQUEST_ID: &str = "rein-models";
+
+/// `claude -p` flags shared by every model probe.
+pub(crate) const CLAUDE_PROBE_ARGS: &[&str] = &[
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
+];
+
+/// Keeps a probe from running the person's customizations.
+///
+/// A plain `claude -p` session fires the user's `SessionStart` hooks (and
+/// loads plugins and MCP servers) before it answers `initialize`, so every
+/// model refresh would run them. `--safe-mode` (Claude Code 2.1.3xx) turns
+/// off hooks, plugins, MCP servers, CLAUDE.md and the like while auth and
+/// model selection work normally; checked on 2.1.332, the model list is
+/// identical with and without it and no hook runs. `--bare` would also skip
+/// hooks, but it never reads OAuth or the keychain, so a signed-in account
+/// would list nothing. `--no-session-persistence` keeps the throwaway
+/// session out of `claude --resume`.
+pub(crate) const CLAUDE_SAFE_MODE: &str = "--safe-mode";
+
+/// Flags an older Claude Code may not know; the probe drops one only when
+/// the CLI names it in an unknown-option error.
+const CLAUDE_OPTIONAL_FLAGS: &[&str] = &[CLAUDE_SAFE_MODE, "--no-session-persistence"];
+
+/// Lists Claude Code's models through the SDK `initialize` control request.
+///
+/// A CLI too old for `--safe-mode` (or `--no-session-persistence`) exits
+/// with an unknown-option error; only then does the probe retry without
+/// that flag. Any other early exit is reported with the CLI's stderr, never
+/// retried: a retry without `--safe-mode` would run the person's hooks.
+pub(crate) async fn probe_claude(
+    program: &Path,
+    scrubbed: &[&str],
+) -> Result<Vec<HarnessModel>, HarnessError> {
+    let harness = HarnessKind::ClaudeCode;
+    with_deadline(harness, PROBE_TIMEOUT, async {
+        let mut args: Vec<&str> = CLAUDE_PROBE_ARGS.to_vec();
+        args.push(CLAUDE_SAFE_MODE);
+        loop {
+            match claude_initialize(program, scrubbed, &args).await {
+                Err(ProbeFailure::ExitedEarly { stderr }) => {
+                    if !drop_rejected_flag(&mut args, &stderr) {
+                        return Err(with_stderr(
+                            transport(harness, "the CLI exited before it listed its models"),
+                            &stderr,
+                        ));
+                    }
+                }
+                Err(ProbeFailure::Failed(error)) => return Err(error),
+                Ok(models) => return Ok(models),
+            }
+        }
+    })
+    .await
+}
+
+/// Drops the optional probe flag an older Claude Code rejected, from its
+/// unknown-option error. `false` when the exit was about anything else, which
+/// is never retried: a retry without `--safe-mode` would run the person's
+/// hooks.
+pub(crate) fn drop_rejected_flag(args: &mut Vec<&str>, stderr: &str) -> bool {
+    let rejected = rejected_option(stderr).and_then(|flag| {
+        CLAUDE_OPTIONAL_FLAGS
+            .iter()
+            .copied()
+            .find(|known| *known == flag && args.contains(known))
+    });
+    let Some(flag) = rejected else {
+        return false;
+    };
+    tracing::debug!(flag, "claude rejected a probe flag; probing without it");
+    args.retain(|arg| *arg != flag);
+    true
+}
+
+/// The option a CLI rejected, from an `unknown option '--flag'` error
+/// (Commander's wording, which Claude Code uses).
+pub fn rejected_option(stderr: &str) -> Option<&str> {
+    let lower = stderr.to_ascii_lowercase();
+    let at = lower.find("unknown option")? + "unknown option".len();
+    let rest = stderr[at..]
+        .trim_start()
+        .trim_start_matches(['\'', '"', '`']);
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .unwrap_or(rest.len());
+    Some(&rest[..end]).filter(|flag| flag.starts_with("--"))
+}
+
+/// Why one Claude probe attempt failed.
+enum ProbeFailure {
+    /// The CLI closed stdout without answering; its stderr says why.
+    ExitedEarly { stderr: String },
+    /// Any other failure, already described.
+    Failed(HarnessError),
+}
+
+async fn claude_initialize(
+    program: &Path,
+    scrubbed: &[&str],
+    args: &[&str],
+) -> Result<Vec<HarnessModel>, ProbeFailure> {
+    let harness = HarnessKind::ClaudeCode;
+    let mut child = ProbeChild::spawn(
+        program,
+        args,
+        scrubbed,
+        &[("CLAUDE_CODE_ENTRYPOINT", "rein")],
+    )
+    .map_err(|error| ProbeFailure::Failed(spawn_error(harness, program, error)))?;
+    match claude_exchange(&mut child).await {
+        Ok(models) => Ok(models),
+        Err(None) => Err(ProbeFailure::ExitedEarly {
+            stderr: child.stderr().await,
+        }),
+        Err(Some(error)) => Err(ProbeFailure::Failed(child.describe(error).await)),
+    }
+}
+
+/// Sends `initialize` and reads its reply. `Err(None)` is an early exit.
+async fn claude_exchange(
+    child: &mut ProbeChild,
+) -> Result<Vec<HarnessModel>, Option<HarnessError>> {
+    let harness = HarnessKind::ClaudeCode;
+    let mut lines = child
+        .take_stdout()
+        .ok_or_else(|| Some(transport(harness, "the CLI has no stdout")))?;
+    // A CLI that rejects a flag may exit before reading stdin; that is
+    // an early exit, not a write failure.
+    let written = child
+        .write_line(&json!({
+            "type": "control_request",
+            "request_id": CLAUDE_REQUEST_ID,
+            "request": {"subtype": "initialize"},
+        }))
+        .await;
+    loop {
+        let line = lines.next_line().await.map_err(|error| {
+            Some(transport(
+                harness,
+                format!("could not read the CLI: {error}"),
+            ))
+        })?;
+        let Some(line) = line else {
+            return Err(None);
+        };
+        if let Err(error) = &written {
+            return Err(Some(transport(
+                harness,
+                format!("could not write to the CLI: {error}"),
+            )));
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if let Some(result) = parse_claude_initialize(&value, CLAUDE_REQUEST_ID) {
+            return result.map_err(|message| Some(protocol(harness, message)));
+        }
+    }
+}
+
+/// Reads the model list from Claude Code's `initialize` control response.
+///
+/// Returns `None` for any other line. The `default` entry is Claude Code's
+/// alias for "whatever this user's settings choose". It is kept first (id
+/// `default`, its own display name) and marked `is_default`: a thread on it
+/// runs without `--model`, so the person's configured model stays in charge.
+/// Its `resolvedModel` only reflects the CLI's built-in pick, not the
+/// person's settings, so marking the concrete model it names instead would
+/// pass `--model` and override their configuration. A reply without the
+/// alias still gets one (plain "Default"). Every concrete entry stays
+/// selectable and unmarked.
+pub fn parse_claude_initialize(
+    value: &Value,
+    request_id: &str,
+) -> Option<Result<Vec<HarnessModel>, String>> {
+    if value.get("type").and_then(Value::as_str) != Some("control_response") {
+        return None;
+    }
+    let response = value.get("response")?;
+    if response.get("request_id").and_then(Value::as_str) != Some(request_id) {
+        return None;
+    }
+    if response.get("subtype").and_then(Value::as_str) == Some("error") {
+        let message = response
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("the initialize request failed");
+        return Some(Err(message.to_owned()));
+    }
+    let Some(models) = response
+        .get("response")
+        .and_then(|inner| inner.get("models"))
+        .and_then(Value::as_array)
+    else {
+        return Some(Err("the initialize reply carried no model list".into()));
+    };
+    // `clean` drops the alias (a placeholder id) along with duplicates.
+    let listed = clean(models.iter().filter_map(|entry| {
+        let id = text(entry, "value")?;
+        Some(HarnessModel {
+            id,
+            display_name: text(entry, "displayName"),
+            description: text(entry, "description"),
+            is_default: false,
+            efforts: claude_efforts(entry),
+            effort_unsupported: claude_effort_unsupported(entry),
+        })
+    }));
+    let alias = models
+        .iter()
+        .find(|entry| text(entry, "value").is_some_and(|id| is_default_placeholder(&id)));
+    let mut models = with_default_alias(listed, None);
+    if let Some(entry) = alias {
+        // Claude Code names its own alias (for example "Default
+        // (recommended)"); keep its label.
+        if let Some(name) = text(entry, "displayName") {
+            models[0].display_name = Some(name);
+        }
+        models[0].description = text(entry, "description");
+        models[0].efforts = claude_efforts(entry);
+        models[0].effort_unsupported = claude_effort_unsupported(entry);
+    }
+    Some(Ok(models))
+}
+
+/// The effort levels one Claude Code model entry reports.
+///
+/// An entry that says it has no effort control (`supportsEffort: false`)
+/// offers none, whatever else it lists.
+fn claude_efforts(entry: &Value) -> Vec<String> {
+    if claude_effort_unsupported(entry) {
+        return Vec::new();
+    }
+    strings(entry.get("supportedEffortLevels"))
+}
+
+/// Whether one Claude Code model entry says it has no effort control.
+fn claude_effort_unsupported(entry: &Value) -> bool {
+    entry.get("supportsEffort").and_then(Value::as_bool) == Some(false)
+}
+
+// ---------------------------------------------------------------------------
+// Codex
+// ---------------------------------------------------------------------------
+
+/// Lists Codex's models through `app-server`'s `model/list`.
+///
+/// `model/list` marks Codex's built-in default with `isDefault` even when the
+/// person's `config.toml` sets another `model` (checked on codex-cli 0.172),
+/// so the probe also asks the app-server's `config/read` for the configured
+/// model to label the `default` alias with. The config read is best effort
+/// and short ([`CODEX_CONFIG_TIMEOUT`]): if it fails or is slow, the list
+/// keeps a plain "Default" entry.
+pub(crate) async fn probe_codex(
+    program: &Path,
+    scrubbed: &[&str],
+) -> Result<Vec<HarnessModel>, HarnessError> {
+    let harness = HarnessKind::Codex;
+    with_deadline(harness, PROBE_TIMEOUT, async {
+        let mut child = ProbeChild::spawn(program, &["app-server"], scrubbed, &[])
+            .map_err(|error| spawn_error(harness, program, error))?;
+        match codex_exchange(&mut child).await {
+            Ok(models) => Ok(models),
+            Err(error) => Err(child.describe(error).await),
+        }
+    })
+    .await
+}
+
+/// Initializes the app-server, pages through `model/list` and reads the
+/// configured model.
+async fn codex_exchange(child: &mut ProbeChild) -> Result<Vec<HarnessModel>, HarnessError> {
+    let harness = HarnessKind::Codex;
+    let mut lines = child
+        .take_stdout()
+        .ok_or_else(|| transport(harness, "the CLI has no stdout"))?;
+    let write_error =
+        |error: std::io::Error| transport(harness, format!("could not write: {error}"));
+
+    child
+        .write_line(&json!({
+            "method": "initialize",
+            "id": 0,
+            "params": {"clientInfo": {"name": "rein", "version": env!("CARGO_PKG_VERSION")}},
+        }))
+        .await
+        .map_err(write_error)?;
+    codex_result(harness, &mut lines, 0).await?;
+    child
+        .write_line(&json!({"method": "initialized"}))
+        .await
+        .map_err(write_error)?;
+
+    let mut models = Vec::new();
+    let mut cursor: Option<String> = None;
+    for page in 1..=MAX_CODEX_PAGES {
+        let mut params = json!({});
+        if let Some(cursor) = &cursor {
+            params["cursor"] = Value::String(cursor.clone());
+        }
+        let id = page as u64;
+        child
+            .write_line(&json!({"method": "model/list", "id": id, "params": params}))
+            .await
+            .map_err(write_error)?;
+        let result = codex_result(harness, &mut lines, id).await?;
+        let (entries, next) = parse_codex_models(&result);
+        models.extend(entries);
+        match next {
+            Some(next) if Some(&next) != cursor.as_ref() => cursor = Some(next),
+            _ => break,
+        }
+    }
+    let models = clean(models);
+    let config_id = MAX_CODEX_PAGES as u64 + 1;
+    let config = tokio::time::timeout(CODEX_CONFIG_TIMEOUT, async {
+        child
+            .write_line(&json!({"method": "config/read", "id": config_id, "params": {}}))
+            .await
+            .map_err(write_error)?;
+        codex_result(harness, &mut lines, config_id).await
+    })
+    .await;
+    let resolves_to = match config {
+        Ok(Ok(result)) => codex_resolved_model(&models, &result),
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "codex config/read failed; the default stays unlabelled");
+            None
+        }
+        Err(_) => {
+            tracing::debug!("codex config/read timed out; the default stays unlabelled");
+            None
+        }
+    };
+    Ok(with_default_alias(models, resolves_to.as_deref()))
+}
+
+/// How long the best-effort Codex `config/read` may take.
+const CODEX_CONFIG_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Waits for the JSON-RPC response with `id`, skipping notifications.
+pub(crate) async fn codex_result(
+    harness: HarnessKind,
+    lines: &mut Lines<BufReader<ChildStdout>>,
+    id: u64,
+) -> Result<Value, HarnessError> {
+    loop {
+        let value = next_json(harness, lines).await?;
+        if value.get("id").and_then(Value::as_u64) != Some(id) {
+            continue;
+        }
+        if let Some(error) = value.get("error") {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("the request failed");
+            return Err(protocol(harness, message.to_owned()));
+        }
+        return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+    }
+}
+
+/// Reads one `model/list` page: visible models and the next cursor.
+///
+/// `hidden` models are skipped; `isDefault` marks the CLI's own default.
+pub fn parse_codex_models(result: &Value) -> (Vec<HarnessModel>, Option<String>) {
+    let models = result
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|data| {
+            data.iter()
+                .filter(|entry| entry.get("hidden").and_then(Value::as_bool) != Some(true))
+                .filter_map(|entry| {
+                    let id = text(entry, "model").or_else(|| text(entry, "id"))?;
+                    Some(HarnessModel {
+                        id,
+                        display_name: text(entry, "displayName"),
+                        description: text(entry, "description"),
+                        is_default: entry.get("isDefault").and_then(Value::as_bool) == Some(true),
+                        efforts: codex_efforts(entry),
+                        effort_unsupported: false,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let next = text(result, "nextCursor");
+    (models, next)
+}
+
+/// The reasoning efforts one Codex `model/list` entry supports, in order.
+///
+/// Each entry is `{reasoningEffort, description}`; a bare string is read too.
+fn codex_efforts(entry: &Value) -> Vec<String> {
+    let mut seen = HashSet::new();
+    entry
+        .get("supportedReasoningEfforts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|effort| {
+            effort
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| text(effort, "reasoningEffort"))
+        })
+        .map(|effort| effort.trim().to_owned())
+        .filter(|effort| !effort.is_empty() && seen.insert(effort.clone()))
+        .collect()
+}
+
+/// The `model` the person configured for Codex, from `config/read`.
+pub fn codex_config_model(result: &Value) -> Option<String> {
+    result
+        .get("config")
+        .and_then(|config| text(config, "model"))
+        .filter(|model| !is_default_placeholder(model))
+}
+
+/// What Codex runs with no `--model`, given a successful `config/read`:
+/// the configured `model`, else the list's own `isDefault` entry.
+pub fn codex_resolved_model(models: &[HarnessModel], config: &Value) -> Option<String> {
+    codex_config_model(config).or_else(|| {
+        models
+            .iter()
+            .find(|model| model.is_default)
+            .map(|model| model.id.clone())
+    })
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode
+// ---------------------------------------------------------------------------
+
+/// Lists OpenCode's models with `opencode models`.
+///
+/// `opencode models` has no default marker, so `opencode debug config` runs
+/// alongside it and labels the `default` alias with the configured `model`.
+/// The config read is best effort: if it fails, is slow or sets no model,
+/// the alias is a plain "Default" (OpenCode then picks its own).
+pub(crate) async fn probe_opencode(
+    program: &Path,
+    scrubbed: &[&str],
+) -> Result<Vec<HarnessModel>, HarnessError> {
+    let harness = HarnessKind::Opencode;
+    with_deadline(harness, PROBE_TIMEOUT, async {
+        let (listed, configured) = tokio::join!(
+            opencode_output(harness, program, &["models"], scrubbed),
+            tokio::time::timeout(
+                OPENCODE_CONFIG_TIMEOUT,
+                opencode_output(harness, program, &["debug", "config"], scrubbed),
+            ),
+        );
+        let (output, status, stderr) = listed?;
+        let models = parse_opencode_models(&output);
+        if !status.success() && models.is_empty() {
+            return Err(with_stderr(
+                protocol(harness, format!("`opencode models` exited with {status}")),
+                &stderr,
+            ));
+        }
+        let configured = match configured {
+            Ok(Ok((output, status, _))) if status.success() => opencode_config_model(&output),
+            _ => None,
+        };
+        Ok(with_default_alias(models, configured.as_deref()))
+    })
+    .await
+}
+
+/// How long the best-effort `opencode debug config` read may take.
+const OPENCODE_CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Runs one `opencode` subcommand to completion and returns its stdout,
+/// exit status and stderr.
+async fn opencode_output(
+    harness: HarnessKind,
+    program: &Path,
+    args: &[&str],
+    scrubbed: &[&str],
+) -> Result<(String, std::process::ExitStatus, String), HarnessError> {
+    let mut child = ProbeChild::spawn(program, args, scrubbed, &[])
+        .map_err(|error| spawn_error(harness, program, error))?;
+    // Nothing is written; closing stdin keeps a prompt from waiting.
+    drop(child.child.stdin.take());
+    let mut lines = child
+        .take_stdout()
+        .ok_or_else(|| transport(harness, "the CLI has no stdout"))?;
+    let mut output = String::new();
+    while let Some(line) = lines
+        .next_line()
+        .await
+        .map_err(|error| transport(harness, format!("could not read the CLI: {error}")))?
+    {
+        output.push_str(&line);
+        output.push('\n');
+    }
+    let status = child
+        .child
+        .wait()
+        .await
+        .map_err(|error| transport(harness, format!("could not wait for the CLI: {error}")))?;
+    let stderr = child.stderr().await;
+    Ok((output, status, stderr))
+}
+
+/// The `model` OpenCode is configured to use, from `opencode debug config`.
+///
+/// The output is a JSON array of config sources in load order; a later
+/// source overrides an earlier one, so the last `model` wins.
+pub fn opencode_config_model(output: &str) -> Option<String> {
+    let start = output.find('[')?;
+    let sources: Value = serde_json::from_str(output[start..].trim()).ok()?;
+    sources
+        .as_array()?
+        .iter()
+        .filter_map(|source| source.get("info").and_then(|info| text(info, "model")))
+        .next_back()
+}
+
+/// Reads `opencode models` output: one `provider/model` per line.
+///
+/// Anything that is not a single `provider/model` token (banners, colour
+/// codes, warnings) is ignored.
+pub fn parse_opencode_models(output: &str) -> Vec<HarnessModel> {
+    let models = output.lines().filter_map(|line| {
+        let line = strip_ansi(line);
+        let line = line.trim();
+        let (provider, model) = line.split_once('/')?;
+        if provider.is_empty()
+            || model.is_empty()
+            || line.chars().any(char::is_whitespace)
+            || !provider
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return None;
+        }
+        Some(HarnessModel {
+            id: line.to_owned(),
+            display_name: None,
+            description: None,
+            is_default: false,
+            efforts: Vec::new(),
+            effort_unsupported: false,
+        })
+    });
+    clean(models)
+}
+
+fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(character);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity (ACP)
+// ---------------------------------------------------------------------------
+
+/// Turns an ACP session's model list into harness models.
+///
+/// The `default` alias comes first, labelled with the session's
+/// `currentModelId` (the model a new session starts on). A thread on it
+/// never calls `session/set_model`.
+pub fn acp_models(models: &[crate::acp::AcpModel], current: Option<&str>) -> Vec<HarnessModel> {
+    let listed = clean(models.iter().map(|model| HarnessModel {
+        id: model.model_id.clone(),
+        display_name: Some(model.name.clone()).filter(|name| !name.trim().is_empty()),
+        description: model.description.clone(),
+        is_default: false,
+        efforts: Vec::new(),
+        effort_unsupported: false,
+    }));
+    with_default_alias(listed, current.filter(|id| !is_default_placeholder(id)))
+}
+
+/// A configured ACP agent's list, from the models its last probe advertised.
+///
+/// It starts on the same `default` alias (the generic ACP adapter never calls
+/// `session/set_model` for it), so a thread follows the agent's own
+/// configuration unless the person picks a concrete model.
+///
+/// `efforts` are the thinking levels the probe's session offered. They
+/// describe the session's default model, so they go on the alias only; the
+/// agent said nothing about the other models' levels.
+pub fn agent_models(
+    models: &[rein_protocol::AcpAgentModel],
+    efforts: &[String],
+) -> Vec<HarnessModel> {
+    let listed = clean(models.iter().map(|model| HarnessModel {
+        id: model.id.clone(),
+        display_name: Some(model.name.clone()).filter(|name| !name.trim().is_empty()),
+        description: None,
+        is_default: false,
+        efforts: Vec::new(),
+        effort_unsupported: false,
+    }));
+    let mut models = with_default_alias(listed, None);
+    models[0].efforts = efforts
+        .iter()
+        .map(|effort| effort.trim())
+        .filter(|effort| !effort.is_empty())
+        .map(str::to_owned)
+        .collect();
+    models
+}
+
+// ---------------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------------
+
+/// The model id that means "run the harness on its own configuration": every
+/// adapter passes no model flag, variable or ACP `session/set_model` for it.
+pub const DEFAULT_MODEL_ALIAS: &str = "default";
+
+/// Puts the `default` alias first, as the only entry marked `is_default`.
+///
+/// It is labelled "Default (<model>)" when `resolves_to` names what the
+/// harness would run now (by its listed display name when there is one),
+/// else plain "Default".
+pub fn with_default_alias(
+    mut models: Vec<HarnessModel>,
+    resolves_to: Option<&str>,
+) -> Vec<HarnessModel> {
+    let resolved = resolves_to.map(str::trim).filter(|id| !id.is_empty());
+    let target = resolved.and_then(|id| models.iter().find(|model| model.id == id));
+    let label = match resolved {
+        Some(id) => {
+            let name = target
+                .and_then(|model| model.display_name.as_deref())
+                .unwrap_or(id);
+            format!("Default ({name})")
+        }
+        None => "Default".to_owned(),
+    };
+    // The alias runs the model it resolves to, so it takes that model's
+    // effort levels (or its lack of an effort control) when the CLI names it.
+    let efforts = target
+        .map(|model| model.efforts.clone())
+        .unwrap_or_default();
+    let effort_unsupported = target.is_some_and(|model| model.effort_unsupported);
+    for model in &mut models {
+        model.is_default = false;
+    }
+    models.insert(
+        0,
+        HarnessModel {
+            id: DEFAULT_MODEL_ALIAS.into(),
+            display_name: Some(label),
+            description: None,
+            is_default: true,
+            efforts,
+            effort_unsupported,
+        },
+    );
+    models
+}
+
+/// Whether a model id is a placeholder for "the CLI's own default".
+pub fn is_default_placeholder(id: &str) -> bool {
+    let id = id.trim();
+    id.is_empty() || id.eq_ignore_ascii_case("default")
+}
+
+/// Drops placeholders and duplicates, keeping the source order, and keeps at
+/// most one `is_default` mark (the first).
+fn clean(models: impl IntoIterator<Item = HarnessModel>) -> Vec<HarnessModel> {
+    let mut seen = HashSet::new();
+    let mut marked = false;
+    models
+        .into_iter()
+        .filter(|model| !is_default_placeholder(&model.id))
+        .filter(|model| seen.insert(model.id.clone()))
+        .map(|mut model| {
+            model.is_default = model.is_default && !std::mem::replace(&mut marked, true);
+            model
+        })
+        .collect()
+}
+
+/// A JSON array of strings, trimmed, without blanks or repeats.
+fn strings(value: Option<&Value>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|item| !item.is_empty() && seen.insert((*item).to_owned()))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn text(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn claude_reply(models: Value) -> Value {
+        json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": "r1",
+                "response": {"models": models}
+            }
+        })
+    }
+
+    fn defaults(models: &[HarnessModel]) -> Vec<&str> {
+        models
+            .iter()
+            .filter(|model| model.is_default)
+            .map(|model| model.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn claude_keeps_its_default_alias_first_and_marks_only_it() {
+        let value = claude_reply(json!([
+            {"value": "default", "resolvedModel": "claude-sonnet-5-5",
+             "displayName": "Default (recommended)", "description": "Use your settings"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus",
+             "description": "Opus 5.5"},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet"},
+            {"value": "sonnet", "displayName": "Duplicate"}
+        ]));
+        let models = parse_claude_initialize(&value, "r1")
+            .expect("matched")
+            .expect("models");
+        let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["default", "opus", "sonnet"]);
+        assert_eq!(
+            models[0].display_name.as_deref(),
+            Some("Default (recommended)")
+        );
+        assert_eq!(models[1].display_name.as_deref(), Some("Opus"));
+        assert_eq!(models[1].description.as_deref(), Some("Opus 5.5"));
+        // The model the alias resolves to today stays unmarked: picking it
+        // would pass `--model` and override the person's own settings.
+        assert_eq!(defaults(&models), ["default"]);
+    }
+
+    #[test]
+    fn claude_without_an_alias_still_gets_a_plain_default() {
+        let value = claude_reply(json!([{"value": "opus"}, {"value": "sonnet"}]));
+        let models = parse_claude_initialize(&value, "r1")
+            .expect("matched")
+            .expect("models");
+        let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["default", "opus", "sonnet"]);
+        assert_eq!(models[0].display_name.as_deref(), Some("Default"));
+        assert_eq!(defaults(&models), ["default"]);
+    }
+
+    #[test]
+    fn claude_ignores_other_lines_and_reports_errors() {
+        assert!(parse_claude_initialize(&json!({"type": "system"}), "r1").is_none());
+        let other = json!({"type": "control_response", "response": {"request_id": "r2"}});
+        assert!(parse_claude_initialize(&other, "r1").is_none());
+        let failed = json!({"type": "control_response",
+            "response": {"subtype": "error", "request_id": "r1", "error": "nope"}});
+        assert_eq!(
+            parse_claude_initialize(&failed, "r1").expect("matched"),
+            Err("nope".into())
+        );
+    }
+
+    #[test]
+    fn codex_skips_hidden_models_and_marks_its_default() {
+        let result = json!({
+            "data": [
+                {"id": "gpt-6.2-sol", "model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol",
+                 "description": "Fast", "hidden": false, "isDefault": true},
+                {"id": "secret", "model": "secret", "hidden": true},
+                {"id": "gpt-6.2-astra", "model": "gpt-6.2-astra", "isDefault": false}
+            ],
+            "nextCursor": "page-2"
+        });
+        let (models, next) = parse_codex_models(&result);
+        let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["gpt-6.2-sol", "gpt-6.2-astra"]);
+        assert_eq!(models[0].display_name.as_deref(), Some("GPT-6.2-Sol"));
+        assert_eq!(defaults(&models), ["gpt-6.2-sol"]);
+        assert_eq!(next.as_deref(), Some("page-2"));
+        let (_, next) = parse_codex_models(&json!({"data": []}));
+        assert!(next.is_none());
+    }
+
+    fn labels(models: &[HarnessModel]) -> Vec<(&str, Option<&str>, bool)> {
+        models
+            .iter()
+            .map(|model| {
+                (
+                    model.id.as_str(),
+                    model.display_name.as_deref(),
+                    model.is_default,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn codex_labels_its_default_alias_with_the_configured_model() {
+        let (listed, _) = parse_codex_models(&json!({"data": [
+            {"model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true},
+            {"model": "gpt-6.1-terra", "isDefault": false}
+        ]}));
+        let alias = |config: Value| {
+            let resolves_to = codex_resolved_model(&listed, &config);
+            with_default_alias(listed.clone(), resolves_to.as_deref())
+        };
+
+        // Configured: the alias names it, and no concrete entry is marked.
+        let models = alias(json!({"config": {"model": "gpt-6.1-terra"}, "origins": {}}));
+        assert_eq!(
+            labels(&models),
+            [
+                ("default", Some("Default (gpt-6.1-terra)"), true),
+                ("gpt-6.2-sol", Some("GPT-6.2-Sol"), false),
+                ("gpt-6.1-terra", None, false),
+            ]
+        );
+
+        // Unset: Codex runs its own `isDefault` pick.
+        let models = alias(json!({"config": {"model": null}}));
+        assert_eq!(
+            models[0].display_name.as_deref(),
+            Some("Default (GPT-6.2-Sol)")
+        );
+        assert_eq!(defaults(&models), ["default"]);
+
+        // Configured but not listed: named on the alias, not added.
+        let models = alias(json!({"config": {"model": "my-local-model"}}));
+        assert_eq!(
+            models[0].display_name.as_deref(),
+            Some("Default (my-local-model)")
+        );
+        assert_eq!(models.len(), 3);
+    }
+
+    #[test]
+    fn each_model_carries_the_effort_levels_its_cli_reports() {
+        let value = claude_reply(json!([
+            {"value": "default", "displayName": "Default (recommended)",
+             "supportsEffort": true, "supportedEffortLevels": ["low", "high", "low", " "]},
+            {"value": "big", "supportsEffort": true, "supportedEffortLevels": ["low", "max"]},
+            {"value": "plain", "supportsEffort": false, "supportedEffortLevels": ["low"]},
+            {"value": "unsaid"}
+        ]));
+        let models = parse_claude_initialize(&value, "r1")
+            .expect("matched")
+            .expect("models");
+        let efforts: Vec<(&str, Vec<&str>)> = models
+            .iter()
+            .map(|model| {
+                (
+                    model.id.as_str(),
+                    model.efforts.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            efforts,
+            [
+                ("default", vec!["low", "high"]),
+                ("big", vec!["low", "max"]),
+                ("plain", vec![]),
+                ("unsaid", vec![]),
+            ]
+        );
+        // Only the model that said it has no effort control is marked: one
+        // that said nothing about it keeps the harness's own levels.
+        let unsupported: Vec<&str> = models
+            .iter()
+            .filter(|model| model.effort_unsupported)
+            .map(|model| model.id.as_str())
+            .collect();
+        assert_eq!(unsupported, ["plain"]);
+
+        // The alias carries its model's answer too.
+        let value = claude_reply(json!([
+            {"value": "default", "displayName": "Default", "supportsEffort": false}
+        ]));
+        let models = parse_claude_initialize(&value, "r1")
+            .expect("matched")
+            .expect("models");
+        assert!(models[0].effort_unsupported);
+        let resolved = with_default_alias(
+            vec![HarnessModel {
+                id: "plain".into(),
+                display_name: None,
+                description: None,
+                is_default: false,
+                efforts: Vec::new(),
+                effort_unsupported: true,
+            }],
+            Some("plain"),
+        );
+        assert!(resolved[0].effort_unsupported);
+        // A false answer is not written, so older readers see the old shape.
+        let encoded = serde_json::to_value(&resolved[1]).expect("encode");
+        assert_eq!(encoded["effort_unsupported"], true);
+        let encoded = serde_json::to_value(&models[0]).expect("encode");
+        assert_eq!(encoded["effort_unsupported"], true);
+        let plain = with_default_alias(Vec::new(), None);
+        let encoded = serde_json::to_value(&plain[0]).expect("encode");
+        assert!(encoded.get("effort_unsupported").is_none());
+
+        let (listed, _) = parse_codex_models(&json!({"data": [
+            {"model": "m1", "isDefault": true, "supportedReasoningEfforts": [
+                {"reasoningEffort": "low", "description": "Fast"},
+                {"reasoningEffort": "ultra"}
+            ]},
+            {"model": "m2", "supportedReasoningEfforts": ["medium"]},
+            {"model": "m3"}
+        ]}));
+        assert_eq!(listed[0].efforts, ["low", "ultra"]);
+        assert_eq!(listed[1].efforts, ["medium"]);
+        assert!(listed[2].efforts.is_empty());
+
+        // The alias runs the model it resolves to, so it offers its efforts;
+        // an unknown resolution offers none.
+        let models = with_default_alias(listed.clone(), Some("m1"));
+        assert_eq!(models[0].efforts, ["low", "ultra"]);
+        assert!(with_default_alias(listed, None)[0].efforts.is_empty());
+    }
+
+    #[test]
+    fn a_configured_agent_starts_on_the_default_alias() {
+        let models = agent_models(
+            [
+                rein_protocol::AcpAgentModel {
+                    id: "one".into(),
+                    name: "One".into(),
+                },
+                rein_protocol::AcpAgentModel {
+                    id: "default".into(),
+                    name: "Default".into(),
+                },
+                rein_protocol::AcpAgentModel {
+                    id: "two".into(),
+                    name: " ".into(),
+                },
+            ]
+            .as_slice(),
+            &["low".to_owned(), " ".to_owned(), "high".to_owned()],
+        );
+        assert_eq!(
+            labels(&models),
+            [
+                ("default", Some("Default"), true),
+                ("one", Some("One"), false),
+                ("two", None, false),
+            ]
+        );
+        // The probe's levels describe the session's default model only.
+        assert_eq!(models[0].efforts, ["low", "high"]);
+        assert!(models[1].efforts.is_empty());
+        assert!(models[2].efforts.is_empty());
+    }
+
+    #[test]
+    fn a_default_alias_with_nothing_known_is_plain() {
+        let models = with_default_alias(parse_opencode_models("a/one\nb/two\n"), None);
+        assert_eq!(
+            labels(&models),
+            [
+                ("default", Some("Default"), true),
+                ("a/one", None, false),
+                ("b/two", None, false),
+            ]
+        );
+        let models = with_default_alias(parse_opencode_models("a/one\n"), Some("a/one"));
+        assert_eq!(models[0].display_name.as_deref(), Some("Default (a/one)"));
+    }
+
+    #[test]
+    fn opencode_reads_one_provider_model_per_line() {
+        let output = "\u{1b}[2mwarning: something\u{1b}[0m\n\
+                      cliproxy/deepseek-v4.1-flash\n\
+                      \n\
+                      opencode-go/claude-haiku-5-5\n\
+                      not a model line\n\
+                      cliproxy/deepseek-v4.1-flash\n";
+        let ids: Vec<String> = parse_opencode_models(output)
+            .into_iter()
+            .map(|model| model.id)
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "cliproxy/deepseek-v4.1-flash",
+                "opencode-go/claude-haiku-5-5"
+            ]
+        );
+    }
+
+    #[test]
+    fn acp_models_keep_names_drop_placeholders_and_label_the_default_alias() {
+        let listed = [
+            crate::acp::AcpModel {
+                model_id: "gemini-3-pro".into(),
+                name: "Gemini 3 Pro".into(),
+                description: None,
+            },
+            crate::acp::AcpModel {
+                model_id: "default".into(),
+                name: "Default".into(),
+                description: None,
+            },
+            crate::acp::AcpModel {
+                model_id: "gemini-3-flash".into(),
+                name: "Gemini 3 Flash".into(),
+                description: None,
+            },
+        ];
+        let models = acp_models(&listed, Some("gemini-3-flash"));
+        assert_eq!(
+            labels(&models),
+            [
+                ("default", Some("Default (Gemini 3 Flash)"), true),
+                ("gemini-3-pro", Some("Gemini 3 Pro"), false),
+                ("gemini-3-flash", Some("Gemini 3 Flash"), false),
+            ]
+        );
+        let unknown = acp_models(&listed, None);
+        assert_eq!(unknown[0].display_name.as_deref(), Some("Default"));
+        assert_eq!(defaults(&unknown), ["default"]);
+    }
+
+    #[test]
+    fn opencode_takes_the_last_configured_model() {
+        let output = r#"[
+            {"type": "document", "path": "/home/u/.config/opencode/opencode.json",
+             "info": {"model": "cliproxy/glm-5.3-flash", "providers": {}}},
+            {"type": "directory", "path": "/home/u/.config/opencode"},
+            {"type": "document", "path": "/work/opencode.json",
+             "info": {"model": "opencode-go/claude-haiku-5-5"}}
+        ]"#;
+        assert_eq!(
+            opencode_config_model(output).as_deref(),
+            Some("opencode-go/claude-haiku-5-5")
+        );
+        let unset = r#"[{"type": "document", "path": "/x", "info": {"providers": {}}}]"#;
+        assert_eq!(opencode_config_model(unset), None);
+        assert_eq!(opencode_config_model("not json"), None);
+    }
+
+    #[test]
+    fn at_most_one_model_is_marked_default() {
+        let model = |id: &str| HarnessModel {
+            id: id.into(),
+            display_name: None,
+            description: None,
+            is_default: true,
+            efforts: Vec::new(),
+            effort_unsupported: false,
+        };
+        let models = clean([model("a"), model("b")]);
+        assert_eq!(defaults(&models), ["a"]);
+    }
+
+    #[test]
+    fn a_stderr_summary_is_short_and_carries_no_secrets() {
+        let stderr = "starting\n\n\u{1b}[31mAuthorization: Bearer abcDEF123456ghiJKL789012mno\u{1b}[0m\n\
+                      error: request failed api_key=sk-live-1234567890abcdef token: hunter2hunter2 \
+                      using ANTHROPIC_API_KEY sk-ant-api03-ZZZZZZZZZZZZ\n";
+        let summary = stderr_summary(stderr).expect("summary");
+        assert!(
+            !summary.contains("starting"),
+            "only the last two lines: {summary}"
+        );
+        for secret in ["abcDEF123456", "sk-live", "hunter2", "sk-ant"] {
+            assert!(!summary.contains(secret), "{secret} leaked: {summary}");
+        }
+        assert!(
+            summary.contains("Authorization: Bearer [redacted]"),
+            "{summary}"
+        );
+        assert!(summary.contains("api_key=[redacted]"), "{summary}");
+        assert!(summary.contains("error: request failed"), "{summary}");
+
+        let long = "x".repeat(1000);
+        let summary = stderr_summary(&long).expect("summary");
+        assert!(summary.chars().count() <= SUMMARY_LINE_CHARS + 1);
+        assert_eq!(stderr_summary(" \n\n"), None);
+        // Ordinary words, versions and paths survive.
+        assert_eq!(
+            stderr_summary("error: unknown option '--safe-mode' in /usr/bin/claude 2.1.3")
+                .as_deref(),
+            Some("error: unknown option '--safe-mode' in /usr/bin/claude 2.1.3")
+        );
+    }
+
+    #[test]
+    fn only_an_unknown_option_error_names_a_rejected_flag() {
+        assert_eq!(
+            rejected_option("error: unknown option '--safe-mode'\n"),
+            Some("--safe-mode")
+        );
+        assert_eq!(
+            rejected_option("Error: Unknown option \"--no-session-persistence\". Did you mean"),
+            Some("--no-session-persistence")
+        );
+        assert_eq!(rejected_option("Error: not logged in"), None);
+        assert_eq!(rejected_option("unknown option"), None);
+    }
+
+    /// A fake `claude` that logs each run's arguments to `runs` and then
+    /// runs `body`.
+    #[cfg(unix)]
+    fn fake_claude(dir: &Path, body: &str) -> PathBuf {
+        fake_cli(dir, "claude", body)
+    }
+
+    #[cfg(unix)]
+    fn fake_cli(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        let runs = dir.join("runs");
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", runs.display()),
+        )
+        .expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    #[cfg(unix)]
+    fn runs(dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(dir.join("runs"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_is_not_retried_without_safe_mode_after_any_other_exit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = fake_claude(
+            dir.path(),
+            "echo 'Error: settings.json is invalid (token=abc123secretabc123secret)' >&2\nexit 1",
+        );
+        let error = probe_claude(&program, &[]).await.expect_err("fails");
+        let message = error.to_string();
+        assert!(message.contains("settings.json is invalid"), "{message}");
+        assert!(!message.contains("abc123secret"), "{message}");
+        let runs = runs(dir.path());
+        assert_eq!(runs.len(), 1, "never retried: {runs:?}");
+        assert!(runs[0].contains("--safe-mode"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_drops_only_the_flag_an_older_cli_rejects() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = fake_claude(
+            dir.path(),
+            r#"case "$*" in *--safe-mode*) echo "error: unknown option '--safe-mode'" >&2; exit 1;; esac
+read line
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"rein-models","response":{"models":[{"value":"m1"}]}}}'"#,
+        );
+        let models = probe_claude(&program, &[]).await.expect("models");
+        assert_eq!(models[1].id, "m1");
+        let runs = runs(dir.path());
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!(!runs[1].contains("--safe-mode"));
+        assert!(runs[1].contains("--no-session-persistence"));
+    }
+
+    /// A Codex app-server that lists two models, then answers `config/read`
+    /// with `config_reply` (a shell line; `sleep` for never).
+    #[cfg(unix)]
+    fn fake_codex(dir: &Path, config_reply: &str) -> PathBuf {
+        let config_id = MAX_CODEX_PAGES + 1;
+        let config_reply = config_reply.replace("ID", &config_id.to_string());
+        fake_cli(
+            dir,
+            "codex",
+            &format!(
+                r#"read init
+echo '{{"id":0,"result":{{}}}}'
+read initialized
+read list
+echo '{{"id":1,"result":{{"data":[{{"model":"m1","isDefault":true}},{{"model":"m2"}}]}}}}'
+read config
+{config_reply}"#
+            ),
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_slow_or_failed_codex_config_read_keeps_the_list() {
+        for (reply, label) in [
+            ("sleep 30", "Default"),
+            (
+                r#"echo '{"id":ID,"error":{"message":"no config"}}'"#,
+                "Default",
+            ),
+            (
+                r#"echo '{"id":ID,"result":{"config":{"model":"m2"}}}'"#,
+                "Default (m2)",
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let program = fake_codex(dir.path(), reply);
+            let started = std::time::Instant::now();
+            let models = probe_codex(&program, &[]).await.expect("models");
+            assert!(
+                started.elapsed() < CODEX_CONFIG_TIMEOUT + Duration::from_secs(2),
+                "{reply}: took {:?}",
+                started.elapsed()
+            );
+            assert_eq!(
+                labels(&models),
+                [
+                    ("default", Some(label), true),
+                    ("m1", None, false),
+                    ("m2", None, false),
+                ],
+                "{reply}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_overruns_its_deadline_is_a_transport_error() {
+        let result = with_deadline(
+            HarnessKind::Codex,
+            Duration::from_millis(10),
+            std::future::pending(),
+        )
+        .await;
+        assert!(matches!(result, Err(HarnessError::Transport { .. })));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dropping_a_probe_kills_its_child() {
+        let child = ProbeChild::spawn(Path::new("sleep"), &["30"], &[], &[]).expect("spawn");
+        let pid = child.pid.expect("pid");
+        drop(child);
+        // A killed child is gone or a zombie awaiting tokio's orphan reaper.
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Err(_) => return,
+                Ok(stat) => {
+                    let state = stat
+                        .rsplit(')')
+                        .next()
+                        .and_then(|rest| rest.trim().chars().next());
+                    if state == Some('Z') {
+                        return;
+                    }
+                }
+            }
+        }
+        panic!("the probe child survived its drop");
+    }
+}

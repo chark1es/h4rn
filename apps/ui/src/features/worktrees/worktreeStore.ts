@@ -7,7 +7,7 @@ import type {
   WorktreeOrigin,
   WorktreeSettings,
 } from "@/gen";
-import type { H4rnClient } from "@/lib/client/client";
+import type { ReinClient } from "@/lib/client/client";
 import { toProtoError } from "@/lib/client/errors";
 import { formatList, i18n } from "@/lib/i18n";
 import { joinSentences } from "@/lib/i18n/sentences";
@@ -25,25 +25,25 @@ export type ClearOutcome = { removed: number; skipped: SkippedWorktree[]; bulk: 
  * and whether it is a Clear all (`bulk`): the daemon then never removes a
  * thread workspace among those paths, as for a clear with no paths.
  */
-export type ClearConfirmation = { client: H4rnClient; paths: string[]; bulk: boolean };
+export type ClearConfirmation = { client: ReinClient; paths: string[]; bulk: boolean };
 
 export type WorktreeState = {
   rows: TrackedWorktree[];
   /** The client that produced `rows`; a rebuilt client makes them stale. */
-  source: H4rnClient | null;
+  source: ReinClient | null;
   loaded: boolean;
   loading: boolean;
   clearing: boolean;
   error: ProtoError | null;
   outcome: ClearOutcome | null;
   /** The client whose request produced `outcome`; never offer it on another. */
-  outcomeSource: H4rnClient | null;
+  outcomeSource: ReinClient | null;
   /** Set when a clear request itself failed, as opposed to skipping entries. */
   clearError: string | null;
   /** This machine's defaults for new worktrees, once read. */
   settings: WorktreeSettings | null;
   /** The client that produced `settings`; null until loaded. */
-  settingsSource: H4rnClient | null;
+  settingsSource: ReinClient | null;
   settingsLoading: boolean;
   settingsSaving: boolean;
   settingsError: ProtoError | null;
@@ -113,7 +113,7 @@ export function worktreeOutcomeForClient(state: WorktreeState): ClearOutcome | n
  * pairing), so rows loaded through it describe another host. Clearing through
  * them would remove checkouts on the wrong machine.
  */
-export function worktreeClientCurrent(source: H4rnClient | null): boolean {
+export function worktreeClientCurrent(source: ReinClient | null): boolean {
   return source !== null && source === getClient();
 }
 
@@ -138,7 +138,7 @@ const ORIGIN_KEY = {
  * Where it came from, who used it, and anything worth knowing before removal.
  *
  * A missing directory means different things by origin: an owned subagent
- * checkout keeps its `h4rn/sa-*` branch, while any other origin is left only
+ * checkout keeps its `rein/sa-*` branch, while any other origin is left only
  * as a git registration. The daemon reports no branch when it knows the branch
  * is gone and only the registration remains, so a branch is never promised.
  */
@@ -167,7 +167,7 @@ export function clearableWorktrees(rows: TrackedWorktree[]): TrackedWorktree[] {
 
 /**
  * The daemon's skip reasons, grouped by whether "Remove anyway" can act on
- * them. Keep this in step with `crates/h4rn-daemon/src/worktrees/mod.rs`.
+ * them. Keep this in step with `crates/rein-daemon/src/worktrees/mod.rs`.
  */
 export const WORKTREE_SKIP_REASONS = {
   /** Force removes the checkout despite the work it holds. */
@@ -235,7 +235,7 @@ export function forceCanFix(reason: string): boolean {
  * What removing one row does, worded for a checkout that is there or gone.
  *
  * "Unmerged work" applies only to owned branches, which are the only branches
- * h4rn deletes; an unowned row can only lose uncommitted changes.
+ * rein deletes; an unowned row can only lose uncommitted changes.
  */
 export function removeDescription(row: TrackedWorktree): string {
   const sentences: string[] = [];
@@ -365,7 +365,7 @@ export async function loadWorktrees(): Promise<boolean> {
 export async function clearWorktrees(
   paths: string[],
   force = false,
-  expectedClient?: H4rnClient,
+  expectedClient?: ReinClient,
   bulk = false,
 ): Promise<void> {
   if (state.clearing) return;
@@ -463,7 +463,7 @@ export async function loadWorktreeSettings(): Promise<void> {
  */
 export async function saveWorktreeSettings(
   settings: WorktreeSettings,
-  expectedClient?: H4rnClient,
+  expectedClient?: ReinClient,
 ): Promise<boolean> {
   const client = getClient();
   if (

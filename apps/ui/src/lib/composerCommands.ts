@@ -1,11 +1,11 @@
 /**
- * The `/` menu's h4rn actions.
+ * The `/` menu's rein actions.
  *
  * These are the same store actions the command palette and the thread header
  * call; the menu never invents a command. On a phone the panel actions open
  * the phone panel sheet instead of a desktop tab, and the IDE action is left
  * out because the phone shell never renders that view. Harness slash commands
- * and skills are absent on purpose: h4rn does not expose a harness command
+ * and skills are absent on purpose: rein does not expose a harness command
  * surface to the UI, and it defines no invocation syntax of its own for skills.
  *
  * Labels and hints follow the active language. The English keywords stay, so

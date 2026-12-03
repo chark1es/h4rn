@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "default",
-  "description": "Default capability for the h4rn mobile shell.",
+  "description": "Default capability for the rein mobile shell.",
   "windows": ["main"],
   "permissions": [
     "core:default",

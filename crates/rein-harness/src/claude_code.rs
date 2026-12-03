@@ -1,0 +1,1880 @@
+//! The Claude Code adapter (ADR-005).
+//!
+//! # Transport
+//!
+//! One long-lived process per session:
+//!
+//! ```text
+//! claude -p --input-format stream-json --output-format stream-json \
+//!        --verbose --include-partial-messages [--model <m>] [--resume <id>] \
+//!        [--mcp-config <0600 tempfile> --strict-mcp-config] \
+//!        [--permission-mode <m>] [--permission-prompt-tool <mcp tool>]
+//! ```
+//!
+//! Answers arrive as newline-delimited JSON on stdout and are normalised by
+//! [`protocol::ClaudeStreamParser`]. User turns are written to stdin as
+//! `{"type":"user", ...}` stream-json frames; the process stays alive between
+//! turns, so no `--resume` is needed until the daemon restarts.
+//!
+//! # MCP injection
+//!
+//! The hub endpoint is written to a `0600` temp file that is deleted when the
+//! session shuts down. Only the `rein` entry is present and
+//! `--strict-mcp-config` keeps the user's own servers out (ADR-006). The
+//! bearer token is read from the `REIN_MCP_AUTH_TOKEN` (or
+//! `REIN_MCP_BEARER_TOKEN`) entry of [`SessionSpec::env_overrides`] and never
+//! appears in argv or the child's environment.
+//!
+//! # Approvals
+//!
+//! Claude Code in print mode has no interactive prompt of its own: anything
+//! that would prompt is auto-denied unless a permission-prompt tool is
+//! configured. The daemon therefore sets
+//! `REIN_CLAUDE_PERMISSION_PROMPT_TOOL=mcp__rein__approval_prompt` once the
+//! hub exposes that tool, which the CLI calls on the rein MCP server; the
+//! hub owns the pending approval, so [`HarnessSession::respond_approval`]
+//! reports `Unsupported` rather than pretending it can answer. Without the
+//! override, Claude auto-denies the action and the adapter reports the denied
+//! `ToolCall` plus a diagnostic, which is honest about what happened.
+//!
+//! # Interrupt and shutdown
+//!
+//! Interrupt uses the SDK control channel: `{"type":"control_request",
+//! "request":{"subtype":"interrupt"}}` on stdin, which the CLI acknowledges
+//! with a `control_response`. Shutdown closes stdin, sends `SIGTERM` to the
+//! child's process group, waits five seconds, then `SIGKILL`s the group. The
+//! child is spawned into its own process group so `Bash` tools die with it
+//! (ADR-021).
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use async_trait::async_trait;
+use base64::Engine as _;
+use futures::stream::{BoxStream, StreamExt};
+use rein_protocol::{
+    AgentState, ApprovalDecision, HarnessKind, RewindMethod, RuntimeMode, SessionRewind, TurnStatus,
+};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+
+use crate::{
+    AttachmentRef, Harness, HarnessError, HarnessEvent, HarnessInstall, HarnessSession,
+    SessionSpec, UserInput,
+};
+
+mod limit;
+pub(crate) mod process;
+mod protocol;
+
+pub use limit::{LimitSignal, detect_limit, parse_reset_time};
+pub use process::StderrRing;
+pub use protocol::{
+    ClaudeStreamParser, ControlReply, TurnReport, parse_control_response, state_for_tool,
+    tool_paths, tool_summary,
+};
+
+use process::{GroupSignal, signal_group};
+
+/// Extra environment key the daemon may set to give the MCP hub a bearer token.
+///
+/// It is consumed by the adapter and removed from the child's environment.
+pub const ENV_MCP_AUTH_TOKEN: &str = "REIN_MCP_AUTH_TOKEN";
+/// Alias for [`ENV_MCP_AUTH_TOKEN`].
+pub const ENV_MCP_BEARER_TOKEN: &str = "REIN_MCP_BEARER_TOKEN";
+/// Overrides `--permission-mode` (`manual`, `acceptEdits`, `plan`, ...).
+pub const ENV_PERMISSION_MODE: &str = "REIN_CLAUDE_PERMISSION_MODE";
+/// Names the MCP tool the CLI calls for permission prompts.
+pub const ENV_PERMISSION_PROMPT_TOOL: &str = "REIN_CLAUDE_PERMISSION_PROMPT_TOOL";
+/// Claude Code gateway base URL, **without** a trailing `/v1`.
+pub const ENV_ANTHROPIC_BASE_URL: &str = "ANTHROPIC_BASE_URL";
+/// Bearer token Claude Code sends to a gateway.
+pub const ENV_ANTHROPIC_AUTH_TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
+/// Main model id.
+pub const ENV_ANTHROPIC_MODEL: &str = "ANTHROPIC_MODEL";
+/// Small/fast model id.
+pub const ENV_ANTHROPIC_SMALL_FAST_MODEL: &str = "ANTHROPIC_SMALL_FAST_MODEL";
+/// Enables `/model` discovery from the gateway's `/v1/models`.
+pub const ENV_GATEWAY_MODEL_DISCOVERY: &str = "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY";
+
+const MCP_TIMEOUT_MS: u64 = 65 * 60 * 1000;
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES: usize = 80 * 1024 * 1024;
+const EVENT_CHANNEL_CAPACITY: usize = 512;
+const STDIN_CHANNEL_CAPACITY: usize = 64;
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+const KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a control request may take before the CLI is treated as mute.
+///
+/// A refused switch is reported by the CLI in a `control_response`; waiting
+/// forever would hang the request that asked for it, and assuming success
+/// would report a setting the session never took.
+const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Environment variables a nested Claude Code must not inherit.
+///
+/// A daemon started from a Claude Code session would otherwise make the child
+/// believe it is part of that terminal session (T3 Code's `ClaudeHome`).
+const SCRUBBED_ENV: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "ELECTRON_RUN_AS_NODE",
+];
+
+const REIN_ONLY_ENV: &[&str] = &[
+    ENV_MCP_AUTH_TOKEN,
+    ENV_MCP_BEARER_TOKEN,
+    ENV_PERMISSION_MODE,
+    ENV_PERMISSION_PROMPT_TOOL,
+];
+
+const PERMISSION_MODES: &[&str] = &[
+    "default",
+    "acceptEdits",
+    "auto",
+    "bypassPermissions",
+    "manual",
+    "dontAsk",
+    "plan",
+];
+
+/// The Claude Code adapter.
+#[derive(Clone, Debug, Default)]
+pub struct ClaudeCodeHarness {
+    install: Option<HarnessInstall>,
+}
+
+impl ClaudeCodeHarness {
+    /// Creates an adapter that discovers `claude` on this host.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates an adapter bound to a known installation.
+    ///
+    /// Tests and the daemon's inventory use this after running
+    /// [`detect_claude`] once; nothing else should hard-code a path.
+    pub fn with_install(install: HarnessInstall) -> Self {
+        Self {
+            install: Some(install),
+        }
+    }
+}
+
+#[async_trait]
+impl Harness for ClaudeCodeHarness {
+    fn kind(&self) -> HarnessKind {
+        HarnessKind::ClaudeCode
+    }
+
+    fn detect(&self) -> Option<HarnessInstall> {
+        self.install.clone().or_else(detect_claude)
+    }
+
+    fn detect_install(&self) -> crate::Detection {
+        match &self.install {
+            Some(install) => crate::Detection::Installed(install.clone()),
+            None => detect_claude_install(),
+        }
+    }
+
+    fn native_fork_scope(&self) -> Option<crate::NativeFork> {
+        // Claude Code copies the session it resumes in full. A turn that is no
+        // longer the session's tip cannot be forked natively: the copy would
+        // carry the later turns, so the daemon re-checks the tip at the fork's
+        // first start.
+        Some(crate::NativeFork::LatestOnly)
+    }
+
+    fn rewind_method(&self) -> RewindMethod {
+        RewindMethod::Native
+    }
+
+    async fn list_models(
+        &self,
+        install: &HarnessInstall,
+    ) -> Result<Vec<rein_protocol::HarnessModel>, HarnessError> {
+        crate::models::probe_claude(&install.path, SCRUBBED_ENV).await
+    }
+
+    async fn read_account_limits(
+        &self,
+        install: &HarnessInstall,
+    ) -> Result<rein_protocol::AccountLimit, HarnessError> {
+        crate::account_limits::probe_claude_limits(&install.path, SCRUBBED_ENV).await
+    }
+
+    async fn start_session(
+        &self,
+        spec: SessionSpec,
+    ) -> Result<Box<dyn HarnessSession>, HarnessError> {
+        if matches!(spec.rewind, Some(SessionRewind::BeforeTurn { .. })) {
+            return Err(HarnessError::Unsupported {
+                harness: self.kind(),
+                feature: "that rewind boundary; Claude Code resumes at a message id".into(),
+            });
+        }
+        let install = self
+            .detect()
+            .ok_or(HarnessError::NotDetected { kind: self.kind() })?;
+        if !spec.workspace.is_dir() {
+            return Err(HarnessError::Spawn {
+                harness: self.kind(),
+                message: format!(
+                    "workspace {} is not a directory on this host",
+                    spec.workspace.display()
+                ),
+            });
+        }
+
+        let mcp_token = spec
+            .env_overrides
+            .get(ENV_MCP_AUTH_TOKEN)
+            .or_else(|| spec.env_overrides.get(ENV_MCP_BEARER_TOKEN))
+            .map(String::as_str);
+        let mcp_config = spec
+            .mcp_endpoint
+            .as_deref()
+            .filter(|endpoint| !endpoint.trim().is_empty())
+            .map(|endpoint| write_mcp_config(endpoint, mcp_token))
+            .transpose()?;
+
+        let mut command = std::process::Command::new(&install.path);
+        command
+            .arg("-p")
+            .args([
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+            ])
+            .current_dir(&spec.workspace)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+
+        command.args(session_args(
+            &spec,
+            mcp_config.as_ref().map(|config| config.path()),
+        ));
+
+        for key in SCRUBBED_ENV {
+            command.env_remove(key);
+        }
+        for (key, value) in &spec.env_overrides {
+            if !REIN_ONLY_ENV.contains(&key.as_str()) {
+                command.env(key, value);
+            }
+        }
+        command.env("CLAUDE_CODE_ENTRYPOINT", "rein");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // New process group whose id is the child's pid.
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        }
+
+        let mut child = tokio::process::Command::from(command)
+            .spawn()
+            .map_err(|error| HarnessError::Spawn {
+                harness: self.kind(),
+                message: format!("failed to spawn {}: {error}", install.path.display()),
+            })?;
+        let pid = child.id().ok_or_else(|| HarnessError::Spawn {
+            harness: self.kind(),
+            message: "claude exited before it reported a process id".into(),
+        })?;
+
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            signal_group(pid, GroupSignal::Kill);
+            return Err(HarnessError::Spawn {
+                harness: self.kind(),
+                message: "claude was spawned without piped stdio".into(),
+            });
+        };
+
+        let (events_tx, events_rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+        let (stdin_tx, stdin_rx) = mpsc::channel(STDIN_CHANNEL_CAPACITY);
+        let shared = Arc::new(Mutex::new(SharedState::new()));
+        let stderr_ring = StderrRing::new();
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let interrupt_requested = Arc::new(AtomicBool::new(false));
+
+        spawn_stdout_reader(
+            stdout,
+            shared.clone(),
+            interrupt_requested.clone(),
+            events_tx.clone(),
+        );
+        spawn_stderr_reader(stderr, stderr_ring.clone());
+        let writer = spawn_stdin_writer(stdin, stdin_rx, events_tx.clone());
+        let supervisor =
+            spawn_supervisor(child, stderr_ring.clone(), shutting_down.clone(), events_tx);
+
+        Ok(Box::new(ClaudeCodeSession {
+            kind: self.kind(),
+            stdin_tx: Some(stdin_tx),
+            events_rx: Some(events_rx),
+            supervisor: Some(supervisor),
+            writer: Some(writer),
+            pid,
+            shutting_down,
+            interrupt_requested,
+            stderr: stderr_ring,
+            shared,
+            mcp_config,
+            first_attachments: spec.attachments,
+            first_send: true,
+            closed: false,
+            control_seq: 0,
+            prompt_id: None,
+            prompt_boundary: None,
+            fixed_permission_mode: spec.env_overrides.contains_key(ENV_PERMISSION_MODE),
+        }))
+    }
+}
+
+/// The session returned by [`ClaudeCodeHarness`].
+pub struct ClaudeCodeSession {
+    kind: HarnessKind,
+    stdin_tx: Option<mpsc::Sender<Vec<u8>>>,
+    events_rx: Option<mpsc::Receiver<HarnessEvent>>,
+    // The tasks are detached on purpose: the supervisor must outlive a dropped
+    // session so it can reap the child after `Drop` signals it.
+    supervisor: Option<tokio::task::JoinHandle<()>>,
+    writer: Option<tokio::task::JoinHandle<()>>,
+    pid: u32,
+    shutting_down: Arc<AtomicBool>,
+    interrupt_requested: Arc<AtomicBool>,
+    stderr: StderrRing,
+    shared: Arc<Mutex<SharedState>>,
+    mcp_config: Option<tempfile::NamedTempFile>,
+    first_attachments: Vec<AttachmentRef>,
+    first_send: bool,
+    closed: bool,
+    control_seq: u64,
+    /// The prompt id the next `send` tags its user frame with.
+    ///
+    /// Claude Code records it as the message uuid, which is what a later
+    /// truncating resume names.
+    prompt_id: Option<String>,
+    /// The last kept chain entry before the prompt being written.
+    ///
+    /// Claude Code's truncating resume keeps the named entry and everything
+    /// before it, so the boundary is the last chain entry that stays: the
+    /// assistant reply that preceded the removed prompt, or that prompt itself
+    /// when its turn wrote no reply.
+    prompt_boundary: Option<String>,
+    /// The mode is pinned by an explicit environment override, so the thread
+    /// control cannot change it.
+    fixed_permission_mode: bool,
+}
+
+/// State the session exposes from the parser running on the stdout task.
+#[derive(Debug)]
+struct SharedState {
+    session_id: Option<String>,
+    model: Option<String>,
+    tools: Vec<String>,
+    state: AgentState,
+    last_turn: Option<TurnReport>,
+    touched_paths: Vec<String>,
+    /// Control requests waiting for the CLI's `control_response`.
+    ///
+    /// The stdout task resolves one on the parsed frame; a request that is
+    /// never answered times out in [`ClaudeCodeSession::send_control_request`].
+    pending_controls: HashMap<String, tokio::sync::oneshot::Sender<ControlReply>>,
+    /// The uuid of the most recent assistant message the CLI emitted.
+    ///
+    /// Claude Code names every message; the last one before a prompt is one
+    /// kind of boundary a truncating resume keeps.
+    last_assistant_uuid: Option<String>,
+    /// The last entry in the provider's conversation chain that rein can name.
+    ///
+    /// A truncating resume keeps the named entry and everything before it, so
+    /// this is the boundary the next prompt advances from. It is the tagged
+    /// uuid of the prompt just sent until an assistant message replaces it: a
+    /// kept turn that wrote no reply (stopped, or failed first) is still the
+    /// last chain entry, and an assistant-only boundary would silently drop it
+    /// from the provider while the thread still shows it.
+    last_chain_uuid: Option<String>,
+    /// Whether the stdout reader has ended, so no reply can ever arrive.
+    ///
+    /// Set and read under the same lock as `pending_controls`: a request that
+    /// arrives after the CLI is gone fails at once instead of waiting out its
+    /// timeout.
+    control_closed: bool,
+}
+
+impl SharedState {
+    fn new() -> Self {
+        Self {
+            session_id: None,
+            model: None,
+            tools: Vec::new(),
+            state: AgentState::Idle,
+            last_turn: None,
+            touched_paths: Vec::new(),
+            pending_controls: HashMap::new(),
+            last_assistant_uuid: None,
+            last_chain_uuid: None,
+            control_closed: false,
+        }
+    }
+}
+
+impl ClaudeCodeSession {
+    /// The harness-native session id, for `--resume` after a daemon restart.
+    pub fn session_id(&self) -> Option<String> {
+        lock(&self.shared).session_id.clone()
+    }
+
+    /// The model reported by the init frame.
+    pub fn model(&self) -> Option<String> {
+        lock(&self.shared).model.clone()
+    }
+
+    /// The tool inventory reported by the init frame.
+    pub fn tools(&self) -> Vec<String> {
+        lock(&self.shared).tools.clone()
+    }
+
+    /// The current agent-state hint derived from tool names.
+    pub fn agent_state(&self) -> AgentState {
+        lock(&self.shared).state
+    }
+
+    /// The most recent completed turn's fine-grained accounting.
+    pub fn last_turn(&self) -> Option<TurnReport> {
+        lock(&self.shared).last_turn.clone()
+    }
+
+    /// Paths touched by `Edit`/`Write`/`MultiEdit` in this session.
+    pub fn touched_paths(&self) -> Vec<String> {
+        lock(&self.shared).touched_paths.clone()
+    }
+
+    /// The tail of the child's stderr, for error surfaces.
+    pub fn stderr_tail(&self) -> String {
+        self.stderr.snapshot()
+    }
+
+    /// The child's process id (also its process-group id on Unix).
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    async fn write_frame(&mut self, frame: Vec<u8>) -> Result<(), HarnessError> {
+        let Some(sender) = &self.stdin_tx else {
+            return Err(HarnessError::NotSent {
+                harness: self.kind,
+                message: "claude stdin is closed".into(),
+            });
+        };
+        // stream-json input is newline-delimited; a frame without a newline is
+        // buffered by the CLI and the turn appears to hang.
+        sender.send(frame).await.map_err(|_| HarnessError::NotSent {
+            harness: self.kind,
+            message: "claude writer task has exited".into(),
+        })
+    }
+
+    fn mark_state(&self, state: AgentState) {
+        lock(&self.shared).state = state;
+    }
+
+    fn next_request_id(&mut self) -> String {
+        self.control_seq = self.control_seq.wrapping_add(1);
+        format!("rein-{}", self.control_seq)
+    }
+
+    /// Sends one `control_request` and waits for the CLI's answer.
+    ///
+    /// Claude Code replies with a `control_response` carrying the same
+    /// `request_id`: a `success` means the CLI applied the switch, an `error`
+    /// carries its own refusal message (for example a model the provider does
+    /// not know). Reporting a setting the CLI refused would put a value in the
+    /// thread summary the next turn never uses, so the refusal is returned as
+    /// [`HarnessError::Unsupported`] and a CLI that does not answer in
+    /// [`CONTROL_TIMEOUT`] is a transport failure.
+    async fn send_control_request(
+        &mut self,
+        request: serde_json::Value,
+    ) -> Result<(), HarnessError> {
+        if self.closed || self.shutting_down.load(Ordering::SeqCst) {
+            return Err(HarnessError::Transport {
+                harness: self.kind,
+                message: "session is shut down".into(),
+            });
+        }
+        let request_id = self.next_request_id();
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        {
+            let mut state = lock(&self.shared);
+            if state.control_closed {
+                // The CLI's stdout already ended, so nothing will ever answer.
+                // Failing here is the same answer every other waiting request
+                // gets when the reader notices the end.
+                return Err(HarnessError::Transport {
+                    harness: self.kind,
+                    message: "claude closed before answering a control request".into(),
+                });
+            }
+            state.pending_controls.insert(request_id.clone(), reply_tx);
+        }
+        let frame = json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": request,
+        });
+        let bytes = match encode_frame(&frame) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                lock(&self.shared).pending_controls.remove(&request_id);
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.write_frame(bytes).await {
+            lock(&self.shared).pending_controls.remove(&request_id);
+            return Err(error);
+        }
+
+        let reply = match tokio::time::timeout(CONTROL_TIMEOUT, reply_rx).await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(_)) => {
+                return Err(HarnessError::Transport {
+                    harness: self.kind,
+                    message: "claude closed before answering a control request".into(),
+                });
+            }
+            Err(_) => {
+                lock(&self.shared).pending_controls.remove(&request_id);
+                return Err(HarnessError::Transport {
+                    harness: self.kind,
+                    message: format!(
+                        "claude did not answer a control request within {}s",
+                        CONTROL_TIMEOUT.as_secs()
+                    ),
+                });
+            }
+        };
+        match reply.error {
+            None => Ok(()),
+            Some(message) => Err(HarnessError::Unsupported {
+                harness: self.kind,
+                feature: message,
+            }),
+        }
+    }
+}
+
+impl ClaudeCodeSession {
+    /// Writes one prompt, tagging the user frame with the turn's prompt id.
+    async fn send_with_prompt(
+        &mut self,
+        input: UserInput,
+        prompt_id: Option<&str>,
+    ) -> Result<(), HarnessError> {
+        if self.closed || self.shutting_down.load(Ordering::SeqCst) {
+            return Err(HarnessError::NotSent {
+                harness: self.kind,
+                message: "session is shut down".into(),
+            });
+        }
+
+        let mut attachments = input.attachments;
+        if self.first_send {
+            self.first_send = false;
+            attachments.extend(self.first_attachments.iter().cloned());
+        }
+
+        let frame = build_user_frame(&input.text, &attachments, prompt_id)?;
+        // The last kept chain entry is the boundary a truncating resume cuts
+        // at. It is the previous turn's assistant reply, or the previous prompt
+        // itself when that turn wrote none: cutting at an assistant-only
+        // boundary would drop that kept prompt from the provider.
+        {
+            let mut state = lock(&self.shared);
+            self.prompt_boundary = state.last_chain_uuid.clone();
+            if let Some(prompt_id) = prompt_id.filter(|id| !id.trim().is_empty()) {
+                state.last_chain_uuid = Some(prompt_id.to_string());
+            }
+        }
+        self.write_frame(frame).await?;
+        self.interrupt_requested.store(false, Ordering::SeqCst);
+        self.mark_state(AgentState::Thinking);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl HarnessSession for ClaudeCodeSession {
+    fn kind(&self) -> HarnessKind {
+        self.kind
+    }
+
+    async fn send(&mut self, input: UserInput) -> Result<(), HarnessError> {
+        let prompt_id = self.prompt_id.take();
+        self.send_with_prompt(input, prompt_id.as_deref()).await
+    }
+
+    async fn send_tagged(
+        &mut self,
+        input: UserInput,
+        prompt_id: Option<&str>,
+    ) -> Result<(), HarnessError> {
+        self.send_with_prompt(input, prompt_id).await
+    }
+
+    fn provider_turn(&self) -> crate::ProviderTurn {
+        crate::ProviderTurn {
+            last_message_id: self.prompt_boundary.clone(),
+            ..crate::ProviderTurn::default()
+        }
+    }
+
+    async fn interrupt(&mut self) -> Result<(), HarnessError> {
+        if self.closed || self.shutting_down.load(Ordering::SeqCst) {
+            return Err(HarnessError::Transport {
+                harness: self.kind,
+                message: "session is shut down".into(),
+            });
+        }
+
+        self.interrupt_requested.store(true, Ordering::SeqCst);
+        let request_id = self.next_request_id();
+        let frame = json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": { "subtype": "interrupt" }
+        });
+        let bytes = match encode_frame(&frame) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                signal_group(self.pid, GroupSignal::Interrupt);
+                return Err(error);
+            }
+        };
+
+        if self.write_frame(bytes).await.is_ok() {
+            // The control request is the supported path; verified against
+            // Claude Code 2.1.323, which answers with control_response.
+            Ok(())
+        } else {
+            signal_group(self.pid, GroupSignal::Interrupt);
+            Ok(())
+        }
+    }
+
+    async fn respond_approval(
+        &mut self,
+        _approval_id: &str,
+        _decision: ApprovalDecision,
+        _option_id: Option<&str>,
+    ) -> Result<(), HarnessError> {
+        Err(HarnessError::Unsupported {
+            harness: self.kind,
+            feature: format!(
+                "answering approvals in-process; configure {ENV_PERMISSION_PROMPT_TOOL} \
+                 with an MCP tool on the rein hub so the hub owns the pending decision"
+            ),
+        })
+    }
+
+    fn events(&mut self) -> BoxStream<'static, HarnessEvent> {
+        match self.events_rx.take() {
+            Some(receiver) => ReceiverStream::new(receiver).boxed(),
+            None => futures::stream::empty().boxed(),
+        }
+    }
+
+    fn session_id(&self) -> Option<String> {
+        ClaudeCodeSession::session_id(self)
+    }
+
+    fn agent_state(&self) -> AgentState {
+        ClaudeCodeSession::agent_state(self)
+    }
+
+    fn last_turn(&self) -> Option<TurnReport> {
+        ClaudeCodeSession::last_turn(self)
+    }
+
+    fn touched_paths(&self) -> Vec<String> {
+        ClaudeCodeSession::touched_paths(self)
+    }
+
+    fn stderr_tail(&self) -> String {
+        ClaudeCodeSession::stderr_tail(self)
+    }
+
+    async fn set_runtime_mode(&mut self, mode: RuntimeMode) -> Result<(), HarnessError> {
+        if self.fixed_permission_mode {
+            return Err(HarnessError::Unsupported {
+                harness: self.kind,
+                feature: format!(
+                    "changing the permission mode; {ENV_PERMISSION_MODE} pins it for this thread"
+                ),
+            });
+        }
+        self.send_control_request(json!({
+            "subtype": "set_permission_mode",
+            "mode": mode_for_runtime(mode),
+        }))
+        .await
+    }
+
+    async fn set_model(&mut self, model: &str) -> Result<(), HarnessError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(HarnessError::Unsupported {
+                harness: self.kind,
+                feature: "an empty model".into(),
+            });
+        }
+        // `default` is the CLI's own alias and really switches back to the
+        // model the CLI would pick (verified against 2.1.329: the reply names
+        // the resulting model). Skipping the request would leave the live
+        // session on the old model while the summary claimed the default.
+        self.send_control_request(json!({
+            "subtype": "set_model",
+            "model": model,
+        }))
+        .await
+    }
+
+    async fn shutdown(&mut self) -> Result<(), HarnessError> {
+        if self.closed {
+            return Ok(());
+        }
+        self.closed = true;
+        self.shutting_down.store(true, Ordering::SeqCst);
+
+        // Closing the stdin channel ends the writer task, which drops the
+        // child's stdin and lets Claude Code exit between turns.
+        self.stdin_tx.take();
+        signal_group(self.pid, GroupSignal::Terminate);
+
+        if let Some(mut supervisor) = self.supervisor.take() {
+            match tokio::time::timeout(SHUTDOWN_GRACE, &mut supervisor).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(target: "rein_harness::claude", %error, "claude supervisor task failed");
+                }
+                Err(_) => {
+                    signal_group(self.pid, GroupSignal::Kill);
+                    match tokio::time::timeout(KILL_GRACE, &mut supervisor).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(target: "rein_harness::claude", %error, "claude supervisor task failed after kill");
+                        }
+                        Err(_) => supervisor.abort(),
+                    }
+                }
+            }
+        }
+        if let Some(writer) = self.writer.take() {
+            writer.abort();
+        }
+        // Dropping the temp file removes the MCP config from disk.
+        self.mcp_config.take();
+        Ok(())
+    }
+}
+
+impl Drop for ClaudeCodeSession {
+    fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
+        // Best effort: never leave an orphaned claude (ADR-021). The detached
+        // supervisor reaps the child, so no zombie remains.
+        self.shutting_down.store(true, Ordering::SeqCst);
+        signal_group(self.pid, GroupSignal::Kill);
+    }
+}
+
+fn spawn_stdout_reader(
+    stdout: tokio::process::ChildStdout,
+    shared: Arc<Mutex<SharedState>>,
+    interrupt_requested: Arc<AtomicBool>,
+    events_tx: mpsc::Sender<HarnessEvent>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut parser = ClaudeStreamParser::new();
+        let mut lines = BufReader::new(stdout).lines();
+        'read: loop {
+            let line = match lines.next_line().await {
+                Ok(Some(line)) => line,
+                Ok(None) => break 'read,
+                Err(error) => {
+                    let _ = events_tx
+                        .send(HarnessEvent::Error {
+                            message: format!("failed reading claude stdout: {error}"),
+                            retryable: false,
+                        })
+                        .await;
+                    break 'read;
+                }
+            };
+
+            let mut events = parser.push_line(&line);
+            // A control reply is not a turn event; it answers the request that
+            // is waiting in `send_control_request`.
+            if let Some(reply) = parse_control_response(&line)
+                && let Some(sender) = lock(&shared).pending_controls.remove(&reply.request_id)
+            {
+                let _ = sender.send(reply);
+            }
+            {
+                let mut state = lock(&shared);
+                state.session_id = parser.session_id().map(str::to_string);
+                state.model = parser.model().map(str::to_string);
+                state.tools = parser.tools().to_vec();
+                state.state = parser.agent_state();
+                state.touched_paths = parser.touched_paths().to_vec();
+                state.last_turn = parser.last_turn().cloned();
+                let assistant = parser.last_assistant_uuid().map(str::to_string);
+                if assistant != state.last_assistant_uuid {
+                    state.last_assistant_uuid = assistant.clone();
+                    // A new assistant message is the newest chain entry. When
+                    // the parser has none, the prompt just sent stays the
+                    // boundary instead of falling back to an older reply.
+                    if assistant.is_some() {
+                        state.last_chain_uuid = assistant;
+                    }
+                }
+            }
+
+            let completed = events
+                .iter()
+                .any(|event| matches!(event, HarnessEvent::TurnCompleted { .. }));
+            if completed && interrupt_requested.swap(false, Ordering::SeqCst) {
+                for event in &mut events {
+                    if let HarnessEvent::TurnCompleted { status, .. } = event {
+                        // The CLI reports an interrupted turn as an error
+                        // result; the user's intent wins on the wire.
+                        *status = TurnStatus::Interrupted;
+                    }
+                }
+            }
+
+            for event in events {
+                if events_tx.send(event).await.is_err() {
+                    // Nobody is left to carry these events, but the control
+                    // waiters still need the end reported.
+                    break 'read;
+                }
+            }
+        }
+
+        // The CLI is gone (stdout ended or the read failed): every control
+        // request still waiting can never be answered. Dropping their senders
+        // fails them all at once instead of leaving each to its timeout.
+        {
+            let mut state = lock(&shared);
+            state.control_closed = true;
+            state.pending_controls.clear();
+        }
+    })
+}
+
+fn spawn_stderr_reader(
+    stderr: tokio::process::ChildStderr,
+    ring: StderrRing,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => ring.push(&line),
+                Ok(None) => break,
+                Err(error) => {
+                    ring.push(&format!("failed reading claude stderr: {error}"));
+                    break;
+                }
+            }
+        }
+    })
+}
+
+fn spawn_stdin_writer(
+    mut stdin: tokio::process::ChildStdin,
+    mut frames: mpsc::Receiver<Vec<u8>>,
+    events_tx: mpsc::Sender<HarnessEvent>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(frame) = frames.recv().await {
+            if let Err(error) = stdin.write_all(&frame).await {
+                let _ = events_tx
+                    .send(HarnessEvent::Error {
+                        message: format!("failed writing to claude stdin: {error}"),
+                        retryable: false,
+                    })
+                    .await;
+                break;
+            }
+            if let Err(error) = stdin.flush().await {
+                let _ = events_tx
+                    .send(HarnessEvent::Error {
+                        message: format!("failed flushing claude stdin: {error}"),
+                        retryable: false,
+                    })
+                    .await;
+                break;
+            }
+        }
+        // Dropping `stdin` sends EOF, which is how a clean shutdown starts.
+    })
+}
+
+fn spawn_supervisor(
+    mut child: tokio::process::Child,
+    stderr: StderrRing,
+    shutting_down: Arc<AtomicBool>,
+    events_tx: mpsc::Sender<HarnessEvent>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let status = child.wait().await;
+        if !shutting_down.load(Ordering::SeqCst) {
+            let event = match &status {
+                Ok(status) if !status.success() => {
+                    let tail = stderr.snapshot();
+                    let message = if tail.is_empty() {
+                        format!("claude exited with {status}")
+                    } else {
+                        format!("claude exited with {status}: {tail}")
+                    };
+                    Some(HarnessEvent::Error {
+                        message,
+                        retryable: false,
+                    })
+                }
+                Err(error) => Some(HarnessEvent::Error {
+                    message: format!("failed to wait for claude: {error}"),
+                    retryable: false,
+                }),
+                _ => None,
+            };
+            if let Some(event) = event {
+                let _ = events_tx.send(event).await;
+            }
+        }
+        // Dropping the last sender ends the event stream.
+    })
+}
+
+/// Builds the stream-json user frame for one turn.
+///
+/// Images become native `base64` blocks (with the absolute path also stated in
+/// the prompt text, so the model can refer to the file); every other
+/// attachment is delivered as a path reference, which is the matrix in
+/// ADR-008. An unreadable or oversized image silently degrades to the path
+/// reference rather than failing the turn.
+pub fn build_user_frame(
+    text: &str,
+    attachments: &[AttachmentRef],
+    prompt_id: Option<&str>,
+) -> Result<Vec<u8>, HarnessError> {
+    let mut blocks = Vec::new();
+    let mut path_lines = Vec::new();
+    let mut native_blocks = Vec::new();
+    let mut total_image_bytes = 0usize;
+
+    for attachment in attachments {
+        let media_type = crate::attachments::media_type(attachment);
+        if media_type.starts_with("image/")
+            && let Ok(bytes) = std::fs::read(&attachment.path)
+            && bytes.len() <= MAX_IMAGE_BYTES
+            && total_image_bytes.saturating_add(bytes.len()) <= MAX_TOTAL_IMAGE_BYTES
+        {
+            total_image_bytes = total_image_bytes.saturating_add(bytes.len());
+            native_blocks.push(json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": media_type,
+                    "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                }
+            }));
+        }
+        path_lines.push(crate::attachments::path_line(attachment));
+    }
+
+    let mut full_text = text.to_string();
+    if !path_lines.is_empty() {
+        if !full_text.is_empty() {
+            full_text.push('\n');
+        }
+        full_text.push_str(&path_lines.join("\n"));
+    }
+    if !full_text.is_empty() {
+        blocks.push(json!({"type": "text", "text": full_text}));
+    }
+    blocks.extend(native_blocks);
+
+    let mut frame = json!({
+        "type": "user",
+        "message": { "role": "user", "content": blocks }
+    });
+    // Claude Code records this as the user message's uuid. A later
+    // `--resume-session-at` names it to drop that turn and everything after.
+    if let Some(prompt_id) = prompt_id.filter(|id| !id.trim().is_empty()) {
+        frame["uuid"] = json!(prompt_id);
+    }
+    encode_frame(&frame)
+}
+
+/// Encodes one stream-json frame, including its trailing newline.
+fn encode_frame(frame: &serde_json::Value) -> Result<Vec<u8>, HarnessError> {
+    let mut bytes = serde_json::to_vec(frame).map_err(|error| HarnessError::Protocol {
+        harness: HarnessKind::ClaudeCode,
+        message: format!("failed to encode a stream-json frame: {error}"),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// The optional CLI arguments one thread's Claude Code session is started with.
+///
+/// Kept separate from the spawn so a test can prove the real flag each thread
+/// setting turns into.
+fn session_args(spec: &SessionSpec, mcp_config: Option<&Path>) -> Vec<String> {
+    let mut args = Vec::new();
+    if !spec.model.trim().is_empty() && spec.model != "default" {
+        args.push("--model".into());
+        args.push(spec.model.trim().to_string());
+    }
+    if let Some(effort) = spec
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|effort| !effort.is_empty())
+    {
+        args.push("--effort".into());
+        args.push(effort.to_string());
+    }
+    if let Some(resume_id) = spec.resume_id.as_deref().filter(|id| !id.is_empty()) {
+        args.push("--resume".into());
+        args.push(resume_id.to_string());
+        if spec.native_fork {
+            // Claude Code copies the saved conversation into a new session
+            // instead of continuing the one the source still owns.
+            args.push("--fork-session".into());
+        }
+    }
+    // The CLI's truncating resume names the last kept chain entry, which may be
+    // a prompt whose turn wrote no assistant message. It is only valid with
+    // `--resume`, in print mode (which every rein session runs in).
+    if let Some(SessionRewind::ResumeAtMessage { message }) = spec.rewind.as_ref()
+        && spec.resume_id.as_deref().is_some_and(|id| !id.is_empty())
+    {
+        args.push("--resume-session-at".into());
+        args.push(message.clone());
+    }
+    if let Some(config) = mcp_config {
+        args.push("--mcp-config".into());
+        args.push(config.display().to_string());
+        args.push("--strict-mcp-config".into());
+    }
+    if let Some(mode) = permission_mode(&spec.env_overrides, spec.runtime_mode) {
+        args.push("--permission-mode".into());
+        args.push(mode);
+    }
+    if let Some(tool) = spec
+        .env_overrides
+        .get(ENV_PERMISSION_PROMPT_TOOL)
+        .filter(|tool| !tool.trim().is_empty())
+    {
+        args.push("--permission-prompt-tool".into());
+        args.push(tool.trim().to_string());
+    }
+    args
+}
+
+fn permission_mode(env: &BTreeMap<String, String>, runtime_mode: RuntimeMode) -> Option<String> {
+    let requested = match env.get(ENV_PERMISSION_MODE) {
+        Some(requested) => requested,
+        None => return Some(mode_for_runtime(runtime_mode).to_string()),
+    };
+    PERMISSION_MODES
+        .iter()
+        .find(|mode| mode.eq_ignore_ascii_case(requested.trim()))
+        .map(|mode| (*mode).to_string())
+}
+
+/// The Claude `--permission-mode` value for a thread's autonomy setting.
+fn mode_for_runtime(runtime_mode: RuntimeMode) -> &'static str {
+    match runtime_mode {
+        RuntimeMode::ApprovalRequired => "default",
+        RuntimeMode::AutoAcceptEdits => "acceptEdits",
+        RuntimeMode::Plan => "plan",
+        RuntimeMode::FullAccess => "bypassPermissions",
+    }
+}
+
+fn write_mcp_config(
+    endpoint: &str,
+    token: Option<&str>,
+) -> Result<tempfile::NamedTempFile, HarnessError> {
+    use std::io::Write as _;
+
+    let mut server = json!({
+        "type": "http",
+        "url": endpoint,
+        "timeout": MCP_TIMEOUT_MS,
+    });
+    if let Some(token) = token.filter(|token| !token.is_empty()) {
+        server["headers"] = json!({ "Authorization": format!("Bearer {token}") });
+    }
+    let body = json!({ "mcpServers": { "rein": server } });
+
+    let mut file = tempfile::Builder::new()
+        .prefix("rein-claude-mcp-")
+        .suffix(".json")
+        .tempfile()
+        .map_err(|error| HarnessError::Spawn {
+            harness: HarnessKind::ClaudeCode,
+            message: format!("failed to create the MCP config temp file: {error}"),
+        })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| HarnessError::Spawn {
+                harness: HarnessKind::ClaudeCode,
+                message: format!("failed to restrict the MCP config file: {error}"),
+            })?;
+    }
+
+    serde_json::to_writer(file.as_file_mut(), &body).map_err(|error| HarnessError::Spawn {
+        harness: HarnessKind::ClaudeCode,
+        message: format!("failed to write the MCP config: {error}"),
+    })?;
+    file.as_file_mut()
+        .flush()
+        .map_err(|error| HarnessError::Spawn {
+            harness: HarnessKind::ClaudeCode,
+            message: format!("failed to flush the MCP config: {error}"),
+        })?;
+    Ok(file)
+}
+
+/// Detects a `claude` installation on this host.
+///
+/// Search order: every `PATH` entry, then the common per-user install
+/// locations (`~/.local/bin`, `~/.claude/local`, `~/.npm-global/bin`,
+/// `~/.bun/bin`, and on Windows `%APPDATA%\npm`). The first candidate that
+/// answers `claude --version` wins; a binary that cannot report a version is
+/// treated as broken rather than usable.
+pub fn detect_claude() -> Option<HarnessInstall> {
+    detect_claude_install().install()
+}
+
+/// Like [`detect_claude`], telling a CLI that did not answer `--version` in time
+/// from one that is not there.
+pub fn detect_claude_install() -> crate::Detection {
+    let candidates = candidate_dirs().into_iter().flat_map(|directory| {
+        candidate_names()
+            .into_iter()
+            .map(move |name| directory.join(name))
+    });
+    crate::versions::detect_first(candidates, probe_version)
+}
+
+fn candidate_dirs() -> Vec<PathBuf> {
+    crate::versions::install_search_dirs(&[
+        ".local/bin",
+        ".claude/local",
+        ".npm-global/bin",
+        ".bun/bin",
+        "bin",
+    ])
+}
+
+fn candidate_names() -> Vec<&'static str> {
+    if cfg!(windows) {
+        vec!["claude.exe", "claude.cmd", "claude.bat", "claude"]
+    } else {
+        vec!["claude"]
+    }
+}
+
+fn probe_version(path: &Path) -> Result<Option<String>, crate::versions::VersionError> {
+    let output = {
+        let mut command = cli_command(path);
+        command.arg("--version");
+        crate::versions::run_version(command, crate::versions::VERSION_TIMEOUT)?
+    };
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_version(&stdout).or_else(|| parse_version(&String::from_utf8_lossy(&output.stderr))))
+}
+
+fn cli_command(path: &Path) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase);
+        if matches!(extension.as_deref(), Some("cmd" | "bat")) {
+            let mut command = std::process::Command::new("cmd");
+            command.arg("/C").arg(path);
+            return command;
+        }
+    }
+    std::process::Command::new(path)
+}
+
+fn parse_version(text: &str) -> Option<String> {
+    let line = text.lines().find(|line| !line.trim().is_empty())?.trim();
+    for token in line.split_whitespace() {
+        let token = token.trim_start_matches('v');
+        if !token.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let version: String = token
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+            .collect();
+        let version = version.trim_end_matches(['.', '-']);
+        if !version.is_empty() {
+            return Some(version.to_string());
+        }
+    }
+    None
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rein_protocol::AttachmentId;
+
+    #[test]
+    fn parses_the_cli_version_banner() {
+        assert_eq!(
+            parse_version("2.1.323 (Claude Code)").as_deref(),
+            Some("2.1.323")
+        );
+        assert_eq!(parse_version("v1.2.3\n").as_deref(), Some("1.2.3"));
+        assert_eq!(parse_version("\n\n"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probes_an_executable_and_reads_its_version() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("claude");
+        crate::test_scripts::write_script(&path, "#!/bin/sh\necho '2.1.323 (Claude Code)'\n");
+        assert_eq!(probe_version(&path), Ok(Some("2.1.323".to_owned())));
+    }
+
+    #[test]
+    fn user_frames_use_stream_json_content_blocks() {
+        let frame = build_user_frame("hello", &[], None).expect("frame");
+        let value: serde_json::Value = serde_json::from_slice(&frame).expect("json");
+        assert_eq!(value["type"], "user");
+        assert_eq!(value["message"]["role"], "user");
+        assert_eq!(value["message"]["content"][0]["type"], "text");
+        assert_eq!(value["message"]["content"][0]["text"], "hello");
+    }
+
+    #[test]
+    fn image_attachments_become_native_base64_blocks() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("shot.png");
+        std::fs::write(&path, [0x89, b'P', b'N', b'G']).expect("write");
+        let attachment = AttachmentRef {
+            id: AttachmentId::from_content(&[0x89, b'P', b'N', b'G']),
+            path,
+            media_type: "image/png".into(),
+        };
+        let frame = build_user_frame("look", &[attachment], None).expect("frame");
+        let value: serde_json::Value = serde_json::from_slice(&frame).expect("json");
+        let blocks = value["message"]["content"].as_array().expect("blocks");
+        assert_eq!(blocks[0]["type"], "text");
+        assert!(
+            blocks[0]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("[Attached image \"shot.png\" is saved at:"))
+        );
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["source"]["media_type"], "image/png");
+        assert_eq!(blocks[1]["source"]["data"], "iVBORw==");
+    }
+
+    #[test]
+    fn non_image_attachments_are_path_references() {
+        let attachment = AttachmentRef {
+            id: AttachmentId::from_content(b"csv"),
+            path: PathBuf::from("/tmp/report.csv"),
+            media_type: "text/csv".into(),
+        };
+        let frame = build_user_frame("summarise", &[attachment], None).expect("frame");
+        let value: serde_json::Value = serde_json::from_slice(&frame).expect("json");
+        let blocks = value["message"]["content"].as_array().expect("blocks");
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0]["text"].as_str().is_some_and(|text| {
+            text.contains("[Attached file \"report.csv\" is saved at: /tmp/report.csv]")
+        }));
+    }
+
+    #[test]
+    fn permission_modes_are_validated() {
+        let mut env = BTreeMap::new();
+        env.insert(ENV_PERMISSION_MODE.into(), "acceptedits".into());
+        assert_eq!(
+            permission_mode(&env, RuntimeMode::ApprovalRequired).as_deref(),
+            Some("acceptEdits")
+        );
+        env.insert(ENV_PERMISSION_MODE.into(), "definitely-not-a-mode".into());
+        assert_eq!(permission_mode(&env, RuntimeMode::ApprovalRequired), None);
+    }
+
+    #[test]
+    fn runtime_modes_map_to_claude_permission_modes() {
+        let env = BTreeMap::new();
+        assert_eq!(
+            permission_mode(&env, RuntimeMode::ApprovalRequired).as_deref(),
+            Some("default")
+        );
+        assert_eq!(
+            permission_mode(&env, RuntimeMode::AutoAcceptEdits).as_deref(),
+            Some("acceptEdits")
+        );
+        assert_eq!(
+            permission_mode(&env, RuntimeMode::FullAccess).as_deref(),
+            Some("bypassPermissions")
+        );
+        assert_eq!(
+            permission_mode(&env, RuntimeMode::Plan).as_deref(),
+            Some("plan")
+        );
+    }
+
+    fn spec(workspace: &Path) -> SessionSpec {
+        SessionSpec {
+            workspace: workspace.to_path_buf(),
+            model: "claude-sonnet-5-5".into(),
+            runtime_mode: RuntimeMode::Plan,
+            reasoning_effort: Some("xhigh".into()),
+            fast: false,
+            resume_id: Some("sess-1".into()),
+            native_fork: false,
+            native_fork_turn: None,
+            mcp_endpoint: None,
+            env_overrides: BTreeMap::new(),
+            attachments: Vec::new(),
+            agent_id: None,
+            rewind: None,
+        }
+    }
+
+    #[test]
+    fn a_truncating_resume_names_the_first_removed_message() {
+        let mut spec = spec(Path::new("/tmp"));
+        spec.rewind = Some(SessionRewind::ResumeAtMessage {
+            message: "11111111-1111-4111-8111-111111111111".into(),
+        });
+        let args = session_args(&spec, None);
+        assert!(
+            args.windows(2)
+                .any(|pair| { pair[0] == "--resume" && pair[1] == "sess-1" }),
+            "the session is resumed: {args:?}"
+        );
+        assert!(
+            args.windows(2).any(|pair| {
+                pair[0] == "--resume-session-at"
+                    && pair[1] == "11111111-1111-4111-8111-111111111111"
+            }),
+            "the truncating boundary is passed: {args:?}"
+        );
+    }
+
+    #[test]
+    fn a_user_frame_carries_the_prompt_id_as_its_uuid() {
+        let frame = build_user_frame(
+            "edit this",
+            &[],
+            Some("11111111-1111-4111-8111-111111111111"),
+        )
+        .expect("frame");
+        let value: serde_json::Value =
+            serde_json::from_slice(&frame[..frame.len() - 1]).expect("json");
+        assert_eq!(value["uuid"], "11111111-1111-4111-8111-111111111111");
+        assert_eq!(value["message"]["content"][0]["text"], "edit this");
+    }
+
+    #[test]
+    fn claude_advertises_a_native_rewind_and_refuses_a_codex_boundary() {
+        let harness = ClaudeCodeHarness::new();
+        assert_eq!(harness.rewind_method(), RewindMethod::Native);
+        let error =
+            match tokio::runtime::Runtime::new()
+                .expect("runtime")
+                .block_on(harness.start_session({
+                    let mut spec = spec(Path::new("/tmp"));
+                    spec.rewind = Some(SessionRewind::BeforeTurn {
+                        turn: "turn-b".into(),
+                    });
+                    spec
+                })) {
+                Ok(_) => panic!("a turn boundary is not a message boundary"),
+                Err(error) => error,
+            };
+        assert!(matches!(
+            error,
+            crate::HarnessError::Unsupported {
+                harness: HarnessKind::ClaudeCode,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_thread_starts_claude_with_its_model_effort_and_plan_mode() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let args = session_args(&spec(workspace.path()), None);
+        let pair = |flag: &str| {
+            args.iter()
+                .position(|arg| arg == flag)
+                .and_then(|index| args.get(index + 1))
+                .map(String::as_str)
+        };
+        assert_eq!(pair("--model"), Some("claude-sonnet-5-5"));
+        assert_eq!(pair("--effort"), Some("xhigh"));
+        assert_eq!(pair("--permission-mode"), Some("plan"));
+        assert_eq!(pair("--resume"), Some("sess-1"));
+        assert!(
+            !args.iter().any(|arg| arg == "--fork-session"),
+            "an ordinary resume continues the session in place"
+        );
+    }
+
+    #[test]
+    fn a_native_fork_asks_claude_to_copy_the_session() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let mut spec = spec(workspace.path());
+        spec.native_fork = true;
+        let args = session_args(&spec, None);
+        assert_eq!(
+            args.iter().position(|arg| arg == "--resume"),
+            Some(
+                args.iter()
+                    .position(|arg| arg == "--fork-session")
+                    .expect("the fork flag")
+                    - 2
+            ),
+            "--fork-session belongs directly after --resume <id>: {args:?}"
+        );
+        assert!(args.iter().any(|arg| arg == "--fork-session"));
+    }
+
+    #[test]
+    fn a_fork_flag_without_a_session_adds_nothing() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let mut spec = spec(workspace.path());
+        spec.resume_id = None;
+        spec.native_fork = true;
+        let args = session_args(&spec, None);
+        assert!(!args.iter().any(|arg| arg == "--fork-session"));
+        assert!(!args.iter().any(|arg| arg == "--resume"));
+    }
+
+    #[test]
+    fn a_default_model_and_effort_add_no_empty_flags() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let mut spec = spec(workspace.path());
+        spec.model = "default".into();
+        spec.reasoning_effort = None;
+        let args = session_args(&spec, None);
+        assert!(!args.iter().any(|arg| arg == "--model"));
+        assert!(!args.iter().any(|arg| arg == "--effort"));
+    }
+
+    /// A fake CLI that logs every frame it receives and answers a control
+    /// request with `reply`.
+    #[cfg(unix)]
+    fn fake_cli(directory: &Path, reply: &str) -> (HarnessInstall, PathBuf) {
+        let log = directory.join("control.log");
+        let path = directory.join("claude");
+        let script = format!(
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$REIN_TEST_CONTROL_LOG"
+  case "$line" in
+    *'"type":"control_request"'*)
+      rid=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+{r}
+      ;;
+  esac
+done
+"#,
+            r = reply
+        );
+        crate::test_scripts::write_script(&path, &script);
+        (
+            HarnessInstall {
+                path,
+                version: "2.1.329".into(),
+            },
+            log,
+        )
+    }
+
+    #[cfg(unix)]
+    fn control_log(log: &Path) -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|value: &serde_json::Value| value["type"] == "control_request")
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_model_switch_is_an_error_with_the_cli_message() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (install, log) = fake_cli(
+            workspace.path(),
+            "      printf '{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"%s\",\"error\":\"API error: 400 unknown provider for model nope \\u00b7 model not changed\",\"error_code\":\"check_rejected\"}}\\n' \"$rid\"",
+        );
+        let harness = ClaudeCodeHarness::with_install(install);
+        let mut spec = spec(workspace.path());
+        spec.env_overrides
+            .insert("REIN_TEST_CONTROL_LOG".into(), log.display().to_string());
+        let mut session = harness.start_session(spec).await.expect("start session");
+
+        let error = session
+            .set_model("nope")
+            .await
+            .expect_err("a refused switch is not success");
+        match error {
+            HarnessError::Unsupported { feature, .. } => {
+                assert!(
+                    feature.contains("model not changed"),
+                    "the CLI's own message is reported: {feature}"
+                );
+            }
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
+        let requests = control_log(&log);
+        assert_eq!(requests.len(), 1, "the switch was really sent");
+        assert_eq!(requests[0]["request"]["subtype"], "set_model");
+        assert_eq!(requests[0]["request"]["model"], "nope");
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_that_exits_mid_request_fails_the_control_at_once() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        // The fake logs the request and exits without answering it.
+        let (install, log) = fake_cli(workspace.path(), "      exit 0");
+        let harness = ClaudeCodeHarness::with_install(install);
+        let mut spec = spec(workspace.path());
+        spec.env_overrides
+            .insert("REIN_TEST_CONTROL_LOG".into(), log.display().to_string());
+        let mut session = harness.start_session(spec).await.expect("start session");
+
+        let error =
+            tokio::time::timeout(std::time::Duration::from_secs(2), session.set_model("m2"))
+                .await
+                .expect("the request must not wait out its 10s timeout")
+                .expect_err("a CLI that exited cannot apply the switch");
+        match error {
+            HarnessError::Transport { message, .. } => assert!(
+                message.contains("closed before answering"),
+                "the failure explains the exit: {message}"
+            ),
+            other => panic!("expected Transport, got {other:?}"),
+        }
+        assert_eq!(control_log(&log).len(), 1, "the switch was really sent");
+        session.shutdown().await.expect("shutdown");
+    }
+
+    /// A CLI that has already exited leaves a closed writer. The send is a
+    /// definite pre-write failure, not an uncertain transport loss.
+    fn closed_session() -> ClaudeCodeSession {
+        ClaudeCodeSession {
+            kind: HarnessKind::ClaudeCode,
+            stdin_tx: None,
+            events_rx: None,
+            supervisor: None,
+            writer: None,
+            pid: 0,
+            shutting_down: Arc::new(AtomicBool::new(false)),
+            interrupt_requested: Arc::new(AtomicBool::new(false)),
+            stderr: StderrRing::new(),
+            shared: Arc::new(Mutex::new(SharedState::new())),
+            mcp_config: None,
+            first_attachments: Vec::new(),
+            first_send: false,
+            closed: false,
+            control_seq: 0,
+            prompt_id: None,
+            prompt_boundary: None,
+            fixed_permission_mode: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closed_writer_is_a_definite_pre_write_failure() {
+        let mut session = closed_session();
+        let error = session
+            .send(UserInput {
+                text: "hello".into(),
+                attachments: Vec::new(),
+            })
+            .await
+            .expect_err("the writer is gone");
+        assert!(
+            matches!(error, HarnessError::NotSent { .. }),
+            "a frame the writer never accepted is not an uncertain transport failure: {error:?}"
+        );
+        session.shutdown().await.expect("shutdown");
+    }
+
+    /// Claude's stdin is a queue of turns, so a steer written mid-turn cannot be
+    /// attributed to the running turn or to the next one. The adapter refuses it
+    /// instead of letting the daemon settle the wrong turn, and writes nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_refuses_a_steer_instead_of_writing_a_second_turn() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (install, log) = fake_cli(workspace.path(), "      :");
+        let harness = ClaudeCodeHarness::with_install(install);
+        let mut spec = spec(workspace.path());
+        spec.env_overrides
+            .insert("REIN_TEST_CONTROL_LOG".into(), log.display().to_string());
+        let mut session = harness.start_session(spec).await.expect("start session");
+
+        let error = session
+            .steer(UserInput {
+                text: "go left".into(),
+                attachments: Vec::new(),
+            })
+            .await
+            .expect_err("claude does not take a mid-turn steer");
+        match error {
+            HarnessError::Unsupported { feature, .. } => {
+                assert!(feature.contains("steering a running turn"), "{feature}");
+            }
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .all(|frame| frame["type"] != "user"),
+            "a refused steer writes no user frame"
+        );
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_default_model_switch_is_really_sent_to_the_cli() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let (install, log) = fake_cli(
+            workspace.path(),
+            "      printf '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"%s\",\"response\":{\"model\":\"claude-opus-5-5\"}}}\\n' \"$rid\"",
+        );
+        let harness = ClaudeCodeHarness::with_install(install);
+        let mut spec = spec(workspace.path());
+        spec.env_overrides
+            .insert("REIN_TEST_CONTROL_LOG".into(), log.display().to_string());
+        let mut session = harness.start_session(spec).await.expect("start session");
+
+        session
+            .set_model("default")
+            .await
+            .expect("the CLI's default is a real switch");
+        let requests = control_log(&log);
+        assert_eq!(requests.len(), 1, "default was not treated as a no-op");
+        assert_eq!(requests[0]["request"]["subtype"], "set_model");
+        assert_eq!(requests[0]["request"]["model"], "default");
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_kept_boundary_is_the_reply_before_the_removed_prompt() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let path = workspace.path().join("claude");
+        // Each prompt it reads gets one assistant reply with its own uuid. The
+        // adapter must keep the reply A produced as B's boundary, not whatever
+        // reply arrived later.
+        let script = r#"#!/bin/sh
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      n=$((n + 1))
+      printf '{"type":"assistant","uuid":"reply-%s","message":{"role":"assistant","model":"claude-x","content":[{"type":"text","text":"ok"}]}}\n' "$n"
+      printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}\n'
+      ;;
+  esac
+done
+"#;
+        crate::test_scripts::write_script(&path, script);
+        let harness = ClaudeCodeHarness::with_install(HarnessInstall {
+            path,
+            version: "2.1.329".into(),
+        });
+        let mut session = harness
+            .start_session(spec(workspace.path()))
+            .await
+            .expect("start session");
+        let mut events = session.events();
+        session
+            .send_tagged(
+                UserInput {
+                    text: "A".into(),
+                    attachments: Vec::new(),
+                },
+                Some("turn-a"),
+            )
+            .await
+            .expect("send A");
+        wait_for_completion(&mut events).await;
+        session
+            .send_tagged(
+                UserInput {
+                    text: "B".into(),
+                    attachments: Vec::new(),
+                },
+                Some("turn-b"),
+            )
+            .await
+            .expect("send B");
+        // B's own reply has been parsed by the time its turn completes.
+        wait_for_completion(&mut events).await;
+        assert_eq!(
+            session.provider_turn().last_message_id.as_deref(),
+            Some("reply-1"),
+            "B's boundary is A's reply, never the one B produced"
+        );
+        session.shutdown().await.expect("shutdown");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_kept_turn_that_wrote_no_reply_is_the_next_boundary() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let path = workspace.path().join("claude");
+        // A's prompt gets an assistant reply; B's prompt fails before writing
+        // any assistant frame; C's prompt gets nothing yet. C's boundary must
+        // be B's tagged prompt itself, not A's reply: cutting at A's reply
+        // would drop B from the provider while the thread still shows it.
+        let script = r#"#!/bin/sh
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      n=$((n + 1))
+      if [ "$n" -eq 1 ]; then
+        printf '{"type":"assistant","uuid":"reply-1","message":{"role":"assistant","model":"claude-x","content":[{"type":"text","text":"ok"}]}}\n'
+        printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}\n'
+      elif [ "$n" -eq 2 ]; then
+        printf '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"stopped before any reply","duration_ms":1,"duration_api_ms":1,"num_turns":1,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":0}}\n'
+      fi
+      ;;
+  esac
+done
+"#;
+        crate::test_scripts::write_script(&path, script);
+        let harness = ClaudeCodeHarness::with_install(HarnessInstall {
+            path,
+            version: "2.1.329".into(),
+        });
+        let mut session = harness
+            .start_session(spec(workspace.path()))
+            .await
+            .expect("start session");
+        let mut events = session.events();
+        session
+            .send_tagged(
+                UserInput {
+                    text: "A".into(),
+                    attachments: Vec::new(),
+                },
+                Some("turn-a"),
+            )
+            .await
+            .expect("send A");
+        wait_for_completion(&mut events).await;
+        session
+            .send_tagged(
+                UserInput {
+                    text: "B".into(),
+                    attachments: Vec::new(),
+                },
+                Some("turn-b"),
+            )
+            .await
+            .expect("send B");
+        wait_for_completion(&mut events).await;
+        session
+            .send_tagged(
+                UserInput {
+                    text: "C".into(),
+                    attachments: Vec::new(),
+                },
+                Some("turn-c"),
+            )
+            .await
+            .expect("send C");
+        assert_eq!(
+            session.provider_turn().last_message_id.as_deref(),
+            Some("turn-b"),
+            "C's boundary must keep B, whose turn wrote no reply"
+        );
+        session.shutdown().await.expect("shutdown");
+    }
+
+    /// Consumes one turn from a test session's event stream.
+    #[cfg(unix)]
+    async fn wait_for_completion(events: &mut futures::stream::BoxStream<'static, HarnessEvent>) {
+        use futures::StreamExt as _;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(event) = events.next().await {
+                if matches!(event, HarnessEvent::TurnCompleted { .. }) {
+                    return;
+                }
+            }
+            panic!("the session ended before a turn completed");
+        })
+        .await
+        .expect("the turn completed");
+    }
+}

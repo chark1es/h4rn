@@ -4,7 +4,7 @@
  * "Open at login" is the autostart plugin's own OS registration. "Keep running
  * in tray" lives in the shell (`apps/desktop/src-tauri/src/settings.rs`)
  * because the window's close handler has to know it before the UI loads.
- * Closing the window never quits h4rn; quitting is `quit()`, the tray menu or
+ * Closing the window never quits rein; quitting is `quit()`, the tray menu or
  * the macOS app menu. The browser and mobile builds have none of this, so the
  * bridge is `null` there.
  */
@@ -15,7 +15,7 @@ import { secretShell } from "@/lib/platform/secrets";
 import { tauriInternals } from "@/lib/platform/tauri";
 
 /**
- * Where closing the window puts it while h4rn keeps running: hidden to the
+ * Where closing the window puts it while rein keeps running: hidden to the
  * tray, hidden to the macOS Dock, or minimized to the taskbar or window list.
  */
 export type CloseTarget = "tray" | "dock" | "taskbar";
@@ -36,7 +36,7 @@ export type DesktopShellBridge = {
   setAutostart(enabled: boolean): Promise<void>;
   shellSettings(): Promise<ShellSettings>;
   setKeepInTray(enabled: boolean): Promise<ShellSettings>;
-  /** Quits h4rn: the shell stops the daemon it started, then exits. */
+  /** Quits rein: the shell stops the daemon it started, then exits. */
   quit(): Promise<void>;
 };
 

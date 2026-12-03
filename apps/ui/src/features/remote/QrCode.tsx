@@ -3,7 +3,7 @@ import qrcode from "qrcode-generator";
 /**
  * Renders a real QR code.
  *
- * The pairing payload is a `h4rn://pair?...` URL minted by h4rn-connect, so it
+ * The pairing payload is a `rein://pair?...` URL minted by rein-connect, so it
  * must be encoded, not drawn from a seed: a stand-in pattern does not scan.
  * `qrcode-generator` is dependency-free and runs in the webview.
  */

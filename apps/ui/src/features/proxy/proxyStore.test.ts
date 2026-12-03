@@ -176,7 +176,7 @@ describe("proxy harness override toggles", () => {
       harness: "claude_code",
       enabled: true,
     });
-    // The toggle carries no model: h4rn never picks one for the harness.
+    // The toggle carries no model: rein never picks one for the harness.
     expect(request.mock.calls[0]?.[0]).not.toHaveProperty("default_model");
     expect(getProxyState().profiles[0]?.harnesses[0]?.note).toBe("Routed");
     expect(getProxyState().overridesSaving["proxy_a:claude_code"]).toBe(false);

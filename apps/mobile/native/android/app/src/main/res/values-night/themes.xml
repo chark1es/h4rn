@@ -1,6 +1,6 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
-    <style name="Theme.h4rn_mobile" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.rein_mobile" parent="Theme.Material3.DayNight.NoActionBar">
         <!-- Edge-to-edge: the WebView paints the whole window and the UI reads
              env(safe-area-inset-*) with viewport-fit=cover. -->
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>

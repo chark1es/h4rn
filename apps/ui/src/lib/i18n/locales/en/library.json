@@ -13,7 +13,7 @@
     "import": "Import",
     "empty": {
       "title": "No MCP servers yet",
-      "body": "Add a server once and h4rn delivers it to the harnesses and machines you choose. Secrets stay on the machine that runs it."
+      "body": "Add a server once and rein delivers it to the harnesses and machines you choose. Secrets stay on the machine that runs it."
     },
     "detail": "MCP server detail",
     "loading": "Loading server",
@@ -96,7 +96,7 @@
       "harness": "Harness",
       "resolution": "Resolution",
       "hints": {
-        "keep_mine": "h4rn's server stays; the harness's copy is ignored",
+        "keep_mine": "rein's server stays; the harness's copy is ignored",
         "use_theirs": "The harness's configuration replaces mine",
         "rename": "Import the harness's server under a new name",
         "skip": "Decide later; nothing changes"
@@ -125,7 +125,7 @@
     "config": {
       "title": "Configuration",
       "importedFrom": "Imported from {{source}}",
-      "managed": "Managed by h4rn",
+      "managed": "Managed by rein",
       "transport": "Transport",
       "transportHint": "How the hub starts or reaches it",
       "cwd": "cwd {{path}}"
@@ -172,9 +172,9 @@
       "syncNow": "Sync now"
     },
     "found": {
-      "one": "{{name}} is in a harness folder but not managed by h4rn.",
-      "many_one": "{{count, number}} skill is in your harness folders but not managed by h4rn.",
-      "many_other": "{{count, number}} skills are in your harness folders but not managed by h4rn.",
+      "one": "{{name}} is in a harness folder but not managed by rein.",
+      "many_one": "{{count, number}} skill is in your harness folders but not managed by rein.",
+      "many_other": "{{count, number}} skills are in your harness folders but not managed by rein.",
       "bringOne": "Bring it in to sync across your machines.",
       "bringMany": "Bring them in to sync across your machines.",
       "notNow": "Not now",
@@ -211,7 +211,7 @@
     },
     "directories": {
       "title": "Harness directories",
-      "aside": "Where h4rn installs managed copies on this machine",
+      "aside": "Where rein installs managed copies on this machine",
       "noUserRoot": "No user skill directory",
       "detected": "Detected",
       "notInstalled": "Not installed"

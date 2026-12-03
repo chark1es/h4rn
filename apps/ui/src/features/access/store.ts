@@ -1,6 +1,6 @@
 /**
  * Sharing & access: outside agents connected through OAuth, the MCP URL an
- * agent puts in its client, and h4rn's own per-harness tool switches.
+ * agent puts in its client, and rein's own per-harness tool switches.
  *
  * The daemon owns every decision. The store keeps the last authoritative
  * answer, moves a switch or a revocation optimistically, and puts it back when
@@ -25,7 +25,7 @@ import { getClient, pushToast } from "@/lib/store/appStore";
 
 export type AccessState = {
   agents: OutsideAgentView[];
-  /** Sign-ins waiting for the person's decision inside h4rn. */
+  /** Sign-ins waiting for the person's decision inside rein. */
   signIns: OutsideAgentSignIn[];
   /** Streamable-HTTP endpoint an outside agent connects to. */
   mcpUrl: string;
@@ -236,7 +236,7 @@ function matrixWithHarness(
   };
 }
 
-/** Turns h4rn's own tools on or off for one harness. */
+/** Turns rein's own tools on or off for one harness. */
 export async function setAgentToolsEnabled(
   harness: HarnessKind,
   enabled: boolean,

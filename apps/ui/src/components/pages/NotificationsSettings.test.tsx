@@ -37,7 +37,7 @@ function stubAndroidShell(): ReturnType<typeof vi.fn> {
 
 /** Signed in to Connect, with this phone's Device notifications on. */
 function signInWithDeviceAlerts(): void {
-  window.localStorage.setItem("h4rn.push.deviceAlerts", "1");
+  window.localStorage.setItem("rein.push.deviceAlerts", "1");
   setConnectClient({
     device: { id: "device-1" },
     registerPushDevice: vi.fn(async () => undefined),
@@ -135,7 +135,7 @@ describe("notification settings", () => {
       screen.getByText("Turn on Device notifications to use live notifications."),
     ).toBeTruthy();
     fireEvent.click(toggle);
-    expect(window.localStorage.getItem("h4rn.push.liveUpdates")).toBeNull();
+    expect(window.localStorage.getItem("rein.push.liveUpdates")).toBeNull();
     expect(invoke).not.toHaveBeenCalledWith("push_set_live_updates", expect.anything());
   });
 
@@ -157,13 +157,13 @@ describe("notification settings", () => {
     fireEvent.click(toggle);
 
     expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(window.localStorage.getItem("h4rn.push.liveUpdates")).toBe("1");
+    expect(window.localStorage.getItem("rein.push.liveUpdates")).toBe("1");
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("push_set_live_updates", { enabled: true }),
     );
 
     fireEvent.click(toggle);
-    expect(window.localStorage.getItem("h4rn.push.liveUpdates")).toBeNull();
+    expect(window.localStorage.getItem("rein.push.liveUpdates")).toBeNull();
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("push_set_live_updates", { enabled: false }),
     );

@@ -61,7 +61,7 @@ describe("Pairing page", () => {
     expect(screen.getByRole("main", { name: "Vincular un host" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Vincular con código" })).toBeTruthy();
     expect(screen.getByText("Los códigos sirven una vez y caducan en 5 minutos")).toBeTruthy();
-    expect(screen.getByText("Inicia sesión en h4rn-connect antes de vincular")).toBeTruthy();
+    expect(screen.getByText("Inicia sesión en rein-connect antes de vincular")).toBeTruthy();
     const input = screen.getByRole("textbox", { name: "Código de vinculación" });
     expect(input.getAttribute("placeholder")).toBe("ABCD-EFGH");
 
@@ -77,7 +77,7 @@ describe("Pairing page", () => {
     // Signed out, so the claim stops at once and keeps the link for the page.
     await act(async () => {
       await pairMachine(
-        `h4rn://pair?c=https://relay.test&m=atlas&k=bW9jay1ub2lzZQ&p=view,terminal&e=${expires}`,
+        `rein://pair?c=https://relay.test&m=atlas&k=bW9jay1ub2lzZQ&p=view,terminal&e=${expires}`,
       );
     });
     render(<PairingPage />);
@@ -93,7 +93,7 @@ describe("Pairing page", () => {
     expect(screen.getByRole("button", { name: "Vincular este teléfono" })).toBeTruthy();
     expect(
       screen.getByText(
-        "Inicia sesión en h4rn-connect primero y vuelve a escanear el código de vinculación.",
+        "Inicia sesión en rein-connect primero y vuelve a escanear el código de vinculación.",
       ),
     ).toBeTruthy();
     expect(screen.queryByText("View threads")).toBeNull();
@@ -104,25 +104,25 @@ describe("Pairing page", () => {
     // Signed out, so the claim stops at once with an error for the page.
     await act(async () => {
       await pairMachine(
-        `h4rn://pair?c=https://relay.test&m=atlas&k=bW9jay1ub2lzZQ&p=view&e=${expires}`,
+        `rein://pair?c=https://relay.test&m=atlas&k=bW9jay1ub2lzZQ&p=view&e=${expires}`,
       );
     });
     // The store keeps the kind, not the words of the language that was active.
     expect(remoteStore.getState().error).toEqual({ kind: "signInToScan" });
     render(<PairingPage />);
     expect(
-      screen.getByText("Sign in to h4rn-connect first, then scan the pairing code again."),
+      screen.getByText("Sign in to rein-connect first, then scan the pairing code again."),
     ).toBeTruthy();
 
     await act(() => setLocalePreference("es"));
     expect(
       screen.getByText(
-        "Inicia sesión en h4rn-connect primero y vuelve a escanear el código de vinculación.",
+        "Inicia sesión en rein-connect primero y vuelve a escanear el código de vinculación.",
       ),
     ).toBeTruthy();
     await act(() => setLocalePreference("ja"));
     expect(screen.getByText(i18n.t("pairing:errors.signInToScan"))).toBeTruthy();
-    expect(screen.queryByText(/Sign in to h4rn-connect first/)).toBeNull();
+    expect(screen.queryByText(/Sign in to rein-connect first/)).toBeNull();
   });
 
   it("keeps a relay's own error text as sent in every language", async () => {

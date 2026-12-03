@@ -124,7 +124,7 @@ describe("device alert settings states", () => {
 describe("reading this phone's real alert state", () => {
   it("uses the caller's own registration, not the account's device count", async () => {
     stubAndroidShell();
-    window.localStorage.setItem("h4rn.push.deviceAlerts", "1");
+    window.localStorage.setItem("rein.push.deviceAlerts", "1");
     const pushStatus = vi.fn(async () => ({
       configured: true,
       devices: 3,
@@ -173,7 +173,7 @@ describe("reading this phone's real alert state", () => {
 describe("turning device notifications off", () => {
   it("retries a failed removal until Connect confirms the row is gone", async () => {
     stubAndroidShell();
-    window.localStorage.setItem("h4rn.push.deviceAlerts", "1");
+    window.localStorage.setItem("rein.push.deviceAlerts", "1");
     const deregisterPushDevice = vi.fn(async (): Promise<void> => {
       throw new Error("connect is unreachable");
     });
@@ -188,14 +188,14 @@ describe("turning device notifications off", () => {
 
     expect(off.enabled).toBe(false);
     expect(deregisterPushDevice).toHaveBeenCalledOnce();
-    expect(window.localStorage.getItem("h4rn.push.deregisterPending")).toBe("1");
+    expect(window.localStorage.getItem("rein.push.deregisterPending")).toBe("1");
 
     // The next signed-in visit (launch or visibility change) finishes it.
     deregisterPushDevice.mockImplementation(async () => undefined);
     await reconcileDeviceDeregistration();
 
     expect(deregisterPushDevice).toHaveBeenCalledTimes(2);
-    expect(window.localStorage.getItem("h4rn.push.deregisterPending")).toBeNull();
+    expect(window.localStorage.getItem("rein.push.deregisterPending")).toBeNull();
 
     // Connect confirmed the row is gone; nothing more to do.
     await reconcileDeviceDeregistration();
@@ -204,7 +204,7 @@ describe("turning device notifications off", () => {
 
   it("keeps the removal pending while the relay stays unreachable", async () => {
     stubAndroidShell();
-    window.localStorage.setItem("h4rn.push.deregisterPending", "1");
+    window.localStorage.setItem("rein.push.deregisterPending", "1");
     const deregisterPushDevice = vi.fn(async () => {
       throw new Error("connect is unreachable");
     });
@@ -218,7 +218,7 @@ describe("turning device notifications off", () => {
     await reconcileDeviceDeregistration();
 
     expect(deregisterPushDevice).toHaveBeenCalledOnce();
-    expect(window.localStorage.getItem("h4rn.push.deregisterPending")).toBe("1");
+    expect(window.localStorage.getItem("rein.push.deregisterPending")).toBe("1");
   });
 
   it("does not try to remove anything without a pending marker", async () => {
@@ -322,7 +322,7 @@ describe("the native switch mirror", () => {
 
   it("turns off on sign-out and records the removal for the next sign-in", async () => {
     grantedShell();
-    window.localStorage.setItem("h4rn.push.deviceAlerts", "1");
+    window.localStorage.setItem("rein.push.deviceAlerts", "1");
     remoteStore.setState({ ...remoteStore.getState(), phase: "signed_in" });
     const deregisterPushDevice = vi.fn(async (): Promise<void> => {
       throw new Error("connect is unreachable");
@@ -336,17 +336,17 @@ describe("the native switch mirror", () => {
 
     const invoke = shellInvoke();
     expect(invoke).toHaveBeenCalledWith("push_set_enabled", { enabled: false });
-    expect(window.localStorage.getItem("h4rn.push.deregisterPending")).toBe("1");
+    expect(window.localStorage.getItem("rein.push.deregisterPending")).toBe("1");
     await vi.waitFor(() => expect(deregisterPushDevice).toHaveBeenCalledOnce());
     // The failed removal stays marked for the next signed-in launch.
-    expect(window.localStorage.getItem("h4rn.push.deregisterPending")).toBe("1");
+    expect(window.localStorage.getItem("rein.push.deregisterPending")).toBe("1");
   });
 });
 
 describe("a registration that finishes after the switch went off", () => {
   it("keeps the removal pending and removes the late registration", async () => {
     stubAndroidShell();
-    window.localStorage.setItem("h4rn.push.deviceAlerts", "1");
+    window.localStorage.setItem("rein.push.deviceAlerts", "1");
     remoteStore.setState({ ...remoteStore.getState(), phase: "signed_in" });
 
     let release!: () => void;
@@ -370,13 +370,13 @@ describe("a registration that finishes after the switch went off", () => {
     // The person turns the switch off while the PUT is still in flight.
     const off = await disableDeviceAlerts();
     expect(off.enabled).toBe(false);
-    expect(window.localStorage.getItem("h4rn.push.deregisterPending")).toBe("1");
+    expect(window.localStorage.getItem("rein.push.deregisterPending")).toBe("1");
 
     release();
     await registering;
 
     // The PUT's own success must not clear the marker: the removal ran again.
     expect(deregisterPushDevice).toHaveBeenCalledTimes(2);
-    expect(window.localStorage.getItem("h4rn.push.deregisterPending")).toBe("1");
+    expect(window.localStorage.getItem("rein.push.deregisterPending")).toBe("1");
   });
 });

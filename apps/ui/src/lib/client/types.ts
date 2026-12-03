@@ -106,7 +106,7 @@ export type TransportHandlers = {
   onTransportStatus?: (status: TransportStatus) => void;
 };
 
-/** One socket attempt. Reconnection is owned by `H4rnClient`, not the transport. */
+/** One socket attempt. Reconnection is owned by `ReinClient`, not the transport. */
 export interface Transport {
   readonly kind: "websocket" | "mock";
   connect: (handlers: TransportHandlers) => void;

@@ -329,7 +329,7 @@ function SourceUnavailable({ source, phone }: { source: AccountLimitSource; phon
 }
 
 function AccountMark({ account, name }: { account: AccountLimit; name: string }) {
-  const host = useApp((state) => state.localHostId) ?? "h4rn";
+  const host = useApp((state) => state.localHostId) ?? "rein";
   if (account.harness) {
     return (
       <EntityAvatar

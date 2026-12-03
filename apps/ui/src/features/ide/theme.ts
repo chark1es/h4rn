@@ -3,13 +3,13 @@ import { EditorView } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 
 /**
- * CodeMirror's skin in h4rn tokens (DESIGN.md).
+ * CodeMirror's skin in rein tokens (DESIGN.md).
  *
  * Every colour is a CSS custom property, so light and dark are the same
  * stylesheet: the token layer swaps values when `.dark` is on the root. Nothing
  * here reintroduces a code-editor palette of its own.
  */
-export const h4rnEditorTheme = EditorView.theme(
+export const reinEditorTheme = EditorView.theme(
   {
     "&": {
       height: "100%",
@@ -105,4 +105,4 @@ const highlight = HighlightStyle.define([
   { tag: [tags.invalid], color: "var(--danger)" },
 ]);
 
-export const h4rnHighlighting = syntaxHighlighting(highlight);
+export const reinHighlighting = syntaxHighlighting(highlight);

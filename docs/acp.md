@@ -1,13 +1,13 @@
 # Local ACP agents
 
-h4rn can run any command that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
-over stdio, alongside the four built-in harnesses. You configure the command; h4rn launches it
+rein can run any command that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
+over stdio, alongside the four built-in harnesses. You configure the command; rein launches it
 directly, drives the protocol, and shows the same thread, tool, approval, usage and resume surfaces
 as a built-in harness.
 
-There is **no registry download** in this release. h4rn does not install, pin, sign in to or update
+There is **no registry download** in this release. rein does not install, pin, sign in to or update
 an ACP agent: you install it, keep it current and manage its credentials. Settings says
-**Managed outside h4rn** for exactly that reason.
+**Managed outside rein** for exactly that reason.
 
 ## Add an agent
 
@@ -19,7 +19,7 @@ an ACP agent: you install it, keep it current and manage its credentials. Settin
    - **Arguments** — one literal argument per row.
    - **Environment** — optional extra variables, one row per `NAME=value`.
    - **Working directory** — the thread workspace (default), or one fixed absolute path.
-3. Save, then choose **Check**. h4rn starts the command once, performs the ACP `initialize`
+3. Save, then choose **Check**. rein starts the command once, performs the ACP `initialize`
    handshake and opens a session, then stops it. The row shows the version the agent reported and
    whether its executable was found.
 
@@ -40,7 +40,7 @@ For an executable called `dsh` that takes `--profile acp`:
 | Environment | (empty) |
 | Working directory | Thread workspace |
 
-## How h4rn runs it
+## How rein runs it
 
 - **Directly, without a shell.** The executable and each argument are passed as an argv array. A
   shell never parses them, so quotes, globs, `$VARS`, pipes and `&&` are literal characters, not
@@ -48,13 +48,13 @@ For an executable called `dsh` that takes `--profile acp`:
 - **From an absolute path.** The command is resolved once, before the child starts: an absolute
   configured path that is an executable file, or a name found through an absolute `PATH` entry.
   Relative `PATH` entries are ignored, because the child starts in the thread workspace. On Windows
-  `.bat` and `.cmd` files are refused: they only run through `cmd.exe`, and h4rn never uses one.
+  `.bat` and `.cmd` files are refused: they only run through `cmd.exe`, and rein never uses one.
 - **In its own process group.** Interrupt and shutdown reach the tools the agent started, exactly as
   they do for a built-in harness.
-- **With your privileges.** The command runs as the same user as the h4rn daemon. Environment
+- **With your privileges.** The command runs as the same user as the rein daemon. Environment
   overrides apply to that child only; secrets you put there are visible to the agent process.
 - **In the chosen working directory.** The thread workspace by default, or the fixed path you set.
-- **With the h4rn MCP hub** when the thread provides one, over HTTP if the agent advertises
+- **With the rein MCP hub** when the thread provides one, over HTTP if the agent advertises
   `mcpCapabilities.http`, otherwise over the stdio bridge.
 
 ## What the adapter supports
@@ -99,18 +99,18 @@ an edit cannot start a second handshake. A probe never holds the connection: oth
 same socket keep answering while an agent finishes its handshake.
 
 A `session/resume` or `session/load` reply may name the session without repeating its catalogue. The
-agent already knows the thread's model and mode from the session it is continuing, so h4rn keeps the
+agent already knows the thread's model and mode from the session it is continuing, so rein keeps the
 saved model and sends the prompt rather than rejecting it against an empty list. The mode is the
 exception: a resumed reply with no mode catalogue cannot prove which native permission level the
 agent restored, and it may be wider than the turn's ceiling (for example a supervised outside
-agent's). h4rn therefore refuses such a resumed session unless the turn asked for full access, which
+agent's). rein therefore refuses such a resumed session unless the turn asked for full access, which
 no native mode can exceed. The refusal does not fail the turn: the stored session id is dropped and
 the same turn starts a fresh session with the usual bounded handoff, and that session applies and
 checks the requested mode itself, so the grant still fails closed. When the resumed session
 reports the model it actually restored, the thread keeps that model: the summary, the stored thread
 and the next session all name it, instead of the `default` alias or an id the agent is no longer
 running. Typing `default` afterwards returns the thread to the agent's own choice. A load also
-replays the old conversation as session updates; h4rn consumes that history before the new turn, so
+replays the old conversation as session updates; rein consumes that history before the new turn, so
 it is neither shown twice nor able to fill the event queue and stall a long conversation. A slow
 consumer cannot grow the reader's memory either: every session update, unknown notification and
 parse error the reader holds for it is counted against one bound of four session queues, and beyond
@@ -125,12 +125,12 @@ arrival order, so a permission request that arrived before an update is not over
 never arrives before the words read ahead of it. A turn's settlement also keeps its place behind the
 updates already read.
 
-The new-thread and composer mode pickers only offer a choice h4rn can map onto an advertised mode id.
+The new-thread and composer mode pickers only offer a choice rein can map onto an advertised mode id.
 The mapping is the daemon's: Approval required → `default`, `ask`, `manual` or `supervised`;
 Auto-accept edits → `accept-edits`, `acceptEdits` or `accept_edits`; Plan → `plan`, `read-only` or
 `readonly`; Full access → `auto`, `full-access`, `bypass` or `bypassPermissions`. An agent whose
 ids map to none of those, or that advertises no mode catalogue at all, shows **Mode is managed by the
-agent** in the dialog and no permission rows in the thread; h4rn does not guess the four built-in
+agent** in the dialog and no permission rows in the thread; rein does not guess the four built-in
 modes for a catalogue it cannot see. A mode the agent does not advertise is refused with the
 advertised list rather than silently started in another mode, and a fresh session asked for a
 non-default mode without any catalogue is refused the same way (only Approval required, which asks
@@ -151,7 +151,7 @@ harness would use.
 A plan an agent publishes is shown in the turn as a quiet checklist: each step with a mark for
 pending, in progress or done. The newest plan replaces the previous one for that turn.
 
-What h4rn cannot normalize stays the agent's own business: its sign-in flow, sandbox, model names,
+What rein cannot normalize stays the agent's own business: its sign-in flow, sandbox, model names,
 configuration files and any vendor-specific extensions. Antigravity keeps its own fallback
 transport, login behaviour and usage-limit parsing; a generic agent gets none of those.
 
@@ -181,14 +181,14 @@ terminal as the daemon user:
 
 - review the agent's source and license before adding it;
 - prefer an absolute path or a binary you installed and control;
-- environment overrides and the agent's own credential store are the only secret paths — h4rn never
+- environment overrides and the agent's own credential store are the only secret paths — rein never
   puts a secret in argv;
 - `ListAcpAgents` masks environment values and omits the argument list; only an admin-scoped
   `GetAcpAgent` returns them for the edit form, and `acp-agents.json` is readable by the daemon user
   alone;
 - removing an agent from Settings does not uninstall it, revoke its credentials or erase its files.
 
-h4rn validates the form (id shape, non-empty name and command, environment names, absolute fixed
+rein validates the form (id shape, non-empty name and command, environment names, absolute fixed
 working directory) and the executable's existence, but cannot verify that a command is trustworthy
 or that it implements ACP correctly. A command that is not an ACP agent fails its `Check` with the
 daemon's ACP error.

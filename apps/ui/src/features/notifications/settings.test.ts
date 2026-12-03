@@ -36,7 +36,7 @@ describe("notification settings", () => {
   it("persists a choice on this device", async () => {
     const settings = await import("./settings");
     settings.setNotificationSetting("hostOffline", true);
-    expect(JSON.parse(window.localStorage.getItem("h4rn.notifications") ?? "{}")).toEqual({
+    expect(JSON.parse(window.localStorage.getItem("rein.notifications") ?? "{}")).toEqual({
       approvals: true,
       finishedTurns: true,
       hostOffline: true,
@@ -48,11 +48,11 @@ describe("notification settings", () => {
   });
 
   it("falls back to the defaults when storage is malformed", async () => {
-    window.localStorage.setItem("h4rn.notifications", "{not json");
+    window.localStorage.setItem("rein.notifications", "{not json");
     const settings = await import("./settings");
     expect(settings.getNotificationSettings().approvals).toBe(true);
 
-    window.localStorage.setItem("h4rn.notifications", JSON.stringify({ approvals: "yes" }));
+    window.localStorage.setItem("rein.notifications", JSON.stringify({ approvals: "yes" }));
     vi.resetModules();
     const coerced = await import("./settings");
     expect(coerced.getNotificationSettings()).toEqual({

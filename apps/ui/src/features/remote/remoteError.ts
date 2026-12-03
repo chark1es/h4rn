@@ -49,7 +49,7 @@ export function remoteErrorText(error: RemoteError): string {
     case "noNoiseKey":
       return i18n.t("sidebar:hosts.errors.noNoiseKey", {
         name: error.params.name,
-        command: "h4rnd login",
+        command: "reind login",
       });
     case "notPairingLink":
       return i18n.t("pairing:errors.notPairingLink");

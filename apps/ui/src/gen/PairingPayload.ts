@@ -5,7 +5,7 @@ import type { PairScope } from "./PairScope";
  * The QR payload a daemon prints and a new device scans.
  *
  * Wire form:
- * `h4rn://pair?c=<connect url>&m=<machine id>&k=<daemon noise pubkey>&s=<secret>&e=<expiry unix secs>`
+ * `rein://pair?c=<connect url>&m=<machine id>&k=<daemon noise pubkey>&s=<secret>&e=<expiry unix secs>`
  *
  * The secret is the trust anchor for the first Noise handshake: connect only
  * relays it, and never learns the daemon's Noise private key (ADR-010).

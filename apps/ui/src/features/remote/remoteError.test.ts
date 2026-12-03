@@ -34,7 +34,7 @@ describe("remote errors", () => {
       expect(text, KINDS[index]?.kind).toMatch(/[一-鿿]/);
     }
     expect(remoteErrorText({ kind: "noNoiseKey", params: { name: "atlas" } })).toContain(
-      "h4rnd login",
+      "reind login",
     );
   });
 

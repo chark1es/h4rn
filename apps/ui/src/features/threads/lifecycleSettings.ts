@@ -6,7 +6,7 @@
  *
  * The daemon owns and enforces them, and its sweep runs while every app is
  * closed, so this store only mirrors its answer. A daemon older than ADR-056
- * has none of this; the page says to update h4rn on that machine instead.
+ * has none of this; the page says to update rein on that machine instead.
  */
 
 import { useEffect, useSyncExternalStore } from "react";

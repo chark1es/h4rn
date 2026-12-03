@@ -5,23 +5,25 @@
 # hosted/GitHub endpoint so ordinary development builds work with no secrets.
 # Release builds merge this generated overlay instead:
 #
-#   H4RN_UPDATER_ENDPOINT   update manifest URL (hosted or self-hosted)
-#   H4RN_UPDATER_PUBKEY     contents of the Tauri minisign public key
+#   REIN_UPDATER_ENDPOINT   update manifest URL (hosted or self-hosted)
+#   REIN_UPDATER_PUBKEY     contents of the Tauri minisign public key
 #   TAURI_SIGNING_PRIVATE_KEY
 #                           when set, produce `.sig` updater artifacts
-#   H4RN_WINDOWS_SIGN_COMMAND
+#   REIN_WINDOWS_SIGN_COMMAND
 #                           optional signtool command template (`%1` is the file)
 #
 # Output: apps/desktop/src-tauri/tauri.release.conf.json (gitignored).
 set -euo pipefail
+# shellcheck source=../../scripts/lib/legacy-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/legacy-env.sh"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${ROOT}/apps/desktop/src-tauri/tauri.release.conf.json"
 
-ENDPOINT="${H4RN_UPDATER_ENDPOINT:-https://github.com/chark1es/h4rn/releases/latest/download/latest.json}"
-PUBKEY="${H4RN_UPDATER_PUBKEY:-}"
+ENDPOINT="${REIN_UPDATER_ENDPOINT:-https://github.com/chark1es/rein/releases/latest/download/latest.json}"
+PUBKEY="${REIN_UPDATER_PUBKEY:-}"
 SIGNING_KEY="${TAURI_SIGNING_PRIVATE_KEY:-}"
-SIGN_COMMAND="${H4RN_WINDOWS_SIGN_COMMAND:-}"
+SIGN_COMMAND="${REIN_WINDOWS_SIGN_COMMAND:-}"
 
 PYTHON="${PYTHON:-python3}"
 if ! command -v "${PYTHON}" >/dev/null 2>&1; then
@@ -29,7 +31,7 @@ if ! command -v "${PYTHON}" >/dev/null 2>&1; then
 fi
 
 if [[ -n "${SIGNING_KEY}" && -z "${PUBKEY}" ]]; then
-  printf 'error: TAURI_SIGNING_PRIVATE_KEY is set but H4RN_UPDATER_PUBKEY is empty\n' >&2
+  printf 'error: TAURI_SIGNING_PRIVATE_KEY is set but REIN_UPDATER_PUBKEY is empty\n' >&2
   printf '       both are required to publish updater artifacts\n' >&2
   exit 1
 fi
@@ -63,7 +65,7 @@ with open(out, "w", encoding="utf-8") as handle:
 
 print(f"wrote {out}")
 if not pubkey.strip():
-    print("note: H4RN_UPDATER_PUBKEY is empty; the release keeps the placeholder key and will not emit updater artifacts")
+    print("note: REIN_UPDATER_PUBKEY is empty; the release keeps the placeholder key and will not emit updater artifacts")
 if not signing_key.strip():
     print("note: TAURI_SIGNING_PRIVATE_KEY is empty; updater artifacts are disabled")
 PY

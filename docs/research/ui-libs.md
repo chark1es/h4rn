@@ -1,9 +1,9 @@
-# UI libraries for h4rn — Thinking Orbs and blobatar
+# UI libraries for rein — Thinking Orbs and blobatar
 
-Research for the h4rn control surface (Tauri v2 + React). Two libraries are evaluated as
+Research for the rein control surface (Tauri v2 + React). Two libraries are evaluated as
 candidates for agent-state indication and for deterministic agent/harness identities.
 
-**Method.** Every package was downloaded from npm into `/tmp/h4rn-research/pkgs`
+**Method.** Every package was downloaded from npm into `/tmp/rein-research/pkgs`
 (`npm pack`, then extracted and read — nothing was executed). Sizes are measured with
 `stat` and `gzip -c` (gzip default level, i.e. `-6`). Behaviour claims come from the shipped
 `dist/*.js`, the shipped `.d.ts` files and each project's README, not from the marketing site.
@@ -42,7 +42,7 @@ Two packaging facts that matter:
 - `thinking-orbs` marks `sideEffects: false`, so an unused orb tree-shakes away cleanly.
 - `blobatar` deliberately does **not** mark `sideEffects: false` — the comment in its
   `package.json` explains why: doing so would let a bundler drop `import "blobatar/motion.css"`
-  and animated blobatars would silently render static. Keep that in mind if h4rn ever adds a
+  and animated blobatars would silently render static. Keep that in mind if rein ever adds a
   blanket `sideEffects: false` assumption in bundler config.
 - `@blobatar/react` is a 153-byte module: `import { Blobatar } from "blobatar/react"; export { ... }`.
   The component itself still lives in `blobatar/react`, which is **deprecated and frozen** and is
@@ -66,7 +66,7 @@ the one part that degrades where `ctx.filter` is unsupported (WebKit). See §2.2
 
 **verified** behaviour in `dist/index.es.js`:
 
-| Mechanism | Implementation | Consequence for h4rn |
+| Mechanism | Implementation | Consequence for rein |
 |---|---|---|
 | Clock | One `requestAnimationFrame` per mounted instance, all reading the same `performance.now()` timebase | Instances stay in phase with each other, but N visible orbs *is* N rAF callbacks — unlike a single-ticker design |
 | DPR | `devicePixelRatio`, **capped at 2** | 4K/retina phones do not render at 3× cost |
@@ -109,7 +109,7 @@ Also exported: `resolvePreset`, `STATE_TO_MODE`, `MODE_DRAWS`, `MODE_FRAMES`, `c
 `thinking-orbs/engine` is the same geometry with **no React and no canvas binding**:
 `MODE_FRAMES` (pure geometry), `paintFrame`/`paint`/`paintLines` (2D canvas binding). The
 `.d.ts` states the React Native port imports exactly these functions, so native output is
-identical by construction. This is the subpath to use if h4rn ever wants orb geometry
+identical by construction. This is the subpath to use if rein ever wants orb geometry
 outside React (e.g. a Rust-side preview or a non-React surface).
 
 `gravity` is the one prop to leave off by default. It needs the platform's real pointer raster
@@ -149,7 +149,7 @@ Three layers, live-updating (verified in `theme.d.ts` + bundle):
 2. Otherwise `prefers-color-scheme` via `matchMedia`, subscribed for live switch.
 3. SSR: the canvas paints only on the client, after the theme resolves.
 
-Practical note for h4rn: if the app sets `class="dark"` on `<html>`, orbs follow the app theme
+Practical note for rein: if the app sets `class="dark"` on `<html>`, orbs follow the app theme
 with no wiring. If it uses a custom token system, pass `theme` explicitly or add `data-theme`.
 
 ### 2.5 Accessibility and reduced motion
@@ -157,7 +157,7 @@ with no wiring. If it uses a custom token system, pass `theme` explicitly or add
 - `role="img"` with a per-state `aria-label` by default; override per usage.
 - `prefers-reduced-motion: reduce` → a **static representative frame**, not a blank box, and
   the theme still follows live changes. A reduced-motion user sees a stable glyph per state,
-  which is exactly the fallback h4rn would otherwise have to build.
+  which is exactly the fallback rein would otherwise have to build.
 - Ambient pause on scroll-off/hidden-tab is not user-visible but keeps a long thread honest.
 
 ### 2.6 SSR and WebView compatibility
@@ -183,7 +183,7 @@ reuse the geometry) — **UNVERIFIED** as published artifacts.
 
 Third-party ports exist on npm (`rn-thinking-orbs`, `solid-thinking-orbs`, `thinking-orbs-vue`,
 `expo-thinking-orbs`, `morphing-orbs`) but are not by the same author and are out of scope.
-For h4rn, take the React package and the engine subpath only.
+For rein, take the React package and the engine subpath only.
 
 ---
 
@@ -264,7 +264,7 @@ Structural properties that matter at scale:
 `idle`, `happy`, `sad`, `mad`, `surprised`, `wink`, `sleepy`, `smug`, `unsure`, `scared`,
 `love`, `shy`, `sick`, **`thinking`**.
 
-`thinking` is worth calling out for h4rn: it is explicitly designed as a *duration* pose, not a
+`thinking` is worth calling out for rein: it is explicitly designed as a *duration* pose, not a
 still frame — mid-lidded eyes at two heights trading places (a `rock` channel), i.e. the
 two-dot loader idiom on a face. A pose set by the caller is held until changed; there are no
 timers. That makes it a natural mapping for an agent's `thinking` state if the design wants the
@@ -272,7 +272,7 @@ avatar to carry the state rather than a separate orb.
 
 ### 3.3 Determinism and hashing (verified from `src/hash.ts`)
 
-This is the part h4rn should rely on, so the mechanism is worth stating precisely:
+This is the part rein should rely on, so the mechanism is worth stating precisely:
 
 1. **Normalize**: `seed.normalize("NFC").trim().toLowerCase()`. So `Alain@Example.com` and
    `alain@example.com` agree, and precomposed/decomposed `café` agree.
@@ -289,7 +289,7 @@ This is the part h4rn should rely on, so the mechanism is worth stating precisel
    histogram). Adding a *shape* or *tone* moves thresholds and is therefore a **major** —
    i.e. the package major is the generation selector.
 
-Consequences for h4rn:
+Consequences for rein:
 
 - The same string always renders the same face **within a major version**. Pin
   `blobatar@2.7.0` exactly (or at minimum `~2.7`) and add a golden test for a handful of ids.
@@ -309,7 +309,7 @@ Ten silhouettes: `round`, `organic`, `boxy`, `nub`, `cloud`, `sun`, `capsule`, `
 - Every axis is a named trait at a 0–1 position (`shape`, `eye.ratio`, `eye.gap`, …). Keys are
   stable across minors; the *ranges* are frozen per major.
 - Trait keys are not enumerated in the README on purpose — they follow the layout. Read them
-  off `styles/compose.ts` / `styles/shapes.ts` if h4rn needs a tuned mapping.
+  off `styles/compose.ts` / `styles/shapes.ts` if rein needs a tuned mapping.
 - Contrast: eyes clear 4.5:1 against the body at every hue and tone, verified at 1° resolution
   in the project's test suite; polarity flips automatically for near-black bodies. Passing
   `palette` opts out by definition — do not use `palette` if the design cares about a11y.
@@ -354,11 +354,11 @@ Ten silhouettes: `round`, `organic`, `boxy`, `nub`, `cloud`, `sun`, `capsule`, `
 
 ## 4. Agent state → orb mapping
 
-The orb library has nine states and h4rn has ten. Below is a proposed mapping that uses only
+The orb library has nine states and rein has ten. Below is a proposed mapping that uses only
 documented props, and synthesizes the four states the library does not have. Everything in the
 "props" column is a real, typed prop.
 
-| h4rn agent state | Orb `state` | Extra props | Rationale |
+| rein agent state | Orb `state` | Extra props | Rationale |
 |---|---|---|---|
 | `idle` | `breathing` | `paused` (or `speed={0.4}`) | Slow morphing ring reads as alive but not working. Prefer `paused` when the daemon is genuinely doing nothing; keep `speed 0.4` only if a subtle "present" cue is wanted. |
 | `thinking` (model reasoning) | `working` | `speed={1}` | Particles on tilted orbits is the canonical "cogitating" animation. |
@@ -376,7 +376,7 @@ Notes and caveats:
 - **Only `working`, `searching`, and `solving` are unambiguous.** `listening` vs `searching` and
   `weaving` vs `composing` are aesthetic choices; the mapping above picks one and should be
   treated as a design decision, not a fact.
-- **Do not use `connecting` for `connecting`.** It is tempting, but h4rn's "connecting" (transport
+- **Do not use `connecting` for `connecting`.** It is tempting, but rein's "connecting" (transport
   handshake) is short and usually better shown by a disabled control than by an animation that
   takes ~2 s to read. Keep `connecting` unused, or reserve it for first-run harness setup.
 - **`speed` is a multiplier on a baked preset**, not seconds. Values outside ~0.3–2 start to
@@ -436,16 +436,16 @@ Design rules that follow from the implementation:
 8. **`title`** should be the human label, always. The seed is not readable; the `<title>` is what
    a screen reader announces.
 
-If h4rn wants a "stable per machine but visually distinct per harness" rule that is guaranteed
+If rein wants a "stable per machine but visually distinct per harness" rule that is guaranteed
 rather than probabilistic, use `traits: { shape: [...] }` to narrow the silhouette per role
 (e.g. machines only ever `round`/`cloud`/`sun`, subagents only `nub`/`capsule`/`droplet`).
 Lists narrow without fixing, so the id still chooses within the allowed set.
 
 ---
 
-## 6. Recommendation for h4rn
+## 6. Recommendation for rein
 
-1. **Adopt `thinking-orbs@0.3.2` for transient agent state**, behind a small h4rn-owned
+1. **Adopt `thinking-orbs@0.3.2` for transient agent state**, behind a small rein-owned
    `<AgentGlyph state={…}/>` that owns the mapping table in §4. Reasons: ~14.5 KB gzipped with no
    dependencies, offscreen pausing that stops both painting and rAF (so a long thread is cheap), true
    reduced-motion support, and 2D canvas only — the safest rendering path across WebKitGTK,
@@ -462,21 +462,21 @@ Lists narrow without fixing, so the id still chooses within the allowed set.
    WebKitGTK floor (≈2.42) in the Linux bundle metadata, or use static avatars on Linux.
 6. **Keep both libraries out of the Rust core.** Neither has a server-side role: orbs are a
    render-time concern and blobatars are a pure function. The one exception worth noting is
-   that `blobatar`'s string API is pure enough to pre-render on the Rust side if h4rn ever needs
+   that `blobatar`'s string API is pure enough to pre-render on the Rust side if rein ever needs
    avatars in a native notification or an exported report.
 
 ---
 
 ## 7. Sources
 
-- `thinking-orbs@0.3.2` tarball → `/tmp/h4rn-research/pkgs/orbs/package`:
+- `thinking-orbs@0.3.2` tarball → `/tmp/rein-research/pkgs/orbs/package`:
   `README.md`, `dist/index.d.ts`, `dist/types.d.ts`, `dist/ThinkingOrb.d.ts`, `dist/theme.d.ts`,
   `dist/presets.d.ts`, `dist/engine/registry.d.ts`, `dist/index.es.js`, `LICENSE`.
-- `blobatar@2.7.0` tarball → `/tmp/h4rn-research/pkgs/blob/package`:
+- `blobatar@2.7.0` tarball → `/tmp/rein-research/pkgs/blob/package`:
   `README.md`, `package.json`, `src/hash.ts`, `src/uri.ts`, `dist/render.d.ts`,
   `dist/blobatar.d.ts`, `dist/animate.d.ts`, `dist/expression.d.ts`, `dist/idle.d.ts`,
   `src/motion.css`, `LICENSE`.
-- `@blobatar/react@2.7.0` tarball → `/tmp/h4rn-research/pkgs/react/package`:
+- `@blobatar/react@2.7.0` tarball → `/tmp/rein-research/pkgs/react/package`:
   `README.md`, `dist/index.js`, `dist/index.d.ts`, `dist/react.d.ts` (via `blobatar`).
 - Registry metadata: `npm view thinking-orbs --json`, `npm view blobatar --json`,
   `npm view @blobatar/react --json` (versions, licenses, peers, timestamps).

@@ -1,30 +1,52 @@
-# h4rn-connect on Coolify (autodeploy from git).
+# rein-connect on Coolify.
 #
-# Build context is the repo root; Coolify rebuilds on every push to the
-# tracked branch. The proxy domains (h4rn.spwnd.dev and h4rn-connect.spwnd.dev,
-# both routed to the `connect` service on 8787) and the secrets are set in
-# Coolify, not here. Required variables: H4RN_PG_PASSWORD, H4RN_CONNECT_KEK,
-# H4RN_CONNECT_SIGNING_KEY, H4RN_CONNECT_PUBLIC_BASE_URL.
+# Runs the published relay image; the release workflow pushes it. The proxy
+# domains (rein.spwnd.dev and rein-connect.spwnd.dev, both routed to the
+# `connect` service on 8787) and the secrets are set in Coolify, not here.
+# Required variables: REIN_PG_PASSWORD, REIN_CONNECT_KEK,
+# REIN_CONNECT_SIGNING_KEY, REIN_CONNECT_PUBLIC_BASE_URL (or their H4RN_* names).
+#
+# Upgrading an h4rn deployment (ADR-066): nothing to change. The
+# `postgres-data` volume key is unchanged, every REIN_* variable falls back to
+# its H4RN_* name, and while H4RN_PG_PASSWORD is set the role and database
+# default to `h4rn`, so an h4rn app's variables reach its existing database.
+# Renaming them to REIN_* later is optional; keep REIN_PG_USER=h4rn and
+# REIN_PG_DATABASE=h4rn once H4RN_PG_PASSWORD is gone (docs/self-hosting.md).
 services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    # The role and database default to `h4rn` for an h4rn deployment (one that
+    # still sets H4RN_PG_PASSWORD) and to `rein` otherwise; REIN_PG_USER and
+    # REIN_PG_DATABASE (or 1.x's H4RN_PG_USER/H4RN_PG_DATABASE) always win.
+    # Compose interpolation cannot pick between two defaults, so the official
+    # entrypoint is wrapped to choose, and the health check repeats the choice.
     environment:
-      POSTGRES_USER: h4rn
-      POSTGRES_PASSWORD: ${H4RN_PG_PASSWORD:?}
-      POSTGRES_DB: h4rn
+      POSTGRES_PASSWORD: ${REIN_PG_PASSWORD:-${H4RN_PG_PASSWORD:?set REIN_PG_PASSWORD}}
+      REIN_PG_USER: ${REIN_PG_USER:-${H4RN_PG_USER:-}}
+      REIN_PG_DATABASE: ${REIN_PG_DATABASE:-${H4RN_PG_DATABASE:-}}
+      REIN_PG_LEGACY: ${H4RN_PG_PASSWORD:+1}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        d=rein; [ -n "$$REIN_PG_LEGACY" ] && d=h4rn;
+        export POSTGRES_USER="$${REIN_PG_USER:-$$d}" POSTGRES_DB="$${REIN_PG_DATABASE:-$$d}";
+        exec docker-entrypoint.sh postgres
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U h4rn -d h4rn"]
+      test:
+        - CMD-SHELL
+        - >-
+          d=rein; [ -n "$$REIN_PG_LEGACY" ] && d=h4rn;
+          pg_isready -U "$${REIN_PG_USER:-$$d}" -d "$${REIN_PG_DATABASE:-$$d}"
       interval: 5s
       timeout: 3s
       retries: 20
 
   connect:
-    build:
-      context: .
-      dockerfile: deploy/Dockerfile
+    image: ghcr.io/chark1es/rein-connect:2.0.0
     restart: unless-stopped
     depends_on:
       postgres:
@@ -32,16 +54,21 @@ services:
     expose:
       - "8787"
     environment:
-      H4RN_CONNECT_BIND: 0.0.0.0:8787
-      H4RN_CONNECT_PUBLIC_BASE_URL: ${H4RN_CONNECT_PUBLIC_BASE_URL:?}
-      H4RN_CONNECT_DATABASE_URL: postgres://h4rn:${H4RN_PG_PASSWORD}@postgres:5432/h4rn
-      H4RN_CONNECT_KEK: ${H4RN_CONNECT_KEK:?}
-      H4RN_CONNECT_SIGNING_KEY: ${H4RN_CONNECT_SIGNING_KEY:?}
-      H4RN_CONNECT_MODE: ${H4RN_CONNECT_MODE:-self_hosted}
-      H4RN_CONNECT_CORS_ORIGINS: ${H4RN_CONNECT_CORS_ORIGINS:-}
-      H4RN_CONNECT_TRUST_FORWARDED_FOR: ${H4RN_CONNECT_TRUST_FORWARDED_FOR:-false}
-      H4RN_CONNECT_OIDC_PROVIDERS: ${H4RN_CONNECT_OIDC_PROVIDERS:-[]}
-      RUST_LOG: ${RUST_LOG:-h4rn_connect=info,tower_http=info}
+      REIN_CONNECT_BIND: 0.0.0.0:8787
+      REIN_CONNECT_PUBLIC_BASE_URL: ${REIN_CONNECT_PUBLIC_BASE_URL:-${H4RN_CONNECT_PUBLIC_BASE_URL:?set REIN_CONNECT_PUBLIC_BASE_URL}}
+      REIN_CONNECT_PUBLIC_BASE_URL_ALIASES: ${REIN_CONNECT_PUBLIC_BASE_URL_ALIASES:-${H4RN_CONNECT_PUBLIC_BASE_URL_ALIASES:-}}
+      # The same choice for the relay: an h4rn deployment's URL is rendered
+      # only when H4RN_PG_PASSWORD is set, and the relay reads
+      # REIN_CONNECT_DATABASE_URL first and DATABASE_URL when it is empty.
+      REIN_CONNECT_DATABASE_URL: ${H4RN_PG_PASSWORD:+postgres://${REIN_PG_USER:-${H4RN_PG_USER:-h4rn}}:${REIN_PG_PASSWORD:-${H4RN_PG_PASSWORD}}@postgres:5432/${REIN_PG_DATABASE:-${H4RN_PG_DATABASE:-h4rn}}}
+      DATABASE_URL: postgres://${REIN_PG_USER:-${H4RN_PG_USER:-rein}}:${REIN_PG_PASSWORD:-}@postgres:5432/${REIN_PG_DATABASE:-${H4RN_PG_DATABASE:-rein}}
+      REIN_CONNECT_KEK: ${REIN_CONNECT_KEK:-${H4RN_CONNECT_KEK:?set REIN_CONNECT_KEK}}
+      REIN_CONNECT_SIGNING_KEY: ${REIN_CONNECT_SIGNING_KEY:-${H4RN_CONNECT_SIGNING_KEY:?set REIN_CONNECT_SIGNING_KEY}}
+      REIN_CONNECT_MODE: ${REIN_CONNECT_MODE:-${H4RN_CONNECT_MODE:-self_hosted}}
+      REIN_CONNECT_CORS_ORIGINS: ${REIN_CONNECT_CORS_ORIGINS:-${H4RN_CONNECT_CORS_ORIGINS:-}}
+      REIN_CONNECT_TRUST_FORWARDED_FOR: ${REIN_CONNECT_TRUST_FORWARDED_FOR:-${H4RN_CONNECT_TRUST_FORWARDED_FOR:-false}}
+      REIN_CONNECT_OIDC_PROVIDERS: ${REIN_CONNECT_OIDC_PROVIDERS:-${H4RN_CONNECT_OIDC_PROVIDERS:-[]}}
+      RUST_LOG: ${RUST_LOG:-rein_connect=info,tower_http=info}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/healthz"]
       interval: 15s

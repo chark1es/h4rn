@@ -25,7 +25,7 @@ export type ChangesRequest = (request: ClientRequest) => Promise<ResponseBody>;
  * Window event used by the stream's change-set card to ask the right panel to
  * open one turn. A DOM event keeps the stream and panel independent.
  */
-export const CHANGES_SELECT_EVENT = "h4rn:changes-turn";
+export const CHANGES_SELECT_EVENT = "rein:changes-turn";
 
 export function requestChangesTurn(turnId: TurnId | null): void {
   window.dispatchEvent(new CustomEvent(CHANGES_SELECT_EVENT, { detail: { turnId } }));

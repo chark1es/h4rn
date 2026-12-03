@@ -170,9 +170,9 @@ describe("ThreadHeader breadcrumb", () => {
   afterEach(cleanup);
 
   it("reads project / title on one line, like T3 Code", () => {
-    renderHeader([turn()], { ...summary, workspace_path: "/src/h4rn", branch: "main" });
+    renderHeader([turn()], { ...summary, workspace_path: "/src/rein", branch: "main" });
     const header = document.querySelector("header");
-    expect(shown(".q-th-crumb")).toEqual(["h4rn", "Fix the parser"]);
+    expect(shown(".q-th-crumb")).toEqual(["rein", "Fix the parser"]);
     expect(header?.querySelector(".q-th-crumb > .q-sep")?.textContent).toBe("/");
     expect(shown("h1")).toEqual(["Fix the parser"]);
     // Host, harness, model and branch no longer sit under the title.
@@ -185,16 +185,16 @@ describe("ThreadHeader breadcrumb", () => {
     rememberProject({
       id: "project_1",
       host: "host_1",
-      path: "/src/h4rn",
+      path: "/src/rein",
       name: "Harness",
       created_at: "2026-01-01T00:00:00Z",
       git: true,
     });
-    renderHeader([turn()], { ...summary, workspace_path: "/src/h4rn" });
+    renderHeader([turn()], { ...summary, workspace_path: "/src/rein" });
     expect(shown(".q-th-crumb .proj")).toEqual(["Harness"]);
     cleanup();
 
-    renderHeader([turn()], { ...summary, chat: true, workspace_path: "/home/me/h4rn/chats/hi" });
+    renderHeader([turn()], { ...summary, chat: true, workspace_path: "/home/me/rein/chats/hi" });
     expect(shown(".q-th-crumb .proj")).toEqual(["Chats"]);
   });
 });

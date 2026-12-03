@@ -145,13 +145,13 @@ describe("new thread chooser", () => {
 
     // The add names its project (the clone it finished, or the folder the
     // daemon returned), and the dialog closes.
-    const added = project("p_new", "/home/me/h4rn/widget");
+    const added = project("p_new", "/home/me/rein/widget");
     markAdded(added);
     mock.state.ui.addProjectOpen = false;
     view.rerender(<ProjectChooser />);
     expect(mock.openNewThread).toHaveBeenCalledWith({
       host: "host_local",
-      workspace: "/home/me/h4rn/widget",
+      workspace: "/home/me/rein/widget",
     });
     expect(pendingAdd()).toBeNull();
   });

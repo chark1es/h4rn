@@ -473,7 +473,7 @@ function buildHistory(thread: ThreadSummary): Event[] {
         tool_call: toolCall({
           tool_call_id: "tool_b_read",
           name: "Read",
-          summary: "crates/h4rn-transport/src/session.rs · 318 lines",
+          summary: "crates/rein-transport/src/session.rs · 318 lines",
           status: "running",
           completed_at: null,
           started_at: iso(-2_000),
@@ -640,7 +640,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-claude-a",
       tab: "working",
       state: "awaiting_approval",
-      branch: "h4rn/fix-flaky-auth",
+      branch: "rein/fix-flaky-auth",
       lastActivityMs: 2 * 60_000,
       needsAttention: true,
       usage: TOTAL_USAGE,
@@ -653,8 +653,8 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-codex-a",
       tab: "working",
       state: "running_tool",
-      branch: "h4rn/relay-backoff",
-      workspace: "/home/you/code/h4rn-connect",
+      branch: "rein/relay-backoff",
+      workspace: "/home/you/code/rein-connect",
       lastActivityMs: 18 * 60_000,
       usage: usage(98_000, 11_200, 184_000, 214_000),
     }),
@@ -678,7 +678,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-codex-a",
       tab: "working",
       state: "rate_limited",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: HOUR,
       usage: usage(44_000, 9_800, 96_000, 81_000),
       resumeAtMs: 35 * 60_000,
@@ -692,7 +692,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-codex-b",
       tab: "working",
       state: "unreachable",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 3 * HOUR,
       usage: usage(18_400, 3_100, 38_000, 22_000),
     }),
@@ -704,7 +704,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-gemini-a",
       tab: "working",
       state: "thinking",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 6 * 60_000,
       usage: usage(12_400, 2_800, 31_000, 26_000),
     }),
@@ -716,7 +716,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-claude-a",
       tab: "done",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: HOUR,
       unread: true,
       usage: usage(9_800, 2_200, 31_000, 18_000),
@@ -742,7 +742,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-claude-a",
       tab: "done",
       state: "rate_limited",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 5 * HOUR,
       needsAttention: true,
       usage: usage(52_000, 11_200, 98_000, 74_000),
@@ -755,7 +755,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-claude-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 2 * DAY,
       usage: usage(38_000, 7_400, 82_000, 55_000),
     }),
@@ -767,7 +767,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-codex-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 2 * DAY + 3 * HOUR,
       usage: usage(21_000, 5_600, 61_000, 39_000),
     }),
@@ -779,7 +779,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-claude-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 3 * DAY,
       usage: usage(28_400, 4_900, 71_000, 41_000),
     }),
@@ -791,7 +791,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-gemini-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 3 * DAY + 5 * HOUR,
       usage: usage(15_800, 2_400, 44_000, 24_000),
     }),
@@ -803,7 +803,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-claude-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 4 * DAY,
       usage: usage(19_600, 3_900, 52_000, 33_000),
     }),
@@ -815,7 +815,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-codex-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn-connect",
+      workspace: "/home/you/code/rein-connect",
       lastActivityMs: 5 * DAY,
       usage: usage(33_200, 8_100, 88_000, 69_000),
     }),
@@ -827,7 +827,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-claude-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 6 * DAY,
       usage: usage(24_800, 5_100, 66_000, 47_000),
     }),
@@ -839,7 +839,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-codex-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 7 * DAY,
       usage: usage(17_200, 3_300, 49_000, 28_000),
     }),
@@ -851,7 +851,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-claude-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 8 * DAY,
       usage: usage(41_600, 9_200, 99_000, 83_000),
     }),
@@ -863,7 +863,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-claude-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 9 * DAY,
       usage: usage(26_400, 4_700, 62_000, 44_000),
     }),
@@ -875,7 +875,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-claude-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 10 * DAY,
       usage: usage(14_200, 2_600, 37_000, 21_000),
     }),
@@ -887,7 +887,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-codex-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 11 * DAY,
       usage: usage(23_800, 4_200, 58_000, 36_000),
     }),
@@ -899,7 +899,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-claude-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 12 * DAY,
       usage: usage(22_600, 4_000, 54_000, 37_000),
     }),
@@ -911,7 +911,7 @@ function buildThreads(scenario: string): Map<string, MockThread> {
       model: "mock-codex-a",
       tab: "settled",
       state: "done",
-      workspace: "/home/you/code/h4rn",
+      workspace: "/home/you/code/rein",
       lastActivityMs: 13 * DAY,
       usage: usage(18_200, 3_600, 47_000, 29_000),
     }),
@@ -1228,7 +1228,7 @@ function buildSkillInventory(): SkillInventory {
       name: "browser",
       description: "Drive the in-app browser: open pages, click, type and screenshot.",
       version: "3f6a1c9",
-      source: { type: "local_folder", path: "~/code/h4rn/skills/browser" },
+      source: { type: "local_folder", path: "~/code/rein/skills/browser" },
       bytes: 18_240,
       installs: skillInstalls("3f6a1c9"),
     },
@@ -1260,7 +1260,7 @@ function buildSkillInventory(): SkillInventory {
       name: "pptx",
       description: "Build and edit presentations as real PowerPoint files.",
       version: "6c1d9f4",
-      source: { type: "local_folder", path: "~/code/h4rn/skills/pptx" },
+      source: { type: "local_folder", path: "~/code/rein/skills/pptx" },
       bytes: 35_800,
       installs: skillInstalls("6c1d9f4"),
     },
@@ -1268,7 +1268,7 @@ function buildSkillInventory(): SkillInventory {
       name: "xlsx",
       description: "Work with spreadsheets: formulas, formatting and charts.",
       version: "e8a3b70",
-      source: { type: "local_folder", path: "~/code/h4rn/skills/xlsx" },
+      source: { type: "local_folder", path: "~/code/rein/skills/xlsx" },
       bytes: 33_200,
       installs: skillInstalls("e8a3b70", { disabled: ["opencode"] }),
     },
@@ -1276,7 +1276,7 @@ function buildSkillInventory(): SkillInventory {
       name: "impeccable",
       description: "Review and shape interfaces against a craft floor.",
       version: "2f7c5a1",
-      source: { type: "local_folder", path: "~/code/h4rn/skills/impeccable" },
+      source: { type: "local_folder", path: "~/code/rein/skills/impeccable" },
       bytes: 27_400,
       installs: skillInstalls("2f7c5a1"),
     },
@@ -1305,7 +1305,7 @@ function buildSkillInventory(): SkillInventory {
       name: "skill-creator",
       description: "Author, test and benchmark new skills.",
       version: "1a9f3c6",
-      source: { type: "local_folder", path: "~/code/h4rn/skills/skill-creator" },
+      source: { type: "local_folder", path: "~/code/rein/skills/skill-creator" },
       bytes: 24_900,
       installs: skillInstalls("1a9f3c6", { missing: ["opencode", "antigravity"] }),
     },
@@ -1381,7 +1381,7 @@ function mockSyncStatus(): SkillSyncStatus {
 
 /**
  * What a scan of the harness folders finds. `imported` names are in the
- * registry already (so they read as duplicates); `adopted` paths carry h4rn's
+ * registry already (so they read as duplicates); `adopted` paths carry rein's
  * marker after an import with `manage`.
  */
 function buildSkillImportPreview(
@@ -1567,7 +1567,7 @@ function makeSubagent(
   return {
     child_thread_id: null,
     isolation: "shared",
-    workspace_path: "/home/you/code/h4rn",
+    workspace_path: "/home/you/code/rein",
     branch: null,
     depth: 1,
     agent_state: agentState,
@@ -1597,7 +1597,7 @@ function buildSubagents(scenario: string): Map<string, SubagentView> {
       host: "atlas",
       model: "mock-codex-a",
       isolation: "worktree",
-      branch: "h4rn/fix-flaky-auth-bisect",
+      branch: "rein/fix-flaky-auth-bisect",
       state: "awaiting_approval",
       depth: 1,
       created_at: iso(-7 * 60_000),
@@ -1607,7 +1607,7 @@ function buildSubagents(scenario: string): Map<string, SubagentView> {
         turns_completed: 4,
         tokens: 12_800,
         elapsed_ms: 96_000,
-        current: "Waiting to run `cargo test -p h4rn-daemon auth`",
+        current: "Waiting to run `cargo test -p rein-daemon auth`",
       },
     }),
     makeSubagent({
@@ -1692,7 +1692,7 @@ function buildSubagents(scenario: string): Map<string, SubagentView> {
   return map;
 }
 
-/** Placeholder models the demo proxy serves; h4rn names no real model. */
+/** Placeholder models the demo proxy serves; rein names no real model. */
 const MOCK_PROXY_MODELS: ProxyModel[] = [
   {
     id: "mock-claude-a",
@@ -1800,13 +1800,13 @@ function mockHarnessRow(
         ]
       : harness === "codex"
         ? [
-            { name: "H4RN_CODEX_BASE_URL", value: `${baseUrl}/v1` },
+            { name: "REIN_CODEX_BASE_URL", value: `${baseUrl}/v1` },
             { name: "CLIPROXY_API_KEY", value: null },
           ]
         : harness === "opencode"
           ? [
-              { name: "H4RN_OPENCODE_BASE_URL", value: `${baseUrl}/v1` },
-              { name: "H4RN_OPENCODE_API_KEY", value: null },
+              { name: "REIN_OPENCODE_BASE_URL", value: `${baseUrl}/v1` },
+              { name: "REIN_OPENCODE_API_KEY", value: null },
             ]
           : [
               { name: "GOOGLE_GEMINI_BASE_URL", value: baseUrl },
@@ -1901,7 +1901,7 @@ function mockProxyReport(): ProxyTestReport {
       {
         level: "warning",
         code: "legacy_usage_missing",
-        message: "The ≤ 6.9 usage endpoint is absent, so h4rn counts usage itself.",
+        message: "The ≤ 6.9 usage endpoint is absent, so rein counts usage itself.",
         hint: "That is expected on 6.10 and newer.",
       },
     ],
@@ -2088,14 +2088,14 @@ class MockDaemon {
   ];
   /** Background clones, with the timers that move them along. */
   private clones = new Map<string, ProjectClone>();
-  /** The managed clone folder; null is `~/h4rn`. */
+  /** The managed clone folder; null is `~/rein`. */
   private managedRoot: string | null = null;
   private folders = new Map<string, { git: boolean }>([
     ["/home/you", { git: false }],
     ["/home/you/code", { git: false }],
     ["/home/you/code/api", { git: true }],
-    ["/home/you/code/h4rn", { git: true }],
-    ["/home/you/code/h4rn-connect", { git: true }],
+    ["/home/you/code/rein", { git: true }],
+    ["/home/you/code/rein-connect", { git: true }],
     ["/home/you/code/web", { git: true }],
     ["/home/you/code/desktop", { git: true }],
     ["/home/you/code/infra", { git: true }],
@@ -2103,7 +2103,7 @@ class MockDaemon {
     ["/home/you/Documents", { git: false }],
     ["/home/you/Downloads", { git: false }],
   ]);
-  /** Harness folders that carry the h4rn marker after an import with `manage`. */
+  /** Harness folders that carry the rein marker after an import with `manage`. */
   private adoptedSkillPaths = new Set<string>();
   private syncEmitted = false;
   private readonly forge = new MockForge();
@@ -2128,7 +2128,7 @@ class MockDaemon {
   private acpSpecs = new Map<string, AcpAgentSpec>();
   private harnessUpdating = new Set<HarnessKind>();
   private worktrees: TrackedWorktree[] = mockWorktrees();
-  private worktreeSettings: WorktreeSettings = { location: null, branch_prefix: "h4rn/" };
+  private worktreeSettings: WorktreeSettings = { location: null, branch_prefix: "rein/" };
   private proxyCatalogs = new Map<string, ProxyModelCatalog>();
   private networkAccess = { enabled: false };
   /** Devices paired directly; seeded so Settings shows a realistic list. */
@@ -2318,7 +2318,7 @@ class MockDaemon {
   private prompt(terminal: MockTerminal): string {
     const cwd = terminal.info.cwd.replace(/^\/home\/[^/]+/, "~");
     return (
-      `\u001b[38;5;110m${cwd}\u001b[0m \u001b[38;5;75mh4rn/fix-flaky-auth\u001b[0m\r\n` +
+      `\u001b[38;5;110m${cwd}\u001b[0m \u001b[38;5;75mrein/fix-flaky-auth\u001b[0m\r\n` +
       `\u001b[38;5;114m$\u001b[0m `
     );
   }
@@ -2407,7 +2407,7 @@ class MockDaemon {
         this.ok(frame.id, {
           type: "hello",
           protocol_version: 1,
-          server_version: "1.3.0-mock",
+          server_version: "2.0.0-mock",
           device_id: "mock-device",
           daemon_machine_id: null,
           local_host: "atlas",
@@ -2496,7 +2496,7 @@ class MockDaemon {
             .slice(0, 5)
             .join("-") || "chat";
         const workspacePath = body.chat
-          ? `${this.managedRoot ?? "/home/you/h4rn"}/chats/${slug}`
+          ? `${this.managedRoot ?? "/home/you/rein"}/chats/${slug}`
           : body.workspace_path;
         const thread: ThreadSummary = {
           thread_id: id,
@@ -3231,7 +3231,7 @@ class MockDaemon {
               ? parent.summary.model
               : "default"),
           isolation: request.request.isolation,
-          workspace_path: parent?.summary.workspace_path ?? "/home/you/code/h4rn",
+          workspace_path: parent?.summary.workspace_path ?? "/home/you/code/rein",
           context: request.request.context,
           budget: {
             max_turns: request.request.budget.max_turns ?? 20,
@@ -3457,7 +3457,7 @@ class MockDaemon {
         this.ok(frame.id, {
           type: "direct_pairing_offer",
           uri:
-            `h4rn://pair?e=${encodeURIComponent(primary)}` +
+            `rein://pair?e=${encodeURIComponent(primary)}` +
             `&d=${"ab".repeat(32)}&p=${"cd".repeat(32)}` +
             `&a=${encodeURIComponent(secondary)}&l=This%20computer`,
           expires_at: expiresAt,
@@ -3632,7 +3632,7 @@ class MockDaemon {
           );
           return;
         }
-        this.managedRoot = root === "/home/you/h4rn" ? null : root;
+        this.managedRoot = root === "/home/you/rein" ? null : root;
         this.ok(frame.id, { type: "project_settings", settings: this.projectSettings() });
         return;
       }
@@ -4363,7 +4363,7 @@ class MockDaemon {
             id,
             "invalid_request",
             "This skill contains what looks like a credential.",
-            "Remove the secret from every file and add the skill again. h4rn will not install it.",
+            "Remove the secret from every file and add the skill again. rein will not install it.",
           );
           return;
         }
@@ -5193,7 +5193,7 @@ class MockDaemon {
     const reply =
       "\n\nI'll start by mapping the relevant files, then make the smallest change that explains the failure. " +
       "I’ll keep the branch clean and report the command output before touching anything irreversible.";
-    if (prompt.includes("[h4rn-limit]")) {
+    if (prompt.includes("[rein-limit]")) {
       this.later(900, () => this.mockLimit(threadId, turnId));
       return;
     }
@@ -5357,7 +5357,7 @@ class MockDaemon {
           summary:
             ticks % 18 === 0
               ? '"retry|jitter" · 7 matches'
-              : "crates/h4rn-transport/src/session.rs · 318 lines",
+              : "crates/rein-transport/src/session.rs · 318 lines",
           status: "running",
           completed_at: null,
           started_at: iso(),
@@ -5722,7 +5722,7 @@ class MockDaemon {
       this.err(
         id,
         "unsupported",
-        "h4rn cannot update this harness automatically on this host.",
+        "rein cannot update this harness automatically on this host.",
         "Run the command shown in Settings yourself.",
       );
       return;
@@ -5916,8 +5916,8 @@ class MockDaemon {
 
   private projectSettings() {
     return {
-      managed_root: this.managedRoot ?? "/home/you/h4rn",
-      default_managed_root: "/home/you/h4rn",
+      managed_root: this.managedRoot ?? "/home/you/rein",
+      default_managed_root: "/home/you/rein",
     };
   }
 
@@ -5953,7 +5953,7 @@ class MockDaemon {
       );
       return;
     }
-    const root = parent ? this.expand(parent) : (this.managedRoot ?? "/home/you/h4rn");
+    const root = parent ? this.expand(parent) : (this.managedRoot ?? "/home/you/rein");
     this.folders.set(root, this.folders.get(root) ?? { git: false });
     const repo =
       folder?.trim() ||
@@ -6054,7 +6054,7 @@ class MockDaemon {
 }
 
 /** The one sample branch with commits not yet merged into HEAD. */
-const MOCK_UNMERGED_BRANCH = "h4rn/sa-b71d04aa";
+const MOCK_UNMERGED_BRANCH = "rein/sa-b71d04aa";
 
 /** The sample agent checkout that holds a submodule of the repository. */
 const MOCK_SUBMODULE_PATH = "/home/you/code/api/.claude/worktrees/agent-a41c9e0d";
@@ -6146,9 +6146,9 @@ function mockWorktrees(): TrackedWorktree[] {
   });
   return [
     {
-      path: "/home/you/.local/share/h4rn/subagents/3f9a1c2e/worktree",
+      path: "/home/you/.local/share/rein/subagents/3f9a1c2e/worktree",
       repo,
-      branch: "h4rn/sa-3f9a1c2e",
+      branch: "rein/sa-3f9a1c2e",
       origin: "subagent",
       status: "active",
       exists: true,
@@ -6161,9 +6161,9 @@ function mockWorktrees(): TrackedWorktree[] {
       last_seen: minutes(1),
     },
     {
-      path: "/home/you/.local/share/h4rn/subagents/b71d04aa/worktree",
+      path: "/home/you/.local/share/rein/subagents/b71d04aa/worktree",
       repo,
-      branch: "h4rn/sa-b71d04aa",
+      branch: "rein/sa-b71d04aa",
       origin: "subagent",
       status: "orphaned",
       exists: true,
@@ -6221,9 +6221,9 @@ function mockWorktrees(): TrackedWorktree[] {
       last_seen: minutes(2900),
     },
     {
-      path: "/home/you/.local/share/h4rn/subagents/0c52e7b8/worktree",
+      path: "/home/you/.local/share/rein/subagents/0c52e7b8/worktree",
       repo,
-      branch: "h4rn/sa-0c52e7b8",
+      branch: "rein/sa-0c52e7b8",
       origin: "subagent",
       status: "settled",
       exists: false,

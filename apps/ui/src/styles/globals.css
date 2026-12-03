@@ -254,11 +254,11 @@ button {
 
   /* Radix state animation for the dropdown menu skin. */
   [data-slot="dropdown-menu-content"][data-state="open"] {
-    animation: h4rn-pop-in var(--duration-popup) var(--ease-enter);
+    animation: rein-pop-in var(--duration-popup) var(--ease-enter);
   }
 
   [data-slot="skeleton"] {
-    animation: h4rn-skeleton 1.6s ease-in-out infinite;
+    animation: rein-skeleton 1.6s ease-in-out infinite;
   }
 }
 
@@ -302,7 +302,7 @@ button {
   color: var(--fg);
 }
 
-@keyframes h4rn-pop-in {
+@keyframes rein-pop-in {
   from {
     opacity: 0;
     transform: translateY(-2px) scale(0.99);
@@ -313,7 +313,7 @@ button {
   }
 }
 
-@keyframes h4rn-skeleton {
+@keyframes rein-skeleton {
   0%,
   100% {
     opacity: 0.55;

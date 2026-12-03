@@ -12,7 +12,7 @@
     "import": "导入",
     "empty": {
       "title": "还没有 MCP 服务器",
-      "body": "添加一次服务器，h4rn 就会把它分发到你选择的 harness 和机器。密钥保留在运行它的机器上。"
+      "body": "添加一次服务器，rein 就会把它分发到你选择的 harness 和机器。密钥保留在运行它的机器上。"
     },
     "detail": "MCP 服务器详情",
     "loading": "正在加载服务器",
@@ -92,7 +92,7 @@
       "harness": "Harness",
       "resolution": "处理方式",
       "hints": {
-        "keep_mine": "保留 h4rn 的服务器；忽略 harness 中的副本",
+        "keep_mine": "保留 rein 的服务器；忽略 harness 中的副本",
         "use_theirs": "用 harness 的配置替换我的",
         "rename": "以新名称导入 harness 的服务器",
         "skip": "以后再决定；不做任何更改"
@@ -121,7 +121,7 @@
     "config": {
       "title": "配置",
       "importedFrom": "从 {{source}} 导入",
-      "managed": "由 h4rn 管理",
+      "managed": "由 rein 管理",
       "transport": "传输方式",
       "transportHint": "hub 如何启动或连接它",
       "cwd": "cwd {{path}}"
@@ -164,8 +164,8 @@
       "syncNow": "立即同步"
     },
     "found": {
-      "one": "{{name}} 在 harness 文件夹中，但不由 h4rn 管理。",
-      "many_other": "{{count, number}} 个技能在你的 harness 文件夹中，但不由 h4rn 管理。",
+      "one": "{{name}} 在 harness 文件夹中，但不由 rein 管理。",
+      "many_other": "{{count, number}} 个技能在你的 harness 文件夹中，但不由 rein 管理。",
       "bringOne": "导入后即可在你的各台机器间同步。",
       "bringMany": "导入后即可在你的各台机器间同步。",
       "notNow": "以后再说",
@@ -200,7 +200,7 @@
     },
     "directories": {
       "title": "Harness 目录",
-      "aside": "h4rn 在这台机器上安装托管副本的位置",
+      "aside": "rein 在这台机器上安装托管副本的位置",
       "noUserRoot": "没有用户技能目录",
       "detected": "已检测到",
       "notInstalled": "未安装"

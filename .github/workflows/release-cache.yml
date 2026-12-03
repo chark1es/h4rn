@@ -17,7 +17,7 @@ name: Release cache
 # and restores the newest entry with the same prefix, which holds every
 # dependency the release needs. rust-cache never saves workspace crates, so
 # nothing carrying a version or the updater key is kept; the release always
-# compiles h4rn itself.
+# compiles rein itself.
 #
 # Dependencies change only with the manifests, the lock files and the
 # toolchain, so this runs on those (and on the workflows that must stay in
@@ -119,7 +119,7 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.cross && 'aarch64-linux-gnu-gcc' || '' }}
           CC_x86_64_unknown_linux_musl: ${{ matrix.musl && 'musl-gcc' || '' }}
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.musl && 'musl-gcc' || '' }}
-        run: cargo build --release --locked -p h4rn-daemon --target ${{ matrix.target }}
+        run: cargo build --release --locked -p rein-daemon --target ${{ matrix.target }}
 
   # The Tauri shell's dependencies, as release.yml's `desktop` job compiles
   # them. Compiling the shell only copies the sidecar, so a placeholder stands
@@ -174,9 +174,9 @@ jobs:
           suffix=""
           [[ "${TARGET}" == *windows* ]] && suffix=".exe"
           printf 'release-cache placeholder, never bundled\n' \
-            >"apps/desktop/src-tauri/binaries/h4rnd-${TARGET}${suffix}"
+            >"apps/desktop/src-tauri/binaries/reind-${TARGET}${suffix}"
       # The release config without secrets; the release's own differs only in
-      # values the h4rn shell crate (never cached) embeds.
+      # values the rein shell crate (never cached) embeds.
       - name: Generate the release Tauri config
         shell: bash
         run: bash packaging/scripts/generate-tauri-config.sh

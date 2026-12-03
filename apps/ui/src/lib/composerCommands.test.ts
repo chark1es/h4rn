@@ -18,7 +18,7 @@ const summary = {
   thread_id: "th_one",
   host: "atlas",
   tab: "working",
-  workspace_path: "/home/me/code/h4rn",
+  workspace_path: "/home/me/code/rein",
 } as ThreadSummary;
 
 const options = { terminalOpen: false, view: "thread" as const };
@@ -39,14 +39,14 @@ describe("composerCommands", () => {
       "New thread",
     ]);
     const newThread = composerCommands(summary, options).find((c) => c.id === "thread.new");
-    expect(newThread?.hint).toBe("Start one in h4rn");
+    expect(newThread?.hint).toBe("Start one in rein");
   });
 
   it("follows the active language, and an English word still finds a command", async () => {
     await setLocalePreference("zh-CN");
     const commands = composerCommands(summary, { ...options, terminalOpen: true });
     expect(commands.find((c) => c.id === "terminal.toggle")?.label).toBe("隐藏终端");
-    expect(commands.find((c) => c.id === "thread.new")?.hint).toBe("在 h4rn 中开始新对话");
+    expect(commands.find((c) => c.id === "thread.new")?.hint).toBe("在 rein 中开始新对话");
     expect(rankCommands(commands, "终端")[0]?.id).toBe("terminal.toggle");
     expect(rankCommands(commands, "interrupt")[0]?.id).toBe("thread.stop");
   });

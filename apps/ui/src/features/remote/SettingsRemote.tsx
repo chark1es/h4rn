@@ -467,7 +467,7 @@ export function LiveHostsForm({ pairing: pairFirst = false }: { pairing?: boolea
                 <Trans
                   t={t}
                   i18nKey="hosts.noMachines"
-                  values={{ command: `h4rnd login --connect ${connectUrl}` }}
+                  values={{ command: `reind login --connect ${connectUrl}` }}
                   components={{ code: <span className="q-mono" /> }}
                 />
               </p>

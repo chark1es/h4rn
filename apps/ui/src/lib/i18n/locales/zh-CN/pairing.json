@@ -2,8 +2,8 @@
   "title": "配对主机",
   "pairWith": "与 {{name}} 配对",
   "viaRelay": "{{address}} · 经由中继",
-  "signedInAs": "已用 {{account}} 登录 h4rn-connect",
-  "signInFirst": "配对前请先登录 h4rn-connect",
+  "signedInAs": "已用 {{account}} 登录 rein-connect",
+  "signInFirst": "配对前请先登录 rein-connect",
   "thisPhoneCan": "此手机可以",
   "scopes": {
     "terminalOn": "在 {{host}} 的 shell 中输入",
@@ -50,10 +50,10 @@
     "waitingHost": "正在等待主机…"
   },
   "errors": {
-    "notPairingLink": "该二维码不是 h4rn 配对链接。",
+    "notPairingLink": "该二维码不是 rein 配对链接。",
     "expired": "该配对码已过期。请在主机上生成新的配对码。",
-    "signInToScan": "请先登录 h4rn-connect，然后重新扫描配对码。",
-    "signInToType": "请先登录 h4rn-connect，然后重新输入代码。",
+    "signInToScan": "请先登录 rein-connect，然后重新扫描配对码。",
+    "signInToType": "请先登录 rein-connect，然后重新输入代码。",
     "otherConnect": "此代码属于 {{url}}。请先退出登录，再在那里登录。",
     "claimFailed": "无法完成该配对。",
     "notApproved": "{{name}} 尚未批准此设备。请在 {{name}} 上打开“设置 → 设备”，确认相同的代码，然后重试。",
@@ -68,13 +68,13 @@
     "pairingLater": "配对将在第 2 阶段推出",
     "loading": "正在加载主机",
     "emptyTitle": "还没有主机。",
-    "emptyBody": "主机是运行 h4rn 守护进程的机器。配对此设备，或在你的 tailnet 上添加主机，让智能体有地方运行。",
+    "emptyBody": "主机是运行 rein 守护进程的机器。配对此设备，或在你的 tailnet 上添加主机，让智能体有地方运行。",
     "lastSeen": "最后在线：{{when}}",
     "note": "在线状态由一个圆点加一个词表示。WSL 发行版是独立的主机，因此配对 Windows 主机不会授予该发行版的访问权限。"
   },
   "phoneShell": {
     "title": "连接此手机",
-    "intro": "让 h4rn 指向你已在运行的守护进程。token 就是 `{{command}}` 打印出的那个；它保存在 Android Keystore 中，不以明文存储。",
+    "intro": "让 rein 指向你已在运行的守护进程。token 就是 `{{command}}` 打印出的那个；它保存在 Android Keystore 中，不以明文存储。",
     "daemonUrl": "守护进程 URL",
     "accessToken": "访问 token",
     "tokenPlaceholder": "64 位十六进制 token",

@@ -12,7 +12,7 @@
     "import": "インポート",
     "empty": {
       "title": "MCP サーバーはまだありません",
-      "body": "サーバーを一度追加すると、h4rn が選んだ harness とマシンに配信します。シークレットはそのサーバーを実行するマシンに残ります。"
+      "body": "サーバーを一度追加すると、rein が選んだ harness とマシンに配信します。シークレットはそのサーバーを実行するマシンに残ります。"
     },
     "detail": "MCP サーバーの詳細",
     "loading": "サーバーを読み込んでいます",
@@ -92,7 +92,7 @@
       "harness": "Harness",
       "resolution": "解決方法",
       "hints": {
-        "keep_mine": "h4rn のサーバーを残し、harness のコピーは無視します",
+        "keep_mine": "rein のサーバーを残し、harness のコピーは無視します",
         "use_theirs": "harness の設定で自分の設定を置き換えます",
         "rename": "harness のサーバーを新しい名前でインポートします",
         "skip": "後で決めます。何も変わりません"
@@ -121,7 +121,7 @@
     "config": {
       "title": "設定",
       "importedFrom": "{{source}} からインポート",
-      "managed": "h4rn が管理",
+      "managed": "rein が管理",
       "transport": "トランスポート",
       "transportHint": "hub がサーバーを起動または接続する方法",
       "cwd": "cwd {{path}}"
@@ -164,8 +164,8 @@
       "syncNow": "今すぐ同期"
     },
     "found": {
-      "one": "{{name}} は harness のフォルダーにありますが、h4rn では管理されていません。",
-      "many_other": "{{count, number}} 件のスキルが harness のフォルダーにありますが、h4rn では管理されていません。",
+      "one": "{{name}} は harness のフォルダーにありますが、rein では管理されていません。",
+      "many_other": "{{count, number}} 件のスキルが harness のフォルダーにありますが、rein では管理されていません。",
       "bringOne": "取り込むと、マシン間で同期できます。",
       "bringMany": "取り込むと、マシン間で同期できます。",
       "notNow": "後で",
@@ -200,7 +200,7 @@
     },
     "directories": {
       "title": "Harness のディレクトリ",
-      "aside": "h4rn がこのマシンで管理コピーをインストールする場所",
+      "aside": "rein がこのマシンで管理コピーをインストールする場所",
       "noUserRoot": "ユーザーのスキルディレクトリなし",
       "detected": "検出済み",
       "notInstalled": "未インストール"

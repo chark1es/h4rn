@@ -1,6 +1,6 @@
 ---
-name: h4rn — Quiet native
-description: Direction A for the h4rn redesign. A calm, system-native control surface for coding agents across machines.
+name: rein — Quiet native
+description: Direction A for the rein redesign. A calm, system-native control surface for coding agents across machines.
 status: approved visual language · Layout v2 (one sidebar, one right panel) · prototype at design/a-quiet-native/index.html
 colors:
   light:
@@ -116,11 +116,11 @@ motion:
   ease-in: "cubic-bezier(0.4, 0, 1, 1)"
 ---
 
-# h4rn: Quiet native
+# rein: Quiet native
 
-This is a redesign. The current h4rn look, with its prompt-book metaphor, amber cue gutter, stage-black rail, orange logo block, numbered rows and pill-tag headers, is an anti-reference here and nothing from it is carried over. What carries over is product truth: the thread lifecycle (now T3 Code's sections, ADR-056), "where it runs" provenance, host-local secrets, reversible actions, honest harness differences, and the state vocabulary in `docs/ux.md`.
+This is a redesign. The current rein look, with its prompt-book metaphor, amber cue gutter, stage-black rail, orange logo block, numbered rows and pill-tag headers, is an anti-reference here and nothing from it is carried over. What carries over is product truth: the thread lifecycle (now T3 Code's sections, ADR-056), "where it runs" provenance, host-local secrets, reversible actions, honest harness differences, and the state vocabulary in `docs/ux.md`.
 
-**Mode:** Operate. The person using h4rn is supervising work, so ambition shows up as precision and restraint. The world contributes type, palette, density and one signature move. It never changes navigation or controls.
+**Mode:** Operate. The person using rein is supervising work, so ambition shows up as precision and restraint. The world contributes type, palette, density and one signature move. It never changes navigation or controls.
 
 **Signature move:** *Blue means you.* The single accent appears only where the user is the subject: the needs-you dot in the list, the primary action that answers the agent, focus, and selection. Everything the agents do on their own stays graphite. If you look at any screen and ask "what needs me?", the answer is whatever is blue.
 
@@ -131,7 +131,7 @@ This is a redesign. The current h4rn look, with its prompt-book metaphor, amber 
 3. **Status colours are semantic and rare.** Amber marks a limit or a pause (time is involved). Red marks failure or an unreachable host. Green appears only as a pass or a healthy dot. Each one is always paired with a word or glyph, never shown as colour alone.
 4. **Hairlines, not boxes.** Panes are divided by 1 px lines and a single tonal step (sidebar vs content). The only bordered objects are the things that really are objects: a change set, a composer, an approval request, a resume card. There is no card-in-card anywhere.
 5. **Typography does the hierarchy.** There is one sans (Geist) at 13 px body, 14 px for agent prose and 15/17/20 px for titles, with weight steps of 400, 500 and 600 only. There are no uppercase eyebrows, kickers or numbered rows. Mono is limited to code, paths, commands, model slugs, terminal output and diffs, where character alignment carries meaning.
-6. **Provenance is plain text, not tag soup.** "atlas / Claude Code / claude-sonnet-5-5 / h4rn/fix-flaky-auth" sits as one quiet line under the title, and narrow widths drop items from the right. Identity glyphs (blobatars) appear only where *who* matters: hosts, harnesses, subagents and reviewers.
+6. **Provenance is plain text, not tag soup.** "atlas / Claude Code / claude-sonnet-5-5 / rein/fix-flaky-auth" sits as one quiet line under the title, and narrow widths drop items from the right. Identity glyphs (blobatars) appear only where *who* matters: hosts, harnesses, subagents and reviewers.
 7. **Liveness is small and truthful.** A 14 px orb moves only while a turn is actually doing work. Queued breathes, waiting is a still ring, and finished, limited or offline states are static glyphs. Motion never claims work that isn't happening, and under reduced motion every orb freezes into a still frame without losing any information.
 8. **The approval is a request, not an alarm.** It is a single raised card above the composer, with no amber band and no modal. It names who is asking, where the command runs and in which folder, shows the exact command, and offers Deny and Approve with their shortcuts. A subagent's request surfaces on its parent, so the inbox stays one row per job.
 9. **Density where you're competent, calm where you decide.** Lists, tables, tool calls and trees are dense: 28 px tool rows, 40 px table rows, two-line thread rows. Decision points get whitespace: the approval card, the resume countdown and the pairing consent.
@@ -215,7 +215,7 @@ Three columns at most, and only one of them is on the left.
 ┌────────────────────┬──────────────────────────────────────┬────────────────────────┐
 │ sidebar            │ main                                 │ right panel            │
 ├────────────────────┼──────────────────────────────────────┼────────────────────────┤
-│ h4rn            ▢ ✎│ Title      Thread|IDE  >_  ▢         │ Changes Files Preview │
+│ rein            ▢ ✎│ Title      Thread|IDE  >_  ▢         │ Changes Files Preview │
 │ Search or run    ⌘K│ provenance                           │                        │
 │ ● Fix flaky…     2m│                                      │ vs agent|vs HEAD  turns│
 │ ▣ api  atlas      ⌄│ stream  ─or─  IDE editor             │ file list              │
@@ -302,7 +302,7 @@ Every command is ⌘ (Ctrl on Windows and Linux) plus a key, with optional ⇧ o
 
 ## Components
 
-**Sidebar.** The only left column (see **Layout**). The wordmark "h4rn" is set in 14/600 text, with no logo block. Hide-sidebar and new-thread buttons sit beside it, then "Search or run ⌘K", the thread list in its sections (one list, or project folders when this device groups by project), and a 44 px footer with the hosts menu and the secondary destinations. On `bg-side`, the selected row uses `fill-2`. Rows have no hairlines in the sidebar, because the section and folder headings carry the rhythm.
+**Sidebar.** The only left column (see **Layout**). The wordmark "rein" is set in 14/600 text, with no logo block. Hide-sidebar and new-thread buttons sit beside it, then "Search or run ⌘K", the thread list in its sections (one list, or project folders when this device groups by project), and a 44 px footer with the hosts menu and the secondary destinations. On `bg-side`, the selected row uses `fill-2`. Rows have no hairlines in the sidebar, because the section and folder headings carry the rhythm.
 
 **Thread row.** The row has two lines. Line 1 has a state slot (14 px glyph in a 16 px column, aligned under the project monogram), the title (13/500), and the relative time. Line 2 has the project (outside a folder), the host when threads span more than one, the harness, and the status word on the right. Under a project folder the header already names the project and host. States: blue dot for needs you, orb for running, breathing orb for queued, amber clock for scheduled resume, amber pause for limited needing you, red wifi-off for host unreachable, check-circle for done, faint check for settled (with a dimmed title). Hover shows one section action beside the menu: Settle, Un-settle on a settled row, Wake on a snoozed one. A pinned row adds a small pin before the time, and unread uses the blue needs-you dot. In standalone lists, separators are inset hairlines that disappear around hovered or selected rows.
 
@@ -319,7 +319,7 @@ Every command is ⌘ (Ctrl on Windows and Linux) plus a key, with optional ⇧ o
 **Right panel.** 60 px header aligned with the thread header's hairline, holding text tabs with a 2 px `fg` underline (not accent) and counts in `fg-3`, plus a close button. Under it is a 44 px tool bar per tab, a scrolling body, and an optional footer.
 - *Changes:* `vs agent | vs HEAD` segment, a turn scope menu ("All 3 turns ▾": all turns, latest turn, turn n, branch vs base), and totals. Then a "Claude Code on atlas · 2 files since 12:03" line, the file list (mono path with a dimmed directory, `New` badge, +/−), and stacked diffs with sticky file headers whose long lines wrap. The footer has Revert all… and Open in IDE ⌘E. In IDE view the diffs fold away and the file list opens files in the editor.
 - *Files:* filter field (⌘P), the workspace tree with git markers (`M` in `warn`, `A` in `ok`), and an "Agent changes" row pinned to the bottom that jumps to Changes. An `.html`/`.htm` row carries a quiet "Open preview" action.
-- *Preview:* the file name, a reload button and a close button, then the page in a sandboxed frame on the page's own ground. A quiet notice sits above it when workspace assets were skipped, and a link clicked in the page raises a small inline bar ("Open example.com in your browser?" Open / Cancel) instead of opening by itself. There is no browser chrome: the page runs scripts but cannot reach h4rn, its cookies or its storage.
+- *Preview:* the file name, a reload button and a close button, then the page in a sandboxed frame on the page's own ground. A quiet notice sits above it when workspace assets were skipped, and a link clicked in the page raises a small inline bar ("Open example.com in your browser?" Open / Cancel) instead of opening by itself. There is no browser chrome: the page runs scripts but cannot reach rein, its cookies or its storage.
 - *Subagents:* the tree and details below. Empty states name what will appear there.
 
 **Subagents tab.** A real tree. The parent sits at the top, and children hang off 1 px elbow connectors. Each node shows state, title, elapsed time, a "host · harness" line with blobatars, a state/turn/token line, and a 3 px budget bar while running. Failed or cancelled children stay in the tree with their reason. The selected node expands into a key/value block (runs on, model, context handoff, budget, approvals, credential location).
@@ -388,7 +388,7 @@ Every command is ⌘ (Ctrl on Windows and Linux) plus a key, with optional ⇧ o
 The owner asked for T3 Code's single left panel: one left panel, one collapsible right panel, and an IDE view that follows the selected thread's project. The visual language (tokens, type, hairlines, blue means you, orb and blobatar rules) is unchanged. Only the frame moved.
 
 - **Merged nav and inbox into one sidebar.** Two left columns (212 + 328) became one 288 px column. Threads are grouped by project, and the project is the unit the IDE opens, so grouping and IDE switching use the same key. A project is a folder on a host, so a repo checked out on atlas and orion is two groups with the host shown subtly. That keeps "where it runs" honest at the group level instead of repeating the host on every row.
-- **Kept h4rn's lifecycle as a segment instead of T3's stacked Active / Working / Snoozed / Settled sections.** h4rn has a Done state that T3 lacks, and stacking three sections under project folders would show each project up to three times. The segment keeps one level of grouping.
+- **Kept rein's lifecycle as a segment instead of T3's stacked Active / Working / Snoozed / Settled sections.** rein has a Done state that T3 lacks, and stacking three sections under project folders would show each project up to three times. The segment keeps one level of grouping.
 - **Moved secondary destinations to the footer, the palette and Settings.** Pull requests, Usage, MCP & skills and Settings are a click or two keys away, and none of them claims a column. Settings (with MCP servers and Skills inside it) temporarily takes over the sidebar, as T3's settings route does. Hosts and devices became a footer menu that still shows presence at a glance.
 - **Put the file tree in the right panel.** In IDE view the tree is the Files tab. A narrow tree pane inside the main area would have recreated the two-left-columns look the owner rejected, and the same Files tab also serves thread view, so the tree has one home. ⌘P makes the tree optional.
 - **Scoped the right panel to the thread.** Changes, Files, Preview and Subagents all answer "what has this thread touched or spawned?". The terminal stays a bottom drawer (as in T3) because it is interactive, wide, and belongs under the conversation, not beside it.

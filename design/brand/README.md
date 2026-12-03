@@ -1,4 +1,4 @@
-# h4rn logo
+# rein logo
 
 Three shapes: blue `#1658EE`, orange `#F76515` and graphite `#111828`. On a dark
 background the graphite shape turns white.
@@ -18,7 +18,7 @@ white with `prefers-color-scheme: dark`.
 Render the SVG to a 1024×1024 PNG, then run Tauri's icon generator:
 
 ```sh
-bunx @tauri-apps/cli icon app-icon-1024.png -o /tmp/h4rn-icons
+bunx @tauri-apps/cli icon app-icon-1024.png -o /tmp/rein-icons
 ```
 
 - Desktop: copy `32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`,
@@ -27,5 +27,5 @@ bunx @tauri-apps/cli icon app-icon-1024.png -o /tmp/h4rn-icons
 - Mobile (from `app-icon-full-bleed.svg`): copy `ios/*` into
   `apps/mobile/src-tauri/icons/ios/`, and `android/mipmap-*` into
   `apps/mobile/native/android/app/src/main/res/`.
-- The Android notification icon `drawable-*/ic_stat_h4rn.png` is the mark in
+- The Android notification icon `drawable-*/ic_stat_rein.png` is the mark in
   plain white on a transparent background, at 24, 36, 48, 72 and 96 px.

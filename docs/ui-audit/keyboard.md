@@ -7,9 +7,9 @@ Run it against a dev server in mock mode:
 ```sh
 cd apps/ui
 bun run dev -- --port <port>
-H4RN_KB_OUT=<dir> node scripts/keyboard-audit.mjs http://127.0.0.1:<port>
+REIN_KB_OUT=<dir> node scripts/keyboard-audit.mjs http://127.0.0.1:<port>
 # One surface while iterating:
-H4RN_KB="file tree" node scripts/keyboard-audit.mjs http://127.0.0.1:<port>
+REIN_KB="file tree" node scripts/keyboard-audit.mjs http://127.0.0.1:<port>
 ```
 
 It prints the table below and exits 1 if any surface fails. Final run: **42 of 42 surfaces pass**. The two that failed on the first run (toaster, inline revoke confirm) were fixed afterwards; see "Fixed after the first run".

@@ -40,7 +40,7 @@
     "ignoredMore_one": "{{count, number}} more",
     "ignoredMore_other": "{{count, number}} more",
     "method": {
-      "handoff": "This message can't be dropped natively, so h4rn starts a new session with a handoff.",
+      "handoff": "This message can't be dropped natively, so rein starts a new session with a handoff.",
       "native": "{{harness}} drops this message and every later turn from its own history.",
       "unsupported": "{{harness}} cannot rewind this conversation."
     },
@@ -191,7 +191,7 @@
     "description": "One thread, one browser, no account. The link expires after 24 hours, and every message the guest writes waits for you.",
     "copyFallback": {
       "title": "Copy the link from the field above.",
-      "description": "This browser would not let h4rn write to the clipboard."
+      "description": "This browser would not let rein write to the clipboard."
     },
     "off": {
       "title": "Guest links are off.",
@@ -380,7 +380,7 @@
     },
     "import": {
       "title": "Import from a harness",
-      "description": "h4rn reads the harness's own files and shows a preview. Nothing is written until you import, and conflicts need an explicit answer.",
+      "description": "rein reads the harness's own files and shows a preview. Nothing is written until you import, and conflicts need an explicit answer.",
       "read": "Read config",
       "reading": "Reading…",
       "noFiles": "No config files found",
@@ -391,7 +391,7 @@
       "importOne": "Import {{name}}",
       "alreadyAdded": "Already added",
       "conflictTitle": "{{name}} already exists",
-      "conflictBody": "h4rn has a different configuration for this name. Pick which one to keep.",
+      "conflictBody": "rein has a different configuration for this name. Pick which one to keep.",
       "resolutionFor": "Resolution for {{name}}",
       "keepMine": "Keep mine",
       "useTheirs": "Use theirs",
@@ -457,7 +457,7 @@
     }
   },
   "skills": {
-    "secretRefusal": "h4rn scans every file in a skill and refuses bundles that contain credentials. Remove the secret (or read it from an environment variable at run time) and add it again.",
+    "secretRefusal": "rein scans every file in a skill and refuses bundles that contain credentials. Remove the secret (or read it from an environment variable at run time) and add it again.",
     "source": {
       "folder": "Folder · {{path}}",
       "git": "Git · {{url}}",
@@ -467,7 +467,7 @@
     },
     "add": {
       "title": "Add a skill",
-      "description": "h4rn copies the bundle into each harness's skill directory and keeps the registry row. The original folder is never modified.",
+      "description": "rein copies the bundle into each harness's skill directory and keeps the registry row. The original folder is never modified.",
       "source": "Source",
       "sourceLabel": "Skill source",
       "folder": "Folder",
@@ -491,15 +491,15 @@
     },
     "import": {
       "title": "Skills already on this machine",
-      "description": "h4rn scanned each harness's skill folder. Adding a skill puts it in your registry, which syncs to your other machines through h4rn-connect.",
+      "description": "rein scanned each harness's skill folder. Adding a skill puts it in your registry, which syncs to your other machines through rein-connect.",
       "kinds": {
         "new": "New",
-        "unmanaged": "In h4rn, not managed",
+        "unmanaged": "In rein, not managed",
         "managed": "Managed",
         "conflict": "Conflict"
       },
-      "manageTitle": "Let h4rn manage these folders",
-      "manageBody": "h4rn marks each folder as its own without changing the skill's files. A newer version synced from another machine then replaces it, and removing the skill in h4rn deletes the folder. Off, the folders stay yours and only the registry copy syncs.",
+      "manageTitle": "Let rein manage these folders",
+      "manageBody": "rein marks each folder as its own without changing the skill's files. A newer version synced from another machine then replaces it, and removing the skill in rein deletes the folder. Off, the folders stay yours and only the registry copy syncs.",
       "found": "Found",
       "scanning": "Scanning…",
       "summary": "{{pending, number}} to bring in · {{handled, number}} already handled",
@@ -546,7 +546,7 @@
         "modified": "Modified"
       },
       "removeTitle": "Remove {{name}}?",
-      "removeBody": "The registry row and every h4rn-managed copy are deleted. A user-owned copy with the same name stays where it is.",
+      "removeBody": "The registry row and every rein-managed copy are deleted. A user-owned copy with the same name stays where it is.",
       "removeSkill": "Remove skill",
       "problems": {
         "compare": "These versions could not be compared.",

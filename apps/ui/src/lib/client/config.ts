@@ -2,14 +2,14 @@ import { readActiveRemote } from "@/features/remote/active";
 import { createRemoteTransportFactory } from "@/features/remote/remoteTransport";
 import { peekSecret } from "@/lib/platform/secrets";
 
-import { H4rnClient } from "./client";
+import { ReinClient } from "./client";
 import { createMockTransport } from "./mock";
 import { createSecureTransportFactory, hasStoredSecurity } from "./secure";
 import type { ClientOptions, TransportFactory } from "./types";
 
 export const DEFAULT_WS_URL = "ws://127.0.0.1:47800/ws";
-const TOKEN_KEY = "h4rn.token";
-const PAIRING_URI_KEY = "h4rn.secure.pairing-uri";
+const TOKEN_KEY = "rein.token";
+const PAIRING_URI_KEY = "rein.secure.pairing-uri";
 
 export type BootConfig = {
   mock: boolean;
@@ -19,7 +19,7 @@ export type BootConfig = {
   theme: "light" | "dark" | "system" | null;
   /** Use the Noise/multipath transport instead of plaintext `/ws`. */
   secure: boolean;
-  /** Raw `h4rn://pair?...` URI from `?pair=`. */
+  /** Raw `rein://pair?...` URI from `?pair=`. */
   pairing: string | null;
   /** Optional relay standby endpoint from `?relay=`. */
   relay: string | null;
@@ -33,9 +33,9 @@ export type BootConfig = {
  * The mock daemon (`?mock=1`) exists for `bun run dev`, tests and screenshots.
  * Both operands are build-time constants, so a production build folds this to
  * `false` and drops the mock modules unless it opts in with
- * `VITE_H4RN_MOCK=1`.
+ * `VITE_REIN_MOCK=1`.
  */
-export const MOCK_ALLOWED = import.meta.env.DEV || import.meta.env.VITE_H4RN_MOCK === "1";
+export const MOCK_ALLOWED = import.meta.env.DEV || import.meta.env.VITE_REIN_MOCK === "1";
 
 export function readBootConfig(): BootConfig {
   if (typeof window === "undefined") {
@@ -97,7 +97,7 @@ function readDaemonUrl(value: string | null): string | null {
   return null;
 }
 
-export function createClientFromEnv(): H4rnClient {
+export function createClientFromEnv(): ReinClient {
   const config = readBootConfig();
 
   if (MOCK_ALLOWED && config.mock) {
@@ -119,11 +119,11 @@ export function createClientFromEnv(): H4rnClient {
             ? { baseMs: 120, maxMs: 120, jitter: 0, maxAttempts: 8 }
             : { baseMs: 300, maxMs: 4_000, jitter: 0.2, maxAttempts: 8 },
     };
-    return new H4rnClient(options);
+    return new ReinClient(options);
   }
 
   if (config.remote) {
-    return new H4rnClient({
+    return new ReinClient({
       url: config.daemonUrl ?? DEFAULT_WS_URL,
       token: null,
       transportLabel: "encrypted",
@@ -134,7 +134,7 @@ export function createClientFromEnv(): H4rnClient {
   }
 
   if (config.secure) {
-    return new H4rnClient({
+    return new ReinClient({
       url: config.daemonUrl ?? DEFAULT_WS_URL,
       token: null,
       transportLabel: "encrypted",
@@ -147,7 +147,7 @@ export function createClientFromEnv(): H4rnClient {
     });
   }
 
-  return new H4rnClient({
+  return new ReinClient({
     url: config.daemonUrl ?? DEFAULT_WS_URL,
     token: config.token,
     transportLabel: "direct",

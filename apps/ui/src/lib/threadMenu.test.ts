@@ -12,7 +12,7 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     host: "host_a",
     harness: "claude_code",
     title: "Refactor the daemon",
-    workspace_path: "/work/h4rn",
+    workspace_path: "/work/rein",
     model: "opus",
     runtime_mode: "approval_required",
     reasoning_efforts: [],

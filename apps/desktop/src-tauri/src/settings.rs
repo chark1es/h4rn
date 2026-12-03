@@ -153,9 +153,9 @@ pub fn shell_set_keep_in_tray(
     write_to(&file_path(&app)?, next)?;
     *lock(&state) = next;
     diagnostics::info(if enabled {
-        "closing the window now keeps h4rn in the tray"
+        "closing the window now keeps rein in the tray"
     } else {
-        "closing the window no longer hides h4rn in the tray"
+        "closing the window no longer hides rein in the tray"
     });
     Ok(view(next, &tray))
 }
@@ -170,7 +170,7 @@ mod tests {
             .map(|duration| duration.as_nanos())
             .unwrap_or_default();
         std::env::temp_dir().join(format!(
-            "h4rn-shell-settings-{}-{stamp}/shell.json",
+            "rein-shell-settings-{}-{stamp}/shell.json",
             std::process::id()
         ))
     }

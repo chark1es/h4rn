@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copy h4rn's app icon into the generated iOS project.
+# Copy rein's app icon into the generated iOS project.
 #
 # `tauri ios init` writes apps/mobile/src-tauri/gen/apple from Tauri's own
 # template, scaffold icons included, and the tree is git-ignored and recreated
@@ -30,4 +30,4 @@ ICONSET="${REPO_ROOT}/apps/mobile/src-tauri/gen/apple/Assets.xcassets/AppIcon.ap
 }
 
 cp -f "${SOURCE_DIR}"/*.png "${ICONSET}/"
-printf 'copied the h4rn app icon into %s\n' "${ICONSET}"
+printf 'copied the rein app icon into %s\n' "${ICONSET}"

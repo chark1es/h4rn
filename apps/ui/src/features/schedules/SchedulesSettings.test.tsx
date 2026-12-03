@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetModelStoreForTests } from "@/features/models/modelStore";
 import type { HarnessModelCatalog, ResponseBody, ScheduleRun, ScheduleTask } from "@/gen";
-import { H4rnRequestError, protoError } from "@/lib/client/errors";
+import { protoError, ReinRequestError } from "@/lib/client/errors";
 import { getState, store } from "@/lib/store/appStore";
 
 import { SchedulesSettings } from "./SchedulesSettings";
@@ -271,7 +271,7 @@ describe("scheduled tasks settings", () => {
       }
       if (request.type === "get_schedule_webhook_url") {
         return Promise.reject(
-          new H4rnRequestError(protoError("forbidden", "Only an admin can read the webhook URL.")),
+          new ReinRequestError(protoError("forbidden", "Only an admin can read the webhook URL.")),
         );
       }
       return ok({ type: "ack" });

@@ -31,7 +31,7 @@ describe("a launch while signed out", () => {
       };
     });
     vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
-    window.localStorage.setItem("h4rn.push.deviceAlerts", "1");
+    window.localStorage.setItem("rein.push.deviceAlerts", "1");
 
     const registerPushDevice = vi.fn(async () => undefined);
     setConnectClient({

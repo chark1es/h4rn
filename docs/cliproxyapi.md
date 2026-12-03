@@ -1,6 +1,6 @@
 # CLIProxyAPI
 
-h4rn treats [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) ("CPA") as an optional
+rein treats [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) ("CPA") as an optional
 upstream, not as a harness. A profile stores a proxy root URL, an optional management key and a
 list of labelled client access keys. Each harness has its own toggle and chooses which access key
 it sends, so Claude Code can route through a proxy on one key, OpenCode on another, while Codex
@@ -15,7 +15,7 @@ research behind it, including route inventories and source citations, is in
 ## Setup
 
 1. Run a reachable CPA listener. The default is `http://127.0.0.1:8317`; a reverse proxy with TLS is
-   fine as long as h4rn can reach `/healthz`.
+   fine as long as rein can reach `/healthz`.
 2. Have these values ready:
    - **client access keys** — one or more entries of `access.api-keys` (or, on the fork,
      `client-keys[].key`), used by harnesses for `/v1` and `/v1beta`. Give each a label ("main",
@@ -23,7 +23,7 @@ research behind it, including route inventories and source citations, is in
    - **management key** (optional) — `remote-management.secret-key` or `MANAGEMENT_PASSWORD`, needed
      for aliases, credential health and the optional v8/usage routes.
 3. Add a profile with `AddProxyProfile`, its keys in `access_keys: [{ label, key }]`. The profile
-   root may be entered as `https://proxy.example`, `.../v1` or `.../v1beta`; h4rn normalises it for
+   root may be entered as `https://proxy.example`, `.../v1` or `.../v1beta`; rein normalises it for
    probes and per-harness recipes.
 4. Call `TestProxyProfile` to see capabilities and diagnostics. Nothing is inferred from a version
    string: each boolean records that a probe succeeded.
@@ -39,7 +39,7 @@ research behind it, including route inventories and source citations, is in
 |---|---|
 | Profile metadata (id, label, root URL, default flag, toggles), in the layout older daemons read and write | `<data-dir>/proxy/proxy-profiles.json`, `0600` |
 | Access keys (ids, labels, order, the per-profile id counter) and the key each harness chose | `<data-dir>/proxy/proxy-access-keys.json`, `0600` |
-| Management and client access keys | OS keychain, `service = dev.h4rn.proxy` |
+| Management and client access keys | OS keychain, `service = dev.rein.proxy` |
 | Keys on headless hosts | `<data-dir>/proxy/secrets/*.secret`, ChaCha20-Poly1305, `0600` sibling key |
 
 Keys never enter the metadata file, a log line or a response. Requests that create or update a
@@ -67,7 +67,7 @@ may have changed in between:
 - `k0` follows the `api-key` secret: it is dropped only when the secret store says the secret is
   gone (a store that cannot be read, such as a locked keychain, keeps it), and it comes back, first
   in the list and under a label that does not clash, when the secret is there but the key is not.
-  A key removed in h4rn whose secret the store refused to delete is listed under
+  A key removed in rein whose secret the store refused to delete is listed under
   `pending_deletes` in the key file, with a SHA-256 digest of that secret (never the secret), and
   each start retries the delete. While `k0` is pending it does not come back. A secret whose
   digest differs was stored since (an older daemon setting a new `api-key` after a downgrade): it
@@ -156,7 +156,7 @@ what an upstream proxy with nothing configured does.
 
 A 404 only means "absent" once the keyless management probe established that management routes are
 registered at all; otherwise "disabled" and "route missing" are indistinguishable. The `X-CPA-*`
-headers are informational — h4rn records them but never uses them to decide a feature.
+headers are informational — rein records them but never uses them to decide a feature.
 
 ### Upstream vs. fork
 
@@ -189,8 +189,8 @@ Every recipe is applied through `SessionSpec.env_overrides`; keys ride the child
 | Harness | Env / config | Base URL | Status |
 |---|---|---|---|
 | Claude Code | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` | root, **no** `/v1` (Claude appends `/v1/messages`) | verified |
-| Codex CLI | `H4RN_CODEX_MODEL_PROVIDER`, `H4RN_CODEX_BASE_URL`, `H4RN_CODEX_WIRE_API=responses`, `H4RN_CODEX_API_KEY_ENV=CLIPROXY_API_KEY`, plus the key under `CLIPROXY_API_KEY` | root + `/v1` (Codex appends `/responses`) | verified |
-| OpenCode | `H4RN_OPENCODE_BASE_URL`, `H4RN_OPENCODE_API_KEY`, `H4RN_OPENCODE_PROVIDER`, `H4RN_OPENCODE_PACKAGE=@ai-sdk/openai-compatible`, `H4RN_OPENCODE_MODELS`; the adapter generates `OPENCODE_CONFIG_CONTENT` | root + `/v1` | verified |
+| Codex CLI | `REIN_CODEX_MODEL_PROVIDER`, `REIN_CODEX_BASE_URL`, `REIN_CODEX_WIRE_API=responses`, `REIN_CODEX_API_KEY_ENV=CLIPROXY_API_KEY`, plus the key under `CLIPROXY_API_KEY` | root + `/v1` (Codex appends `/responses`) | verified |
+| OpenCode | `REIN_OPENCODE_BASE_URL`, `REIN_OPENCODE_API_KEY`, `REIN_OPENCODE_PROVIDER`, `REIN_OPENCODE_PACKAGE=@ai-sdk/openai-compatible`, `REIN_OPENCODE_MODELS`; the adapter generates `OPENCODE_CONFIG_CONTENT` | root + `/v1` | verified |
 | Antigravity | `GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_KEY`, `GEMINI_MODEL` | root | **unverified** — the path `agy` appends is not confirmed |
 
 Notes:
@@ -202,7 +202,7 @@ Notes:
 - The profile's default flag wins when its toggle is on; otherwise the first profile (in creation
   order) with that harness enabled is used, so different harnesses can route through different
   proxies.
-- The key in each recipe (`ANTHROPIC_AUTH_TOKEN`, `CLIPROXY_API_KEY`, `H4RN_OPENCODE_API_KEY`,
+- The key in each recipe (`ANTHROPIC_AUTH_TOKEN`, `CLIPROXY_API_KEY`, `REIN_OPENCODE_API_KEY`,
   `GEMINI_API_KEY`) is the one the harness's toggle chose. The settings preview redacts it the same
   way whichever key it is.
 - A subagent routed through the proxy shows its credential as "CLIProxyAPI: home", with the key's
@@ -210,14 +210,14 @@ Notes:
 - Live verification of the Claude Code recipe is an ignored test:
 
   ```bash
-  H4RN_LIVE_CPA_BASE_URL=https://proxy.example \
-  H4RN_LIVE_CPA_API_KEY=... \
-    cargo test -p h4rn-proxy --test live -- --ignored --nocapture
+  REIN_LIVE_CPA_BASE_URL=https://proxy.example \
+  REIN_LIVE_CPA_API_KEY=... \
+    cargo test -p rein-proxy --test live -- --ignored --nocapture
   ```
 
   It detects capabilities, lists the catalogue, runs one real Claude Code turn with
-  `Reply with exactly: pong`, and asserts the exact reply. Set `H4RN_LIVE_CPA_MANAGEMENT_KEY` to
-  exercise management routes and `H4RN_LIVE_CPA_MODEL` to choose a model.
+  `Reply with exactly: pong`, and asserts the exact reply. Set `REIN_LIVE_CPA_MANAGEMENT_KEY` to
+  exercise management routes and `REIN_LIVE_CPA_MODEL` to choose a model.
 
 ## Model catalogue
 
@@ -268,14 +268,14 @@ reject a key the profile does not have.
 | `any_model` | the first eligible model |
 
 The `exclude` list is honoured, and a model with an active cooldown is never chosen. The selection
-is advisory: CPA retries across credentials itself, and h4rn uses the choice to decide what to send
+is advisory: CPA retries across credentials itself, and rein uses the choice to decide what to send
 on the next turn.
 
 ## Account limits
 
 The Usage page's **Limits** view (ADR-064) shows how much is left on every credential a profile
 holds. `GetAccountLimits` returns one source per profile beside the local CLIs' own accounts; the
-reader is `h4rn_proxy::read_account_limits`, and `ProxyService::account_limits` reads one profile.
+reader is `rein_proxy::read_account_limits`, and `ProxyService::account_limits` reads one profile.
 
 | Step | Route | Notes |
 |---|---|---|

@@ -1,5 +1,5 @@
 /**
- * Background clones and the h4rn-managed clone folder.
+ * Background clones and the rein-managed clone folder.
  *
  * The daemon runs `git clone --progress` as a background job and streams
  * snapshots as transient frames, so a big repository never meets a request
@@ -336,7 +336,7 @@ export async function loadProjectSettings(): Promise<void> {
   }
 }
 
-/** Saves the managed folder; null or empty goes back to `~/h4rn`. */
+/** Saves the managed folder; null or empty goes back to `~/rein`. */
 export async function saveManagedRoot(root: string | null): Promise<boolean> {
   const host = getState().localHostId;
   if (!host) return false;

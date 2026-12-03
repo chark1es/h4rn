@@ -3,13 +3,13 @@ import { i18n } from "@/lib/i18n";
 import type enShell from "@/lib/i18n/locales/en/shell.json";
 
 /** A typed protocol failure carried by a response frame. */
-export class H4rnRequestError extends Error {
+export class ReinRequestError extends Error {
   readonly proto: ProtoError;
   readonly requestId: number | null;
 
   constructor(proto: ProtoError, requestId: number | null = null) {
     super(proto.message);
-    this.name = "H4rnRequestError";
+    this.name = "ReinRequestError";
     this.proto = proto;
     this.requestId = requestId;
   }
@@ -85,7 +85,7 @@ export function clientSource(error: ProtoError): ClientErrorSource | null {
 }
 
 export function toProtoError(error: unknown): ProtoError {
-  if (error instanceof H4rnRequestError) return error.proto;
+  if (error instanceof ReinRequestError) return error.proto;
   if (error instanceof Error) {
     return clientProto("internal", "unexpected", { message: error.message });
   }

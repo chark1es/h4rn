@@ -21,7 +21,7 @@ thread_id: ThreadId,
  */
 scheduled_at: string, 
 /**
- * When h4rn will try to resume.
+ * When rein will try to resume.
  */
 resume_at: string, 
 /**

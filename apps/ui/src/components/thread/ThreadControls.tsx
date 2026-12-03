@@ -49,8 +49,8 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
   // The permission shortcut opens the permission menu on the thread in view.
   useEffect(() => {
     const handler = () => setPermissionsOpen(true);
-    window.addEventListener("h4rn:permissions", handler);
-    return () => window.removeEventListener("h4rn:permissions", handler);
+    window.addEventListener("rein:permissions", handler);
+    return () => window.removeEventListener("rein:permissions", handler);
   }, []);
 
   const agent = summary.agent_id

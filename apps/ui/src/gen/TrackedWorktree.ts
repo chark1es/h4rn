@@ -5,7 +5,7 @@ import type { WorktreeOrigin } from "./WorktreeOrigin";
 import type { WorktreeStatus } from "./WorktreeStatus";
 
 /**
- * One worktree h4rn tracks.
+ * One worktree rein tracks.
  */
 export type TrackedWorktree = { 
 /**
@@ -37,7 +37,7 @@ exists: boolean,
  */
 dirty: boolean | null, 
 /**
- * h4rn created it, so clearing may delete its `h4rn/sa-*` branch.
+ * rein created it, so clearing may delete its `rein/sa-*` branch.
  */
 owned: boolean, 
 /**

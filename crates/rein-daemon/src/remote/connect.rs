@@ -1,0 +1,1318 @@
+//! Authenticated rein-connect client used by the daemon.
+//!
+//! The daemon signs in with the OIDC device authorization grant, proves
+//! possession of its Ed25519 key on every request (the relay's DPoP-style
+//! profile), refreshes its short-lived token, and exposes just the control-plane
+//! calls the daemon needs: hosts, addresses, pairings and audit ingest.
+//!
+//! No prompt, terminal byte or file content ever travels through this module;
+//! those go through the Noise session and the relay, which cannot read them.
+
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::Utc;
+use rein_protocol::{
+    AccountLimitsMachineSnapshot, AccountLimitsReport, AccountLimitsSnapshots, AuditIngestRequest,
+    ConnectDeviceKind, ConnectMeResponse, ConnectSessionTokens, DeviceGrantPollRequest,
+    DeviceGrantPollResponse, DeviceGrantStartRequest, DeviceGrantStartResponse, DeviceGrantStatus,
+    DeviceRegistration, MachineAddressesUpdate, MachineHostInput, MachineHostsUpdate,
+    PairingClaimRequest, PairingClaimResponse, PairingCreateRequest, PairingCreateResponse,
+    UsageSyncRequest, UsageSyncResponse,
+};
+use rein_transport::keys::{DeviceIdentity, FileKeyStore, KeyStore as _};
+use reqwest::Method;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use super::credentials::Credentials;
+use crate::account_limits::remote::{RemoteError, RemoteLimits};
+use crate::hosts;
+
+/// How early a token is refreshed before it expires.
+const REFRESH_SKEW_SECS: i64 = 60;
+
+/// What the terminal shows while the user approves a login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceGrantSummary {
+    /// Where to enter the code.
+    pub verification_uri: String,
+    /// Same URL with the code pre-filled, when the provider offers it.
+    pub verification_uri_complete: Option<String>,
+    /// The code to type.
+    pub user_code: String,
+    /// Seconds until the grant expires.
+    pub expires_in: i64,
+    /// Minimum poll interval in seconds.
+    pub interval: i64,
+}
+
+/// Result of a completed login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginOutcome {
+    /// Signed-in user, when the provider released an email.
+    pub email: Option<String>,
+    /// This daemon's connect device id.
+    pub device_id: String,
+    /// The machine the daemon owns.
+    pub machine_id: String,
+}
+
+/// Connect's code for a proof key whose device was revoked.
+const DEVICE_REVOKED: &str = "device_revoked";
+
+/// A non-success answer from rein-connect, kept typed so a caller can act on
+/// its code.
+#[derive(Debug)]
+pub struct ConnectStatusError {
+    what: String,
+    status: reqwest::StatusCode,
+    code: Option<String>,
+    body: String,
+}
+
+impl ConnectStatusError {
+    /// Connect's stable error code, when the body carried one.
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
+
+    /// The HTTP status.
+    pub fn status(&self) -> reqwest::StatusCode {
+        self.status
+    }
+}
+
+impl std::fmt::Display for ConnectStatusError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{}: rein-connect returned status {}: {}",
+            self.what, self.status, self.body
+        )
+    }
+}
+
+impl std::error::Error for ConnectStatusError {}
+
+/// Whether `error` is connect refusing this daemon's proof key as revoked.
+fn is_device_revoked(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<ConnectStatusError>()
+        .and_then(ConnectStatusError::code)
+        == Some(DEVICE_REVOKED)
+}
+
+/// The key this daemon proves itself to rein-connect with.
+///
+/// It is separate from the transport identity. Every client paired with this
+/// daemon pins the transport identity's Noise key, so that key must outlive a
+/// connect revocation; the proof key must not, because connect refuses a
+/// revoked proof key for good.
+pub struct ProofKey {
+    identity: RwLock<DeviceIdentity>,
+    path: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for ProofKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProofKey")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProofKey {
+    /// Loads the proof key stored at `path`.
+    ///
+    /// The first load after an upgrade seeds it from the transport identity,
+    /// which used to be the proof key, so an already signed-in daemon keeps
+    /// its connect device and stays signed in.
+    pub fn load(path: impl Into<PathBuf>, transport_identity_path: &Path) -> Result<Self> {
+        let path = path.into();
+        let store = FileKeyStore::new(&path);
+        let identity = match store.load().context("load the connect identity")? {
+            Some(identity) => identity,
+            None => {
+                let seed = FileKeyStore::new(transport_identity_path)
+                    .load()
+                    .context("load the transport identity")?;
+                let identity = match seed {
+                    Some(identity) => identity,
+                    None => DeviceIdentity::generate().context("generate a connect identity")?,
+                };
+                // Written like a rotation: a crash part-way through the first
+                // write must not leave a file that fails to decode at every
+                // later start.
+                store_atomically(&path, &identity).context("seed the connect identity")?;
+                identity
+            }
+        };
+        Ok(Self {
+            identity: RwLock::new(identity),
+            path: Some(path),
+        })
+    }
+
+    /// A key held only in memory, for tests and callers that persist nothing.
+    pub fn ephemeral(identity: DeviceIdentity) -> Self {
+        Self {
+            identity: RwLock::new(identity),
+            path: None,
+        }
+    }
+
+    fn current(&self) -> DeviceIdentity {
+        self.identity
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Replaces the key with a new one.
+    ///
+    /// The new key is written beside the old file and renamed over it, so a
+    /// crash leaves either the old key or the new one, never half of either.
+    fn rotate(&self) -> Result<()> {
+        let identity = DeviceIdentity::generate().context("generate a connect identity")?;
+        if let Some(path) = &self.path {
+            store_atomically(path, &identity).context("store the new connect identity")?;
+        }
+        *self
+            .identity
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = identity;
+        Ok(())
+    }
+}
+
+/// Writes `identity` beside `path` and renames it over `path`, so a crash
+/// leaves either the old file or the new one, never half of either.
+fn store_atomically(path: &Path, identity: &DeviceIdentity) -> Result<()> {
+    let mut staged = path.to_path_buf().into_os_string();
+    staged.push(".new");
+    let staged = PathBuf::from(staged);
+    FileKeyStore::new(&staged)
+        .store(identity)
+        .context("write the staged connect identity")?;
+    std::fs::rename(&staged, path).context("move the connect identity into place")?;
+    Ok(())
+}
+
+/// The daemon's connect session and API client.
+pub struct ConnectClient {
+    data_dir: PathBuf,
+    /// The Noise identity clients pin; only its public key is registered.
+    identity: DeviceIdentity,
+    proof_key: ProofKey,
+    http: reqwest::Client,
+    credentials: RwLock<Option<Credentials>>,
+    connect_url: RwLock<Option<String>>,
+}
+
+impl std::fmt::Debug for ConnectClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ConnectClient")
+            .field("data_dir", &self.data_dir)
+            .field("logged_in", &self.is_logged_in())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConnectClient {
+    /// Loads persisted credentials and builds the HTTP client.
+    ///
+    /// `identity` is the transport identity, whose Noise key is registered
+    /// with connect; `proof_key` signs every request.
+    pub fn new(
+        data_dir: impl Into<PathBuf>,
+        identity: DeviceIdentity,
+        proof_key: ProofKey,
+    ) -> Result<Self> {
+        let data_dir = data_dir.into();
+        let credentials = Credentials::load(&data_dir)?;
+        let connect_url = credentials
+            .as_ref()
+            .map(|credentials| credentials.connect_url.clone());
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .context("build the connect HTTP client")?;
+        Ok(Self {
+            data_dir,
+            identity,
+            proof_key,
+            http,
+            credentials: RwLock::new(credentials),
+            connect_url: RwLock::new(connect_url),
+        })
+    }
+
+    /// This daemon's transport identity; its Noise key is what connect
+    /// registers.
+    pub fn identity(&self) -> &DeviceIdentity {
+        &self.identity
+    }
+
+    /// The public half of the key that signs connect requests.
+    pub fn proof_public_key(&self) -> [u8; 32] {
+        self.proof_key.current().public().signing_public
+    }
+
+    /// The current credentials, if signed in.
+    pub fn credentials(&self) -> Option<Credentials> {
+        self.credentials
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Whether the daemon has a stored session.
+    pub fn is_logged_in(&self) -> bool {
+        self.credentials().is_some()
+    }
+
+    /// The machine id, when signed in as a daemon.
+    pub fn machine_id(&self) -> Option<String> {
+        self.credentials().and_then(|credentials| {
+            (!credentials.machine_id.is_empty()).then_some(credentials.machine_id)
+        })
+    }
+
+    /// The public Connect base URL, when signed in.
+    ///
+    /// Used for guest links: the relay forwards a guest's HTTP requests to this
+    /// machine, so the URL names Connect rather than a LAN address.
+    pub fn public_base_url(&self) -> Option<String> {
+        self.base_url().ok()
+    }
+
+    /// Sets the connect URL used before the first login.
+    pub fn set_connect_url(&self, url: &str) {
+        *self
+            .connect_url
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(url.trim_end_matches('/').to_owned());
+    }
+
+    fn base_url(&self) -> Result<String> {
+        self.credentials()
+            .map(|credentials| credentials.connect_url.trim_end_matches('/').to_owned())
+            .or_else(|| {
+                self.connect_url
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone()
+            })
+            .ok_or_else(|| anyhow::anyhow!("no connect URL: run `reind login --connect <url>`"))
+    }
+
+    // ------------------------------------------------------------------
+    // Device authorization grant
+    // ------------------------------------------------------------------
+
+    /// Starts a device grant for this daemon.
+    pub async fn start_device_grant(
+        &self,
+        connect_url: &str,
+        provider: &str,
+        machine_name: Option<&str>,
+    ) -> Result<(String, DeviceGrantSummary)> {
+        self.start_device_grant_as(
+            connect_url,
+            provider,
+            ConnectDeviceKind::Daemon,
+            machine_name,
+        )
+        .await
+    }
+
+    /// Starts a device grant for any device kind.
+    ///
+    /// The daemon registers as [`ConnectDeviceKind::Daemon`]; a native client
+    /// registers as desktop, mobile or web. Only a non-daemon device may open a
+    /// relay session.
+    pub async fn start_device_grant_as(
+        &self,
+        connect_url: &str,
+        provider: &str,
+        kind: ConnectDeviceKind,
+        machine_name: Option<&str>,
+    ) -> Result<(String, DeviceGrantSummary)> {
+        let base = connect_url.trim_end_matches('/');
+        self.set_connect_url(base);
+        let start = match self
+            .post_device_start(base, provider, kind, machine_name)
+            .await
+        {
+            Err(error) if is_device_revoked(&error) => {
+                // This key's device was revoked, and connect never accepts it
+                // again. A new key registers as a new device; clients paired
+                // through the old one pair again.
+                self.proof_key.rotate()?;
+                tracing::warn!(
+                    "this daemon's connect device was revoked; registering a new sign-in key"
+                );
+                self.post_device_start(base, provider, kind, machine_name)
+                    .await?
+            }
+            other => other?,
+        };
+        Ok((
+            start.grant_id,
+            DeviceGrantSummary {
+                verification_uri: start.verification_uri,
+                verification_uri_complete: start.verification_uri_complete,
+                user_code: start.user_code,
+                expires_in: start.expires_in,
+                interval: start.interval,
+            },
+        ))
+    }
+
+    async fn post_device_start(
+        &self,
+        base: &str,
+        provider: &str,
+        kind: ConnectDeviceKind,
+        machine_name: Option<&str>,
+    ) -> Result<DeviceGrantStartResponse> {
+        let platform = if let Some(distro) = hosts::wsl_distro_name() {
+            format!("wsl:{distro}")
+        } else {
+            std::env::consts::OS.to_owned()
+        };
+        let name = machine_name
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(hosts::hostname);
+        let request = DeviceGrantStartRequest {
+            provider: provider.to_owned(),
+            device: DeviceRegistration {
+                name: name.clone(),
+                kind,
+                proof_public_key: URL_SAFE_NO_PAD.encode(self.proof_public_key()),
+                noise_static_public_key: Some(
+                    URL_SAFE_NO_PAD.encode(self.identity.public().noise_public),
+                ),
+                platform: Some(platform),
+                machine_name: Some(name),
+            },
+        };
+        let response = self
+            .http
+            .post(format!("{base}/v1/auth/device/start"))
+            .json(&request)
+            .send()
+            .await
+            .context("start the device authorization grant")?;
+        decode(response, "start the device grant").await
+    }
+
+    /// Polls a device grant once.
+    pub async fn poll_device_grant(&self, grant_id: &str) -> Result<DeviceGrantPollResponse> {
+        let base = self.base_url()?;
+        let response = self
+            .http
+            .post(format!("{base}/v1/auth/device/poll"))
+            .json(&DeviceGrantPollRequest {
+                grant_id: grant_id.to_owned(),
+            })
+            .send()
+            .await
+            .context("poll the device authorization grant")?;
+        decode(response, "poll the device grant").await
+    }
+
+    /// Runs a full device grant, calling `on_code` once the user must act.
+    pub async fn login(
+        &self,
+        connect_url: &str,
+        provider: &str,
+        machine_name: Option<&str>,
+        on_code: impl FnMut(&DeviceGrantSummary),
+    ) -> Result<LoginOutcome> {
+        self.login_as(
+            connect_url,
+            provider,
+            ConnectDeviceKind::Daemon,
+            machine_name,
+            on_code,
+        )
+        .await
+    }
+
+    /// Runs a full device grant for a specific device kind.
+    pub async fn login_as(
+        &self,
+        connect_url: &str,
+        provider: &str,
+        kind: ConnectDeviceKind,
+        machine_name: Option<&str>,
+        mut on_code: impl FnMut(&DeviceGrantSummary),
+    ) -> Result<LoginOutcome> {
+        let (grant_id, summary) = self
+            .start_device_grant_as(connect_url, provider, kind, machine_name)
+            .await?;
+        on_code(&summary);
+        let mut interval = Duration::from_secs(summary.interval.max(1) as u64);
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_secs(summary.expires_in.max(1) as u64);
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                bail!("the device code expired before it was approved");
+            }
+            let poll = match self.poll_device_grant(&grant_id).await {
+                Err(error) if is_device_revoked(&error) => {
+                    // Revoked after the code was issued: the approval cannot
+                    // register this key any more. Replace it so the next login
+                    // works.
+                    self.proof_key.rotate()?;
+                    bail!(
+                        "this daemon's connect device was revoked while the code was waiting; \
+                         a new sign-in key is ready, run `reind login` again"
+                    );
+                }
+                other => other?,
+            };
+            match poll.status {
+                DeviceGrantStatus::Approved => {
+                    let tokens = poll
+                        .tokens
+                        .ok_or_else(|| anyhow::anyhow!("approved grant returned no tokens"))?;
+                    let device = poll
+                        .device
+                        .ok_or_else(|| anyhow::anyhow!("approved grant returned no device"))?;
+                    let user = poll.user;
+                    // Only a daemon owns a machine; a desktop, mobile or web
+                    // client signs in without one.
+                    if kind == ConnectDeviceKind::Daemon && device.machine_id.is_none() {
+                        bail!("the relay did not assign this daemon a machine");
+                    }
+                    let machine_id = device.machine_id.clone().unwrap_or_default();
+                    let credentials = Credentials {
+                        connect_url: connect_url.trim_end_matches('/').to_owned(),
+                        user_id: user
+                            .as_ref()
+                            .map(|user| user.id.clone())
+                            .unwrap_or_default(),
+                        device_id: device.id.clone(),
+                        machine_id: machine_id.clone(),
+                        access_token: tokens.access_token.clone(),
+                        refresh_token: tokens.refresh_token.clone(),
+                        expires_at: Utc::now().timestamp() + tokens.expires_in,
+                        token_type: tokens.token_type.clone(),
+                    };
+                    credentials.save(&self.data_dir)?;
+                    *self
+                        .credentials
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(credentials);
+                    return Ok(LoginOutcome {
+                        email: user.and_then(|user| user.email),
+                        device_id: device.id,
+                        machine_id,
+                    });
+                }
+                DeviceGrantStatus::Pending => {}
+                DeviceGrantStatus::SlowDown => {
+                    let retry = poll.retry_after.unwrap_or(5).max(1) as u64;
+                    interval = Duration::from_secs(retry);
+                }
+                DeviceGrantStatus::Denied => bail!("the login request was denied"),
+                DeviceGrantStatus::Expired => bail!("the device code expired"),
+            }
+            tokio::time::sleep(interval).await;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Tokens
+    // ------------------------------------------------------------------
+
+    /// Refreshes the session tokens, replacing the stored pair.
+    pub async fn refresh(&self) -> Result<ConnectSessionTokens> {
+        let credentials = self
+            .credentials()
+            .ok_or_else(|| anyhow::anyhow!("not signed in"))?;
+        let base = credentials.connect_url.trim_end_matches('/');
+        let response = self
+            .http
+            .post(format!("{base}/v1/auth/refresh"))
+            .json(&rein_protocol::RefreshRequest {
+                refresh_token: credentials.refresh_token.clone(),
+            })
+            .send()
+            .await
+            .context("refresh the connect session")?;
+        let tokens: ConnectSessionTokens = decode(response, "refresh the session").await?;
+        let refreshed = Credentials {
+            access_token: tokens.access_token.clone(),
+            refresh_token: tokens.refresh_token.clone(),
+            expires_at: Utc::now().timestamp() + tokens.expires_in,
+            token_type: tokens.token_type.clone(),
+            ..credentials
+        };
+        refreshed.save(&self.data_dir)?;
+        *self
+            .credentials
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(refreshed);
+        Ok(tokens)
+    }
+
+    /// A valid access token, refreshing when it is close to expiry.
+    pub async fn fresh_access_token(&self) -> Result<String> {
+        let credentials = self
+            .credentials()
+            .ok_or_else(|| anyhow::anyhow!("not signed in"))?;
+        if credentials.expires_within(REFRESH_SKEW_SECS) {
+            return Ok(self.refresh().await?.access_token);
+        }
+        Ok(credentials.access_token)
+    }
+
+    /// Signs out and removes the local credentials.
+    pub async fn logout(&self) -> Result<()> {
+        let Some(credentials) = self.credentials() else {
+            return Ok(());
+        };
+        let logout = rein_protocol::LogoutRequest {
+            refresh_token: Some(credentials.refresh_token.clone()),
+        };
+        let result = self
+            .authorized_empty(Method::POST, "/v1/auth/logout", Some(&logout))
+            .await;
+        Credentials::remove(&self.data_dir)?;
+        *self
+            .credentials
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        // A revoked or expired session already means the goal state; only a
+        // transport failure is worth reporting.
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if error.to_string().contains("status 401") => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Control plane
+    // ------------------------------------------------------------------
+
+    /// The signed-in user and devices.
+    pub async fn me(&self) -> Result<ConnectMeResponse> {
+        self.authorized_json(Method::GET, "/v1/me", None::<&()>)
+            .await
+    }
+
+    /// The machines owned by the signed-in user.
+    pub async fn machines(&self) -> Result<Vec<rein_protocol::MachineSummary>> {
+        self.authorized_json(Method::GET, "/v1/machines", None::<&()>)
+            .await
+    }
+
+    /// Builds the authenticated `/relay` WebSocket URL.
+    ///
+    /// The proof is in the query string because WebSocket clients cannot set
+    /// arbitrary headers from a browser; the daemon is native but uses the same
+    /// shape as the web client.
+    pub async fn relay_websocket_url(&self) -> Result<String> {
+        let base = self.base_url()?;
+        let token = self.fresh_access_token().await?;
+        let (proof, timestamp, nonce) = self.proof_headers(&Method::GET, "/relay");
+        let mut url = url::Url::parse(&format!("{base}/relay"))
+            .with_context(|| format!("invalid connect URL {base}"))?;
+        // rein-connect is configured with an `http(s)` public base URL, while a
+        // WebSocket client only accepts `ws(s)`. Map the scheme without changing
+        // the host or path the proof was computed over.
+        let scheme = match url.scheme() {
+            "https" => Some("wss"),
+            "http" => Some("ws"),
+            _ => None,
+        };
+        if let Some(scheme) = scheme {
+            url.set_scheme(scheme)
+                .map_err(|_| anyhow::anyhow!("could not build a WebSocket URL from {base}"))?;
+        }
+        if !matches!(url.scheme(), "ws" | "wss") {
+            bail!("the connect URL must be http or https, got {base}");
+        }
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("access_token", &token);
+            query.append_pair("proof", &proof);
+            query.append_pair("timestamp", &timestamp.to_string());
+            query.append_pair("nonce", &nonce);
+            // This socket sends a relay hello before any guest exchange. The
+            // marker is the connection's protocol, not a version guess: the
+            // relay fails closed for a marked socket whose hello is late, and
+            // keeps the legacy upload path only for a socket without it.
+            query.append_pair("hello", "1");
+        }
+        Ok(url.to_string())
+    }
+
+    /// Creates a pairing for this daemon's machine.
+    ///
+    /// `scopes` of `None` takes connect's default (everything but `admin`).
+    pub async fn create_pairing(
+        &self,
+        scopes: Option<Vec<rein_protocol::PairScope>>,
+    ) -> Result<PairingCreateResponse> {
+        let machine_id = self
+            .machine_id()
+            .ok_or_else(|| anyhow::anyhow!("not signed in"))?;
+        let request = PairingCreateRequest { machine_id, scopes };
+        self.authorized_json(Method::POST, "/v1/pairings", Some(&request))
+            .await
+    }
+
+    /// Claims a scanned pairing QR as this device.
+    pub async fn claim_pairing(
+        &self,
+        request: PairingClaimRequest,
+    ) -> Result<PairingClaimResponse> {
+        self.authorized_json(Method::POST, "/v1/pairings/claim", Some(&request))
+            .await
+    }
+
+    /// Revokes another device in the same account.
+    pub async fn revoke_device(&self, device_id: &str) -> Result<()> {
+        let path = format!("/v1/devices/{device_id}");
+        self.authorized_empty(Method::DELETE, &path, None::<&()>)
+            .await
+    }
+
+    /// Replaces the host list for this daemon's machine.
+    pub async fn update_hosts(&self, hosts: Vec<MachineHostInput>) -> Result<()> {
+        let machine_id = self
+            .machine_id()
+            .ok_or_else(|| anyhow::anyhow!("not signed in"))?;
+        let path = format!("/v1/machines/{machine_id}/hosts");
+        self.authorized_empty(Method::PUT, &path, Some(&MachineHostsUpdate { hosts }))
+            .await
+    }
+
+    /// Replaces the advertised address list for this daemon's machine.
+    pub async fn update_addresses(&self, addresses: Vec<String>) -> Result<()> {
+        let machine_id = self
+            .machine_id()
+            .ok_or_else(|| anyhow::anyhow!("not signed in"))?;
+        let path = format!("/v1/machines/{machine_id}/addresses");
+        self.authorized_empty(
+            Method::PUT,
+            &path,
+            Some(&MachineAddressesUpdate { addresses }),
+        )
+        .await
+    }
+
+    /// Mirrors one remote-action audit entry.
+    pub async fn post_audit(&self, request: AuditIngestRequest) -> Result<()> {
+        self.authorized_empty(Method::POST, "/v1/audit", Some(&request))
+            .await
+    }
+
+    /// Publishes local skill versions to connect.
+    pub async fn skills_push(
+        &self,
+        request: &rein_protocol::SkillSyncPush,
+    ) -> Result<rein_protocol::SkillSyncPushResponse> {
+        self.authorized_json(Method::POST, "/v1/skills/sync/push", Some(request))
+            .await
+    }
+
+    /// Reads skill versions changed on another machine.
+    pub async fn skills_pull(
+        &self,
+        request: &rein_protocol::SkillSyncPull,
+    ) -> Result<rein_protocol::SkillSyncPullResponse> {
+        self.authorized_json(Method::POST, "/v1/skills/sync/pull", Some(request))
+            .await
+    }
+
+    /// Pushes one idempotent usage batch to connect.
+    pub async fn post_usage(&self, request: &UsageSyncRequest) -> Result<UsageSyncResponse> {
+        self.authorized_json(Method::POST, "/v1/usage", Some(request))
+            .await
+    }
+
+    // ------------------------------------------------------------------
+    // Proof-authenticated requests
+    // ------------------------------------------------------------------
+
+    fn proof_headers(&self, method: &Method, path: &str) -> (String, i64, String) {
+        let timestamp = Utc::now().timestamp();
+        let nonce = random_nonce();
+        let canonical = format!(
+            "{}\n{}\n{}\n{timestamp}\n{nonce}",
+            rein_protocol::legacy::LEGACY_DPOP_DOMAIN,
+            method.as_str().to_ascii_uppercase(),
+            path
+        );
+        let signature = self.proof_key.current().sign(canonical.as_bytes());
+        (URL_SAFE_NO_PAD.encode(signature), timestamp, nonce)
+    }
+
+    async fn send_once(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+        access_token: &str,
+    ) -> Result<reqwest::Response> {
+        let base = self.base_url()?;
+        let (proof, timestamp, nonce) = self.proof_headers(&method, path);
+        let mut request = self
+            .http
+            .request(method, format!("{base}{path}"))
+            .bearer_auth(access_token)
+            .header(rein_protocol::legacy::PROOF_HEADER, &proof)
+            .header(rein_protocol::legacy::TIMESTAMP_HEADER, timestamp.to_string())
+            .header(rein_protocol::legacy::NONCE_HEADER, &nonce)
+            // A 1.x relay reads only the pre-rename names (ADR-066).
+            .header(rein_protocol::legacy::LEGACY_PROOF_HEADER, proof)
+            .header(rein_protocol::legacy::LEGACY_TIMESTAMP_HEADER, timestamp.to_string())
+            .header(rein_protocol::legacy::LEGACY_NONCE_HEADER, nonce);
+        if let Some(body) = body {
+            request = request
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.to_vec());
+        }
+        request.send().await.context("call rein-connect")
+    }
+
+    async fn authorized(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<reqwest::Response> {
+        let response = self.authorized_any(method, path, body).await?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            bail!("rein-connect returned status {status}: {text}");
+        }
+        Ok(response)
+    }
+
+    /// Sends a proof-authenticated request, refreshing the token once on a
+    /// 401, and returns whatever connect answered.
+    async fn authorized_any(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<reqwest::Response> {
+        let mut refreshed = false;
+        loop {
+            let token = self.fresh_access_token().await?;
+            let response = self
+                .send_once(method.clone(), path, body.as_deref(), &token)
+                .await?;
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED && !refreshed {
+                refreshed = true;
+                self.refresh().await?;
+                continue;
+            }
+            return Ok(response);
+        }
+    }
+
+    /// An account-limits call (ADR-065): 404 from a connect that predates
+    /// the routes is [`RemoteError::Unsupported`]; nothing from the body is
+    /// kept but the parsed reply.
+    async fn account_limits_call(
+        &self,
+        method: Method,
+        body: Option<Vec<u8>>,
+    ) -> std::result::Result<reqwest::Response, RemoteError> {
+        if !self.is_logged_in() {
+            return Err(RemoteError::SignedOut);
+        }
+        let response = self
+            .authorized_any(method, ACCOUNT_LIMITS_PATH, body)
+            .await
+            .map_err(|error| account_limits_failure(&error))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(RemoteError::Unsupported);
+        }
+        if !status.is_success() {
+            return Err(RemoteError::Failed(format!(
+                "rein-connect answered HTTP {}",
+                status.as_u16()
+            )));
+        }
+        Ok(response)
+    }
+
+    async fn authorized_json<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&impl Serialize>,
+    ) -> Result<T> {
+        let bytes = body
+            .map(serde_json::to_vec)
+            .transpose()
+            .context("serialise request body")?;
+        let response = self.authorized(method, path, bytes).await?;
+        response
+            .json::<T>()
+            .await
+            .context("decode the rein-connect response")
+    }
+
+    async fn authorized_empty(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&impl Serialize>,
+    ) -> Result<()> {
+        let bytes = body
+            .map(serde_json::to_vec)
+            .transpose()
+            .context("serialise request body")?;
+        self.authorized(method, path, bytes).await?;
+        Ok(())
+    }
+}
+
+/// Connect's account-limits route (ADR-065).
+const ACCOUNT_LIMITS_PATH: &str = "/v1/account-limits";
+
+/// Fixed words for a failed account-limits call, which the service logs.
+///
+/// Only a status number survives: a refresh's error body, a transport error
+/// (which names the URL) or any other text from connect is dropped, so a
+/// gateway that echoes a token or a credential-bearing URL never reaches the
+/// log.
+fn account_limits_failure(error: &anyhow::Error) -> RemoteError {
+    if let Some(status) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<ConnectStatusError>())
+    {
+        return RemoteError::Failed(format!(
+            "rein-connect answered HTTP {} to a session refresh",
+            status.status().as_u16()
+        ));
+    }
+    if let Some(cause) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+    {
+        return RemoteError::Failed(
+            if cause.is_timeout() {
+                "rein-connect did not answer in time"
+            } else if cause.is_decode() {
+                "rein-connect sent an unreadable reply"
+            } else {
+                "could not reach rein-connect"
+            }
+            .into(),
+        );
+    }
+    RemoteError::Failed("the rein-connect session could not be used".into())
+}
+
+#[async_trait::async_trait]
+impl RemoteLimits for ConnectClient {
+    fn machine_id(&self) -> Option<String> {
+        ConnectClient::machine_id(self)
+    }
+
+    async fn push(&self, report: &AccountLimitsReport) -> std::result::Result<(), RemoteError> {
+        let body = serde_json::to_vec(report)
+            .map_err(|_| RemoteError::Failed("could not encode this machine's limits".into()))?;
+        self.account_limits_call(Method::PUT, Some(body)).await?;
+        Ok(())
+    }
+
+    async fn fetch(&self) -> std::result::Result<Vec<AccountLimitsMachineSnapshot>, RemoteError> {
+        let response = self.account_limits_call(Method::GET, None).await?;
+        let snapshots: AccountLimitsSnapshots = response
+            .json()
+            .await
+            .map_err(|_| RemoteError::Failed("rein-connect sent an unreadable reply".into()))?;
+        Ok(snapshots.machines)
+    }
+}
+
+#[async_trait::async_trait]
+impl rein_skills::SkillSyncApi for ConnectClient {
+    async fn push(
+        &self,
+        request: rein_protocol::SkillSyncPush,
+    ) -> std::result::Result<rein_protocol::SkillSyncPushResponse, rein_skills::SkillError> {
+        self.skills_push(&request)
+            .await
+            .map_err(|error| rein_skills::SkillError::Sync(error.to_string()))
+    }
+
+    async fn pull(
+        &self,
+        request: rein_protocol::SkillSyncPull,
+    ) -> std::result::Result<rein_protocol::SkillSyncPullResponse, rein_skills::SkillError> {
+        self.skills_pull(&request)
+            .await
+            .map_err(|error| rein_skills::SkillError::Sync(error.to_string()))
+    }
+}
+
+async fn decode<T: DeserializeOwned>(response: reqwest::Response, what: &str) -> Result<T> {
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        let code = serde_json::from_str::<rein_protocol::ConnectErrorBody>(&body)
+            .ok()
+            .map(|error| error.code);
+        return Err(ConnectStatusError {
+            what: what.to_owned(),
+            status,
+            code,
+            body,
+        }
+        .into());
+    }
+    response
+        .json::<T>()
+        .await
+        .with_context(|| format!("decode the response from {what}"))
+}
+
+fn random_nonce() -> String {
+    hex::encode(rand::random::<[u8; 16]>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rein_transport::keys::load_or_create;
+
+    #[test]
+    fn proof_binds_method_path_timestamp_and_nonce() {
+        let identity = DeviceIdentity::generate().unwrap();
+        let client = ConnectClient::new(
+            "/tmp/rein-connect-test",
+            identity.clone(),
+            ProofKey::ephemeral(identity.clone()),
+        )
+        .unwrap();
+        let (signature, timestamp, nonce) = client.proof_headers(&Method::GET, "/v1/me");
+        let canonical = format!(
+            "{}\nGET\n/v1/me\n{timestamp}\n{nonce}",
+            rein_protocol::legacy::LEGACY_DPOP_DOMAIN
+        );
+        let bytes = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        let signature: [u8; 64] = bytes.try_into().unwrap();
+        DeviceIdentity::verify(&identity.public(), canonical.as_bytes(), &signature).unwrap();
+    }
+
+    #[test]
+    fn a_client_without_credentials_is_signed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = DeviceIdentity::generate().unwrap();
+        let client =
+            ConnectClient::new(dir.path(), identity.clone(), ProofKey::ephemeral(identity))
+                .unwrap();
+        assert!(!client.is_logged_in());
+        assert!(client.machine_id().is_none());
+    }
+
+    fn stored(path: &Path) -> DeviceIdentity {
+        FileKeyStore::new(path)
+            .load()
+            .unwrap()
+            .expect("a stored identity")
+    }
+
+    #[test]
+    fn the_first_load_seeds_the_proof_key_from_the_transport_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let transport_path = dir.path().join("transport-identity");
+        let connect_path = dir.path().join("connect-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+
+        let proof = ProofKey::load(&connect_path, &transport_path).unwrap();
+
+        // An already registered daemon keeps its proof key and its session.
+        assert_eq!(proof.current().public(), transport.public());
+        assert_eq!(stored(&connect_path).public(), transport.public());
+        // The seed went through a staged file that was renamed into place.
+        assert!(!dir.path().join("connect-identity.new").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&connect_path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // Later loads read the connect identity itself.
+        let again = ProofKey::load(&connect_path, &transport_path).unwrap();
+        assert_eq!(again.current().public(), transport.public());
+    }
+
+    #[test]
+    fn a_fresh_data_dir_gets_its_own_proof_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let connect_path = dir.path().join("connect-identity");
+        let proof = ProofKey::load(&connect_path, &dir.path().join("transport-identity")).unwrap();
+        assert_eq!(stored(&connect_path).public(), proof.current().public());
+    }
+
+    #[test]
+    fn rotation_replaces_only_the_proof_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let transport_path = dir.path().join("transport-identity");
+        let connect_path = dir.path().join("connect-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+        let client = ConnectClient::new(
+            dir.path(),
+            transport.clone(),
+            ProofKey::load(&connect_path, &transport_path).unwrap(),
+        )
+        .unwrap();
+        let before = client.proof_public_key();
+
+        client.proof_key.rotate().unwrap();
+
+        assert_ne!(client.proof_public_key(), before);
+        assert_eq!(
+            stored(&connect_path).public().signing_public,
+            client.proof_public_key(),
+            "the new key is what a restart loads"
+        );
+        assert!(!dir.path().join("connect-identity.new").exists());
+        // The Noise key every paired client pins does not move.
+        assert_eq!(client.identity().public(), transport.public());
+        assert_eq!(stored(&transport_path).public(), transport.public());
+    }
+
+    #[tokio::test]
+    async fn a_revoked_proof_key_is_replaced_and_the_start_retried_once() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+        /// Refuses the first start as revoked and accepts the next.
+        struct RefuseTheFirstKey(std::sync::atomic::AtomicUsize);
+
+        impl Respond for RefuseTheFirstKey {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    return ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                        "code": "device_revoked",
+                        "message": "device was revoked; register a new key",
+                        "hint": null,
+                    }));
+                }
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "grant_id": "grant-1",
+                    "user_code": "ABCD-EFGH",
+                    "verification_uri": "https://id.example/device",
+                    "verification_uri_complete": null,
+                    "expires_in": 600,
+                    "interval": 5,
+                }))
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/auth/device/start"))
+            .respond_with(RefuseTheFirstKey(Default::default()))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let transport_path = dir.path().join("transport-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+        let client = ConnectClient::new(
+            dir.path(),
+            transport.clone(),
+            ProofKey::load(dir.path().join("connect-identity"), &transport_path).unwrap(),
+        )
+        .unwrap();
+        let old_proof = client.proof_public_key();
+
+        let (grant_id, _) = client
+            .start_device_grant(&server.uri(), "orbitid", Some("atlas"))
+            .await
+            .expect("the retry with a new key starts the grant");
+
+        assert_eq!(grant_id, "grant-1");
+        let seen: Vec<DeviceRegistration> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| {
+                serde_json::from_slice::<DeviceGrantStartRequest>(&request.body)
+                    .unwrap()
+                    .device
+            })
+            .collect();
+        assert_eq!(seen.len(), 2, "exactly one retry");
+        assert_eq!(seen[0].proof_public_key, URL_SAFE_NO_PAD.encode(old_proof));
+        assert_eq!(
+            seen[1].proof_public_key,
+            URL_SAFE_NO_PAD.encode(client.proof_public_key())
+        );
+        assert_ne!(seen[0].proof_public_key, seen[1].proof_public_key);
+        let noise = Some(URL_SAFE_NO_PAD.encode(transport.public().noise_public));
+        assert_eq!(seen[0].noise_static_public_key, noise);
+        assert_eq!(seen[1].noise_static_public_key, noise);
+    }
+
+    /// A client signed in to `server` as machine `m-1`.
+    fn signed_in_client(dir: &Path, server: &str) -> ConnectClient {
+        Credentials {
+            connect_url: server.to_owned(),
+            user_id: "u-1".into(),
+            device_id: "d-1".into(),
+            machine_id: "m-1".into(),
+            access_token: ["access", "fixture"].join("-"),
+            refresh_token: ["refresh", "fixture"].join("-"),
+            expires_at: Utc::now().timestamp() + 3600,
+            token_type: "Bearer".into(),
+        }
+        .save(dir)
+        .expect("save credentials");
+        let transport_path = dir.join("transport-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+        ConnectClient::new(
+            dir,
+            transport,
+            ProofKey::load(dir.join("connect-identity"), &transport_path).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn account_limits_degrade_cleanly_against_an_older_or_failing_connect() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let report = AccountLimitsReport::default();
+
+        // Signed out: connect is never called.
+        let dir = tempfile::tempdir().unwrap();
+        let transport_path = dir.path().join("transport-identity");
+        let transport = load_or_create(&FileKeyStore::new(&transport_path)).unwrap();
+        let signed_out = ConnectClient::new(
+            dir.path(),
+            transport,
+            ProofKey::load(dir.path().join("connect-identity"), &transport_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(RemoteLimits::machine_id(&signed_out), None);
+        assert_eq!(
+            RemoteLimits::fetch(&signed_out).await,
+            Err(RemoteError::SignedOut)
+        );
+
+        // An older connect without the routes answers 404.
+        let older = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &older.uri());
+        assert_eq!(RemoteLimits::machine_id(&client), Some("m-1".into()));
+        assert_eq!(
+            RemoteLimits::push(&client, &report).await,
+            Err(RemoteError::Unsupported)
+        );
+        assert_eq!(
+            RemoteLimits::fetch(&client).await,
+            Err(RemoteError::Unsupported)
+        );
+
+        // A failing connect names only the status.
+        let failing = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(502).set_body_string("upstream detail"))
+            .mount(&failing)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &failing.uri());
+        assert_eq!(
+            RemoteLimits::fetch(&client).await,
+            Err(RemoteError::Failed("rein-connect answered HTTP 502".into()))
+        );
+
+        // A rejected session whose refresh fails with a body echoing a
+        // secret: only the status survives, never the body.
+        let sentinel = ["refresh", "SENTINEL", "0123456789"].join("-");
+        let rejecting = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&rejecting)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/auth/refresh"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(format!(
+                "{{\"code\":\"invalid_grant\",\"message\":\"bad token {sentinel} at https://upstream.example/\"}}"
+            )))
+            .mount(&rejecting)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &rejecting.uri());
+        let error = RemoteLimits::fetch(&client).await.expect_err("refused");
+        let RemoteError::Failed(text) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(text, "rein-connect answered HTTP 401 to a session refresh");
+        assert!(!format!("{error:?}").contains(&sentinel));
+
+        // An unreachable connect names no URL.
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), "http://127.0.0.1:9");
+        assert_eq!(
+            RemoteLimits::fetch(&client).await,
+            Err(RemoteError::Failed("could not reach rein-connect".into()))
+        );
+
+        // A current connect stores the push and lists every machine.
+        let current = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&current)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/account-limits"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "machines": [{"machine_id": "m-2", "machine_name": "orion",
+                              "received_at": "2026-12-02T12:00:00Z", "stale": false,
+                              "report": {"sources": []}}]
+            })))
+            .mount(&current)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = signed_in_client(dir.path(), &current.uri());
+        RemoteLimits::push(&client, &report).await.expect("push");
+        let machines = RemoteLimits::fetch(&client).await.expect("fetch");
+        assert_eq!(machines.len(), 1);
+        assert_eq!(machines[0].machine_name, "orion");
+        let pushed = current.received_requests().await.unwrap();
+        assert!(pushed.iter().any(|request| {
+            request.headers.contains_key("x-rein-proof")
+                // A 1.x relay reads only the pre-rename names (ADR-066).
+                && request.headers.contains_key("x-h4rn-proof")
+                && request.headers.contains_key("x-h4rn-nonce")
+                && request.method == wiremock::http::Method::PUT
+        }));
+    }
+}

@@ -49,7 +49,7 @@ export function mockOffer(
   }
   return {
     id: `mock-pairing-${seed}`,
-    qr: `h4rn://pair?c=${connectUrl}&m=${machineId}&k=mock&e=${Math.floor(expiresAt / 1_000)}&p=${ordered.join(",")}`,
+    qr: `rein://pair?c=${connectUrl}&m=${machineId}&k=mock&e=${Math.floor(expiresAt / 1_000)}&p=${ordered.join(",")}`,
     shortCode: code,
     scopes: ordered,
     expiresAt,

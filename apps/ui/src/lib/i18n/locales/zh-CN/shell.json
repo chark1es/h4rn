@@ -21,7 +21,7 @@
     "nothingRunning": "没有任何任务在运行。",
     "stillStarting": "仍在 {{host}} 上启动。",
     "stillStartingHint": "获取分支可能需要几分钟。准备好后线程会在这里打开，无需再次启动。",
-    "stillStartingOfflineHint": "启动时连接断开了。重新连接后 h4rn 会再次询问服务器，无需再次启动。"
+    "stillStartingOfflineHint": "启动时连接断开了。重新连接后 rein 会再次询问服务器，无需再次启动。"
   },
   "phoneIde": {
     "title": "IDE 是桌面视图。",
@@ -131,20 +131,20 @@
     "unreachable": "无法连接更新服务器。",
     "downloading": "正在下载更新…",
     "downloadingPercent": "正在下载更新… {{percent}}",
-    "available": "h4rn {{version}} 已可用",
-    "ready": "h4rn {{version}} 已准备就绪",
+    "available": "rein {{version}} 已可用",
+    "ready": "rein {{version}} 已准备就绪",
     "restart": "重启以更新",
     "restarting": "正在重启以更新…",
     "download": "下载",
-    "downloadFailed": "h4rn {{version}} 下载失败",
-    "installFailed": "h4rn {{version}} 安装失败",
+    "downloadFailed": "rein {{version}} 下载失败",
+    "installFailed": "rein {{version}} 安装失败",
     "notApplied": "更新 {{version}} 未能安装",
-    "notesTitle": "h4rn {{version}} 的新内容",
+    "notesTitle": "rein {{version}} 的新内容",
     "toastBody": "准备好后重启即可更新。",
     "toastAction": "重启",
     "confirmTitle": "重启以更新？",
-    "confirmBody_other": "有 {{count, number}} 个线程正在运行。重启会停止它们的轮次，h4rn 将以 {{version}} 重新启动。",
-    "confirmBodyUnknown": "这台电脑上正在运行的智能体将会停止，h4rn 将以 {{version}} 重新启动。",
+    "confirmBody_other": "有 {{count, number}} 个线程正在运行。重启会停止它们的轮次，rein 将以 {{version}} 重新启动。",
+    "confirmBodyUnknown": "这台电脑上正在运行的智能体将会停止，rein 将以 {{version}} 重新启动。",
     "confirmAction": "重启"
   },
   "errors": {
@@ -162,7 +162,7 @@
     },
     "accountLimitsUnsupported": {
       "message": "此守护进程无法读取账户限额。",
-      "hint": "在该机器上更新 h4rn，即可查看每个账户的剩余额度。"
+      "hint": "在该机器上更新 rein，即可查看每个账户的剩余额度。"
     },
     "requestTimeout": {
       "message": "守护进程未在 {{seconds, number}} 秒内答复 `{{request}}`。",
@@ -254,7 +254,7 @@
     },
     "helloUnexpected": {
       "message": "守护进程对 hello 的应答不符合预期。",
-      "hint": "请将两端的 h4rn 都更新。"
+      "hint": "请将两端的 rein 都更新。"
     },
     "helloFailed": {
       "message": "hello 握手未完成。",
@@ -266,7 +266,7 @@
     },
     "notJson": {
       "message": "守护进程发送的帧不是 JSON。",
-      "hint": "请将两端的 h4rn 都更新；连接会自动重试。"
+      "hint": "请将两端的 rein 都更新；连接会自动重试。"
     },
     "closed": {
       "message": "守护进程关闭了连接。",
@@ -290,7 +290,7 @@
     },
     "unreadable": {
       "message": "守护进程返回了客户端无法读取的内容。",
-      "hint": "请重试。如果问题仍然存在，请更新 h4rn。"
+      "hint": "请重试。如果问题仍然存在，请更新 rein。"
     },
     "noHost": {
       "message": "守护进程尚未报告它的主机。",
@@ -319,9 +319,10 @@
     "interrupted": "已停止：本回合被中断。",
     "tokenLimit": "已停止：智能体达到了 token 上限。",
     "turnLimit": "已停止：智能体达到了回合上限。",
-    "hostOffline": "主机离线：h4rn 已无法连接到它。"
+    "hostOffline": "主机离线：rein 已无法连接到它。"
   },
   "secureStorage": {
+    "unavailable": "此浏览器无法使用安全存储。",
     "requestFailed": "IndexedDB 请求失败。",
     "writeFailed": "IndexedDB 写入失败。",
     "writeAborted": "IndexedDB 写入被中止。"

@@ -2,7 +2,7 @@
  * File picking adapter.
  *
  * The desktop shell can expose a native dialog-backed picker on
- * `window.__H4RN_DESKTOP__` (Tauri webviews cannot read a path from the web
+ * `window.__REIN_DESKTOP__` (Tauri webviews cannot read a path from the web
  * side without a filesystem permission). When the bridge is absent — the web
  * build, mock mode, or a mobile webview — a hidden `input[type=file]` is the
  * fallback, which also gives phones their native photo picker.
@@ -20,7 +20,7 @@ type DesktopBridge = {
 
 type PickerWindow = Window & {
   __TAURI_INTERNALS__?: unknown;
-  __H4RN_DESKTOP__?: DesktopBridge;
+  __REIN_DESKTOP__?: DesktopBridge;
 };
 
 function pickerWindow(): PickerWindow | null {
@@ -34,7 +34,7 @@ export function isTauri(): boolean {
 
 /** True when the desktop shell opted into the native dialog bridge. */
 export function hasDesktopPicker(): boolean {
-  return typeof pickerWindow()?.__H4RN_DESKTOP__?.pickAttachments === "function";
+  return typeof pickerWindow()?.__REIN_DESKTOP__?.pickAttachments === "function";
 }
 
 /**
@@ -44,7 +44,7 @@ export function hasDesktopPicker(): boolean {
  * file input instead. A dismissed dialog returns an empty array.
  */
 export async function pickWithDesktop(): Promise<File[] | null> {
-  const pick = pickerWindow()?.__H4RN_DESKTOP__?.pickAttachments;
+  const pick = pickerWindow()?.__REIN_DESKTOP__?.pickAttachments;
   if (!pick) return null;
   const picked = await pick();
   return picked.map(

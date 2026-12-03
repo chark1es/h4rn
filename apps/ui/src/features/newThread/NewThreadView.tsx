@@ -168,7 +168,7 @@ export function NewThreadView() {
   const [agentId, setAgentId] = useState<string | null>(null);
   // The model starts on the harness's own default (its `default` alias: no
   // model is passed) and follows the detected list until the person picks
-  // one. A new open, host, harness or agent starts over; h4rn never names a
+  // one. A new open, host, harness or agent starts over; rein never names a
   // model itself.
   const { model, pick: setModel } = useModelChoice(
     harness,
@@ -387,7 +387,7 @@ export function NewThreadView() {
       : HARNESS_LABELS[harness],
     model,
   );
-  // Only a mode h4rn can actually select is offered; an agent that names its
+  // Only a mode rein can actually select is offered; an agent that names its
   // own modes is left alone.
   const agentModes = acpModeChoices(probe, probeFailed, selectedAgent?.modes);
   const runtimeModeChoices =

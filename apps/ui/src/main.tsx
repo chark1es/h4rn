@@ -1,3 +1,5 @@
+// First: carry 1.x `h4rn.*` settings over before any module reads one.
+import "./lib/legacyStorage";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "./styles/globals.css";

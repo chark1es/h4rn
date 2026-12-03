@@ -2,7 +2,7 @@
 import type { HarnessKind } from "./HarnessKind";
 
 /**
- * One harness and the directories h4rn would use for it.
+ * One harness and the directories rein would use for it.
  */
 export type SkillHarnessAvailability = { 
 /**

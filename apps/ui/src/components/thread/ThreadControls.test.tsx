@@ -142,7 +142,7 @@ describe("ThreadControls", () => {
   it("opens the permission menu from the shortcut event", () => {
     render(<ThreadControls summary={summary()} />);
     act(() => {
-      window.dispatchEvent(new CustomEvent("h4rn:permissions"));
+      window.dispatchEvent(new CustomEvent("rein:permissions"));
     });
     expect(screen.getByRole("menuitemradio", { name: "Plan" })).toBeTruthy();
   });
@@ -226,7 +226,7 @@ describe("ThreadControls", () => {
       <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "m-1" })} />,
     );
     press(permissionTrigger());
-    // h4rn maps none of the agent's ids, so it offers no mode instead of
+    // rein maps none of the agent's ids, so it offers no mode instead of
     // pretending the built-in four are available.
     expect(screen.queryByRole("group", { name: "Permission mode" })).toBeNull();
     expect(screen.getByText(/the agent manages its own mode/)).toBeTruthy();

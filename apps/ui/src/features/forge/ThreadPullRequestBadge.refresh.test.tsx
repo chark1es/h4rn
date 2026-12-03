@@ -50,7 +50,7 @@ import { ThreadPullRequestBadge } from "./ThreadPullRequestBadge";
 const repo: ForgeRepoRef = {
   forge: "github",
   base_url: "https://github.com",
-  owner: "h4rn",
+  owner: "rein",
   repo: "api",
 };
 
@@ -61,11 +61,11 @@ function summary(state: ForgePrSummary["state"]): ForgePrSummary {
     title: "Add PR watch",
     state,
     author: "alice",
-    head_branch: "h4rn/watch",
+    head_branch: "rein/watch",
     base_branch: "main",
     head_sha: "abc",
     updated_at: "2026-01-01T00:00:00Z",
-    web_url: "https://github.com/h4rn/api/pull/7",
+    web_url: "https://github.com/rein/api/pull/7",
     checks: "pending",
     review: "pending",
     draft: false,

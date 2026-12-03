@@ -35,7 +35,7 @@ const thread: ThreadSummary = {
   harness: "claude_code",
   title: "Fix the flaky test",
   workspace_path: "/work/thread",
-  branch: "h4rn/fix",
+  branch: "rein/fix",
   model: "claude-sonnet",
   runtime_mode: "approval_required",
   reasoning_efforts: [],
@@ -181,7 +181,7 @@ describe("RewindDialog", () => {
     open();
     expect(
       await screen.findByText(
-        "This message can't be dropped natively, so h4rn starts a new session with a handoff.",
+        "This message can't be dropped natively, so rein starts a new session with a handoff.",
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/drops this message and every later turn/)).toBeNull();

@@ -870,7 +870,7 @@ host: HostId,
 candidate_ids: Array<string>, 
 /**
  * Also take over each selected harness folder whose content matches
- * the registry: h4rn writes its marker there (no skill file changes)
+ * the registry: rein writes its marker there (no skill file changes)
  * and records the install, so later versions from sync replace it.
  */
 manage: boolean, } | { "type": "skills_conflicts", 
@@ -1429,7 +1429,7 @@ account_id: string, } | { "type": "linear_list_teams",
  */
 account_id: string, } | { "type": "linear_project_teams" } | { "type": "linear_set_project_team", 
 /**
- * h4rn project id.
+ * rein project id.
  */
 project_id: string, 
 /**
@@ -1437,7 +1437,7 @@ project_id: string,
  */
 team: LinearProjectTeam | null, } | { "type": "linear_list_issues", 
 /**
- * h4rn project id.
+ * rein project id.
  */
 project_id: string, 
 /**
@@ -1799,7 +1799,7 @@ host: HostId,
  */
 url: string, 
 /**
- * Existing folder to clone into; `None` uses the h4rn-managed root
+ * Existing folder to clone into; `None` uses the rein-managed root
  * (see [`Self::GetProjectSettings`]), created when missing.
  */
 parent: string | null, 
@@ -1832,7 +1832,7 @@ host: HostId, } | { "type": "set_project_settings",
  */
 host: HostId, 
 /**
- * New root folder (`~` expands); `None` goes back to `~/h4rn`.
+ * New root folder (`~` expands); `None` goes back to `~/rein`.
  */
 managed_root: string | null, } | { "type": "get_guest_sharing", 
 /**

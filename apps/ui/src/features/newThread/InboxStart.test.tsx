@@ -132,7 +132,7 @@ describe("inbox start screen", () => {
     expect(
       (screen.getByRole("button", { name: /New thread…/ }) as HTMLButtonElement).disabled,
     ).toBe(true);
-    expect(screen.getByText("h4rn host").className).toContain("q-mono");
+    expect(screen.getByText("rein host").className).toContain("q-mono");
     fireEvent.click(screen.getByRole("button", { name: "Pair a device" }));
     expect(mock.navigate).toHaveBeenCalledWith({
       kind: "placeholder",

@@ -30,7 +30,7 @@ function call(forge: MockForge, request: ClientRequest): ResponseBody {
 const repo = {
   forge: "github" as const,
   base_url: "https://github.com",
-  owner: "h4rn",
+  owner: "rein",
   repo: "api",
 };
 

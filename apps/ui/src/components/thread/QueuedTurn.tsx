@@ -88,7 +88,7 @@ export function QueuedTurn({
           className="q-btn ghost"
           onClick={() =>
             window.dispatchEvent(
-              new CustomEvent("h4rn:edit-queued", {
+              new CustomEvent("rein:edit-queued", {
                 detail: { threadId, message },
               }),
             )

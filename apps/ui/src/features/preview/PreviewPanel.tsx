@@ -187,12 +187,12 @@ export function PreviewFrame({
       if (event.source !== frame.current?.contentWindow) return;
       const data = event.data as { type?: unknown; token?: unknown; href?: unknown } | null;
       if (data?.token !== token) return;
-      if (data.type === "h4rn:preview-ready") {
+      if (data.type === "rein:preview-ready") {
         ready.current = true;
         if (readyTimer.current) clearTimeout(readyTimer.current);
         return;
       }
-      if (data.type !== "h4rn:preview-open") return;
+      if (data.type !== "rein:preview-open") return;
       // Once the bar is up its URL is frozen: another message from the page —
       // which controls the whole frame — cannot retarget the confirmation.
       if (frozen.current) return;

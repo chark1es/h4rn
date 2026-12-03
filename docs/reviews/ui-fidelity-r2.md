@@ -1,7 +1,7 @@
 # UI fidelity review, round 2 (Opus) — ui-quiet-native @ 9e490a2
 
 Score: 8.0/10 (r1: 6.5). Six structural P0s fixed and hold at 1100px. Some "Fixed" claims did not match rendered output: always re-measure in the browser.
-Comparison images: /tmp/claude-1000/-home-chark1es-Github-h4rn/85f8c258-4684-4a92-bc1a-5898c7809f0a/scratchpad/cmp/ ; live captures: .../scratchpad/live/
+Comparison images: /tmp/claude-1000/-home-chark1es-Github-rein/85f8c258-4684-4a92-bc1a-5898c7809f0a/scratchpad/cmp/ ; live captures: .../scratchpad/live/
 
 ## Round-1 items not fully fixed
 - Selected row: `.q-row.sel .q-row-time{visibility:hidden}` + always-visible `···` shows ··· instead of "2m". Prototype has no row "more" button and keeps time on the selected row.
@@ -21,7 +21,7 @@ Comparison images: /tmp/claude-1000/-home-chark1es-Github-h4rn/85f8c258-4684-4a9
 2. Avatars on white tiles in dark mode: EntityAvatar.tsx maps machine→"squircle", harness/user→"circle"; Blobatar background is a light plate. Use `background={false}` like the prototype; if legibility needs help, a 1px --line ring or --fill plate, never white.
 3. Selected row timestamp: drop `.q-row.sel` from the hide rule (quiet.css:701-703); show `.q-row-more` only on :hover/:focus-within.
 4. Terminal pitch: terminal-controller.ts:97 lower lineHeight until measured row pitch is 18px on phone (~1.1–1.15 at 12px) and ~18–19px desktop at 12.5px. Measure `.xterm-rows > div` spacing. Restore green ✓ in mock (render ✓ via an available font or color "ok" with --ok).
-5. Empty state (AppShell.tsx:82,101): replace native selects/folder input with prototype chip pickers (24px, 6px radius, avatar + label + 12px chevron, mono folder). Reuse the real Composer (attach, @, model, ↑ send). Text block and composer one centered column (290px→full). Restore "No host yet? Pair a device or run `h4rn host` on the machine."
+5. Empty state (AppShell.tsx:82,101): replace native selects/folder input with prototype chip pickers (24px, 6px radius, avatar + label + 12px chevron, mono folder). Reuse the real Composer (attach, @, model, ↑ send). Text block and composer one centered column (290px→full). Restore "No host yet? Pair a device or run `rein host` on the machine."
 6. OfflineBanner.tsx: one line ~32px; plain-text "Reconnect" no icon; shorten "threads as of" to fit the 212px list width.
 7. Locked pairing switch: PairingPage.tsx:76 sets disabled but phone switch renders full strength → `.q-switch[disabled]{opacity:.5}`.
 8. Palette focus restore: after Esc focus lands on <body>; return it to the element focused before Ctrl K.
@@ -49,7 +49,7 @@ All values below were measured in headless Chromium against `bun run dev -- --po
 - **Selected row time / `···`.** `.q-row.sel` removed from the hide rule; `.q-row-more` is hover/focus-within only. Measured on `thr_a`: time text `2m`, `visibility: visible`, 18 px wide; more button `opacity: 0`.
 - **Done provenance cut mid-word.** Done/error headers no longer carry tool icons; `.q-prov .br .q-mono` is `min-width:0; overflow:hidden; text-overflow:ellipsis`. `inbox-done-1440` renders the path in full at 1440 with the header state/actions still on one row.
 - **Terminal pitch / mock result glyph.** `lineHeight` is `1.18` below 640 px and `1.12` above it. `.xterm-rows > div` offsetTop deltas: **19 px at 1440**, **18 px at 390**, **18 px at 360**. The mock prints a green `ok` instead of `✓`: Geist Mono's loaded subsets and the installed fallback fonts have no U+2713 (font checks report it as tofu), and the brief allowed the coloured `ok` fallback.
-- **Empty starter.** Rebuilt in `AppShell.tsx`: 420 px single column, chip pickers, real composer. Measured: box **420 px**; chips **79 / 125 / 133 × 24 px**, radius 6 px, `white-space: nowrap`; composer **420 × 93 px** with attach, @, model dropdown and ↑ send. The "No host yet? Pair a device or run `h4rn host` on the machine." footer is restored and always shown, matching `scrEmpty`.
+- **Empty starter.** Rebuilt in `AppShell.tsx`: 420 px single column, chip pickers, real composer. Measured: box **420 px**; chips **79 / 125 / 133 × 24 px**, radius 6 px, `white-space: nowrap`; composer **420 × 93 px** with attach, @, model dropdown and ↑ send. The "No host yet? Pair a device or run `rein host` on the machine." footer is restored and always shown, matching `scrEmpty`.
 - **Offline banner wraps + header regression.** Inbox banner measured **32 px high, `scrollHeight = clientHeight = 32`, one line** ("Offline · cached 02:47 Reconnect"). Header reads "Last seen running" while stale (`offlineHeaderState` contains that label, not "Host unreachable"); the thread-level explanation banner is explicitly allowed to wrap (`.q-banner.wrap`, 2 lines, full copy) like the prototype.
 - **Error header Stop + icons.** `showToolIcons` is false for Done and unreachable; Stop now also requires `!unreachable`. `state-error-1440` shows only state and the `···` menu.
 - **"Always allow" greyed out.** Uses `aria-disabled` (no DOM `disabled`). Measured: `aria-disabled=true`, `disabled=false`, `opacity: 1`, colour `--fg-2`.

@@ -42,7 +42,7 @@ tokens_out: bigint | null,
  */
 tokens_cached: bigint | null, 
 /**
- * Cost in millionths of a US dollar, matching `h4rn-protocol::Usage`.
+ * Cost in millionths of a US dollar, matching `rein-protocol::Usage`.
  */
 cost_micros: bigint | null, 
 /**

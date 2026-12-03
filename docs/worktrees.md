@@ -43,28 +43,28 @@ A worktree request fails with a clear message when:
 - the thread's ACP agent is configured with a fixed directory, so it would
   ignore a new checkout.
 
-The main checkout is only read: h4rn runs `git worktree add` against it and never
+The main checkout is only read: rein runs `git worktree add` against it and never
 changes its index or working tree.
 
 ## Where they go
 
-By default: `<data_dir>/worktrees/<project>/<branch>`. `data_dir` is h4rn's data
+By default: `<data_dir>/worktrees/<project>/<branch>`. `data_dir` is rein's data
 folder on that machine. A `/` in the branch name becomes `-` in the folder
 name, so `feat/login` lives at `.../worktrees/<project>/feat-login`; each
 branch still gets one folder of its own. A name that maps to a folder which
 already exists is refused: a branch you name reports that the folder is taken,
-while a generated name moves to the next suffix (`...-2`). h4rn never reuses an
+while a generated name moves to the next suffix (`...-2`). rein never reuses an
 existing folder, because it may hold another thread's checkout.
 
 The location must be outside the project's own checkout and its main checkout,
-and so must the folder h4rn puts a project's checkouts in. Checkouts go to
+and so must the folder rein puts a project's checkouts in. Checkouts go to
 `<location>/<project>/<branch>`, so an inside path (including the project folder
 itself) is refused, and so is the main checkout's parent folder (`~/code` for
 the project `~/code/api`): that would put the new checkout in the main checkout.
 The same holds when the thread starts in a linked worktree, in a worktree of a
 `--separate-git-dir` repository or of a submodule, or in a worktree of a bare
 repository. The project folder is named after the real main worktree (or the
-bare repository's git directory), wherever that is: h4rn resolves the checkout
+bare repository's git directory), wherever that is: rein resolves the checkout
 from `core.worktree`, from the directory whose `.git` file points at the common
 git directory, or from a nearby directory or registration whose own `.git` file
 proves it is that checkout. A folder that git reports as the main worktree only
@@ -85,7 +85,7 @@ outside it can't prove itself this way. As a last check no folder on the
 destination's way up may belong to the same repository. Metadata directories such as `api.git` or an
 admin directory are never mistaken for a working tree, and a linked worktree is
 never accepted as the main one. When none of those can prove where the main
-checkout is, h4rn refuses the location instead of guessing; the refusal says the
+checkout is, rein refuses the location instead of guessing; the refusal says the
 main checkout could not be found and never names the metadata directory. One
 reading of the repository decides both the project folder's name and the
 destination that is checked and created, so a location that passes the check is
@@ -102,7 +102,7 @@ A repository whose `HEAD` tree has no files (only `--allow-empty` commits)
 cannot prove its main checkout from a linked worktree: no tracked file exists to
 show which folder holds the working tree, and a metadata directory's parent has
 the same `.git` shape as a checkout. Until the repository tracks a file (or
-names its main checkout with `core.worktree`), h4rn refuses every location for
+names its main checkout with `core.worktree`), rein refuses every location for
 that project rather than guess. Commit one file and the same location works.
 
 **Settings → Worktrees → New worktrees → Location** sets another directory:
@@ -112,7 +112,7 @@ that project rather than guess. Commit one file and the same location works.
 
 The setting is per machine, because it is a path on that host. It applies to
 new worktrees only; existing checkouts stay where they are. Deleting or
-archiving a thread never moves or removes its checkout. h4rn keeps a hidden
+archiving a thread never moves or removes its checkout. rein keeps a hidden
 `.claims` folder beside the checkouts, with one small lock file per destination,
 so two creates for the same folder take turns instead of racing; each file also
 names the create that last used the folder, so recovery can prove ownership
@@ -121,7 +121,7 @@ after a crash. The files are tiny and safe to leave alone.
 ## Branch names
 
 A generated name is the configured prefix plus a short slug from the first
-prompt, for example `h4rn/fix-the-login-loop`. The prefix defaults to `h4rn/`.
+prompt, for example `rein/fix-the-login-loop`. The prefix defaults to `rein/`.
 
 - Invalid characters become hyphens.
 - The trailing slash is optional; `feat` and `feat/` both produce `feat/...`.
@@ -129,7 +129,7 @@ prompt, for example `h4rn/fix-the-login-loop`. The prefix defaults to `h4rn/`.
 - If the name is taken, a short numeric suffix is added (`...-2`, `...-3`).
 
 A branch you name is used as written. An existing branch is attached rather
-than recreated, so its history is the one you asked for. Only a branch h4rn
+than recreated, so its history is the one you asked for. Only a branch rein
 created is deleted if thread creation fails after the checkout was made.
 Cleanup after a failed request only touches the checkout and branch that
 request made: it is tied to the git registration the request created, so a
@@ -149,10 +149,10 @@ lock when it starts, before restoring threads or finishing any worktree
 recovery, and holds it until shutdown. A second daemon started on the same data
 folder exits without adopting, clearing or restoring anything.
 
-Before h4rn changes a repository, it writes a small recovery intent beside its
+Before rein changes a repository, it writes a small recovery intent beside its
 own data. The file is written atomically (a synced temporary file renamed into
 place), so a crash leaves a complete record or the previous one, never half a
-JSON file. The record names the checkout, branch and a random owner token. h4rn
+JSON file. The record names the checkout, branch and a random owner token. rein
 then registers the worktree without checking it out, writes that token into the
 registration's admin dir, and only then populates the working tree. A crash in
 the checkout hook therefore leaves both the token and the record.
@@ -171,14 +171,14 @@ while its admin dir and marker remain — deleted by hand, or a kill inside
 names the path and its `HEAD` the branch, and git removes a registration whose
 folder no longer exists. A record the claim proves, with no admin dir at all and
 a destination that is gone or still empty, is finished the same way: the
-destination folder is removed if it is empty, the branch h4rn made is deleted
+destination folder is removed if it is empty, the branch rein made is deleted
 under the usual guards, and the record is retired. Anything in the destination
 is left alone and the record waits. Before `git worktree remove` runs, the
 record is marked as removing, so a kill between the removal and the write that
 records it still finishes the branch step instead of retiring the record and
 leaving the branch behind. Once the checkout has been removed and that step was
 recorded, the record itself is the proof, because it says this create removed
-its own checkout; the startup then deletes the branch h4rn made only if that
+its own checkout; the startup then deletes the branch rein made only if that
 branch is not registered, is not checked out anywhere, and still points at the
 commit the create started from, and retires the record. A record that cannot be
 proved is kept and left alone. A record whose path a thread now uses is retired
@@ -186,16 +186,16 @@ without touching the checkout; a thread working in a parent folder does not
 count as using the checkout, so an unused one is still cleaned up. Recovery
 never runs a repository-wide `git worktree prune`: a moved worktree you made
 yourself keeps its registration. Cleanup is retried until the checkout, its
-registration and the branch h4rn made are actually gone; a locked worktree, or
+registration and the branch rein made are actually gone; a locked worktree, or
 a branch deletion git refuses, keeps its record until a later start succeeds. A
 busy folder is deferred rather than stalling startup, and only a start that
 really removed a checkout or branch reports it as swept.
 
-The identity of a checkout is checked again immediately before h4rn asks git to
+The identity of a checkout is checked again immediately before rein asks git to
 remove it, and the destination folder's claim is held for the checks, the
 removal and the branch step. One window remains: a separate git process could
 remove the checkout and put another one at the same path in the moments between
-that last check and `git worktree remove`. h4rn cannot hold that process off.
+that last check and `git worktree remove`. rein cannot hold that process off.
 It never acts on a path it has not checked in this way, and it never prunes
 registrations it did not make.
 

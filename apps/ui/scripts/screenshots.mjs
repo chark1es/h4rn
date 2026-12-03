@@ -4,7 +4,7 @@
  * Usage: node scripts/screenshots.mjs [baseURL]
  *
  * Requires `bun run dev` and a Playwright Chromium in ~/.cache/ms-playwright.
- * Override the binary with H4RN_CHROMIUM.
+ * Override the binary with REIN_CHROMIUM.
  *
  * The shot list mirrors design/a-quiet-native/shots one for one, plus the
  * surfaces the design shots do not cover (PR list, the change-set card, and
@@ -12,16 +12,17 @@
  * are 390×844 (plus the 360×780 floor), and every screen is captured in light
  * and dark.
  */
+import "./legacy-env.mjs";
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 
 const BASE = process.argv[2] ?? "http://127.0.0.1:1420";
-const OUT = process.env.H4RN_SHOTS_OUT
-  ? `${process.env.H4RN_SHOTS_OUT.replace(/\/$/, "")}/`
+const OUT = process.env.REIN_SHOTS_OUT
+  ? `${process.env.REIN_SHOTS_OUT.replace(/\/$/, "")}/`
   : fileURLToPath(new URL("../screenshots/", import.meta.url));
 const EXECUTABLE =
-  process.env.H4RN_CHROMIUM ??
+  process.env.REIN_CHROMIUM ??
   `${process.env.HOME}/.cache/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell`;
 
 const DESKTOP = { width: 1440, height: 900 };
@@ -270,7 +271,7 @@ const SHOTS = [
       // Open three files in the relay project, leave, and come back: the
       // project keeps its tabs and says so quietly.
       await sidebar.locator('[data-thread-id="thr_b"]').click();
-      await page.getByRole("heading", { name: "h4rn-connect" }).waitFor({ timeout: 10_000 });
+      await page.getByRole("heading", { name: "rein-connect" }).waitFor({ timeout: 10_000 });
       await expandTree(page, "src");
       await expandTree(page, "src/auth");
       await openTreeFile(page, "src/auth/session.test.ts");
@@ -287,7 +288,7 @@ const SHOTS = [
       await sidebar.locator('[data-thread-id="thr_a"]').click();
       await page.getByRole("heading", { name: "api" }).waitFor({ timeout: 10_000 });
       await sidebar.locator('[data-thread-id="thr_b"]').click();
-      await page.getByRole("heading", { name: "h4rn-connect" }).waitFor({ timeout: 10_000 });
+      await page.getByRole("heading", { name: "rein-connect" }).waitFor({ timeout: 10_000 });
       await page.getByText(/Restored \d+ tabs/).waitFor({ timeout: 10_000 });
       await page.getByRole("tab", { name: /Changes/ }).click();
       await page.getByText("tests/setup.ts").first().waitFor({ timeout: 10_000 });
@@ -683,7 +684,7 @@ const raiseToast = async (page, input) => {
   await page.waitForTimeout(450);
 };
 
-/** Surfaces the UI audit adds on top of the design shots (`H4RN_AUDIT=1`). */
+/** Surfaces the UI audit adds on top of the design shots (`REIN_AUDIT=1`). */
 const AUDIT_SHOTS = [
   {
     name: "a-new-thread",
@@ -855,21 +856,21 @@ const AUDIT_SHOTS = [
   },
 ];
 
-if (process.env.H4RN_AUDIT === "1") SHOTS.push(...AUDIT_SHOTS);
+if (process.env.REIN_AUDIT === "1") SHOTS.push(...AUDIT_SHOTS);
 
 const browser = await chromium.launch({ executablePath: EXECUTABLE, args: ["--no-sandbox"] });
 await mkdir(OUT, { recursive: true });
 
-// H4RN_SHOTS=inbox,ide re-captures a subset while iterating on one screen.
-const only = process.env.H4RN_SHOTS?.split(",")
+// REIN_SHOTS=inbox,ide re-captures a subset while iterating on one screen.
+const only = process.env.REIN_SHOTS?.split(",")
   .map((name) => name.trim())
   .filter(Boolean);
 const selected = only?.length ? SHOTS.filter((shot) => only.includes(shot.name)) : SHOTS;
 
 let failures = 0;
 for (const shot of selected) {
-  // H4RN_PHONE_FLOOR=0 skips the 360 px floor (the audit only needs 390).
-  const phones = process.env.H4RN_PHONE_FLOOR === "0" ? [PHONE] : [PHONE, PHONE_SMALL];
+  // REIN_PHONE_FLOOR=0 skips the 360 px floor (the audit only needs 390).
+  const phones = process.env.REIN_PHONE_FLOOR === "0" ? [PHONE] : [PHONE, PHONE_SMALL];
   const sizes = shot.device === "phone" ? phones : [DESKTOP];
   for (const size of sizes) {
     const sizeName = String(size.width);

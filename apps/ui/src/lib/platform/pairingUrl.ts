@@ -1,11 +1,11 @@
 /**
- * Recognition of `h4rn://` links, without touching the DOM.
+ * Recognition of `rein://` links, without touching the DOM.
  *
  * Three link shapes share the scheme:
  *
- * - `h4rn://connect?daemon=…&token=…` — a local daemon plus its access token;
- * - `h4rn://pair?c=…&m=…` — an h4rn-connect pairing through the relay;
- * - `h4rn://pair?e=…&d=…&p=…` — a direct LAN/tailnet pairing (`CreateDirectPairing`).
+ * - `rein://connect?daemon=…&token=…` — a local daemon plus its access token;
+ * - `rein://pair?c=…&m=…` — an rein-connect pairing through the relay;
+ * - `rein://pair?e=…&d=…&p=…` — a direct LAN/tailnet pairing (`CreateDirectPairing`).
  *
  * The pure classifier lives here so the parser can be tested in Node and so
  * the platform adapter stays the only place that stores secrets or dispatches
@@ -13,6 +13,7 @@
  */
 
 import { i18n } from "@/lib/i18n";
+import { isAppProtocol } from "@/lib/legacy";
 
 export type PairingTarget =
   | { kind: "connect"; raw: string }
@@ -36,7 +37,7 @@ export function isDirectPairingUrl(raw: string): boolean {
   try {
     const url = new URL(raw);
     return (
-      url.protocol === "h4rn:" &&
+      isAppProtocol(url.protocol) &&
       targetOf(url) === "pair" &&
       isDirectPairingParams(url.searchParams)
     );
@@ -48,13 +49,13 @@ export function isDirectPairingUrl(raw: string): boolean {
 /**
  * Classifies one link.
  *
- * Returns `null` for URLs that are not h4rn links, and throws when a link
+ * Returns `null` for URLs that are not rein links, and throws when a link
  * claims to carry a daemon token but does not. The caller decides how to
  * consume each kind.
  */
 export function parsePairingUrl(raw: string): PairingTarget | null {
   const url = new URL(raw);
-  if (url.protocol !== "h4rn:") return null;
+  if (!isAppProtocol(url.protocol)) return null;
   const target = targetOf(url);
   if (!TARGETS.includes(target)) return null;
 

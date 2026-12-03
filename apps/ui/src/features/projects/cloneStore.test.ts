@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectClone } from "@/gen";
-import { H4rnRequestError } from "@/lib/client/errors";
+import { ReinRequestError } from "@/lib/client/errors";
 // Starts i18n with the English catalogue, as main.tsx does in the app.
 import "@/lib/i18n";
 
@@ -48,7 +48,7 @@ function clone(patch: Partial<ProjectClone> = {}): ProjectClone {
     clone_id: "cln_1",
     host: "host_box",
     url: "https://github.com/acme/api.git",
-    path: "/home/me/h4rn/api",
+    path: "/home/me/rein/api",
     state: "running",
     stage: "connecting",
     stage_percent: null,
@@ -68,7 +68,7 @@ function clone(patch: Partial<ProjectClone> = {}): ProjectClone {
 const project = {
   id: "prj_1",
   host: "host_box",
-  path: "/home/me/h4rn/api",
+  path: "/home/me/rein/api",
   name: "api",
   created_at: "2026-12-01T00:00:00Z",
   git: true,
@@ -142,7 +142,7 @@ describe("background clones", () => {
 
   it("words a refused start", async () => {
     request.mockRejectedValueOnce(
-      new H4rnRequestError({
+      new ReinRequestError({
         code: "invalid_request",
         message: "“x” is not a repository URL",
         hint: "Paste an HTTPS or SSH clone URL, or type owner/repo for GitHub.",
@@ -193,7 +193,7 @@ describe("background clones", () => {
     expect(toasts.pushToast).toHaveBeenCalledWith(
       expect.objectContaining({
         title: "Added api.",
-        description: "~/h4rn/api is in the sidebar, ready for its first thread.",
+        description: "~/rein/api is in the sidebar, ready for its first thread.",
         variant: "success",
       }),
     );
@@ -250,7 +250,7 @@ describe("background clones", () => {
     applyClone(clone({ state: "done", reused: true, project }));
     expect(toasts.pushToast).toHaveBeenCalledWith(
       expect.objectContaining({
-        description: "~/h4rn/api already held this repository, so it was added as it is.",
+        description: "~/rein/api already held this repository, so it was added as it is.",
       }),
     );
   });
@@ -288,7 +288,7 @@ describe("background clones", () => {
 
   it("reports a cancel that the daemon refused", async () => {
     request.mockRejectedValueOnce(
-      new H4rnRequestError({ code: "not_found", message: "no clone cln_9", hint: null }),
+      new ReinRequestError({ code: "not_found", message: "no clone cln_9", hint: null }),
     );
     await cancelClone("cln_9");
     expect(toasts.pushToast).toHaveBeenCalledWith(
@@ -299,7 +299,7 @@ describe("background clones", () => {
 
 describe("the managed folder", () => {
   it("saves a folder, and an empty one as the default", async () => {
-    const settings = { managed_root: "/home/me/code", default_managed_root: "/home/me/h4rn" };
+    const settings = { managed_root: "/home/me/code", default_managed_root: "/home/me/rein" };
     request.mockResolvedValue({ type: "project_settings", settings });
     expect(await saveManagedRoot(" ~/code ")).toBe(true);
     expect(request).toHaveBeenLastCalledWith({

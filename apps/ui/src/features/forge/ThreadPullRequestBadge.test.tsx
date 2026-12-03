@@ -17,7 +17,7 @@ import { LinkedPullRequestsMenu } from "./ThreadPullRequestBadge";
 const repo: ForgeRepoRef = {
   forge: "github",
   base_url: "https://github.com",
-  owner: "h4rn",
+  owner: "rein",
   repo: "api",
 };
 
@@ -28,11 +28,11 @@ function summary(state: ForgePrSummary["state"], number: number, title: string):
     title,
     state,
     author: "alice",
-    head_branch: "h4rn/watch",
+    head_branch: "rein/watch",
     base_branch: "main",
     head_sha: "abc",
     updated_at: "2026-01-01T00:00:00Z",
-    web_url: `https://github.com/h4rn/api/pull/${number}`,
+    web_url: `https://github.com/rein/api/pull/${number}`,
     checks: "pending",
     review: "pending",
     draft: false,
@@ -72,7 +72,7 @@ const issueSummary: ForgeIssueSummary = {
   assignees: [{ login: "bob", name: null }],
   comment_count: 1,
   updated_at: "2026-01-01T00:00:00Z",
-  web_url: "https://github.com/h4rn/api/issues/12",
+  web_url: "https://github.com/rein/api/issues/12",
 };
 
 const issues: ThreadIssue[] = [
@@ -138,7 +138,7 @@ describe("linked pull request badge and panel", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: /Add PR watch/ }));
     expect(open).toHaveBeenCalledWith(
-      "https://github.com/h4rn/api/pull/7",
+      "https://github.com/rein/api/pull/7",
       "_blank",
       "noopener,noreferrer",
     );
@@ -236,11 +236,11 @@ describe("linked pull request badge and panel", () => {
       />,
     );
     expect(screen.getByRole("button", { name: "Linked items" }).textContent).toContain(
-      "h4rn/api#12 Open",
+      "rein/api#12 Open",
     );
     openBadge();
     expect(screen.getByText("Dark mode flickers")).toBeTruthy();
-    expect(screen.getAllByText("h4rn/api#12 Open").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("rein/api#12 Open").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("menuitem", { name: /Unlink issue/ }));
     expect(onUnlinkIssue).toHaveBeenCalledWith(issues[0]);
   });
@@ -280,7 +280,7 @@ describe("linked pull request badge and panel", () => {
     openBadge();
     expect(screen.getByText("Dark mode flickers")).toBeTruthy();
     expect(screen.getByText("Other flicker")).toBeTruthy();
-    expect(screen.getAllByText("h4rn/api#12 Open").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("rein/api#12 Open").length).toBeGreaterThan(0);
     expect(screen.getAllByText("other/web#12 Open").length).toBeGreaterThan(0);
     const duplicateKey = error.mock.calls.some((call) => String(call[0]).includes("same key"));
     expect(duplicateKey).toBe(false);

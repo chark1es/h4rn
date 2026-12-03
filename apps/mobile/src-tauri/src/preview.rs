@@ -3,7 +3,7 @@
 //! A `srcdoc` frame inherits the window's CSP, and the shell's policy is
 //! `script-src 'self'`: page scripts and the link bridge would never run in a
 //! packaged build. The UI therefore hands the prepared HTML to the shell, gets
-//! back a URL on the `h4rn-preview` scheme, and the shell serves the document
+//! back a URL on the `rein-preview` scheme, and the shell serves the document
 //! from memory with its own CSP header. The iframe keeps
 //! `sandbox="allow-scripts"` without `allow-same-origin`, so the page still has
 //! an opaque origin and cannot read the app.
@@ -19,10 +19,10 @@ use serde::Serialize;
 use tauri::http::{Response, StatusCode, header};
 
 /// The URI scheme both shells register.
-pub const PREVIEW_SCHEME: &str = "h4rn-preview";
+pub const PREVIEW_SCHEME: &str = "rein-preview";
 
 /// The policy the document is served with. The page may run scripts and load
-/// images, styles, scripts and fonts over `https:`; nothing talks to h4rn.
+/// images, styles, scripts and fonts over `https:`; nothing talks to rein.
 ///
 /// This header is also why page scripts work on Android at all: the document's
 /// own `<meta>` policy is enough on its own, but Android WebViews without

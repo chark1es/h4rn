@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { TerminalShell } from "@/gen";
-import type { H4rnClient } from "@/lib/client/client";
+import type { ReinClient } from "@/lib/client/client";
 
 /**
  * How long to wait for the list. A daemon answers from a cache or soon after
@@ -35,7 +35,7 @@ type ShellsState = {
  * request within {@link SHELLS_TIMEOUT_MS}; with no list yet the panel
  * offers only the host default.
  */
-export function useTerminalShells(client: H4rnClient, host: string) {
+export function useTerminalShells(client: ReinClient, host: string) {
   const [state, setState] = useState<ShellsState>({ host, shells: null, failed: false });
   /** Bumped per host (and on unmount); answers from an older one are dropped. */
   const generation = useRef(0);

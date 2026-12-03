@@ -51,7 +51,7 @@ fn prepare(directory: &Path) -> Option<PathBuf> {
 }
 
 fn record(level: &str, message: &str) {
-    eprintln!("[h4rn] {level}: {message}");
+    eprintln!("[rein] {level}: {message}");
 
     let Some(Some(path)) = LOG_FILE.get() else {
         return;

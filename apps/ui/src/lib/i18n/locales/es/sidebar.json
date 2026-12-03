@@ -85,13 +85,13 @@
       "none": "Aún no hay hosts. Ejecuta <code>{{command}}</code> en una máquina."
     },
     "disconnect": "Desconectar de {{name}}",
-    "signIn": "Iniciar sesión en h4rn-connect…",
+    "signIn": "Iniciar sesión en rein-connect…",
     "pair": "Emparejar un dispositivo…",
     "manage": "Gestionar hosts",
     "toasts": {
       "machineGone": "Esa máquina ya no está disponible.",
       "selectFailed": "No se pudo seleccionar esa máquina.",
-      "switchedOff": "{{name}} está desactivado, así que h4rn se desconectó de él.",
+      "switchedOff": "{{name}} está desactivado, así que rein se desconectó de él.",
       "machineOff": "{{name}} está desactivado. Actívalo en Ajustes → Hosts y dispositivos para conectarte."
     },
     "errors": {
@@ -199,8 +199,8 @@
     "autoSettle": "Resolución automática",
     "autoSettleFollow": "Seguir los ajustes",
     "autoSettleNever": "Nunca",
-    "updateDaemon": "Actualiza h4rn en esta máquina para elegir la resolución automática de cada hilo y para mover hilos.",
-    "updateDaemonArrange": "Actualiza h4rn en esta máquina para arrastrar y reordenar hilos.",
+    "updateDaemon": "Actualiza rein en esta máquina para elegir la resolución automática de cada hilo y para mover hilos.",
+    "updateDaemonArrange": "Actualiza rein en esta máquina para arrastrar y reordenar hilos.",
     "snoozeCustom": "Personalizado…",
     "moveUp": "Subir",
     "moveDown": "Bajar",

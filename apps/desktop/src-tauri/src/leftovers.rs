@@ -1,8 +1,8 @@
-//! Finding a bundled `h4rnd` this shell did not spawn.
+//! Finding a bundled `reind` this shell did not spawn.
 //!
 //! Before an update installs, every process running this install's bundled
 //! daemon has to stop: on Windows the installer cannot replace a running
-//! `h4rnd.exe`, and anywhere the relaunched app would connect to the old
+//! `reind.exe`, and anywhere the relaunched app would connect to the old
 //! version. A leftover is one started by an earlier launch that crashed, or by
 //! an update that failed before the daemon was stopped first.
 //!
@@ -26,7 +26,7 @@
 //!   sidecar fallback to `PATH` in `daemon::spawn_local`: its executable is
 //!   somewhere else. The shell stops the one it spawned itself through its
 //!   child handle; any other stays up;
-//! - the daemon of another h4rn install (a second copy, or a system package
+//! - the daemon of another rein install (a second copy, or a system package
 //!   next to an AppImage): a different executable path;
 //! - a daemon run by another user, or a system service;
 //! - a daemon inside a WSL distribution: a Linux process Windows does not list.
@@ -41,10 +41,10 @@
 use std::path::{Path, PathBuf};
 
 /// The bundled sidecar's path for this install: next to the shell binary,
-/// where `tauri-plugin-shell` resolves `sidecar("h4rnd")`.
+/// where `tauri-plugin-shell` resolves `sidecar("reind")`.
 pub fn bundled_sidecar_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let name = if cfg!(windows) { "h4rnd.exe" } else { "h4rnd" };
+    let name = if cfg!(windows) { "reind.exe" } else { "reind" };
     Some(exe.parent()?.join(name))
 }
 
@@ -77,7 +77,7 @@ pub struct Identity {
 pub struct AppImage {
     /// The AppImage file, canonicalized.
     file: PathBuf,
-    /// The bundled binary's path inside the mount (`usr/bin/h4rnd`).
+    /// The bundled binary's path inside the mount (`usr/bin/reind`).
     relative: PathBuf,
 }
 
@@ -389,7 +389,7 @@ const ERROR_LOCK_VIOLATION: i32 = 33;
 /// Reads the outcome of opening the binary for exclusive writing.
 ///
 /// A sharing or lock violation means something holds it: a process that
-/// still has the image mapped (a running `h4rnd.exe` cannot be opened for
+/// still has the image mapped (a running `reind.exe` cannot be opened for
 /// writing, whatever the share mode), or a reader such as an antivirus scan
 /// that has not let go yet. Access denied says nothing about the lock, only
 /// that this user may not write there.
@@ -563,7 +563,7 @@ mod windows {
     ///
     /// Why this probe and no other: Windows only refuses to *write* or
     /// *delete* a mapped image. Read access, `DELETE` access and renaming
-    /// all succeed on a running `h4rnd.exe`, so none of them can tell. Both
+    /// all succeed on a running `reind.exe`, so none of them can tell. Both
     /// write and delete need write rights on the install directory.
     ///
     /// - A per-user install (the NSIS default, under `%LOCALAPPDATA%`) is
@@ -597,21 +597,21 @@ mod tests {
     #[test]
     fn a_replaced_binary_still_counts() {
         assert_eq!(
-            without_deleted_marker(Path::new("/opt/h4rn/h4rnd (deleted)")),
-            PathBuf::from("/opt/h4rn/h4rnd")
+            without_deleted_marker(Path::new("/opt/rein/reind (deleted)")),
+            PathBuf::from("/opt/rein/reind")
         );
         assert_eq!(
-            without_deleted_marker(Path::new("/opt/h4rn/h4rnd")),
-            PathBuf::from("/opt/h4rn/h4rnd")
+            without_deleted_marker(Path::new("/opt/rein/reind")),
+            PathBuf::from("/opt/rein/reind")
         );
     }
 
     #[test]
     fn environ_values_are_read_exactly() {
-        let environ = b"PATH=/usr/bin\0APPIMAGE_X=no\0APPIMAGE=/home/me/h4rn.AppImage\0\0";
+        let environ = b"PATH=/usr/bin\0APPIMAGE_X=no\0APPIMAGE=/home/me/rein.AppImage\0\0";
         assert_eq!(
             environ_value(environ, "APPIMAGE"),
-            Some(&b"/home/me/h4rn.AppImage"[..])
+            Some(&b"/home/me/rein.AppImage"[..])
         );
         assert_eq!(environ_value(environ, "APPDIR"), None);
         assert_eq!(environ_value(environ, "PATH"), Some(&b"/usr/bin"[..]));
@@ -645,7 +645,7 @@ mod tests {
     #[test]
     fn the_parent_is_read_after_the_command_name() {
         assert_eq!(
-            parent_from_stat("1234 (h4rnd) S 1200 1234 1234 0"),
+            parent_from_stat("1234 (reind) S 1200 1234 1234 0"),
             Some(1200)
         );
         assert_eq!(
@@ -686,22 +686,22 @@ mod tests {
     #[test]
     fn windows_paths_compare_without_prefix_or_case() {
         assert_eq!(
-            windows_path_key("\\\\?\\C:\\Users\\Me\\AppData\\Local\\h4rn\\h4rnd.exe"),
-            windows_path_key("c:/users/me/appdata/local/H4RN/H4RND.EXE")
+            windows_path_key("\\\\?\\C:\\Users\\Me\\AppData\\Local\\rein\\reind.exe"),
+            windows_path_key("c:/users/me/appdata/local/REIN/REIND.EXE")
         );
         assert_eq!(
-            windows_path_key("\\\\?\\UNC\\server\\share\\h4rnd.exe"),
-            "\\\\server\\share\\h4rnd.exe"
+            windows_path_key("\\\\?\\UNC\\server\\share\\reind.exe"),
+            "\\\\server\\share\\reind.exe"
         );
         assert_ne!(
-            windows_path_key("C:\\Program Files\\h4rn\\h4rnd.exe"),
-            windows_path_key("C:\\Users\\me\\.cargo\\bin\\h4rnd.exe")
+            windows_path_key("C:\\Program Files\\rein\\reind.exe"),
+            windows_path_key("C:\\Users\\me\\.cargo\\bin\\reind.exe")
         );
     }
 
     #[test]
     fn canonical_resolves_symlinks_and_missing_files() {
-        let directory = std::env::temp_dir().join(format!("h4rn-leftovers-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("rein-leftovers-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&directory);
         let real = canonical(&directory);
         assert_eq!(canonical(&directory.join("gone")), real.join("gone"));
@@ -718,22 +718,22 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_appimage_leftover_needs_the_same_file_and_the_same_place_in_its_mount() {
-        let directory = std::env::temp_dir().join(format!("h4rn-appimage-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("rein-appimage-{}", std::process::id()));
         std::fs::create_dir_all(directory.join("mount_new/usr/bin")).unwrap();
-        let file = directory.join("h4rn.AppImage");
+        let file = directory.join("rein.AppImage");
         std::fs::write(&file, b"").unwrap();
-        let binary = canonical(&directory.join("mount_new/usr/bin/h4rnd"));
+        let binary = canonical(&directory.join("mount_new/usr/bin/reind"));
         let identity =
             appimage_identity(&binary, Some(&file), Some(&directory.join("mount_new"))).unwrap();
-        assert_eq!(identity.relative, PathBuf::from("usr/bin/h4rnd"));
+        assert_eq!(identity.relative, PathBuf::from("usr/bin/reind"));
 
         let file_text = file.to_string_lossy();
         let environ = format!("APPIMAGE={file_text}\0APPDIR=/tmp/.mount_old\0");
-        let old_exe = Path::new("/tmp/.mount_old/usr/bin/h4rnd");
+        let old_exe = Path::new("/tmp/.mount_old/usr/bin/reind");
         assert!(is_appimage_leftover(old_exe, environ.as_bytes(), &identity));
         assert!(
             is_appimage_leftover(
-                Path::new("/tmp/.mount_old/usr/bin/h4rnd (deleted)"),
+                Path::new("/tmp/.mount_old/usr/bin/reind (deleted)"),
                 environ.as_bytes(),
                 &identity
             ),
@@ -800,7 +800,7 @@ mod tests {
         let _ = imposter.wait();
         assert!(!identity.matches(real.id()), "a reaped child is gone");
 
-        let other = Identity::for_binary(Path::new("/nonexistent/h4rnd"));
+        let other = Identity::for_binary(Path::new("/nonexistent/reind"));
         assert!(other.find().unwrap().is_empty());
     }
 }

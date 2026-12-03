@@ -47,7 +47,7 @@ export function ChangeSetCard({ turn, summary }: { turn: StreamTurn; summary: Th
   const totals = totalLines(changes.files);
   const openChanges = () => {
     window.dispatchEvent(
-      new CustomEvent("h4rn:open-panel", { detail: { tab: "changes", turnId: changes.turn_id } }),
+      new CustomEvent("rein:open-panel", { detail: { tab: "changes", turnId: changes.turn_id } }),
     );
     requestChangesTurn(changes.turn_id);
   };

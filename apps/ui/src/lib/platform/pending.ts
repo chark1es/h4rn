@@ -1,7 +1,7 @@
 /**
  * Deep links that arrive before React mounts its listeners.
  *
- * A cold-start `h4rn://` intent is consumed by the platform adapter at module
+ * A cold-start `rein://` intent is consumed by the platform adapter at module
  * import, which is earlier than `initializeRemote()` runs. Keeping the payload
  * in memory (never `sessionStorage`) means an OIDC authorization code or a
  * connect pairing URI cannot be read back by another tab or an origin script.

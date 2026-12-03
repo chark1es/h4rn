@@ -1706,334 +1706,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "h4rn-connect"
-version = "1.3.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "blake3",
- "chacha20poly1305",
- "chrono",
- "clap",
- "ed25519-dalek",
- "futures",
- "h4rn-protocol",
- "h4rn-skills",
- "hex",
- "http-body-util",
- "openidconnect",
- "p256",
- "rand 0.9.5",
- "rand_core 0.6.4",
- "reqwest 0.13.5",
- "rsa",
- "serde",
- "serde_json",
- "sha2",
- "sqlx",
- "subtle",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "toml",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
- "wiremock",
-]
-
-[[package]]
-name = "h4rn-core"
-version = "1.3.0"
-dependencies = [
- "async-trait",
- "chrono",
- "h4rn-protocol",
- "serde",
- "serde_json",
- "sha2",
- "sqlx",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "h4rn-daemon"
-version = "1.3.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "blake2",
- "blake3",
- "chrono",
- "chrono-tz",
- "clap",
- "dirs",
- "ed25519-dalek",
- "flate2",
- "futures",
- "grep-regex",
- "grep-searcher",
- "h4rn-connect",
- "h4rn-core",
- "h4rn-forge",
- "h4rn-harness",
- "h4rn-mcp",
- "h4rn-meter",
- "h4rn-protocol",
- "h4rn-proxy",
- "h4rn-skills",
- "h4rn-transport",
- "h4rn-vt",
- "hex",
- "iana-time-zone",
- "ignore",
- "image",
- "infer",
- "keyring",
- "libc",
- "minisign-verify",
- "notify",
- "portable-pty",
- "qrcode",
- "rand 0.9.5",
- "reqwest 0.13.5",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "sqlx",
- "subtle",
- "tar",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "tower",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
- "wiremock",
- "zip",
-]
-
-[[package]]
-name = "h4rn-forge"
-version = "1.3.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "chrono",
- "futures",
- "graphql-parser",
- "h4rn-protocol",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
- "wiremock",
-]
-
-[[package]]
-name = "h4rn-harness"
-version = "1.3.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "chrono",
- "futures",
- "h4rn-protocol",
- "hex",
- "libc",
- "rand 0.9.5",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "sha2",
- "sqlx",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-stream",
- "tracing",
- "wiremock",
-]
-
-[[package]]
-name = "h4rn-mcp"
-version = "1.3.0"
-dependencies = [
- "async-trait",
- "axum",
- "blake3",
- "chrono",
- "dirs",
- "futures",
- "h4rn-protocol",
- "h4rn-transport",
- "hex",
- "keyring",
- "rand 0.9.5",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "sqlx",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "toml",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "h4rn-meter"
-version = "1.3.0"
-dependencies = [
- "chrono",
- "h4rn-protocol",
- "serde",
- "serde_json",
- "sqlx",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "h4rn-protocol"
-version = "1.3.0"
-dependencies = [
- "base64 0.22.1",
- "blake3",
- "chrono",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "ts-rs",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "h4rn-proxy"
-version = "1.3.0"
-dependencies = [
- "chrono",
- "futures",
- "h4rn-harness",
- "h4rn-protocol",
- "hex",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
- "wiremock",
-]
-
-[[package]]
-name = "h4rn-skills"
-version = "1.3.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "blake3",
- "chrono",
- "h4rn-protocol",
- "hex",
- "libc",
- "serde",
- "serde_json",
- "sqlx",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "h4rn-test-fixtures"
-version = "1.3.0"
-dependencies = [
- "libc",
- "serde_json",
-]
-
-[[package]]
-name = "h4rn-transport"
-version = "1.3.0"
-dependencies = [
- "async-trait",
- "blake3",
- "chacha20poly1305",
- "chrono",
- "ed25519-dalek",
- "futures",
- "getrandom 0.3.4",
- "h4rn-protocol",
- "hex",
- "keyring",
- "serde",
- "serde_json",
- "snow",
- "subtle",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "tracing",
- "x25519-dalek",
-]
-
-[[package]]
-name = "h4rn-transport-wasm"
-version = "1.3.0"
-dependencies = [
- "base64 0.22.1",
- "getrandom 0.2.17",
- "getrandom 0.3.4",
- "h4rn-protocol",
- "h4rn-transport",
- "hex",
- "js-sys",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-test",
-]
-
-[[package]]
-name = "h4rn-vt"
-version = "1.3.0"
-dependencies = [
- "alacritty_terminal",
- "h4rn-protocol",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3681,6 +3353,334 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "rein-connect"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "chacha20poly1305",
+ "chrono",
+ "clap",
+ "ed25519-dalek",
+ "futures",
+ "hex",
+ "http-body-util",
+ "openidconnect",
+ "p256",
+ "rand 0.9.5",
+ "rand_core 0.6.4",
+ "rein-protocol",
+ "rein-skills",
+ "reqwest 0.13.5",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "toml",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "rein-core"
+version = "2.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "rein-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "rein-daemon"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "blake2",
+ "blake3",
+ "chrono",
+ "chrono-tz",
+ "clap",
+ "dirs",
+ "ed25519-dalek",
+ "flate2",
+ "futures",
+ "grep-regex",
+ "grep-searcher",
+ "hex",
+ "iana-time-zone",
+ "ignore",
+ "image",
+ "infer",
+ "keyring",
+ "libc",
+ "minisign-verify",
+ "notify",
+ "portable-pty",
+ "qrcode",
+ "rand 0.9.5",
+ "rein-connect",
+ "rein-core",
+ "rein-forge",
+ "rein-harness",
+ "rein-mcp",
+ "rein-meter",
+ "rein-protocol",
+ "rein-proxy",
+ "rein-skills",
+ "rein-transport",
+ "rein-vt",
+ "reqwest 0.13.5",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "wiremock",
+ "zip",
+]
+
+[[package]]
+name = "rein-forge"
+version = "2.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "graphql-parser",
+ "rein-protocol",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
+]
+
+[[package]]
+name = "rein-harness"
+version = "2.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "hex",
+ "libc",
+ "rand 0.9.5",
+ "rein-protocol",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
+name = "rein-mcp"
+version = "2.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "blake3",
+ "chrono",
+ "dirs",
+ "futures",
+ "hex",
+ "keyring",
+ "rand 0.9.5",
+ "rein-protocol",
+ "rein-transport",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "rein-meter"
+version = "2.0.0"
+dependencies = [
+ "chrono",
+ "rein-protocol",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "rein-protocol"
+version = "2.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "chrono",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ts-rs",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "rein-proxy"
+version = "2.0.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "hex",
+ "rein-harness",
+ "rein-protocol",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
+]
+
+[[package]]
+name = "rein-skills"
+version = "2.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "blake3",
+ "chrono",
+ "hex",
+ "libc",
+ "rein-protocol",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "rein-test-fixtures"
+version = "2.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "rein-transport"
+version = "2.0.0"
+dependencies = [
+ "async-trait",
+ "blake3",
+ "chacha20poly1305",
+ "chrono",
+ "ed25519-dalek",
+ "futures",
+ "getrandom 0.3.4",
+ "hex",
+ "keyring",
+ "rein-protocol",
+ "serde",
+ "serde_json",
+ "snow",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "rein-transport-wasm"
+version = "2.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "hex",
+ "js-sys",
+ "rein-protocol",
+ "rein-transport",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+]
+
+[[package]]
+name = "rein-vt"
+version = "2.0.0"
+dependencies = [
+ "alacritty_terminal",
+ "rein-protocol",
+]
 
 [[package]]
 name = "reqwest"

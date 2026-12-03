@@ -26,11 +26,11 @@ commit:
 A commit is refused, with the reason, when a rebase, merge or cherry-pick is in
 progress (that is named first, even though a rebase also leaves a detached
 `HEAD`), when the workspace has a detached `HEAD`, or when the index is empty.
-Hooks run for the real commit and the real push: h4rn never passes
+Hooks run for the real commit and the real push: rein never passes
 `--no-verify` to them. A hook that fails stops the commit, and its last lines are
 shown in the panel.
 
-A request that names `paths` commits only those paths: h4rn stages nothing else,
+A request that names `paths` commits only those paths: rein stages nothing else,
 uses `git commit --only`, and leaves work staged for other paths in the index. Its
 "nothing to commit" answer and the diff sent to a model cover exactly the paths
 named, never a change staged elsewhere. The message input compares `HEAD` with

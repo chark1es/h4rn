@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build, install and verify the h4rn Android app from WSL2.
+# Build, install and verify the rein Android app from WSL2.
 #
 # The build runs on the Linux side: the Rust toolchain, Android SDK and NDK are
 # all here, and building in place avoids mirroring the worktree to a Windows
@@ -11,14 +11,14 @@
 #
 # Commands:
 #   init         Generate src-tauri/gen/android and apply native/overlay files
-#   build        Build debug APKs, one per ABI (see H4RN_ANDROID_TARGETS)
+#   build        Build debug APKs, one per ABI (see REIN_ANDROID_TARGETS)
 #   build-release
 #                Build the release AAB and APK. Signing is read from
 #                ANDROID_KEYSTORE_PATH/_PASSWORD, ANDROID_KEY_ALIAS and
 #                ANDROID_KEY_PASSWORD; without them Gradle signs with the debug
 #                key so locally produced artifacts stay installable.
 #   test         Run the app's JVM unit tests (app/src/test) in the project
-#                `build` produced, for the first ABI in H4RN_ANDROID_TARGETS.
+#                `build` produced, for the first ABI in REIN_ANDROID_TARGETS.
 #                Run `build` first: Gradle needs the files its Rust build writes.
 #   install      Install the newest APK on the running emulator/device
 #   run          build + install + daemon + adb reverse + deep-link launch + screenshot
@@ -27,25 +27,25 @@
 #   daemon       Start the demo daemon (fake harness) if it is not running
 #
 # Environment:
-#   H4RN_ANDROID_TARGETS   space-separated rust targets for debug builds
+#   REIN_ANDROID_TARGETS   space-separated rust targets for debug builds
 #                          (default: "x86_64 aarch64": emulator + phone ABIs,
 #                          one APK per ABI)
-#   H4RN_ANDROID_RELEASE_TARGETS
+#   REIN_ANDROID_RELEASE_TARGETS
 #                          ABIs for `build-release` (default:
 #                          "aarch64 armv7 x86_64")
-#   H4RN_ANDROID_CONFIG    extra Tauri config overlay for release builds
+#   REIN_ANDROID_CONFIG    extra Tauri config overlay for release builds
 #                          (used for the versionCode from the CI run number)
-#   H4RN_AVD               emulator AVD (default: Medium_Phone_API_36.0)
-#   H4RN_PORT              daemon port (default: 47800)
-#   H4RN_DATA_DIR          daemon data dir
-#                          (default: ~/.local/share/h4rn-mobile-daemon)
-#   H4RN_DAEMON_BIN        h4rnd binary (default: $CARGO_TARGET_DIR or
-#                          target/debug/h4rnd)
-#   H4RN_ADB / H4RN_EMULATOR  Windows tool paths
-#   H4RN_WIN_USER          Windows profile name for the default tool paths
+#   REIN_AVD               emulator AVD (default: Medium_Phone_API_36.0)
+#   REIN_PORT              daemon port (default: 47800)
+#   REIN_DATA_DIR          daemon data dir
+#                          (default: ~/.local/share/rein-mobile-daemon)
+#   REIN_DAEMON_BIN        reind binary (default: $CARGO_TARGET_DIR or
+#                          target/debug/reind)
+#   REIN_ADB / REIN_EMULATOR  Windows tool paths
+#   REIN_WIN_USER          Windows profile name for the default tool paths
 #                          (default: $USER)
-#   H4RN_ANDROID_REINIT=1  regenerate gen/android before building
-#   H4RN_NO_EMULATOR=1     never start the emulator
+#   REIN_ANDROID_REINIT=1  regenerate gen/android before building
+#   REIN_NO_EMULATOR=1     never start the emulator
 #
 # The emulator reaches the Windows host at 10.0.2.2. WSL2 forwards its loopback
 # listeners to Windows localhost, so `adb reverse tcp:47800 tcp:47800` lets the
@@ -53,6 +53,8 @@
 # faster than NAT and the same URL a desktop/dev browser uses.
 
 set -euo pipefail
+# shellcheck source=lib/legacy-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/legacy-env.sh"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MOBILE_DIR="${REPO_ROOT}/apps/mobile"
@@ -63,18 +65,18 @@ ANDROID_SDK="${ANDROID_HOME:-${HOME}/Android/Sdk}"
 
 # The Windows side of WSL is where Android Studio installed the device tools.
 # The Windows profile name normally matches $USER; override it with
-# H4RN_WIN_USER (or pass full H4RN_ADB / H4RN_EMULATOR paths) when it does not.
-WIN_USER="${H4RN_WIN_USER:-${USER}}"
-ADB="${H4RN_ADB:-/mnt/c/Users/${WIN_USER}/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
-EMULATOR="${H4RN_EMULATOR:-/mnt/c/Users/${WIN_USER}/AppData/Local/Android/Sdk/emulator/emulator.exe}"
-AVD="${H4RN_AVD:-Medium_Phone_API_36.0}"
-PACKAGE="dev.h4rn.app"
-PORT="${H4RN_PORT:-47800}"
-DATA_DIR="${H4RN_DATA_DIR:-${HOME}/.local/share/h4rn-mobile-daemon}"
+# REIN_WIN_USER (or pass full REIN_ADB / REIN_EMULATOR paths) when it does not.
+WIN_USER="${REIN_WIN_USER:-${USER}}"
+ADB="${REIN_ADB:-/mnt/c/Users/${WIN_USER}/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
+EMULATOR="${REIN_EMULATOR:-/mnt/c/Users/${WIN_USER}/AppData/Local/Android/Sdk/emulator/emulator.exe}"
+AVD="${REIN_AVD:-Medium_Phone_API_36.0}"
+PACKAGE="dev.rein.app"
+PORT="${REIN_PORT:-47800}"
+DATA_DIR="${REIN_DATA_DIR:-${HOME}/.local/share/rein-mobile-daemon}"
 TARGET_DIR="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}"
 [[ "${TARGET_DIR}" = /* ]] || TARGET_DIR="${REPO_ROOT}/${TARGET_DIR}"
-DAEMON_BIN="${H4RN_DAEMON_BIN:-${TARGET_DIR}/debug/h4rnd}"
-TARGETS="${H4RN_ANDROID_TARGETS:-x86_64 aarch64}"
+DAEMON_BIN="${REIN_DAEMON_BIN:-${TARGET_DIR}/debug/reind}"
+TARGETS="${REIN_ANDROID_TARGETS:-x86_64 aarch64}"
 
 log() {
   printf '\n== %s ==\n' "$*"
@@ -94,10 +96,10 @@ find_java() {
   if [[ -z "${candidate}" ]]; then
     log "Downloading Temurin JDK 21 into ~/.local/jdk"
     mkdir -p "${HOME}/.local/jdk"
-    curl -fsSL --retry 3 -o /tmp/h4rn-jdk21.tar.gz \
+    curl -fsSL --retry 3 -o /tmp/rein-jdk21.tar.gz \
       "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse"
-    tar -xzf /tmp/h4rn-jdk21.tar.gz -C "${HOME}/.local/jdk"
-    rm -f /tmp/h4rn-jdk21.tar.gz
+    tar -xzf /tmp/rein-jdk21.tar.gz -C "${HOME}/.local/jdk"
+    rm -f /tmp/rein-jdk21.tar.gz
     candidate="$(ls -d "${HOME}"/.local/jdk/jdk-21* 2>/dev/null | sort -V | tail -n 1 || true)"
   fi
   [[ -n "${candidate}" ]] || die "could not install a JDK 21"
@@ -147,7 +149,7 @@ ensure_rust_targets() {
 apply_native_overlay() {
   [[ -d "${OVERLAY_DIR}/app" ]] || die "native overlay is missing at ${OVERLAY_DIR}/app"
   # The overlay owns the manifest, MainActivity, Keystore plugin and network
-  # security policy. The overlay manifest carries the h4rn:// intent filter
+  # security policy. The overlay manifest carries the rein:// intent filter
   # inside the deep-link plugin's AUTO-GENERATED comment block: the plugin
   # rewrites that block when its build script runs, and the filter stays
   # present when an up-to-date cargo build skips the plugin entirely (cargo
@@ -156,17 +158,17 @@ apply_native_overlay() {
   # Firebase configuration is an operator secret, never checked in. The
   # Google Services plugin is only applied when this file is present, so a
   # build without one still compiles and reports alerts unavailable.
-  if [[ -n "${H4RN_ANDROID_GOOGLE_SERVICES_FILE:-}" ]]; then
-    [[ -f "${H4RN_ANDROID_GOOGLE_SERVICES_FILE}" ]] \
-      || die "H4RN_ANDROID_GOOGLE_SERVICES_FILE does not exist"
-    cp "${H4RN_ANDROID_GOOGLE_SERVICES_FILE}" "${GEN_DIR}/app/google-services.json"
+  if [[ -n "${REIN_ANDROID_GOOGLE_SERVICES_FILE:-}" ]]; then
+    [[ -f "${REIN_ANDROID_GOOGLE_SERVICES_FILE}" ]] \
+      || die "REIN_ANDROID_GOOGLE_SERVICES_FILE does not exist"
+    cp "${REIN_ANDROID_GOOGLE_SERVICES_FILE}" "${GEN_DIR}/app/google-services.json"
   else
     rm -f "${GEN_DIR}/app/google-services.json"
   fi
 }
 
 ensure_android_project() {
-  if [[ ! -d "${GEN_DIR}" || "${H4RN_ANDROID_REINIT:-0}" == "1" ]]; then
+  if [[ ! -d "${GEN_DIR}" || "${REIN_ANDROID_REINIT:-0}" == "1" ]]; then
     log "Generating the Tauri Android project"
     rm -rf "${GEN_DIR}"
     (cd "${MOBILE_DIR}" && bun run tauri android init --ci)
@@ -198,7 +200,7 @@ build_apk() {
 
 build_release() {
   setup_env
-  local targets="${H4RN_ANDROID_RELEASE_TARGETS:-aarch64 armv7 x86_64}"
+  local targets="${REIN_ANDROID_RELEASE_TARGETS:-aarch64 armv7 x86_64}"
   TARGETS="${targets}"
   ensure_rust_targets "${targets}"
   ensure_android_project
@@ -213,8 +215,8 @@ build_release() {
   fi
 
   local -a args=(--apk --aab --ci --target ${targets})
-  if [[ -n "${H4RN_ANDROID_CONFIG:-}" ]]; then
-    args+=(--config "${H4RN_ANDROID_CONFIG}")
+  if [[ -n "${REIN_ANDROID_CONFIG:-}" ]]; then
+    args+=(--config "${REIN_ANDROID_CONFIG}")
   fi
   log "Building the release APK and AAB (${targets})"
   (cd "${MOBILE_DIR}" && bun run tauri android build "${args[@]}")
@@ -249,7 +251,7 @@ run_unit_tests() {
   # `tauri.settings.gradle` (the Tauri Android library and plugin projects)
   # is written by the Rust build, so the project cannot configure before one.
   # Check it first: `test` never generates or deletes the project, whatever
-  # H4RN_ANDROID_REINIT says.
+  # REIN_ANDROID_REINIT says.
   [[ -f "${GEN_DIR}/tauri.settings.gradle" ]] \
     || die "the Android project has not been built yet; run scripts/mobile-android.sh build first"
   # Copy the overlay again so the tests and resources under test are the
@@ -257,7 +259,7 @@ run_unit_tests() {
   apply_native_overlay
   # Gradle passes a unit-test task with no test sources (NO-SOURCE), so a
   # broken overlay copy must fail here instead of passing with nothing run.
-  [[ -f "${GEN_DIR}/app/src/test/java/dev/h4rn/app/PushResourcesTest.kt" ]] \
+  [[ -f "${GEN_DIR}/app/src/test/java/dev/rein/app/PushResourcesTest.kt" ]] \
     || die "the unit tests did not reach ${GEN_DIR}/app/src/test; check the native overlay"
 
   local -a targets
@@ -314,17 +316,17 @@ ensure_device() {
     log "Using the connected Android device"
     return
   fi
-  [[ "${H4RN_NO_EMULATOR:-0}" == "1" ]] && die "no Android device is connected"
+  [[ "${REIN_NO_EMULATOR:-0}" == "1" ]] && die "no Android device is connected"
 
   log "Starting the ${AVD} emulator"
   nohup "${EMULATOR}" -avd "${AVD}" -no-snapshot-save \
-    >/tmp/h4rn-emulator.log 2>&1 &
+    >/tmp/rein-emulator.log 2>&1 &
   wait_for_boot
 }
 
 install_apk() {
   ensure_device
-  local apk="${H4RN_APK:-$(newest_apk x86_64)}"
+  local apk="${REIN_APK:-$(newest_apk x86_64)}"
   if [[ -z "${apk}" ]]; then
     apk="$(newest_apk)"
   fi
@@ -335,10 +337,10 @@ install_apk() {
   # binary is a /mnt/c path, then install from the Windows path.
   local install_path="${apk}"
   if [[ "${ADB}" == /mnt/* ]]; then
-    local win_temp="/mnt/c/Users/${WIN_USER}/AppData/Local/Temp/h4rn-mobile"
+    local win_temp="/mnt/c/Users/${WIN_USER}/AppData/Local/Temp/rein-mobile"
     mkdir -p "${win_temp}"
     cp -f "${apk}" "${win_temp}/app.apk"
-    install_path="C:\\Users\\${WIN_USER}\\AppData\\Local\\Temp\\h4rn-mobile\\app.apk"
+    install_path="C:\\Users\\${WIN_USER}\\AppData\\Local\\Temp\\rein-mobile\\app.apk"
   fi
   "${ADB}" install -r -t "${install_path}"
 }
@@ -353,11 +355,11 @@ ensure_daemon() {
     log "Daemon already listening on 127.0.0.1:${PORT}"
   else
     if [[ ! -x "${DAEMON_BIN}" ]]; then
-      log "Building h4rnd"
-      (cd "${REPO_ROOT}" && cargo build -p h4rn-daemon)
+      log "Building reind"
+      (cd "${REPO_ROOT}" && cargo build -p rein-daemon)
     fi
     log "Starting the demo daemon on 127.0.0.1:${PORT} (fake harness)"
-    (cd "${REPO_ROOT}" && H4RN_FAKE_HARNESS=1 nohup "${DAEMON_BIN}" \
+    (cd "${REPO_ROOT}" && REIN_FAKE_HARNESS=1 nohup "${DAEMON_BIN}" \
       --data-dir "${DATA_DIR}" --bind "127.0.0.1:${PORT}" serve \
       >"${DATA_DIR}/daemon.log" 2>&1 &)
     local deadline=$((SECONDS + 30))
@@ -403,11 +405,11 @@ wire_reverse() {
 
 launch_with_pairing() {
   local daemon_url="ws://127.0.0.1:${PORT}/ws"
-  local deep_link="h4rn://connect?daemon=$(urlencode "${daemon_url}")&token=${TOKEN}"
+  local deep_link="rein://connect?daemon=$(urlencode "${daemon_url}")&token=${TOKEN}"
   log "Launching through ${daemon_url}"
   "${ADB}" shell "am force-stop ${PACKAGE}" >/dev/null 2>&1 || true
-  if ! "${ADB}" shell "am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d '${deep_link}' ${PACKAGE}" 2>&1 | tee /tmp/h4rn-am-start.log | grep -q "Status: ok"; then
-    printf 'warning: the h4rn:// deep link did not launch the app; falling back to the launcher\n' >&2
+  if ! "${ADB}" shell "am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d '${deep_link}' ${PACKAGE}" 2>&1 | tee /tmp/rein-am-start.log | grep -q "Status: ok"; then
+    printf 'warning: the rein:// deep link did not launch the app; falling back to the launcher\n' >&2
     "${ADB}" shell monkey -p "${PACKAGE}" -c android.intent.category.LAUNCHER 1 >/dev/null
   fi
 }
@@ -420,8 +422,8 @@ screenshot() {
   local path="${SCREENSHOT_DIR}/${name}"
   # exec-out keeps the PNG bytes intact through the Windows adb.exe interop.
   if ! "${ADB}" exec-out screencap -p >"${path}" || [[ ! -s "${path}" ]]; then
-    "${ADB}" shell screencap -p /sdcard/h4rn-screen.png
-    "${ADB}" pull /sdcard/h4rn-screen.png "${path}" >/dev/null
+    "${ADB}" shell screencap -p /sdcard/rein-screen.png
+    "${ADB}" pull /sdcard/rein-screen.png "${path}" >/dev/null
   fi
   printf 'Screenshot: %s\n' "${path}"
 }
@@ -431,7 +433,7 @@ dump_logs() {
   mkdir -p "${SCREENSHOT_DIR}"
   local path="${SCREENSHOT_DIR}/logcat.txt"
   "${ADB}" logcat -d -v threadtime 2>/dev/null |
-    grep -Ei 'h4rn|tauri|chromium|AndroidRuntime|RustStdoutStderr|SecretStore' |
+    grep -Ei 'rein|tauri|chromium|AndroidRuntime|RustStdoutStderr|SecretStore' |
     tail -n 600 >"${path}" || true
   printf 'Logcat: %s\n' "${path}"
   tail -n 60 "${path}" || true

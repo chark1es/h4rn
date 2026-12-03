@@ -98,8 +98,9 @@ describe("turning iPhone alerts on", () => {
       token: "apns-token",
       platform: "ios",
       appVersion: "1.2.3",
+      // The bundle id picks this app's APNs topic on the relay.
+      packageName: "dev.rein.app",
     });
-    expect(registered && "packageName" in registered).toBe(false);
     expect(enabled.enabled).toBe(true);
     expect(deviceStatusLine(enabled, true)).toBe("Registered with this phone.");
   });
@@ -139,7 +140,7 @@ describe("turning iPhone alerts on", () => {
 describe("turning iPhone alerts off and signing out", () => {
   it("mirrors the switch to the native delegate and removes the row", async () => {
     stubIosShell();
-    window.localStorage.setItem("h4rn.push.deviceAlerts", "1");
+    window.localStorage.setItem("rein.push.deviceAlerts", "1");
     remoteStore.setState({ ...remoteStore.getState(), phase: "signed_in" });
     const deregisterPushDevice = vi.fn(async () => undefined);
     setConnectClient({
@@ -162,7 +163,7 @@ describe("turning iPhone alerts off and signing out", () => {
 
   it("turns the local flag off at once on sign-out and keeps a failed removal", async () => {
     stubIosShell();
-    window.localStorage.setItem("h4rn.push.deviceAlerts", "1");
+    window.localStorage.setItem("rein.push.deviceAlerts", "1");
     remoteStore.setState({ ...remoteStore.getState(), phase: "signed_in" });
     const deregisterPushDevice = vi.fn(async (): Promise<void> => {
       throw new Error("connect is unreachable");
@@ -175,7 +176,7 @@ describe("turning iPhone alerts off and signing out", () => {
     deregisterDeviceAlertsOnSignOut();
 
     expect(shellInvoke()).toHaveBeenCalledWith("push_set_enabled", { enabled: false });
-    expect(window.localStorage.getItem("h4rn.push.deregisterPending")).toBe("1");
+    expect(window.localStorage.getItem("rein.push.deregisterPending")).toBe("1");
     await vi.waitFor(() => expect(deregisterPushDevice).toHaveBeenCalledOnce());
   });
 });

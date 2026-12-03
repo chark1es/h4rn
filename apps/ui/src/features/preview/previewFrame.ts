@@ -3,7 +3,7 @@
  *
  * A `srcdoc` frame inherits the shell document's CSP — in the desktop and
  * mobile shells that is `script-src 'self'`, so page scripts never run. The
- * packaged shells instead serve the prepared HTML from the `h4rn-preview`
+ * packaged shells instead serve the prepared HTML from the `rein-preview`
  * scheme, which carries its own CSP header. The browser build has no such
  * origin and keeps `srcdoc`.
  *

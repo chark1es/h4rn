@@ -1,0 +1,28 @@
+[package]
+name = "rein-forge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Provider-agnostic forge (GitHub, GitLab, Gitea, Forgejo, Bitbucket Cloud, Azure DevOps) operations"
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures.workspace = true
+rein-protocol.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+graphql-parser = "0.4.1"
+serde_json.workspace = true
+tokio.workspace = true
+wiremock = "0.6.5"

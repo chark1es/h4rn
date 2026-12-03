@@ -6,7 +6,7 @@
  * the same functions directly.
  *
  * A notification is worded in the active language when it is drafted, like a
- * toast: the system shows it once and h4rn cannot relabel it afterwards. The
+ * toast: the system shows it once and rein cannot relabel it afterwards. The
  * thread title, the agent's prompt and a turn's error are shown as written.
  */
 

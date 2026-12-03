@@ -179,7 +179,7 @@ describe("switching a host", () => {
     expect(getRemoteState().active).toBeNull();
     expect(getRemoteState().activeMachineId).toBeNull();
     expect(host.restarts).toBe(1);
-    expect(host.toasts.at(-1)?.title).toBe("atlas is disabled, so h4rn disconnected from it.");
+    expect(host.toasts.at(-1)?.title).toBe("atlas is disabled, so rein disconnected from it.");
   });
 
   it("stays connected when only a distro is switched off", async () => {
@@ -344,7 +344,7 @@ describe("disconnecting on a switch", () => {
 
     expect(getRemoteState().activeMachineId).toBeNull();
     expect(host.restarts).toBe(1);
-    expect(host.toasts.at(-1)?.title).toBe("atlas is disabled, so h4rn disconnected from it.");
+    expect(host.toasts.at(-1)?.title).toBe("atlas is disabled, so rein disconnected from it.");
   });
 });
 

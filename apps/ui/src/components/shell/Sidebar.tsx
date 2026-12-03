@@ -337,7 +337,7 @@ function HostsMenuContent({
             <Trans
               t={t}
               i18nKey={emptyKey}
-              values={{ name: stored?.machineName ?? "", command: "h4rn host" }}
+              values={{ name: stored?.machineName ?? "", command: "rein host" }}
               components={{ b: <b />, code: <span className="font-mono" /> }}
             />
           </MenuNote>
@@ -680,7 +680,7 @@ function ThreadsSidebar() {
     <nav className="q-side" aria-label={t("label")}>
       <div className="q-side-hd">
         <div className="q-side-top">
-          <span className="q-word">h4rn</span>
+          <span className="q-word">rein</span>
           <span className="grow" />
           <Tip label={t("hide")} command="sidebar.toggle">
             <button type="button" className="q-ibtn" aria-label={t("hide")} onClick={toggleSidebar}>

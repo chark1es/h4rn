@@ -25,7 +25,7 @@ pub fn hostname() -> String {
 ///
 /// `wsl.exe -l -q` writes UTF-16LE on most builds and UTF-8 on a few, so the
 /// decoder sniffs NUL bytes. Docker's internal distributions are filtered out:
-/// they are not user hosts and do not run `h4rnd`.
+/// they are not user hosts and do not run `reind`.
 #[cfg(windows)]
 pub fn wsl_distros() -> Vec<String> {
     let Some(output) = run_hidden("wsl.exe", &["-l", "-q"]) else {
@@ -62,7 +62,7 @@ pub fn wsl_output(distro: &str, args: &[&str]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Starts `h4rnd serve` inside a WSL distribution.
+/// Starts `reind serve` inside a WSL distribution.
 ///
 /// WSL2's localhost forwarding makes the loopback listener reachable from
 /// Windows. The child is deliberately not tracked for shutdown: it belongs to
@@ -72,15 +72,26 @@ pub fn wsl_output(distro: &str, args: &[&str]) -> Option<String> {
 pub fn start_wsl_daemon(distro: &str, port: u16) -> bool {
     use std::os::windows::process::CommandExt;
 
-    let bind = format!("127.0.0.1:{port}");
+    let script = wsl_serve_script(port);
     std::process::Command::new("wsl.exe")
-        .args(["-d", distro, "--", "h4rnd", "serve", "--bind", &bind])
+        .args(["-d", distro, "--", "sh", "-c", &script])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .is_ok()
+}
+
+/// The `sh -c` script that starts the distribution's daemon: `reind`, or a
+/// 1.x `h4rnd` that `h4rnd update` moved to 2.x under its old name.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn wsl_serve_script(port: u16) -> String {
+    format!(
+        "if command -v reind >/dev/null 2>&1; then exec reind serve --bind 127.0.0.1:{port}; \
+         else exec {legacy} serve --bind 127.0.0.1:{port}; fi",
+        legacy = crate::legacy::LEGACY_DAEMON_BINARY
+    )
 }
 
 #[cfg(windows)]
@@ -113,6 +124,13 @@ pub fn decode_wsl_output(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wsl_daemon_still_named_h4rnd_starts() {
+        let script = wsl_serve_script(47800);
+        assert!(script.contains("exec reind serve --bind 127.0.0.1:47800"));
+        assert!(script.contains("exec h4rnd serve --bind 127.0.0.1:47800"));
+    }
 
     #[test]
     fn utf16_output_is_decoded() {

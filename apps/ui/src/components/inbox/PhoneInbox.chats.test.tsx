@@ -30,7 +30,7 @@ function chat(threadId: string): ThreadSummary {
     agent_state: "done",
     needs_attention: false,
     unread: false,
-    workspace_path: "/home/me/h4rn/chats/plan-a-trip",
+    workspace_path: "/home/me/rein/chats/plan-a-trip",
     chat: true,
   };
   return fields as ThreadSummary;

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-const KEY = "h4rn.terminalMatchesApp";
+const KEY = "rein.terminalMatchesApp";
 const ATTR = "data-terminal-theme";
 
 function read(): boolean {

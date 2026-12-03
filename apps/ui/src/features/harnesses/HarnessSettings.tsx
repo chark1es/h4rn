@@ -40,7 +40,7 @@ export function statusText(row: HarnessVersionInfo): string {
   return i18n.t("settings:harnesses.status.upToDate");
 }
 
-/** Whether h4rn can run this harness's update itself (an Update button). */
+/** Whether rein can run this harness's update itself (an Update button). */
 function canUpdate(row: HarnessVersionInfo): boolean {
   const runnable =
     row.method.kind === "self_update" || row.method.kind === "npm" || row.method.kind === "bun";
@@ -48,7 +48,7 @@ function canUpdate(row: HarnessVersionInfo): boolean {
 }
 
 /**
- * One harness: its status, then the version and, when h4rn can run it, Update.
+ * One harness: its status, then the version and, when rein can run it, Update.
  * `reserveAction` keeps an empty Update-sized slot on rows without the button,
  * so every version number ends on the same edge.
  */

@@ -48,14 +48,14 @@ describe("active remote descriptor", () => {
   it("round-trips through localStorage without a token", () => {
     writeActiveRemote(ACTIVE);
     expect(readActiveRemote()).toEqual(ACTIVE);
-    expect(window.localStorage.getItem("h4rn.remote.active")).not.toContain("token");
+    expect(window.localStorage.getItem("rein.remote.active")).not.toContain("token");
     clearActiveRemote();
     expect(readActiveRemote()).toBeNull();
   });
 
   it("fills defaults and rejects incomplete records", () => {
     window.localStorage.setItem(
-      "h4rn.remote.active",
+      "rein.remote.active",
       JSON.stringify({ connectUrl: "https://c", machineId: "m", daemonNoiseKey: "k" }),
     );
     expect(readActiveRemote()).toMatchObject({
@@ -65,10 +65,10 @@ describe("active remote descriptor", () => {
       relay: true,
     });
 
-    window.localStorage.setItem("h4rn.remote.active", JSON.stringify({ machineId: "m" }));
+    window.localStorage.setItem("rein.remote.active", JSON.stringify({ machineId: "m" }));
     expect(readActiveRemote()).toBeNull();
 
-    window.localStorage.setItem("h4rn.remote.active", "{not json");
+    window.localStorage.setItem("rein.remote.active", "{not json");
     expect(readActiveRemote()).toBeNull();
   });
 

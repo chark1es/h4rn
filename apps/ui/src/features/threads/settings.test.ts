@@ -20,6 +20,6 @@ describe("thread settings", () => {
   it("remembers the default permission mode on this device", () => {
     setDefaultPermissionMode("plan");
     expect(getThreadSettings().defaultPermissionMode).toBe("plan");
-    expect(window.localStorage.getItem("h4rn.threads")).toContain('"plan"');
+    expect(window.localStorage.getItem("rein.threads")).toContain('"plan"');
   });
 });

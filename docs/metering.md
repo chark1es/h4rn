@@ -3,7 +3,7 @@
 Phase 5 adds a durable usage ledger, provider-limit tracking and automatic
 resume after a rate limit (ADR-024). The ledger is local first: every turn is
 metered from the harness event stream, stored in SQLite next to the daemon's
-other data, and only then synced to h4rn-connect. Proxy reports are enrichment,
+other data, and only then synced to rein-connect. Proxy reports are enrichment,
 never the source of truth.
 
 ## What is measured
@@ -164,7 +164,7 @@ routes it, because its routing keeps the user's own providers. An expired
 Antigravity sign-in is an error with `detail_code: sign_in_expired`.
 
 Every account carries a hashed `identity`, and a signed-in daemon shares its own
-sources through h4rn-connect (`PUT`/`GET /v1/account-limits`), so the report
+sources through rein-connect (`PUT`/`GET /v1/account-limits`), so the report
 lists each account once across machines and sources, with `machines` and
 `also_in` saying where else it was seen and `remote_state` whether other
 machines could be included. The daemon reads every source in the background on
@@ -183,7 +183,7 @@ a too-old CLI), and pushes each report as an `AccountLimitsChanged` frame
   abandoning the thread.
 - **Unknown reset**: capped exponential backoff
   `min(30 s × 2^attempt, 15 min, max_wait)`; the reason says the provider did
-  not report a reset. h4rn never invents a provider reset it did not observe.
+  not report a reset. rein never invents a provider reset it did not observe.
 
 Schedules are persisted in SQLite and replayed after a daemon restart. While a
 schedule is armed the thread stays in Working, queued input is held, and the
@@ -265,7 +265,7 @@ model for the resumed session. A failed resume moves to `Waiting` with
 
 Instead of waiting for a reset, a limit-hit thread can resume immediately on
 another model or account. `ListFailoverOptions { thread_id }` returns the
-daemon's default plus every eligible alternative (`h4rn_proxy::eligible_failovers`,
+daemon's default plus every eligible alternative (`rein_proxy::eligible_failovers`,
 best first: the head is what `pick_failover` returns); `FailOver { thread_id,
 model, account }` fires the schedule now. With no `model` the default is used; a
 named model must be one of the options. The choice is recorded on the schedule
@@ -281,7 +281,7 @@ Client requests: `GetUsage`, `GetLimits`, `GetAccountLimits`,
 `SetAutoResumePolicy`.
 
 Tool rows carry `ToolCall.stats`: `diff {added, removed}` for edits and
-`matches {count, unit}` for searches, derived in `h4rn_harness::stats` from each
+`matches {count, unit}` for searches, derived in `rein_harness::stats` from each
 adapter's own result (Claude `structuredPatch`/`Grep` results, Codex `fileChange`
 diffs, OpenCode `metadata`, ACP diff content). Tools that report neither get none.
 
@@ -312,8 +312,8 @@ aggregates use the same definitions as the local ledger.
 
 ## Files and configuration
 
-- `h4rn-meter` — pure turn math, price table, scheduler, ledger, hub.
-- `h4rn-protocol/src/usage.rs` — wire types for reports, limits, schedules and
+- `rein-meter` — pure turn math, price table, scheduler, ledger, hub.
+- `rein-protocol/src/usage.rs` — wire types for reports, limits, schedules and
   sync.
 - Daemon `meter.db` (under the data directory) — ledger, limits and schedules;
   separate from `events.db`.

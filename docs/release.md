@@ -1,4 +1,4 @@
-# Releasing h4rn
+# Releasing rein
 
 A release is one semver tag. Pushing `v*` runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which builds
@@ -22,19 +22,20 @@ verification builds in §8.
 
 | Target | Artifacts |
 |---|---|
-| Windows (`x86_64-pc-windows-msvc`) | `h4rn_<version>_x64_en-US.msi`, `h4rn_<version>_x64-setup.exe` (NSIS), updater `.sig` files when signing is configured |
-| macOS Apple silicon (`aarch64-apple-darwin`) | `h4rn_<version>_aarch64.dmg`, updater bundle `h4rn_aarch64.app.tar.gz` (+ `.sig`) |
-| macOS Intel (`x86_64-apple-darwin`) | `h4rn_<version>_x64.dmg`, updater bundle `h4rn_x64.app.tar.gz` (+ `.sig`) |
-| Linux (`x86_64-unknown-linux-gnu`) | `h4rn_<version>_amd64.AppImage`, `h4rn_<version>_amd64.deb`, updater `.sig` files |
+| Windows (`x86_64-pc-windows-msvc`) | `rein_<version>_x64_en-US.msi`, `rein_<version>_x64-setup.exe` (NSIS), updater `.sig` files when signing is configured |
+| macOS Apple silicon (`aarch64-apple-darwin`) | `rein_<version>_aarch64.dmg`, updater bundle `rein_aarch64.app.tar.gz` (+ `.sig`) |
+| macOS Intel (`x86_64-apple-darwin`) | `rein_<version>_x64.dmg`, updater bundle `rein_x64.app.tar.gz` (+ `.sig`) |
+| Linux (`x86_64-unknown-linux-gnu`) | `rein_<version>_amd64.AppImage`, `rein_<version>_amd64.deb`, updater `.sig` files |
 | Updater manifest | `latest.json` naming every platform's signed bundle, when signing is configured (not on pre-releases) |
-| Daemon Linux glibc | `h4rnd-v<version>-x86_64-unknown-linux-gnu.tar.gz` |
-| Daemon Linux arm64 | `h4rnd-v<version>-aarch64-unknown-linux-gnu.tar.gz` |
-| Daemon Linux musl | `h4rnd-v<version>-x86_64-unknown-linux-musl.tar.gz` (static) |
-| Daemon macOS | `h4rnd-v<version>-universal-apple-darwin.tar.gz` |
-| Daemon Windows | `h4rnd-v<version>-x86_64-pc-windows-msvc.zip` |
+| Daemon Linux glibc | `reind-v<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| Daemon Linux arm64 | `reind-v<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| Daemon Linux musl | `reind-v<version>-x86_64-unknown-linux-musl.tar.gz` (static) |
+| Daemon macOS | `reind-v<version>-universal-apple-darwin.tar.gz` |
+| Daemon Windows | `reind-v<version>-x86_64-pc-windows-msvc.zip` |
+| Daemon, h4rn 1.x names | `h4rnd-v<version>-<target>.{tar.gz,zip}` for each target above: the same binary, named `h4rnd`, so `h4rnd update` on h4rn 1.x finds it (ADR-066) |
 | Android | `app-release.aab` (Play) and `app-release.apk` (GitHub release) |
-| iOS | `h4rn-<run>.ipa` when Apple signing secrets are present; the simulator compile always runs |
-| Relay image | `ghcr.io/<owner>/h4rn-connect:<version>`, `:latest` and `:sha-<commit>` for `linux/amd64` and `linux/arm64` |
+| iOS | `rein-<run>.ipa` when Apple signing secrets are present; the simulator compile always runs |
+| Relay image | `ghcr.io/<owner>/rein-connect:<version>`, `:latest` and `:sha-<commit>` for `linux/amd64` and `linux/arm64` |
 | Manifests | `packaging-manifests.tar.gz` with winget, Homebrew cask and AUR files |
 | Checksums | `SHA256SUMS` covering every other asset, plus `SHA256SUMS.sig` when the updater key is set |
 
@@ -43,7 +44,7 @@ architecture, each signed and notarised by its own job. Installed universal
 apps keep updating: they look up `darwin-aarch64` or `darwin-x86_64` in
 `latest.json` and move to that architecture's bundle. The standalone daemon
 stays universal: two jobs build the halves in parallel and a third lipos them
-into the same `universal-apple-darwin` archive `h4rnd update` downloads.
+into the same `universal-apple-darwin` archive `reind update` downloads.
 
 The publish job writes `latest.json` once, from every platform's `.sig`
 (`packaging/scripts/generate-latest-json.sh`), in the format `tauri-action`
@@ -53,13 +54,13 @@ release cannot strand one platform's installs. (The desktop jobs used to
 rewrite `latest.json` one after another, which two macOS jobs finishing
 together could race.)
 
-Each `h4rnd` archive also contains `README.txt` and the platform service files
-(`contrib/h4rnd.service` for systemd, `contrib/dev.h4rn.h4rnd.plist` for
+Each `reind` archive also contains `README.txt` and the platform service files
+(`contrib/reind.service` for systemd, `contrib/dev.rein.reind.plist` for
 launchd, or the two Windows scheduled-task scripts). Every archive has a
 sibling `.sha256`.
 
 When `TAURI_SIGNING_PRIVATE_KEY` is set, the publish job signs `SHA256SUMS`
-with that minisign key and uploads `SHA256SUMS.sig`. `h4rnd update` requires
+with that minisign key and uploads `SHA256SUMS.sig`. `reind update` requires
 that signature; a release built without the key can still be installed by hand
 but refuses to self-update.
 
@@ -79,26 +80,26 @@ restore layer caches written on main by CI (amd64) and `release-cache.yml`
 (arm64). `release-cache.yml` runs when the manifests, lock files or toolchain
 change on main, weekly, and by hand. The version-bump merge triggers it, so
 tagging after that run finishes gives the fastest release; tagging sooner only
-means more compiling. Release jobs never save caches, and no h4rn crate is ever
+means more compiling. Release jobs never save caches, and no rein crate is ever
 cached, so nothing carrying a version or the updater key is reused.
 
 ## 2. Versioning and tagging
 
 1. Bump `version` in `Cargo.toml` (workspace), `apps/desktop/src-tauri/Cargo.toml`,
    `apps/desktop/src-tauri/tauri.conf.json`, `apps/mobile/src-tauri/tauri.conf.json`
-   and the chart `version`/`appVersion` in `packaging/helm/h4rn-connect/Chart.yaml`.
+   and the chart `version`/`appVersion` in `packaging/helm/rein-connect/Chart.yaml`.
 2. Add a `CHANGELOG.md` section for the version and update `deploy/.env.example`,
    `deploy/docker-compose.yml` and the Helm `image.tag` default only if the
    default image tag should move.
 3. Merge to `main`, then tag the merge commit:
 
    ```sh
-   git tag -a v1.0.0 -m "h4rn 1.0.0"
+   git tag -a v1.0.0 -m "rein 1.0.0"
    git push origin v1.0.0
    ```
 
 The workflow rejects tags that are not `v<semver>` (pre-release suffixes such as
-`-rc.1` are allowed). `H4RN_VERSION` for daemon archives comes from the tag, not
+`-rc.1` are allowed). `REIN_VERSION` for daemon archives comes from the tag, not
 from `Cargo.toml`, so the two must still agree for the desktop bundles.
 
 ### Pre-release tags
@@ -111,7 +112,7 @@ publishes a GitHub **pre-release** that is never marked latest, so:
 - no `latest.json` is attached (it is generated and kept as the
   `updater-manifest` workflow artifact instead), and the updater endpoint
   `releases/latest/download/latest.json` keeps serving the last stable release;
-- `h4rnd update` keeps resolving the last stable release.
+- `reind update` keeps resolving the last stable release.
 
 It does attach the desktop bundles, daemon archives, APK/AAB, manifests and a
 signed `SHA256SUMS` to the pre-release, and, when their secrets are set,
@@ -125,38 +126,38 @@ The updater key is separate from platform code signing. Generate it once on a
 trusted machine:
 
 ```sh
-bun run --cwd apps/desktop tauri signer generate -w ~/.tauri/h4rn.key
+bun run --cwd apps/desktop tauri signer generate -w ~/.tauri/rein.key
 ```
 
-This writes a minisign private key and `~/.tauri/h4rn.key.pub`.
+This writes a minisign private key and `~/.tauri/rein.key.pub`.
 
-- `TAURI_SIGNING_PRIVATE_KEY` — contents of `~/.tauri/h4rn.key` (the release
+- `TAURI_SIGNING_PRIVATE_KEY` — contents of `~/.tauri/rein.key` (the release
   workflow also accepts the base64 form `tauri signer generate` prints).
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — its password, if one was set.
-- `H4RN_UPDATER_PUBKEY` — contents of `~/.tauri/h4rn.key.pub`.
+- `REIN_UPDATER_PUBKEY` — contents of `~/.tauri/rein.key.pub`.
 
-The two updater secrets are a pair. `H4RN_UPDATER_PUBKEY` gives every desktop
+The two updater secrets are a pair. `REIN_UPDATER_PUBKEY` gives every desktop
 and daemon build the key it verifies with, while `TAURI_SIGNING_PRIVATE_KEY`
 produces the signature (`SHA256SUMS.sig`, and the desktop `.sig` files). A
 release with the public key but without the private key publishes no
 `SHA256SUMS.sig`, and every daemon built with that public key then refuses to
 self-update. To make that impossible, the release workflow fails when
-`H4RN_UPDATER_PUBKEY` is set and `TAURI_SIGNING_PRIVATE_KEY` is empty. Set both
+`REIN_UPDATER_PUBKEY` is set and `TAURI_SIGNING_PRIVATE_KEY` is empty. Set both
 or neither.
 
 Back the private key up offline. If it is lost, no installed copy can verify a
 future update and users must reinstall manually.
 
 The committed `tauri.conf.json` contains the placeholder
-`__H4RN_UPDATER_PUBKEY__` so development builds work without secrets. At release
+`__REIN_UPDATER_PUBKEY__` so development builds work without secrets. At release
 time `packaging/scripts/generate-tauri-config.sh` writes the gitignored
 `apps/desktop/src-tauri/tauri.release.conf.json`, which the workflow passes with
 `--config`. It sets:
 
-- `plugins.updater.pubkey` from `H4RN_UPDATER_PUBKEY`;
-- `plugins.updater.endpoints` from `H4RN_UPDATER_ENDPOINT` (repository variable),
+- `plugins.updater.pubkey` from `REIN_UPDATER_PUBKEY`;
+- `plugins.updater.endpoints` from `REIN_UPDATER_ENDPOINT` (repository variable),
   defaulting to
-  `https://github.com/chark1es/h4rn/releases/latest/download/latest.json`;
+  `https://github.com/chark1es/rein/releases/latest/download/latest.json`;
 - `bundle.createUpdaterArtifacts: true` when the private key is present, so
   `tauri-action` emits `.sig` files and `latest.json`.
 
@@ -166,7 +167,7 @@ config script refuses a private key without a public key.
 
 ### Self-hosted updates
 
-Point `H4RN_UPDATER_ENDPOINT` at any HTTPS URL that serves the
+Point `REIN_UPDATER_ENDPOINT` at any HTTPS URL that serves the
 `latest.json` format `tauri-action` produces plus the signed bundles it
 references. A plain static file server or object store is enough; there is no
 update server to run. Keep the endpoint versioned or swap `latest.json`
@@ -177,44 +178,60 @@ release (or the app-specific `plugins.updater.endpoints` override).
 
 The desktop shell calls the endpoint 20 seconds after launch and then every 6
 hours (Settings → General → About has a toggle and a **Check for updates**
-button). When `latest.json` names a newer version the app shows "h4rn X.Y.Z is
+button). When `latest.json` names a newer version the app shows "rein X.Y.Z is
 available" with **Restart to update** and **Later**; installing downloads the
 signed bundle, verifies it against `plugins.updater.pubkey`, and relaunches.
 
-- **No placeholder key in releases.** The committed `__H4RN_UPDATER_PUBKEY__` is
+- **No placeholder key in releases.** The committed `__REIN_UPDATER_PUBKEY__` is
   deliberately invalid: a development build fails its check quietly (it is
   logged, never shown). A release must be built through
-  `generate-tauri-config.sh` with `H4RN_UPDATER_PUBKEY` set, or it ships
+  `generate-tauri-config.sh` with `REIN_UPDATER_PUBKEY` set, or it ships
   without a working updater.
 - **Never commit the private key.** `TAURI_SIGNING_PRIVATE_KEY` is a repository
   secret only; `tauri signer generate -w` writes it outside the repository.
 - **Endpoint and workflow agree.** `tauri.conf.json` and the release workflow both
   point at
-  `https://github.com/chark1es/h4rn/releases/latest/download/latest.json`, which
+  `https://github.com/chark1es/rein/releases/latest/download/latest.json`, which
   `tauri-action` uploads when `includeUpdaterJson` is on.
 - **Web and mobile** show no notice. Mobile updates come from the App Store and
   Google Play.
 
 ### Daemon self-update
 
-`h4rnd update` installs the daemon from the same GitHub release, and uses the
-same `H4RN_UPDATER_PUBKEY`. The daemon jobs compile the key in and bake in the
-release repository (`H4RN_REPOSITORY`, defaulting to the workspace
+`reind update` installs the daemon from the same GitHub release, and uses the
+same `REIN_UPDATER_PUBKEY`. The daemon jobs compile the key in and bake in the
+release repository (`REIN_REPOSITORY`, defaulting to the workspace
 `repository`), so the binary knows where to look without a mock or local
 endpoint.
 
 ```sh
-h4rnd update --check          # print current and latest
-h4rnd update                  # install the latest release
-h4rnd update --version 1.2.3  # pin a version
-h4rnd update --rollback       # restore h4rnd.previous
+reind update --check          # print current and latest
+reind update                  # install the latest release
+reind update --version 1.2.3  # pin a version
+reind update --rollback       # restore reind.previous
 ```
 
 The update downloads the archive for the build's target triple (macOS uses the
-universal archive) and `SHA256SUMS` with its `SHA256SUMS.sig`, verifies the
+universal archive; a release from before the rename, such as
+`--version 1.3.0`, only has the `h4rnd-v…` archive, which is used instead) and `SHA256SUMS` with its `SHA256SUMS.sig`, verifies the
 signature over the checksum file against the compiled key, and then checks the
 archive's SHA-256. The signature is required: a release that only signs the
 archive does not bind the version or the target, so it is refused.
+
+Going back to h4rn 1.3 after 2.0 moved the data folder (`--rollback` from a
+2.0 binary that replaced 1.3, or `--version 1.3.0`) keeps the daemon's data:
+2.0 leaves `<data>/h4rn` as a link to `<data>/rein` (a symlink, or a directory
+junction on Windows), so a 1.3 daemon on its default folder opens the same one.
+A 1.3 daemon restarted by rein's service reads that service's settings, and 1.3
+only knows the `H4RN_*` names. So the systemd unit and the launch agent
+`reind service install` writes set `H4RN_DATA_DIR` and `H4RN_BIND` to the same
+values as `REIN_DATA_DIR` and `REIN_BIND`; 2.0 reads the `H4RN_*` names only
+while the `REIN_*` ones are unset, so this logs no warning. The macOS launch
+agent's folder (`~/.local/share/rein`) and any custom folder therefore reach 1.3
+too. The Windows task passes the folder as `--data-dir`, which 1.3 reads as well.
+A unit or agent written by an earlier 2.0 build gets the old names on the next
+`reind service install`. Its lock file has the same name, so a 1.3 and a 2.0
+daemon never run on that folder at once.
 
 Replacement is serialized per installation by a lock file beside the binary. A
 second invocation (`update`, `--rollback` or startup recovery) exits with an
@@ -223,9 +240,9 @@ unique names. On Unix the new binary is written beside the old one, fsynced, and
 renamed over the install path in one step, and `--rollback` is also a single
 rename. A crash therefore leaves a runnable binary at the install path.
 
-The rollback copy is never written straight to `h4rnd.previous`: the old binary
+The rollback copy is never written straight to `reind.previous`: the old binary
 is copied into a unique temp file beside it, fsynced, and its size and SHA-256
-record is staged the same way. The old `h4rnd.previous.sha256` is then removed
+record is staged the same way. The old `reind.previous.sha256` is then removed
 and the backup is renamed into place; that rename is the single commit point
 for the backup. The new sidecar is published afterwards as an optional extra
 check. A crash or failure before the backup rename leaves the previous pair (or
@@ -237,25 +254,25 @@ old backup's checksum, so the last good release always stays rollbackable.
 or, when its record is present, does not match it, so a copy interrupted by a
 crash or power loss can never replace the installed binary. On Windows a
 running executable cannot be replaced in place. The update keeps that
-copy at `h4rnd.previous.exe`, renames the running `h4rnd.exe` to
-`h4rnd.old.exe`, and moves the new binary in; if that is interrupted, the next
-start restores `h4rnd.old.exe` (or `h4rnd.previous.exe`) before doing anything
+copy at `reind.previous.exe`, renames the running `reind.exe` to
+`reind.old.exe`, and moves the new binary in; if that is interrupted, the next
+start restores `reind.old.exe` (or `reind.previous.exe`) before doing anything
 else. Recovery derives the install path from the moved-aside name, so it works
-even though `h4rnd.exe` is missing, and it publishes a copy taken from
-`h4rnd.previous.exe` with a temp file and rename rather than a plain copy. It
+even though `reind.exe` is missing, and it publishes a copy taken from
+`reind.previous.exe` with a temp file and rename rather than a plain copy. It
 runs the same checks as `--rollback` on that copy first: an empty,
 non-executable or truncated `.previous` is left in place with an explanation
 instead of being published. The scheduled task installed by
-`h4rnd service install` uses an inline launcher that waits up to 30 seconds for
-the installation lock, then repairs a missing `h4rnd.exe` itself (from `.old`, a
+`reind service install` uses an inline launcher that waits up to 30 seconds for
+the installation lock, then repairs a missing `reind.exe` itself (from `.old`, a
 moved-aside `.failed`, or `.previous` through a staging file and rename, after
 checking that copy is non-empty and matches its recorded checksum) before
 starting the daemon. Because the launcher does that work rather than calling
 `--recover-only`, it also starts correctly when the binary at the install path is
 an older image that predates that flag. Before a Windows update or rollback
-renames anything, `h4rnd` rewrites the registered task's launcher with this
+renames anything, `reind` rewrites the registered task's launcher with this
 version (the install script's `-NoStart` mode), so a legacy task that launched
-`h4rnd.exe` directly becomes recoverable too; a task that runs a different
+`reind.exe` directly becomes recoverable too; a task that runs a different
 installation is left alone. If the registered task exists but its action cannot
 be read (PowerShell is missing, the query fails or returns a non-zero status,
 or the output cannot be parsed), the update refuses before any rename instead of
@@ -265,24 +282,24 @@ with the daemon's default data directory, which is what it was already using.
 Migrating a legacy task stops it, so the update probes the daemon for active
 turns once more immediately before the migration; only when that migration
 actually ran and the replace then fails does it start the service again (or
-tell you to run `h4rnd service restart` after printing why). A refusal before
+tell you to run `reind service restart` after printing why). A refusal before
 the migration, or a task that belongs to another installation, leaves the
 running daemon alone. The update releases the installation lock
 before it triggers the restart, so the launcher never has to wait for the process
 that started it. Tasks registered by older releases under the machine-wide
-`h4rn` name are removed by the next install or uninstall. Without a service, run
-the moved-aside binary (for example `h4rnd.old.exe --version`) and it repairs the
+`rein` name are removed by the next install or uninstall. Without a service, run
+the moved-aside binary (for example `reind.old.exe --version`) and it repairs the
 install path.
 
 The update restarts the service only when the registered unit, plist or task
 runs the binary that was replaced. If it launches a different installation, the
 update says which path that is and leaves it alone; if the restart fails, the
-binary is still installed and the command warns with `h4rnd service restart` as
+binary is still installed and the command warns with `reind service restart` as
 the next step. On Windows the restart's stop step (`schtasks /End`, or
 `Stop-ScheduledTask`) is best-effort because it fails when the task is not
 running; only the start step must succeed.
 
-`h4rnd service install` follows the launchd rule on Linux: when it wrote a
+`reind service install` follows the launchd rule on Linux: when it wrote a
 changed unit and the unit is active, it runs `systemctl --user enable` and then
 `systemctl --user restart` after `daemon-reload`, so the new `ExecStart=` and
 environment take effect now and an active-but-disabled unit still comes back at
@@ -293,10 +310,10 @@ A running daemon that reports an active turn stops the update with an
 explanation unless `--force` is passed. The guard probes the daemon the
 registered unit, plist or task actually starts. It resolves that service's
 endpoint in the daemon's own order: a `--bind` argument in the registered
-command line, then `H4RN_BIND` from the service's environment (systemd
+command line, then `REIN_BIND` from the service's environment (systemd
 `Environment=` and `EnvironmentFile=` plus the user manager environment, launchd
 `EnvironmentVariables`, or the account-wide Windows environment), then the
-compiled default. h4rnd has no config file, so there is no config-file step. A
+compiled default. reind has no config file, so there is no config-file step. A
 source the service may use that cannot be read (the systemd user manager
 environment, an `EnvironmentFile` the manager names, or the account-wide Windows
 environment) leaves the target unverified, so the update refuses unless
@@ -313,10 +330,10 @@ running but does not answer its health check, or one whose health response
 omits `active_turns`, also blocks the update unless `--force` is passed.
 `--rollback` uses the same guard. If a turn starts after the new binary is
 installed but before the restart, the update keeps the installed binary, skips
-the restart, and tells you to restart h4rnd when the turn finishes with
-`h4rnd service restart`, so the turn is never cut off; a rollback says the same
+the restart, and tells you to restart reind when the turn finishes with
+`reind service restart`, so the turn is never cut off; a rollback says the same
 with "binary restored". A build with no
-`H4RN_UPDATER_PUBKEY` refuses to replace the binary and prints the manual
+`REIN_UPDATER_PUBKEY` refuses to replace the binary and prints the manual
 download, verify and restart steps instead. A release needs the signed
 `SHA256SUMS` for its daemon to update itself.
 
@@ -334,7 +351,7 @@ verbatim by the workflow.
 | Name | Kind | Purpose |
 |---|---|---|
 | `GITHUB_TOKEN` | automatic | Draft release, asset upload, GHCR push. No setup. |
-| `H4RN_UPDATER_PUBKEY` | secret | Minisign public key for the desktop and daemon updaters. Requires `TAURI_SIGNING_PRIVATE_KEY`; the workflow refuses a release with the public key alone. |
+| `REIN_UPDATER_PUBKEY` | secret | Minisign public key for the desktop and daemon updaters. Requires `TAURI_SIGNING_PRIVATE_KEY`; the workflow refuses a release with the public key alone. The workflow falls back to the pre-rename secret `H4RN_UPDATER_PUBKEY` (secret values cannot be copied), so existing repositories need no change. It must stay the key h4rn 1.x was built with, or 1.x apps and daemons cannot update. |
 
 ### Optional, per platform
 
@@ -343,9 +360,9 @@ unsigned desktop bundles and compiles the iOS simulator app.
 
 | Name | Platform | Purpose |
 |---|---|---|
-| `TAURI_SIGNING_PRIVATE_KEY` | updater | Minisign private key. Required whenever `H4RN_UPDATER_PUBKEY` is set; enables `.sig`, `SHA256SUMS.sig` and `latest.json`. |
+| `TAURI_SIGNING_PRIVATE_KEY` | updater | Minisign private key. Required whenever `REIN_UPDATER_PUBKEY` is set; enables `.sig`, `SHA256SUMS.sig` and `latest.json`. |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | updater | Password for the private key. |
-| `H4RN_UPDATER_ENDPOINT` | updater | **Repository variable**, not a secret. Update manifest URL. |
+| `REIN_UPDATER_ENDPOINT` | updater | **Repository variable**, not a secret. Update manifest URL. `H4RN_UPDATER_ENDPOINT` is read when it is unset. |
 | `WINDOWS_CERTIFICATE_BASE64` | Windows | Base64 of an Authenticode `.pfx`. |
 | `WINDOWS_CERTIFICATE_PASSWORD` | Windows | `.pfx` password. |
 | `APPLE_CERTIFICATE` | macOS/iOS | Base64 of the distribution `.p12`. |
@@ -364,9 +381,9 @@ unsigned desktop bundles and compiles the iOS simulator app.
 | `PLAY_STORE_JSON_KEY` | Android | Play service-account JSON, used by the fastlane internal-track lane. |
 
 Optional non-secret release environment values, set inline in the workflow when
-needed: `H4RN_PLAY_TRACK` (default `internal`), `H4RN_PLAY_RELEASE_STATUS`
-(default `completed`), `H4RN_TESTFLIGHT_GROUPS` (comma-separated beta groups) and
-`H4RN_TESTFLIGHT_CHANGELOG`.
+needed: `REIN_PLAY_TRACK` (default `internal`), `REIN_PLAY_RELEASE_STATUS`
+(default `completed`), `REIN_TESTFLIGHT_GROUPS` (comma-separated beta groups) and
+`REIN_TESTFLIGHT_CHANGELOG`.
 
 `scripts/mobile-android.sh build-release` reads `ANDROID_KEYSTORE_PATH` (not
 `..._BASE64`), so local builds export the decoded file path. CI decodes the
@@ -374,7 +391,7 @@ base64 secret into `$RUNNER_TEMP` first.
 
 ### Updating the updater public key
 
-`H4RN_UPDATER_PUBKEY` is read as a secret because the workflow interpolates it
+`REIN_UPDATER_PUBKEY` is read as a secret because the workflow interpolates it
 directly into the release config. If you prefer a variable, change the workflow
 reference in the same commit; do not set both.
 
@@ -383,7 +400,7 @@ reference in the same commit; do not set both.
 ### Windows
 
 `packaging/windows/sign.ps1` is wired through
-`H4RN_WINDOWS_SIGN_COMMAND`, which the workflow puts into `tauri.release.conf.json`
+`REIN_WINDOWS_SIGN_COMMAND`, which the workflow puts into `tauri.release.conf.json`
 as `bundle.windows.signCommand`. It signs MSI and NSIS artifacts with `signtool`
 and a timestamp, and exits successfully without a certificate so PR and local
 builds stay unsigned. `WINDOWS_TIMESTAMP_URL` overrides the timestamp server.
@@ -398,7 +415,7 @@ job. Without them the DMGs are ad-hoc/unsigned and Gatekeeper warns.
 ### Android
 
 `apps/mobile/native/android/app/build.gradle.kts` overlays the generated project
-(see `H4RN_ANDROID_CONFIG` in `scripts/mobile-android.sh`). It reads
+(see `REIN_ANDROID_CONFIG` in `scripts/mobile-android.sh`). It reads
 `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
 `ANDROID_KEY_PASSWORD`; when the keystore path is absent it falls back to the
 debug key so `build-release` still produces an installable artifact. The
@@ -409,12 +426,12 @@ artifact is collected. It is skipped when `PLAY_STORE_JSON_KEY` is empty.
 
 ### iOS
 
-`packaging/fastlane/ios` lane `beta` uploads `H4RN_IPA_PATH` to TestFlight and
+`packaging/fastlane/ios` lane `beta` uploads `REIN_IPA_PATH` to TestFlight and
 is skipped unless the Apple signing secrets exist. The job always builds the
 simulator target, which compiles `apps/mobile/native/ios` (the Swift Keychain
 plugin) through `apps/mobile/src-tauri/build.rs`. After `tauri ios init` it runs
 `scripts/mobile-ios-notifications.sh`, which adds the Notification Service
-Extension (`dev.h4rn.app.notifications`) that words alerts in the phone's
+Extension (`dev.rein.app.notifications`) that words alerts in the phone's
 language; `APPLE_TEAM_ID` becomes the extension's signing team. A signed build
 needs an App ID and a provisioning profile for the extension as well as for the
 app (see [mobile-notifications.md](mobile-notifications.md#the-notification-service-extension)).
@@ -430,7 +447,7 @@ and `sha-<commit>` tags (`latest` is skipped for a pre-release). The jobs need
 publish it on first push.
 
 `deploy/docker-compose.yml` is pinned to
-`ghcr.io/chark1es/h4rn-connect:<version>`; a local build adds
+`ghcr.io/chark1es/rein-connect:<version>`; a local build adds
 `deploy/docker-compose.build.yml`:
 
 ```sh
@@ -438,19 +455,19 @@ docker compose -f deploy/docker-compose.yml \
                -f deploy/docker-compose.build.yml up -d --build
 ```
 
-The Helm chart lives at `packaging/helm/h4rn-connect` and is versioned with the
+The Helm chart lives at `packaging/helm/rein-connect` and is versioned with the
 application. It is not pushed to a chart repository by CI; install it from a
 checkout:
 
 ```sh
-helm install h4rn packaging/helm/h4rn-connect \
-  --namespace h4rn --create-namespace \
+helm install rein packaging/helm/rein-connect \
+  --namespace rein --create-namespace \
   --set config.publicBaseUrl=https://connect.example.com \
   --set config.allowInsecure=false \
   --set ingress.enabled=true --set ingress.hosts[0].host=connect.example.com
 ```
 
-See `packaging/helm/h4rn-connect/values.yaml` for Postgres-in-chart versus
+See `packaging/helm/rein-connect/values.yaml` for Postgres-in-chart versus
 `externalDatabase.url`, chart-managed versus `secrets.existingSecret`, and the
 required `database-url`, `kek` and `signing-key` keys. The chart reuses generated
 secrets across upgrades via `lookup`; back up the Secret alongside Postgres.
@@ -460,13 +477,21 @@ secrets across upgrades via `lookup`; back up the Secret alongside Postgres.
 `packaging/scripts/update-manifests.sh` fills the checked-in templates from the
 release artifacts and writes `packaging-out/`:
 
-- `winget/manifests/h/H4rn/h4rn/<version>/` — three-file manifest for a
-  `microsoft/winget-pkgs` PR. It points at the MSI URL and hash.
-- `homebrew/h4rn.rb` — cask for a tap or `homebrew-cask` PR. It uses `arch`
-  to pick `h4rn_<version>_aarch64.dmg` or `h4rn_<version>_x64.dmg`, with a
-  hash for each.
-- `aur/PKGBUILD` and `.SRCINFO` — `h4rn-bin`, which repackages the x86_64
-  `.deb` (desktop app plus bundled `h4rnd`). x86_64 only.
+- `winget/manifests/r/Rein/rein/<version>/` — three-file manifest for a
+  `microsoft/winget-pkgs` PR. It points at the MSI URL and hash. The package
+  was `H4rn.h4rn` up to 1.3; `Rein.rein` is a new identifier, so
+  `winget upgrade` does not move an `H4rn.h4rn` install to it. The rein MSI
+  keeps h4rn's upgrade code, so installing `Rein.rein` (or updating in the app)
+  replaces the h4rn install in place; `winget uninstall H4rn.h4rn` afterwards
+  only drops winget's stale entry if one remains.
+- `homebrew/rein.rb` — cask for a tap or `homebrew-cask` PR. It uses `arch`
+  to pick `rein_<version>_aarch64.dmg` or `rein_<version>_x64.dmg`, with a
+  hash for each. It `conflicts_with cask: "h4rn"`: Homebrew does not move a
+  cask to a new token, so an h4rn user runs `brew uninstall --cask h4rn` (not
+  `--zap`, which would delete the data rein carries over) and then
+  `brew install --cask rein`. The cask's caveats say so.
+- `aur/PKGBUILD` and `.SRCINFO` — `rein-bin`, which repackages the x86_64
+  `.deb` (desktop app plus bundled `reind`). x86_64 only.
 
 CI uploads the rendered directory and `packaging-manifests.tar.gz`. It never
 pushes to winget, Homebrew or AUR. To publish, copy the rendered files into a
@@ -484,7 +509,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 # Standalone daemon release binary + archive
-cargo build --release -p h4rn-daemon
+cargo build --release -p rein-daemon
 packaging/scripts/build-daemon-archives.sh x86_64-unknown-linux-gnu dist/daemon
 
 # Android release AAB/APK (needs JDK 21, Android SDK/NDK, Rust Android targets)
@@ -495,11 +520,11 @@ scripts/mobile-android.sh build-release
 scripts/mobile-android.sh build && scripts/mobile-android.sh test
 
 # Relay image, single platform (Docker Desktop's docker.exe works from WSL)
-docker.exe buildx build --platform linux/amd64 -f deploy/Dockerfile -t h4rn/connect:dev .
+docker.exe buildx build --platform linux/amd64 -f deploy/Dockerfile -t rein/connect:dev .
 
 # Chart and workflow syntax
-helm lint packaging/helm/h4rn-connect
-helm template h4rn packaging/helm/h4rn-connect \
+helm lint packaging/helm/rein-connect
+helm template rein packaging/helm/rein-connect \
   --set secrets.kek="$(openssl rand -base64 32)" \
   --set secrets.signingKey="$(openssl rand -base64 32)" \
   --set postgres.auth.password=test >/dev/null
@@ -519,17 +544,17 @@ iOS requires macOS plus Xcode.
 
 ## 8a. Suites that run only through scripts
 
-CI runs the Postgres-only `#[ignore]`d suites (`h4rn-connect` `postgres` and
+CI runs the Postgres-only `#[ignore]`d suites (`rein-connect` `postgres` and
 `skills`) in the `connect-postgres` job against a `postgres:16` service. No
 daemon test needs Postgres alone. These suites need a real OrbitID, which CI
 does not have, so they run only through scripts before a release:
 
 | Suite | Command |
 |---|---|
-| `h4rn-connect` `orbitid` (OIDC, device grant, issuer checks) | `./scripts/test-connect.sh --orbitid` |
-| `h4rn-daemon` `remote` (device-grant sign-in, pairing, relay) | `./scripts/test-remote.sh` |
+| `rein-connect` `orbitid` (OIDC, device grant, issuer checks) | `./scripts/test-connect.sh --orbitid` |
+| `rein-daemon` `remote` (device-grant sign-in, pairing, relay) | `./scripts/test-remote.sh` |
 
-Both need Docker and an OrbitID image (`H4RN_ORBITID_SOURCE`, default `$HOME/.t3/projects/orbitid`).
+Both need Docker and an OrbitID image (`REIN_ORBITID_SOURCE`, default `$HOME/.t3/projects/orbitid`).
 
 ## 9. Release checklist
 
@@ -548,7 +573,7 @@ Both need Docker and an OrbitID image (`H4RN_ORBITID_SOURCE`, default `$HOME/.t3
    `sha256sum -c` / `shasum -a 256 -c`, and verify `SHA256SUMS.sig` when the
    updater key is configured.
 7. Confirm the relay image manifest lists both architectures:
-   `docker buildx imagetools inspect ghcr.io/<owner>/h4rn-connect:<version>`.
+   `docker buildx imagetools inspect ghcr.io/<owner>/rein-connect:<version>`.
 8. Confirm `latest.json` points at this version if the updater is enabled, lists
    `darwin-aarch64`, `darwin-x86_64`, `windows-x86_64` and `linux-x86_64`, and
    that a previous install (including a universal macOS install) offers the

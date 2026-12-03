@@ -315,7 +315,7 @@ export function CommandPalette() {
           row: item("switchHarness"),
           synonyms: "switch harness provider model",
           icon: <ArrowLeftRightIcon aria-hidden />,
-          onSelect: () => close(() => window.dispatchEvent(new CustomEvent("h4rn:switch-harness"))),
+          onSelect: () => close(() => window.dispatchEvent(new CustomEvent("rein:switch-harness"))),
         }),
         // A chat has no repository, so no pull request to link.
         ...(current.chat

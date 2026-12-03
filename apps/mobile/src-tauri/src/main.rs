@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    h4rn_mobile_lib::run();
+    rein_mobile_lib::run();
 }

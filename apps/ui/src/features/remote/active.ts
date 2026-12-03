@@ -8,7 +8,7 @@
 
 import { kindForEndpoint, normalizeSecureUrl, type PathConfig } from "@/lib/client/secure";
 
-const ACTIVE_KEY = "h4rn.remote.active";
+const ACTIVE_KEY = "rein.remote.active";
 
 export type ActiveRemote = {
   connectUrl: string;
