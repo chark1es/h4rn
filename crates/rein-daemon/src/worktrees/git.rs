@@ -2628,14 +2628,15 @@ pub fn branch_exists(repo: &Path, branch: &str) -> bool {
 /// warning, not reported as a failure): a partial answer must never make a
 /// listed branch look deleted. Bounded by [`OBSERVATION_GIT_TIMEOUT`].
 pub fn rein_branches(repo: &Path) -> Result<HashSet<String>, String> {
+    // Branches a 1.x daemon created are listed too (ADR-066).
+    let legacy = format!("refs/heads/{}", rein_protocol::legacy::LEGACY_BRANCH_PREFIX);
     let (out, stderr) = run_capture_with_timeout(
         repo,
         [
             "for-each-ref",
             "--format=%(refname)",
             "refs/heads/rein/",
-            // Branches a 1.x daemon created (ADR-066).
-            "refs/heads/h4rn/",
+            legacy.as_str(),
         ],
         OBSERVATION_GIT_TIMEOUT,
     )?;

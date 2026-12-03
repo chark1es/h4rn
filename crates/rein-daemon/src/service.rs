@@ -93,18 +93,25 @@ fn bind_in(variables: Vec<(String, String)>) -> Option<String> {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.clone())
     };
-    find("REIN_BIND").or_else(|| find("H4RN_BIND"))
+    find("REIN_BIND").or_else(|| find(&legacy_env("REIN_BIND")))
+}
+
+/// The 1.x name of a `REIN_*` variable a 1.x unit, plist or task may set.
+fn legacy_env(name: &str) -> String {
+    rein_protocol::legacy::legacy_env_name(name).unwrap_or_else(|| name.to_owned())
 }
 
 /// The data directory a service environment names, `REIN_DATA_DIR` or 1.x's
 /// `H4RN_DATA_DIR`.
 fn data_dir_in(variables: &[(String, String)]) -> Option<PathBuf> {
-    ["REIN_DATA_DIR", "H4RN_DATA_DIR"].iter().find_map(|name| {
-        variables
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| PathBuf::from(value))
-    })
+    ["REIN_DATA_DIR".to_owned(), legacy_env("REIN_DATA_DIR")]
+        .iter()
+        .find_map(|name| {
+            variables
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| PathBuf::from(value))
+        })
 }
 /// The Task Scheduler names older releases used beside `task`: h4rn 1.x's
 /// per-account `h4rn-<user>` and the machine-wide `h4rn` before it (ADR-066).
@@ -1165,7 +1172,7 @@ pub(crate) fn systemd_target_from(
             Ok(output) if output.success => {
                 let text = output.text();
                 bind = parse_show_environment(&text, "REIN_BIND")
-                    .or_else(|| parse_show_environment(&text, "H4RN_BIND"));
+                    .or_else(|| parse_show_environment(&text, &legacy_env("REIN_BIND")));
             }
             _ => {
                 return RegisteredTarget::Unverified {
@@ -2678,13 +2685,15 @@ pub fn windows_bind_env_command() -> CommandSpec {
             "-ExecutionPolicy".to_owned(),
             "Bypass".to_owned(),
             "-Command".to_owned(),
-            "$u=[Environment]::GetEnvironmentVariable('REIN_BIND','User'); \
-             $m=[Environment]::GetEnvironmentVariable('REIN_BIND','Machine'); \
-             $lu=[Environment]::GetEnvironmentVariable('H4RN_BIND','User'); \
-             $lm=[Environment]::GetEnvironmentVariable('H4RN_BIND','Machine'); \
-             if ($u) { 'User=' + $u } elseif ($m) { 'Machine=' + $m } \
-             elseif ($lu) { 'User=' + $lu } elseif ($lm) { 'Machine=' + $lm } else { 'Unset' }"
-                .to_owned(),
+            format!(
+                "$u=[Environment]::GetEnvironmentVariable('REIN_BIND','User'); \
+                 $m=[Environment]::GetEnvironmentVariable('REIN_BIND','Machine'); \
+                 $lu=[Environment]::GetEnvironmentVariable('{legacy}','User'); \
+                 $lm=[Environment]::GetEnvironmentVariable('{legacy}','Machine'); \
+                 if ($u) {{ 'User=' + $u }} elseif ($m) {{ 'Machine=' + $m }} \
+                 elseif ($lu) {{ 'User=' + $lu }} elseif ($lm) {{ 'Machine=' + $lm }} else {{ 'Unset' }}",
+                legacy = legacy_env("REIN_BIND")
+            ),
         ],
     )
 }

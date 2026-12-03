@@ -9,10 +9,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TARGET");
     // `option_env!` reads these in the library; without this a rebuild in the
     // same target directory could keep a stale key or repository.
-    for (name, legacy) in [
+    // Their pre-rename names (ADR-066).
+    const LEGACY_NAMES: [(&str, &str); 2] = [
         ("REIN_UPDATER_PUBKEY", "H4RN_UPDATER_PUBKEY"),
         ("REIN_REPOSITORY", "H4RN_REPOSITORY"),
-    ] {
+    ];
+    for (name, legacy) in LEGACY_NAMES {
         println!("cargo:rerun-if-env-changed={name}");
         println!("cargo:rerun-if-env-changed={legacy}");
         // A build environment that still sets the pre-rename name (ADR-066)
