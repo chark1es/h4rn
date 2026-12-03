@@ -1764,6 +1764,42 @@ async fn push_devices_register_rotate_and_leave_with_the_session() {
             .await
             .unwrap();
     assert_eq!(platform, "ios");
+    // A 2.0 iPhone names its bundle id, which is its APNs topic; an app the
+    // relay does not serve is refused, since none of its alerts would arrive
+    // (ADR-066).
+    let (status, body) = send(
+        &state,
+        request(
+            Method::PUT,
+            "/v1/push/devices",
+            Some(&phone),
+            Some(serde_json::json!({
+                "device_id": phone.device.id.to_string(),
+                "token": token_three,
+                "platform": "ios",
+                "package_name": "com.example.other",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "push_app_unknown");
+    let (status, body) = send(
+        &state,
+        request(
+            Method::PUT,
+            "/v1/push/devices",
+            Some(&phone),
+            Some(serde_json::json!({
+                "device_id": phone.device.id.to_string(),
+                "token": token_three,
+                "platform": "ios",
+                "package_name": "dev.rein.app",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let (status, body) = send(
         &state,
         request(Method::GET, "/v1/push/status", Some(&phone), None),

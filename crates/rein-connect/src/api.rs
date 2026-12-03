@@ -1352,6 +1352,15 @@ async fn register_push_device(
             "an iOS token must be 64-200 hexadecimal characters",
         ));
     }
+    // An iPhone's bundle id is its APNs topic. One this relay does not serve
+    // would never get an alert, so it is refused now (ADR-066).
+    if platform == "ios" && state.config.apns_topic_for(package.as_deref()).is_none() {
+        return Err(AppError::bad_request_hint(
+            "push_app_unknown",
+            "this relay does not send alerts to that iPhone app",
+            "Add the app's bundle id to REIN_CONNECT_APNS_TOPICS.",
+        ));
+    }
     state
         .store
         .register_push_device(

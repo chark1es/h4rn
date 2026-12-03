@@ -87,10 +87,12 @@ second, empty database. A missed `REIN_PG_USER`/`REIN_PG_DATABASE` fails to conn
 same reason: Postgres only creates a role and database when its volume is empty.
 
 Phone pushes: Android devices keep the package name they registered with, so 1.x phones still
-get alerts as long as the Firebase project lists both `dev.h4rn.app` and `dev.rein.app`. The
-APNs topic is one per relay and its default is now `dev.rein.app`; a relay with 1.x iPhones that
-relied on the old default sets `REIN_CONNECT_APNS_TOPIC=dev.h4rn.app` until they move to the 2.0
-app.
+get alerts as long as the Firebase project lists both `dev.h4rn.app` and `dev.rein.app`. iPhones
+work the same way: a 2.0 iPhone registers its bundle id and gets alerts under that APNs topic, and
+a 1.x iPhone, which registers none, gets them under `REIN_CONNECT_APNS_TOPIC` (default
+`dev.h4rn.app`, as in 1.x). A relay that set `H4RN_CONNECT_APNS_TOPIC` for its own build keeps it,
+and adds the 2.0 build's bundle id to `REIN_CONNECT_APNS_TOPICS`. A 1.x relay sends every iPhone
+under its one topic, so 2.0 iPhones get alerts once the relay runs 2.0.
 
 A `RUST_LOG` that names `h4rn_connect` keeps working (the relay maps it to `rein_connect`),
 and an `./h4rn-connect.toml` file is still read when there is no `./rein-connect.toml`.
@@ -135,7 +137,8 @@ both, using the snake_case names shown below.
 | `REIN_CONNECT_APNS_KEY` | unset | APNs auth key (`.p8` PEM), or a path to that file. With the key id and team id it enables iOS push (ADR-052); any of the three unset means iOS push is off. |
 | `REIN_CONNECT_APNS_KEY_ID` | unset | Key ID of `REIN_CONNECT_APNS_KEY`. |
 | `REIN_CONNECT_APNS_TEAM_ID` | unset | Apple Developer team id that owns the key. |
-| `REIN_CONNECT_APNS_TOPIC` | `dev.rein.app` | APNs topic (the app's bundle id). |
+| `REIN_CONNECT_APNS_TOPIC` | `dev.h4rn.app` | APNs topic for an iPhone registration that names no app; only h4rn 1.x phones do (ADR-066). |
+| `REIN_CONNECT_APNS_TOPICS` | `dev.rein.app,dev.h4rn.app` | Bundle ids an iPhone may register with; each phone's alerts go out under its own as the APNs topic. `REIN_CONNECT_APNS_TOPIC` is always allowed. |
 | `REIN_CONNECT_APNS_URL` | `https://api.push.apple.com` | APNs base URL; tests point it at a mock, and a development build needs `https://api.sandbox.push.apple.com`. |
 | `REIN_CONNECT_PUSH_GROUP_WINDOW_MS` | `1000` | Window that groups simultaneous transitions into one alert. |
 | `REIN_CONNECT_PUSH_COMPLETION_MAX_AGE_SECS` | `120` | Finished work older than this never alerts. |

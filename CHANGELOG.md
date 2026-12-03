@@ -28,7 +28,8 @@ set up with h4rn carries over on its own (ADR-066):
   `REIN_PG_DATABASE` to `h4rn` (and, for docker compose, `COMPOSE_PROJECT_NAME=h4rn`); the compose
   files now read only `REIN_*` names. See "Upgrading an h4rn deployment" in docs/self-hosting.md.
 - **Phone.** The phone app is a new app, `dev.rein.app`: install it and pair again. A 1.3 phone app
-  cannot read rein's new `rein://` QR codes.
+  cannot read rein's new `rein://` QR codes. A 2.0 relay sends alerts to both the 1.3 and the 2.0 iPhone
+  app (each under its own APNs topic), and the 2.0 phone signs in through a 1.3 relay too.
 
 ### Added
 

@@ -66,6 +66,7 @@ pub struct ApnsClient {
     key: Option<ApnsKey>,
     endpoint: String,
     topic: String,
+    topics: Vec<String>,
     jwt: Mutex<Option<CachedJwt>>,
     /// How many provider tokens this client has signed.
     ///
@@ -122,6 +123,7 @@ impl ApnsClient {
             key,
             endpoint: config.apns_url.trim_end_matches('/').to_string(),
             topic: config.apns_topic.clone(),
+            topics: config.apns_topics.clone(),
             jwt: Mutex::new(None),
             signings: std::sync::atomic::AtomicU64::new(0),
         }
@@ -134,6 +136,7 @@ impl ApnsClient {
             key: None,
             endpoint: String::new(),
             topic: String::new(),
+            topics: Vec::new(),
             jwt: Mutex::new(None),
             signings: std::sync::atomic::AtomicU64::new(0),
         }
@@ -160,6 +163,37 @@ impl ApnsClient {
     /// means the token is gone; everything else is a failure that leaves the
     /// registration in place.
     pub async fn send(&self, token: &str, payload: &serde_json::Value) -> Result<(), SendError> {
+        self.send_with_topic(token, &self.topic, payload).await
+    }
+
+    /// Sends one alert to a phone whose registration named `bundle`.
+    ///
+    /// The bundle id is the APNs topic, so h4rn 1.x and rein phones are both
+    /// served by one relay (ADR-066). A bundle this relay does not allow is a
+    /// failure that leaves the registration in place.
+    pub async fn send_to_app(
+        &self,
+        token: &str,
+        bundle: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Result<(), SendError> {
+        if self.key.is_none() {
+            return Err(SendError::Disabled);
+        }
+        let Some(topic) = crate::config::apns_topic_for(&self.topic, &self.topics, bundle) else {
+            return Err(SendError::Failed(
+                "the phone's app is not in REIN_CONNECT_APNS_TOPICS".to_string(),
+            ));
+        };
+        self.send_with_topic(token, &topic, payload).await
+    }
+
+    async fn send_with_topic(
+        &self,
+        token: &str,
+        topic: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), SendError> {
         let Some(key) = &self.key else {
             return Err(SendError::Disabled);
         };
@@ -184,7 +218,7 @@ impl ApnsClient {
                 .http
                 .post(&url)
                 .header("authorization", format!("bearer {jwt}"))
-                .header("apns-topic", &self.topic)
+                .header("apns-topic", topic)
                 .header("apns-push-type", "alert")
                 .header("apns-priority", "10")
                 .header("apns-expiration", &expiration)

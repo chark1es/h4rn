@@ -257,9 +257,12 @@ to APNs itself with the operator's own auth key.
    When none of the three is set, iOS push is off and the relay starts normally.
    A partial set logs a warning naming all three variables, and a key that
    cannot be parsed logs an error; either way the relay still starts.
-   `REIN_CONNECT_APNS_TOPIC` defaults to `dev.rein.app`,
-   and `REIN_CONNECT_APNS_URL` defaults to `https://api.push.apple.com`; a
-   development build of the app must use
+   Each iPhone's alerts go out under the bundle id it registered with, which
+   must be in `REIN_CONNECT_APNS_TOPICS` (default `dev.rein.app,dev.h4rn.app`);
+   a registration that names none (h4rn 1.x phones) uses
+   `REIN_CONNECT_APNS_TOPIC` (default `dev.h4rn.app`). A build with its own
+   bundle id adds it to `REIN_CONNECT_APNS_TOPICS`. `REIN_CONNECT_APNS_URL`
+   defaults to `https://api.push.apple.com`; a development build of the app must use
    `REIN_CONNECT_APNS_URL=https://api.sandbox.push.apple.com` because Apple
    keeps the sandbox and production device sets separate.
 3. Restart `rein-connect`. The same `push_devices` migration records each

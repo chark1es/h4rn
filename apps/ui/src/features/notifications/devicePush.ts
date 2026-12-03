@@ -295,9 +295,10 @@ export async function registerDeviceAlerts(): Promise<void> {
     token,
     platform: platform ?? "android",
     appVersion: result.status.appVersion,
-    // Only Android has a package name; iOS delivery is addressed by the APNs
-    // topic on the relay.
-    ...(platform === "ios" ? {} : { packageName: PACKAGE_NAME }),
+    // Android's package name, or the iPhone's bundle id: the relay sends an
+    // iPhone's alerts under its bundle id as the APNs topic, so one relay
+    // serves this app and h4rn 1.x's (ADR-066).
+    packageName: PACKAGE_NAME,
   });
   // The switch, or the whole session, may have been turned off while the PUT
   // was in flight. A fresh registration must not revive a phone the person

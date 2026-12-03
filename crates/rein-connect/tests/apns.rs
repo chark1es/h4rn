@@ -293,3 +293,75 @@ async fn an_expired_provider_token_is_re_signed_once() {
         "the expired provider token was not re-signed"
     );
 }
+
+#[tokio::test]
+async fn one_relay_serves_the_h4rn_and_the_rein_iphone_app() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    // The relay's defaults: no REIN_CONNECT_APNS_TOPIC(S) set.
+    let config = Config {
+        public_base_url: "http://localhost:8787".to_string(),
+        database_url: "postgres://localhost/rein".to_string(),
+        kek: rein_connect::crypto::random_b64(32),
+        signing_key: Some(rein_connect::crypto::random_b64(32)),
+        allow_insecure: true,
+        apns_key: Some(key_pem()),
+        apns_key_id: Some("KEYID12345".to_string()),
+        apns_team_id: Some("TEAM123456".to_string()),
+        apns_url: server.uri(),
+        ..Config::default()
+    };
+    let client = ApnsClient::new(&config, reqwest::Client::new());
+    let payload = message().apns_payload();
+
+    // A 2.0 phone registered its bundle id; a 1.x phone registered none.
+    client
+        .send_to_app("rein-phone", Some("dev.rein.app"), &payload)
+        .await
+        .expect("rein phone");
+    client
+        .send_to_app("h4rn-phone", None, &payload)
+        .await
+        .expect("h4rn phone");
+    // An app this relay does not serve is never sent.
+    assert!(matches!(
+        client
+            .send_to_app("other-phone", Some("com.example.other"), &payload)
+            .await,
+        Err(SendError::Failed(_))
+    ));
+
+    let topics: Vec<(String, String)> = server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .map(|request| {
+            (
+                request.url.path().to_string(),
+                request
+                    .headers
+                    .get("apns-topic")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        topics,
+        vec![
+            (
+                "/3/device/rein-phone".to_string(),
+                "dev.rein.app".to_string()
+            ),
+            (
+                "/3/device/h4rn-phone".to_string(),
+                "dev.h4rn.app".to_string()
+            ),
+        ]
+    );
+}

@@ -227,8 +227,14 @@ pub struct Config {
     /// Apple Developer team id that owns the key
     /// (`REIN_CONNECT_APNS_TEAM_ID`).
     pub apns_team_id: Option<String>,
-    /// APNs topic: the iOS bundle id (`REIN_CONNECT_APNS_TOPIC`).
+    /// APNs topic for an iOS registration that names no app
+    /// (`REIN_CONNECT_APNS_TOPIC`). Only h4rn 1.x phones register without
+    /// one, so the default is the 1.x bundle id (ADR-066).
     pub apns_topic: String,
+    /// Bundle ids an iOS registration may name; each is sent as that phone's
+    /// APNs topic (`REIN_CONNECT_APNS_TOPICS`, comma-separated).
+    /// [`Config::apns_topic`] is always allowed too.
+    pub apns_topics: Vec<String>,
     /// Base URL for APNs. Tests point this at a mock server, and a development
     /// build must use the sandbox host.
     pub apns_url: String,
@@ -273,7 +279,8 @@ impl Default for Config {
             apns_key: None,
             apns_key_id: None,
             apns_team_id: None,
-            apns_topic: "dev.rein.app".to_string(),
+            apns_topic: LEGACY_APNS_TOPIC.to_string(),
+            apns_topics: vec![APNS_TOPIC.to_string(), LEGACY_APNS_TOPIC.to_string()],
             apns_url: "https://api.push.apple.com".to_string(),
             push_group_window_ms: 1_000,
             push_completion_max_age_secs: 120,
@@ -312,6 +319,7 @@ impl fmt::Debug for Config {
             .field("apns_key_id", &self.apns_key_id)
             .field("apns_team_id", &self.apns_team_id)
             .field("apns_topic", &self.apns_topic)
+            .field("apns_topics", &self.apns_topics)
             .field("apns_url", &self.apns_url)
             .field("guest_answer_timeout_secs", &self.guest_answer_timeout_secs)
             .finish()
@@ -321,7 +329,32 @@ impl fmt::Debug for Config {
 /// The working-directory config file name before the rename (ADR-066).
 const LEGACY_CONFIG_FILE: &str = "h4rn-connect.toml";
 
+/// The rein iPhone app's bundle id, and so its APNs topic.
+pub const APNS_TOPIC: &str = "dev.rein.app";
+
+/// h4rn 1.x's iPhone app bundle id (ADR-066). Its registrations name no app,
+/// so they are sent under [`Config::apns_topic`], which defaults to this.
+pub const LEGACY_APNS_TOPIC: &str = "dev.h4rn.app";
+
+/// The APNs topic for one iOS registration: the bundle id it named when that
+/// is allowed, `default` when it named none, and `None` for any other app.
+pub fn apns_topic_for(default: &str, allowed: &[String], bundle: Option<&str>) -> Option<String> {
+    match bundle.map(str::trim).filter(|bundle| !bundle.is_empty()) {
+        None => Some(default.to_string()),
+        Some(bundle) if bundle == default || allowed.iter().any(|topic| topic == bundle) => {
+            Some(bundle.to_string())
+        }
+        Some(_) => None,
+    }
+}
+
 impl Config {
+    /// The APNs topic an iOS registration naming `bundle` is sent under, or
+    /// `None` when this relay does not serve that app.
+    pub fn apns_topic_for(&self, bundle: Option<&str>) -> Option<String> {
+        apns_topic_for(&self.apns_topic, &self.apns_topics, bundle)
+    }
+
     /// Loads configuration from an explicit TOML path, `REIN_CONNECT_CONFIG`,
     /// `./rein-connect.toml` when present, and environment overrides.
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
@@ -463,6 +496,9 @@ impl Config {
         }
         if let Some(value) = env("REIN_CONNECT_APNS_TOPIC") {
             self.apns_topic = value;
+        }
+        if let Some(value) = env("REIN_CONNECT_APNS_TOPICS") {
+            self.apns_topics = split_list(&value);
         }
         if let Some(value) = env("REIN_CONNECT_APNS_URL") {
             self.apns_url = value;
@@ -849,5 +885,42 @@ mod tests {
         assert!(!provider.allows_redirect("rein://elsewhere", base));
         provider.redirect_uris = vec!["rein://callback".to_string()];
         assert!(provider.allows_redirect("h4rn://callback", base));
+    }
+
+    #[test]
+    fn each_iphone_app_gets_its_own_apns_topic() {
+        let config = Config::default();
+        // A 2.0 phone names its bundle id; a 1.x phone names none.
+        assert_eq!(
+            config.apns_topic_for(Some("dev.rein.app")).as_deref(),
+            Some("dev.rein.app")
+        );
+        assert_eq!(
+            config.apns_topic_for(Some("dev.h4rn.app")).as_deref(),
+            Some("dev.h4rn.app")
+        );
+        assert_eq!(config.apns_topic_for(None).as_deref(), Some("dev.h4rn.app"));
+        assert_eq!(
+            config.apns_topic_for(Some("  ")).as_deref(),
+            Some("dev.h4rn.app")
+        );
+        // Anything else is not this relay's app.
+        assert_eq!(config.apns_topic_for(Some("com.example.other")), None);
+
+        // An operator's own build: its topic is the default and always allowed.
+        let custom = Config {
+            apns_topic: "com.example.rein".to_string(),
+            apns_topics: Vec::new(),
+            ..Config::default()
+        };
+        assert_eq!(
+            custom.apns_topic_for(Some("com.example.rein")).as_deref(),
+            Some("com.example.rein")
+        );
+        assert_eq!(custom.apns_topic_for(Some("dev.rein.app")), None);
+        assert_eq!(
+            custom.apns_topic_for(None).as_deref(),
+            Some("com.example.rein")
+        );
     }
 }

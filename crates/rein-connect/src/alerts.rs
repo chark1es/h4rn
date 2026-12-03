@@ -802,7 +802,11 @@ impl AlertService {
         };
         let result = match platform {
             PushPlatform::Android => self.fcm.send(&message).await,
-            PushPlatform::Ios => self.apns.send(message.token, &message.apns_payload()).await,
+            PushPlatform::Ios => {
+                self.apns
+                    .send_to_app(message.token, message.package_name, &message.apns_payload())
+                    .await
+            }
         };
         match result {
             Ok(()) => {}
