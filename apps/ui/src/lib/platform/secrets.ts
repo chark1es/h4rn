@@ -58,6 +58,14 @@ type SecretResponse = { value: string | null } | null;
 
 export type SecretShell = "mobile" | "desktop" | "web";
 
+/**
+ * How long start and sign-out wait on 1.x's `h4rn-secrets` database. A 1.3
+ * tab still open on the same origin, or a deletion queued behind one, can hold
+ * an open of it indefinitely; the app must start and sign out regardless.
+ */
+const LEGACY_DB_TIMEOUT_MS = 1500;
+let legacyTimeoutMs = LEGACY_DB_TIMEOUT_MS;
+
 const memory = new Map<string, string>();
 let prepared: Promise<void> | null = null;
 let webDb: Promise<IDBDatabase | null> | null = null;
@@ -140,6 +148,12 @@ export function resetSecretStoreForTests(): void {
   prepared = null;
   webDb = null;
   webKey = null;
+  legacyTimeoutMs = LEGACY_DB_TIMEOUT_MS;
+}
+
+/** Shortens the wait on 1.x's database so tests of a stuck one run fast. */
+export function setLegacyDatabaseTimeoutForTests(ms: number): void {
+  legacyTimeoutMs = ms;
 }
 
 async function loadAll(): Promise<void> {
@@ -322,12 +336,12 @@ async function erase(key: string): Promise<void> {
 /**
  * Removes every 1.x copy of a web secret that is being cleared on purpose.
  *
- * While `h4rn-secrets` survives a failed move (`migrateLegacyWebSecrets`), it
- * still holds the old record, and the next start would carry it over again: a
- * sign-out would come back on reload. So the legacy record goes too, along with
- * any `h4rn.*` / `rein.*` copy left in Web Storage. If the legacy record cannot
- * be deleted, its name is written to a tombstone list that the move honours
- * (ADR-066).
+ * While `h4rn-secrets` still holds the old record, the next start would carry
+ * it over again: a sign-out would come back on reload. So the legacy record
+ * goes too, along with any `h4rn.*` / `rein.*` copy left in Web Storage. The
+ * name goes on a tombstone list first, which the move honours, and comes off
+ * only once the record's delete has committed; a legacy database that is slow
+ * or stuck therefore never holds up the sign-out (ADR-066).
  */
 async function eraseLegacyWebCopies(key: string): Promise<void> {
   const oldName = legacyKey(key);
@@ -342,20 +356,60 @@ async function eraseLegacyWebCopies(key: string): Promise<void> {
       }
     }
   }
-  if (!(await legacyWebDatabaseExists())) return;
+  if (typeof indexedDB === "undefined") return;
+  addTombstone(oldName);
+  await withDeadline(async () => {
+    if (await deleteLegacyRecords([oldName])) removeTombstones([oldName]);
+  }, undefined);
+}
+
+/**
+ * Deletes `names` from 1.x's database in one transaction. True once that
+ * transaction committed, or when there is no such database; false when it
+ * could not be opened or changed.
+ */
+async function deleteLegacyRecords(names: Iterable<string>): Promise<boolean> {
   try {
-    const legacy = await openSecretDatabase(LEGACY_SECRET_DB);
-    if (!legacy) throw new Error(i18n.t("shell:secureStorage.unavailable"));
+    if (!(await legacyWebDatabaseExists())) return true;
+    const legacy = await openSecretDatabase(LEGACY_SECRET_DB, legacyTimeoutMs);
+    if (!legacy) return false;
     try {
       const transaction = legacy.transaction(RECORD_STORE, "readwrite");
-      transaction.objectStore(RECORD_STORE).delete(oldName);
+      const store = transaction.objectStore(RECORD_STORE);
+      for (const name of names) store.delete(name);
       await transactionDone(transaction);
+      return true;
     } finally {
       legacy.close();
     }
   } catch {
-    addTombstone(oldName);
+    return false;
   }
+}
+
+/**
+ * Runs `work` for at most the legacy wait, then returns `fallback` whether or
+ * not it finished. `live()` turns false at the deadline, so work that is still
+ * running stops before it changes anything else.
+ */
+function withDeadline<T>(work: (live: () => boolean) => Promise<T>, fallback: T): Promise<T> {
+  let expired = false;
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => {
+      expired = true;
+      resolve(fallback);
+    }, legacyTimeoutMs);
+    work(() => !expired).then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
 }
 
 /**
@@ -365,6 +419,7 @@ async function eraseLegacyWebCopies(key: string): Promise<void> {
 const TOMBSTONE_KEY = "rein.secrets.cleared-legacy";
 
 function readTombstones(): Set<string> {
+  if (typeof window === "undefined") return new Set();
   try {
     const raw = window.localStorage.getItem(TOMBSTONE_KEY);
     const parsed: unknown = raw === null ? [] : JSON.parse(raw);
@@ -375,6 +430,7 @@ function readTombstones(): Set<string> {
 }
 
 function addTombstone(oldName: string): void {
+  if (typeof window === "undefined") return;
   try {
     const names = readTombstones();
     names.add(oldName);
@@ -384,11 +440,18 @@ function addTombstone(oldName: string): void {
   }
 }
 
-function clearTombstones(): void {
+/** Drops `done` from the tombstone list; names added meanwhile stay. */
+function removeTombstones(done: Iterable<string>): void {
   try {
-    window.localStorage.removeItem(TOMBSTONE_KEY);
+    const names = readTombstones();
+    for (const name of done) names.delete(name);
+    if (names.size === 0) {
+      window.localStorage.removeItem(TOMBSTONE_KEY);
+    } else {
+      window.localStorage.setItem(TOMBSTONE_KEY, JSON.stringify([...names]));
+    }
   } catch {
-    // Ignore.
+    // Ignore: the list is retried on the next start.
   }
 }
 
@@ -504,12 +567,29 @@ function openWebDatabase(): Promise<IDBDatabase | null> {
   return webDb;
 }
 
-function openSecretDatabase(name: string): Promise<IDBDatabase | null> {
+/**
+ * Opens one secret database, or resolves null when it cannot be opened. With
+ * `timeoutMs`, gives up after that long. A connection that arrives after the
+ * caller gave up (timed out or blocked) is closed at once, so it never holds
+ * up another tab's upgrade or deletion.
+ */
+function openSecretDatabase(name: string, timeoutMs?: number): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
     if (typeof indexedDB === "undefined") {
       resolve(null);
       return;
     }
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (database: IDBDatabase | null) => {
+      if (settled) {
+        database?.close();
+        return;
+      }
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(database);
+    };
     try {
       const request = indexedDB.open(name, DB_VERSION);
       request.onupgradeneeded = () => {
@@ -521,11 +601,12 @@ function openSecretDatabase(name: string): Promise<IDBDatabase | null> {
           database.createObjectStore(META_STORE, { keyPath: "id" });
         }
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
-      request.onblocked = () => resolve(null);
+      request.onsuccess = () => settle(request.result);
+      request.onerror = () => settle(null);
+      request.onblocked = () => settle(null);
+      if (timeoutMs !== undefined) timer = setTimeout(() => settle(null), timeoutMs);
     } catch {
-      resolve(null);
+      settle(null);
     }
   });
 }
@@ -594,20 +675,16 @@ async function loadWebSecrets(): Promise<void> {
   if (!database) return;
   const key = await wrappingKey(database);
   if (!key) return;
-  for (const [name, value] of (await decryptAll(database, key)).values) memory.set(name, value);
+  for (const [name, value] of await decryptAll(database, key)) memory.set(name, value);
 }
 
 /**
- * Every record in one secret database that `key` can open, and whether all of
- * them could be read. `complete` is false when the store could not be read or
- * any record failed to decrypt.
+ * Every record in one secret database that `key` can open. A record that
+ * fails to decrypt is skipped (and so stays where it is); a store that cannot
+ * be read yields nothing.
  */
-async function decryptAll(
-  database: IDBDatabase,
-  key: CryptoKey,
-): Promise<{ values: Map<string, string>; complete: boolean }> {
+async function decryptAll(database: IDBDatabase, key: CryptoKey): Promise<Map<string, string>> {
   const values = new Map<string, string>();
-  let complete = true;
   try {
     const transaction = database.transaction(RECORD_STORE, "readonly");
     const records = await requestResult<StoredRecord[]>(
@@ -624,77 +701,81 @@ async function decryptAll(
           key,
           record.data,
         );
-        if (plaintext) {
-          values.set(record.key, new TextDecoder().decode(plaintext));
-        } else {
-          complete = false;
-        }
+        if (plaintext) values.set(record.key, new TextDecoder().decode(plaintext));
       } catch {
         // A record from another key (for example after a profile reset) is
         // skipped rather than failing the whole store.
-        complete = false;
       }
     }
   } catch {
     // An unavailable database degrades to memory for this page load.
-    complete = false;
   }
-  return { values, complete };
-}
-
-/** How many records one secret database holds; throws when it cannot be read. */
-async function countRecords(database: IDBDatabase): Promise<number> {
-  const transaction = database.transaction(RECORD_STORE, "readonly");
-  return requestResult<number>(transaction.objectStore(RECORD_STORE).count());
+  return values;
 }
 
 /**
  * Carries the web secrets 1.x kept in its own `h4rn-secrets` database over
  * (ADR-066): each `h4rn.*` record is stored under its `rein.*` name unless
- * one exists. The old database is deleted only when every record was read and
- * decrypted and every copy was committed to the rein database; otherwise it
- * stays for the next start, and this page load still uses what it read.
+ * one exists, and deleted from `h4rn-secrets` only after that copy committed.
+ * A record that could not be read or copied stays for the next start, and
+ * this page load still uses what it read.
+ *
+ * Records are deleted one by one and the emptied database is left in place:
+ * deleting a whole database waits for every 1.3 tab that still has it open,
+ * and every later open of it queues behind that wait. Every step is bounded
+ * by the legacy wait, so the app starts whatever state the database is in.
  */
 async function migrateLegacyWebSecrets(): Promise<void> {
   if (typeof indexedDB === "undefined") return;
+  await withDeadline(moveLegacyWebSecrets, undefined);
+}
+
+async function moveLegacyWebSecrets(live: () => boolean): Promise<void> {
+  // Secrets the person cleared while their 1.x record could not be deleted.
+  const cleared = readTombstones();
   try {
     // Opening a database that does not exist would create it.
-    if (!(await legacyWebDatabaseExists())) return;
-    const legacy = await openSecretDatabase(LEGACY_SECRET_DB);
+    if (!(await legacyWebDatabaseExists())) {
+      // Nothing is left that a tombstone could keep from coming back.
+      if (cleared.size > 0) removeTombstones(cleared);
+      return;
+    }
+    const legacy = await openSecretDatabase(LEGACY_SECRET_DB, legacyTimeoutMs);
     if (!legacy) return;
-    let records: Map<string, string>;
-    let complete: boolean;
     try {
       const key = await readWrappingKey(legacy);
-      if (key) {
-        ({ values: records, complete } = await decryptAll(legacy, key));
-      } else {
-        // Without its key nothing can be read; an empty store has nothing to lose.
-        records = new Map();
-        complete = (await countRecords(legacy)) === 0;
+      // Without its key nothing can be read; the records stay.
+      const records = key ? await decryptAll(legacy, key) : new Map<string, string>();
+      // Legacy names whose value is safely elsewhere, or that were cleared.
+      const done = new Set(cleared);
+      for (const [oldName, value] of records) {
+        if (!live()) return;
+        const name = currentKey(oldName);
+        if (name === null || done.has(oldName)) continue;
+        // A rein record loaded from the rein database is already durable.
+        if (memory.has(name)) {
+          done.add(oldName);
+          continue;
+        }
+        memory.set(name, value);
+        try {
+          await writeWebSecret(name, value);
+          done.add(oldName);
+        } catch {
+          // Stays in h4rn-secrets for the next start.
+        }
       }
+      if (done.size === 0 || !live()) return;
+      const transaction = legacy.transaction(RECORD_STORE, "readwrite");
+      const store = transaction.objectStore(RECORD_STORE);
+      for (const name of done) store.delete(name);
+      await transactionDone(transaction);
+      removeTombstones(cleared);
     } finally {
       legacy.close();
     }
-    // Secrets the person cleared while this database could not be changed.
-    const cleared = typeof window === "undefined" ? new Set<string>() : readTombstones();
-    for (const [oldName, value] of records) {
-      const name = currentKey(oldName);
-      // A rein record loaded from the rein database is already durable.
-      if (name === null || memory.has(name) || cleared.has(oldName)) continue;
-      memory.set(name, value);
-      try {
-        await writeWebSecret(name, value);
-      } catch {
-        complete = false;
-      }
-    }
-    if (complete) {
-      indexedDB.deleteDatabase(LEGACY_SECRET_DB);
-      if (typeof window !== "undefined") clearTombstones();
-    }
   } catch {
-    // The legacy store stays for the next start.
+    // What could not be deleted stays, with its tombstones, for the next start.
   }
 }
 

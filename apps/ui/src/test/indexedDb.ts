@@ -6,6 +6,13 @@
  * and fires events asynchronously, like a browser does. `failWrites` makes
  * every write to one database's store fail, so a test can stand in for a
  * quota error or a blocked profile.
+ *
+ * `holdConnection` stands in for another tab (an h4rn 1.3 tab) that keeps a
+ * connection open and ignores `versionchange`. While one is held, a
+ * `deleteDatabase` of that name fires `blocked` and stays queued, and every
+ * later `open` of the name waits behind it without firing any event, as the
+ * IndexedDB connection queue does. Releasing the hold lets the delete finish
+ * and then the queued opens.
  */
 
 type Row = Record<string, unknown>;
@@ -17,12 +24,13 @@ type FakeDatabase = { stores: Map<string, FakeStore> };
 type Handlers = {
   onsuccess: (() => void) | null;
   onerror: (() => void) | null;
+  onblocked: (() => void) | null;
   result: unknown;
   error: Error | null;
 };
 
 function request(): Handlers {
-  return { onsuccess: null, onerror: null, result: undefined, error: null };
+  return { onsuccess: null, onerror: null, onblocked: null, result: undefined, error: null };
 }
 
 export type FakeIndexedDb = {
@@ -30,15 +38,32 @@ export type FakeIndexedDb = {
   databases: Map<string, FakeDatabase>;
   /** Makes writes to `store` in database `name` fail from now on. */
   failWrites(name: string, store: string): void;
+  /** Lets writes to `store` in database `name` succeed again. */
+  allowWrites(name: string, store: string): void;
   /** The rows of one store, or undefined when the database or store is missing. */
   rows(name: string, store: string): Map<unknown, Row> | undefined;
+  /** Keeps a connection to `name` open, like another tab; returns its release. */
+  holdConnection(name: string): () => void;
+  /** Connections to `name` opened through the factory and not yet closed. */
+  openConnections(name: string): number;
+  /** How many `deleteDatabase` calls the factory received. */
+  deleteCalls(): number;
 };
 
 export function fakeIndexedDb(): FakeIndexedDb {
   const databases = new Map<string, FakeDatabase>();
   const failing = new Set<string>();
+  const held = new Map<string, number>();
+  const open = new Map<string, number>();
+  /** Per name: a queued delete, and the opens waiting behind it. */
+  const queued = new Map<string, Array<() => void>>();
+  let deletes = 0;
+
+  const bump = (counts: Map<string, number>, name: string, by: number) =>
+    counts.set(name, (counts.get(name) ?? 0) + by);
 
   function connection(name: string, database: FakeDatabase): IDBDatabase {
+    let closed = false;
     const transaction = (storeName: string, mode: IDBTransactionMode) => {
       const pending: Array<() => void> = [];
       const tx = {
@@ -98,38 +123,83 @@ export function fakeIndexedDb(): FakeIndexedDb {
         database.stores.set(store, { keyPath: options.keyPath, rows: new Map() });
       },
       transaction,
-      close: () => undefined,
+      close: () => {
+        if (closed) return;
+        closed = true;
+        bump(open, name, -1);
+      },
     } as unknown as IDBDatabase;
+  }
+
+  function finishOpen(name: string, req: Handlers & { onupgradeneeded: (() => void) | null }) {
+    let database = databases.get(name);
+    const created = database === undefined;
+    if (!database) {
+      database = { stores: new Map() };
+      databases.set(name, database);
+    }
+    bump(open, name, 1);
+    req.result = connection(name, database);
+    if (created) req.onupgradeneeded?.();
+    req.onsuccess?.();
   }
 
   const factory = {
     open(name: string) {
       const req = request() as Handlers & { onupgradeneeded: (() => void) | null };
       req.onupgradeneeded = null;
-      setTimeout(() => {
-        let database = databases.get(name);
-        const created = database === undefined;
-        if (!database) {
-          database = { stores: new Map() };
-          databases.set(name, database);
-        }
-        req.result = connection(name, database);
-        if (created) req.onupgradeneeded?.();
-        req.onsuccess?.();
-      }, 0);
+      const waiting = queued.get(name);
+      if (waiting) {
+        // Behind a queued delete: no event fires until it finishes.
+        waiting.push(() => finishOpen(name, req));
+      } else {
+        setTimeout(() => finishOpen(name, req), 0);
+      }
       return req;
     },
     databases: async () => [...databases.keys()].map((name) => ({ name, version: 1 })),
     deleteDatabase(name: string) {
+      deletes += 1;
+      const req = request();
+      if ((held.get(name) ?? 0) > 0) {
+        queued.set(name, []);
+        setTimeout(() => req.onblocked?.(), 0);
+        return req;
+      }
       databases.delete(name);
-      return request();
+      setTimeout(() => req.onsuccess?.(), 0);
+      return req;
     },
   } as unknown as IDBFactory;
+
+  function release(name: string) {
+    bump(held, name, -1);
+    if ((held.get(name) ?? 0) > 0) return;
+    const waiting = queued.get(name);
+    if (!waiting) return;
+    queued.delete(name);
+    databases.delete(name);
+    setTimeout(() => {
+      for (const next of waiting) next();
+    }, 0);
+  }
 
   return {
     factory,
     databases,
     failWrites: (name, store) => failing.add(`${name}/${store}`),
+    allowWrites: (name, store) => failing.delete(`${name}/${store}`),
     rows: (name, store) => databases.get(name)?.stores.get(store)?.rows,
+    holdConnection(name) {
+      bump(held, name, 1);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        release(name);
+      };
+    },
+    openConnections: (name) => open.get(name) ?? 0,
+    deleteCalls: () => deletes,
   };
 }

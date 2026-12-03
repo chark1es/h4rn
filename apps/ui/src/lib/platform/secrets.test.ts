@@ -5,6 +5,7 @@ import {
   peekSecret,
   prepareSecrets,
   resetSecretStoreForTests,
+  setLegacyDatabaseTimeoutForTests,
   setSecret,
 } from "./secrets";
 
@@ -243,7 +244,9 @@ describe("browser secrets h4rn 1.x stored", () => {
     vi.restoreAllMocks();
   });
 
-  it("moves every record to rein-secrets and then deletes h4rn-secrets", async () => {
+  const legacyRecords = () => [...(idb.rows("h4rn-secrets", "records")?.keys() ?? [])].sort();
+
+  it("moves every record to rein-secrets and then deletes it from h4rn-secrets", async () => {
     await seedLegacyWebStore(idb, {
       "h4rn.secure.identity": "legacy-identity",
       "h4rn.remote.credentials": "legacy-refresh",
@@ -255,7 +258,11 @@ describe("browser secrets h4rn 1.x stored", () => {
       "rein.remote.credentials",
       "rein.secure.identity",
     ]);
-    expect(idb.databases.has("h4rn-secrets")).toBe(false);
+    // Record by record: the emptied database stays, and nothing deletes it
+    // (that would wait for every open 1.3 tab).
+    expect(legacyRecords()).toEqual([]);
+    expect(idb.deleteCalls()).toBe(0);
+    expect(idb.openConnections("h4rn-secrets")).toBe(0);
 
     // The copies are durable: a fresh page load reads them back.
     resetSecretStoreForTests();
@@ -269,11 +276,10 @@ describe("browser secrets h4rn 1.x stored", () => {
     await prepareSecrets();
     // This page load still works from memory, and the only durable copy stays.
     expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
-    expect(idb.databases.has("h4rn-secrets")).toBe(true);
-    expect(idb.rows("h4rn-secrets", "records")?.size).toBe(1);
+    expect(legacyRecords()).toEqual(["h4rn.secure.identity"]);
   });
 
-  it("keeps h4rn-secrets when one record cannot be decrypted", async () => {
+  it("keeps a record that cannot be decrypted and moves the rest", async () => {
     await seedLegacyWebStore(
       idb,
       { "h4rn.secure.identity": "legacy-identity", "h4rn.remote.credentials": "unreadable" },
@@ -283,7 +289,7 @@ describe("browser secrets h4rn 1.x stored", () => {
     expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
     expect(peekSecret("rein.remote.credentials")).toBeNull();
     expect(idb.rows("rein-secrets", "records")?.has("rein.secure.identity")).toBe(true);
-    expect(idb.databases.has("h4rn-secrets")).toBe(true);
+    expect(legacyRecords()).toEqual(["h4rn.remote.credentials"]);
   });
 
   it("keeps h4rn-secrets when its records cannot be read without a key", async () => {
@@ -294,7 +300,7 @@ describe("browser secrets h4rn 1.x stored", () => {
     );
     await prepareSecrets();
     expect(peekSecret("rein.secure.identity")).toBeNull();
-    expect(idb.databases.has("h4rn-secrets")).toBe(true);
+    expect(legacyRecords()).toEqual(["h4rn.secure.identity"]);
   });
 
   it("keeps h4rn-secrets when a rein write fails", async () => {
@@ -303,20 +309,20 @@ describe("browser secrets h4rn 1.x stored", () => {
     await prepareSecrets();
     expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
     expect(idb.rows("rein-secrets", "records")?.size ?? 0).toBe(0);
-    expect(idb.databases.has("h4rn-secrets")).toBe(true);
+    expect(legacyRecords()).toEqual(["h4rn.secure.identity"]);
   });
 
   it("finishes the move on a later start once writes succeed", async () => {
     await seedLegacyWebStore(idb, { "h4rn.secure.identity": "legacy-identity" });
     vi.spyOn(crypto.subtle, "generateKey").mockRejectedValueOnce(new Error("denied"));
     await prepareSecrets();
-    expect(idb.databases.has("h4rn-secrets")).toBe(true);
+    expect(legacyRecords()).toEqual(["h4rn.secure.identity"]);
 
     resetSecretStoreForTests();
     await prepareSecrets();
     expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
     expect(idb.rows("rein-secrets", "records")?.has("rein.secure.identity")).toBe(true);
-    expect(idb.databases.has("h4rn-secrets")).toBe(false);
+    expect(legacyRecords()).toEqual([]);
   });
 
   it("a sign-out after a failed move stays signed out on reload", async () => {
@@ -328,20 +334,22 @@ describe("browser secrets h4rn 1.x stored", () => {
     vi.spyOn(crypto.subtle, "generateKey").mockRejectedValueOnce(new Error("denied"));
     await prepareSecrets();
     expect(peekSecret("rein.remote.credentials")).toBe("legacy-refresh");
-    expect(idb.databases.has("h4rn-secrets")).toBe(true);
+    expect(legacyRecords()).toEqual(["h4rn.remote.credentials", "h4rn.secure.identity"]);
 
     await deleteSecret("rein.remote.credentials");
-    expect(idb.rows("h4rn-secrets", "records")?.has("h4rn.remote.credentials")).toBe(false);
+    expect(legacyRecords()).toEqual(["h4rn.secure.identity"]);
+    // The delete committed, so no tombstone is left.
+    expect(window.localStorage.getItem("rein.secrets.cleared-legacy")).toBeNull();
 
     resetSecretStoreForTests();
     await prepareSecrets();
     expect(peekSecret("rein.remote.credentials")).toBeNull();
     // Other secrets still carry over.
     expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
-    expect(idb.databases.has("h4rn-secrets")).toBe(false);
+    expect(legacyRecords()).toEqual([]);
   });
 
-  it("a sign-out the legacy store refuses is remembered and honoured on reload", async () => {
+  it("a sign-out the legacy store refuses is remembered until a later start deletes it", async () => {
     await seedLegacyWebStore(idb, {
       "h4rn.remote.credentials": "legacy-refresh",
       "h4rn.secure.identity": "legacy-identity",
@@ -352,19 +360,100 @@ describe("browser secrets h4rn 1.x stored", () => {
 
     await deleteSecret("rein.remote.credentials");
     // The record could not be deleted, so its name is remembered instead.
-    expect(idb.rows("h4rn-secrets", "records")?.has("h4rn.remote.credentials")).toBe(true);
-    expect(window.localStorage.getItem("rein.secrets.cleared-legacy")).toBe(
-      JSON.stringify(["h4rn.remote.credentials"]),
-    );
+    expect(legacyRecords()).toContain("h4rn.remote.credentials");
+    const tombstones = () => window.localStorage.getItem("rein.secrets.cleared-legacy");
+    expect(tombstones()).toBe(JSON.stringify(["h4rn.remote.credentials"]));
 
+    // h4rn-secrets still refuses deletes: the tombstone stays and is honoured.
     resetSecretStoreForTests();
     await prepareSecrets();
     expect(peekSecret("rein.remote.credentials")).toBeNull();
     expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
     expect(idb.rows("rein-secrets", "records")?.has("rein.remote.credentials")).toBe(false);
-    // Once the move finishes, the old database and the list are gone.
-    expect(idb.databases.has("h4rn-secrets")).toBe(false);
-    expect(window.localStorage.getItem("rein.secrets.cleared-legacy")).toBeNull();
+    expect(legacyRecords()).toContain("h4rn.remote.credentials");
+    expect(tombstones()).toBe(JSON.stringify(["h4rn.remote.credentials"]));
+
+    // Once the delete goes through, the record and the tombstone are gone.
+    idb.allowWrites("h4rn-secrets", "records");
+    resetSecretStoreForTests();
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBeNull();
+    expect(legacyRecords()).toEqual([]);
+    expect(tombstones()).toBeNull();
+  });
+
+  it("an open 1.3 tab does not hold up the move or a sign-out", async () => {
+    await seedLegacyWebStore(idb, {
+      "h4rn.remote.credentials": "legacy-refresh",
+      "h4rn.secure.identity": "legacy-identity",
+    });
+    // The 1.3 tab keeps its connection and ignores versionchange.
+    const release = idb.holdConnection("h4rn-secrets");
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBe("legacy-refresh");
+    expect(legacyRecords()).toEqual([]);
+    expect(idb.deleteCalls()).toBe(0);
+
+    await deleteSecret("rein.remote.credentials");
+    resetSecretStoreForTests();
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBeNull();
+    expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
+    release();
+  });
+
+  it("a blocked delete of h4rn-secrets cannot stall start or sign-out", async () => {
+    setLegacyDatabaseTimeoutForTests(50);
+    await seedLegacyWebStore(idb, { "h4rn.secure.identity": "legacy-identity" });
+    await prepareSecrets();
+    await setSecret("rein.remote.credentials", "current-refresh");
+    expect(legacyRecords()).toEqual([]);
+    // A record a 1.3 tab wrote afterwards, then a whole-database delete (from
+    // an earlier build, or another tab) that the 1.3 tab's connection blocks.
+    await seedLegacyWebStore(idb, { "h4rn.remote.credentials": "stale-refresh" });
+    const release = idb.holdConnection("h4rn-secrets");
+    let blocked = false;
+    const deletion = indexedDB.deleteDatabase("h4rn-secrets");
+    deletion.onblocked = () => {
+      blocked = true;
+    };
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(blocked).toBe(true);
+
+    // Every open of h4rn-secrets now waits behind the delete: start finishes anyway.
+    resetSecretStoreForTests();
+    setLegacyDatabaseTimeoutForTests(50);
+    await prepareSecrets();
+    expect(peekSecret("rein.secure.identity")).toBe("legacy-identity");
+    expect(peekSecret("rein.remote.credentials")).toBe("current-refresh");
+
+    // So does a sign-out, which leaves a tombstone for the record it could not reach.
+    await deleteSecret("rein.remote.credentials");
+    const tombstones = () => window.localStorage.getItem("rein.secrets.cleared-legacy");
+    expect(tombstones()).toBe(JSON.stringify(["h4rn.remote.credentials"]));
+
+    // When the 1.3 tab closes, the delete finishes; the opens that gave up
+    // close the connections they get late.
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(idb.openConnections("h4rn-secrets")).toBe(0);
+  });
+
+  it("a blocked open with a record still in h4rn-secrets keeps the sign-out", async () => {
+    setLegacyDatabaseTimeoutForTests(50);
+    await seedLegacyWebStore(idb, { "h4rn.remote.credentials": "legacy-refresh" });
+    const release = idb.holdConnection("h4rn-secrets");
+    indexedDB.deleteDatabase("h4rn-secrets");
+    // The first start cannot open h4rn-secrets at all, and does not wait for it.
+    await prepareSecrets();
+    expect(peekSecret("rein.remote.credentials")).toBeNull();
+    await setSecret("rein.remote.credentials", "fresh");
+    await deleteSecret("rein.remote.credentials");
+    expect(window.localStorage.getItem("rein.secrets.cleared-legacy")).toBe(
+      JSON.stringify(["h4rn.remote.credentials"]),
+    );
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
   });
 
   it("clearing a secret also drops 1.x Web Storage copies", async () => {
