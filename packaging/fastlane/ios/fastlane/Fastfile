@@ -16,9 +16,15 @@ platform :ios do
     options[:changelog] = ENV["REIN_TESTFLIGHT_CHANGELOG"] if ENV["REIN_TESTFLIGHT_CHANGELOG"]
 
     if ENV["APPLE_API_KEY_PATH"] && !ENV["APPLE_API_KEY_PATH"].empty?
-      # The .p8 file is named AuthKey_<key_id>.p8; fastlane reads the key id
-      # from the filename and the issuer id from the environment.
-      options[:api_key_path] = ENV["APPLE_API_KEY_PATH"]
+      # fastlane's own `api_key_path` option wants a JSON file, not the .p8,
+      # so build the key from its parts instead.
+      UI.user_error!("set APPLE_API_KEY_ID and APPLE_API_ISSUER with APPLE_API_KEY_PATH") if
+        ENV["APPLE_API_KEY_ID"].to_s.empty? || ENV["APPLE_API_ISSUER"].to_s.empty?
+      options[:api_key] = app_store_connect_api_key(
+        key_id: ENV["APPLE_API_KEY_ID"],
+        issuer_id: ENV["APPLE_API_ISSUER"],
+        key_filepath: ENV["APPLE_API_KEY_PATH"],
+      )
     elsif ENV["APPLE_ID"] && ENV["APPLE_PASSWORD"]
       options[:username] = ENV["APPLE_ID"]
       options[:app_specific_password] = ENV["APPLE_PASSWORD"]
