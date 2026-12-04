@@ -1901,14 +1901,24 @@ describe("NewThreadView drafts", () => {
     mock.state.ui.route = { kind: "inbox" };
     mock.state.ui.newThreadPreset = { host: "host_a", workspace: "/tmp/api", auto: true };
 
-    const view = render(<NewThreadView />);
-    await waitFor(() => expect(textarea().disabled).toBe(false));
-    expect(mock.closeNewThread).not.toHaveBeenCalled();
-    // Another daemon: its host replaces this one.
-    mock.state.hosts = { host_b: host("host_b", "orion") };
-    mock.state.localHostId = "host_b";
-    view.rerender(<NewThreadView />);
-    await waitFor(() => expect(mock.closeNewThread).toHaveBeenCalled());
+    const clear = vi.fn();
+    const before = mock.attachments.clear;
+    mock.attachments.clear = clear;
+    try {
+      const view = render(<NewThreadView />);
+      await waitFor(() => expect(textarea().disabled).toBe(false));
+      expect(mock.closeNewThread).not.toHaveBeenCalled();
+      clear.mockClear();
+      // Another daemon: its host replaces this one.
+      mock.state.hosts = { host_b: host("host_b", "orion") };
+      mock.state.localHostId = "host_b";
+      view.rerender(<NewThreadView />);
+      await waitFor(() => expect(mock.closeNewThread).toHaveBeenCalled());
+      // The old daemon's uploads go with it.
+      expect(clear).toHaveBeenCalled();
+    } finally {
+      mock.attachments.clear = before;
+    }
   });
 
   it("keeps the start screen's draft when the person picks another host", async () => {
