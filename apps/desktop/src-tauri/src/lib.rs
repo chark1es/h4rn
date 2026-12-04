@@ -180,7 +180,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::daemon_endpoints,
-            commands::auth_loopback,
             commands::open_external,
             preview::preview_capabilities,
             preview::preview_prepare,
@@ -244,6 +243,11 @@ pub fn run() {
 
                 let deep_link_handle = app.handle().clone();
                 app.deep_link().on_open_url(move |event| {
+                    // Windows and Linux already raise the window through the
+                    // single-instance handler; a macOS URL open arrives only
+                    // here, and a sign-in callback must not land behind a
+                    // hidden window.
+                    tray::show_main(&deep_link_handle);
                     if let Some(window) = deep_link_handle.get_webview_window("main") {
                         let urls: Vec<String> = event
                             .urls()
