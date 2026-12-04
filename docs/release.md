@@ -381,6 +381,7 @@ unsigned desktop bundles and compiles the iOS simulator app.
 | `APPLE_API_ISSUER` | App Store Connect | Issuer UUID. |
 | `APPLE_ID` | macOS/iOS | Fallback to the API key: Apple account for notarisation and TestFlight upload. |
 | `APPLE_PASSWORD` | macOS/iOS | App-specific password for that account. |
+| `ANDROID_GOOGLE_SERVICES_JSON` | Android | The Firebase `google-services.json` for the phone app's id. Without it the release build cannot receive alerts. |
 | `ANDROID_KEYSTORE_BASE64` | Android | Base64 of the upload keystore. |
 | `ANDROID_KEYSTORE_PASSWORD` | Android | Keystore password. |
 | `ANDROID_KEY_ALIAS` | Android | Upload key alias. |
