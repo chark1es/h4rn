@@ -4,16 +4,15 @@ import {
   CommandInput as CommandInputPrimitive,
   Command as CommandPrimitive,
 } from "@ui-sdk/react/command";
-import { CheckIcon, ChevronDownIcon, SearchIcon, TextCursorInputIcon } from "lucide-react";
+import { CheckIcon, SearchIcon, TextCursorInputIcon } from "lucide-react";
 import { type ReactNode, type Ref, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { CommandEmpty, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import type { HarnessModel } from "@/gen";
 import { cn } from "@/lib/utils";
 
-/** One choice in a {@link ModelPicker}: an id and the name its harness gave it. */
+/** One choice in a {@link ModelPickerList}: an id and the name its harness gave it. */
 export type ModelPickerOption = {
   id: string;
   label?: string | null;
@@ -57,8 +56,8 @@ export function modelOptions(
 }
 
 /**
- * The searchable, grouped list itself, for a popover (see {@link ModelPicker})
- * or a modal. The search also takes a model id the list does not have (a
+ * The searchable, grouped model list, for the composer's model panel (see
+ * `ModelSelector`) or the harness switch. The search also takes a model id the list does not have (a
  * custom alias, or a model the CLI does not advertise): "Use “…”" picks
  * exactly what was typed, so no separate text field is needed.
  *
@@ -208,130 +207,6 @@ export function ModelPickerList({
       </CommandList>
       <CommandEmpty className="py-5 text-xs">{t("models.noMatch")}</CommandEmpty>
     </CommandPrimitive>
-  );
-}
-
-/**
- * The composer's model control: a small trigger with the model's name, and a
- * dense list grouped by provider with a search field (see
- * {@link ModelPickerList}). rein never adds a model of its own; the groups
- * are whatever the harnesses reported.
- */
-export function ModelPicker({
-  groups,
-  value,
-  selectedGroup,
-  onPick,
-  label,
-  triggerLabel,
-  triggerTitle,
-  triggerPrefix,
-  triggerClassName = "q-model",
-  placeholder,
-  header,
-  footer,
-  allowCustom = true,
-  align = "end",
-  side = "top",
-  disabled = false,
-  open: controlledOpen,
-  onOpenChange,
-}: {
-  groups: readonly ModelPickerGroup[];
-  /** The chosen model id; "" when none. */
-  value: string;
-  /** Which group the chosen id belongs to, when ids repeat across groups. */
-  selectedGroup?: string;
-  /**
-   * A model was picked, from `group` (the key) or typed into the search. The
-   * list closes unless it returns (or resolves to) `false`.
-   */
-  onPick: (model: string, group: string) => unknown;
-  /** Accessible name of the trigger and the list. */
-  label: string;
-  /** The trigger's text; defaults to the chosen model's name, else `placeholder`. */
-  triggerLabel?: ReactNode;
-  /** The trigger's tooltip; defaults to the model id. */
-  triggerTitle?: string;
-  /** Hidden text read before the trigger's label; defaults to "<label>: ". */
-  triggerPrefix?: string;
-  triggerClassName?: string;
-  /** Shown in the trigger while nothing is chosen. */
-  placeholder?: string;
-  /** Above the search: a title or a note. */
-  header?: ReactNode;
-  /** Under the list: the detection status and a Refresh control, say. */
-  footer?: ReactNode;
-  /** Offer what was typed as a model id when nothing matches it exactly. */
-  allowCustom?: boolean;
-  align?: "start" | "end";
-  side?: "top" | "bottom";
-  disabled?: boolean;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-}) {
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const open = controlledOpen ?? uncontrolledOpen;
-  const setOpen = (next: boolean) => {
-    onOpenChange?.(next);
-    if (controlledOpen === undefined) setUncontrolledOpen(next);
-  };
-
-  const chosen = groups
-    .filter((group) => selectedGroup === undefined || group.key === selectedGroup)
-    .flatMap((group) => group.options)
-    .find((option) => option.id === value);
-  const shown = triggerLabel ?? (value ? (chosen?.label ?? value) : (placeholder ?? ""));
-
-  const pick = async (model: string, group: string) => {
-    // `false` (or a Promise of it) keeps the list open: the change was refused.
-    if ((await onPick(model, group)) !== false) setOpen(false);
-  };
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        className={triggerClassName}
-        disabled={disabled}
-        title={triggerTitle ?? (value || placeholder)}
-        data-model-picker-trigger=""
-        data-value={value}
-      >
-        {/* The trigger names its control even before a model is chosen. */}
-        <span className="sr-only">{triggerPrefix ?? `${label}: `}</span>
-        <span
-          className={cn("min-w-0 truncate", !value && !triggerLabel && "text-muted-foreground")}
-        >
-          {shown}
-        </span>
-        <ChevronDownIcon
-          className={cn("q-icon s14 shrink-0", open && "q-rot180")}
-          strokeWidth={1.5}
-          aria-hidden
-        />
-      </PopoverTrigger>
-      <PopoverContent
-        side={side}
-        align={align}
-        className="flex w-72 flex-col overflow-hidden p-0 whitespace-normal phone:w-[calc(100vw-1rem)]"
-      >
-        <PopoverTitle className="sr-only">{label}</PopoverTitle>
-        {header ? (
-          <div className="shrink-0 border-b border-border px-2.5 py-2">{header}</div>
-        ) : null}
-        <ModelPickerList
-          groups={groups}
-          value={value}
-          selectedGroup={selectedGroup}
-          onPick={pick}
-          label={label}
-          allowCustom={allowCustom}
-        />
-        {footer ? (
-          <div className="shrink-0 border-t border-border px-2.5 py-1.5">{footer}</div>
-        ) : null}
-      </PopoverContent>
-    </Popover>
   );
 }
 

@@ -20,7 +20,11 @@ import { Switch } from "@/components/ui/switch";
 import { Tip } from "@/components/ui/tooltip";
 import { AttachmentTray } from "@/features/attachments/AttachmentTray";
 import { FILE_ACCEPT } from "@/features/attachments/picker";
-import { useAttachmentDrafts, useAttachShortcut } from "@/features/attachments/use-attachments";
+import {
+  clearAttachmentDrafts,
+  useAttachmentDrafts,
+  useAttachShortcut,
+} from "@/features/attachments/use-attachments";
 import { acpEffortChoices, acpModeChoices, acpModelChoices } from "@/features/harnesses/acpForm";
 import {
   probeAcpAgent,
@@ -112,6 +116,17 @@ function expandHome(path: string, home: string | null): string {
   if (trimmed === "~") return folderKey(home);
   if (trimmed.startsWith("~/")) return folderKey(`${home}/${trimmed.slice(2)}`);
   return trimmed;
+}
+
+const TRAY_PREFIX = "new-thread:";
+
+/** The attachment tray of one new-thread draft slot on one host. */
+function newThreadTray(host: string, slot: string): string {
+  return `${TRAY_PREFIX}${host}\u001f${slot}`;
+}
+
+function isNewThreadTray(key: string): boolean {
+  return key.startsWith(TRAY_PREFIX);
 }
 
 /** Something outside the draft that takes typing has the cursor. */
@@ -526,23 +541,22 @@ export function NewThreadView() {
   }, [gitProject]);
   const worktree = gitProject && envMode === "worktree";
   const offline = connection !== "online";
-  const attachments = useAttachmentDrafts("new-thread", {
+  // One tray per host and draft slot, like the text: uploads made for one
+  // daemon or project never travel to another.
+  const attachments = useAttachmentDrafts(newThreadTray(boundHost, workspace), {
     enabled: !offline && Boolean(boundHost),
     disabledReason: offline ? t("newThread.reconnectToAttach") : t("newThread.pickHostFirst"),
   });
 
   useAttachShortcut(attachments.openPicker, open && !offline && Boolean(boundHost));
 
+  // Closing drops every draft tray's uploads (only the text is kept). The
+  // shell unmounts the draft when it closes (Back, navigating, a finished
+  // start), so this runs on unmount as well as on `open` turning false.
   useEffect(() => {
-    if (!open) attachments.clear();
-    // Clearing on close drops stale drafts between sessions.
-  }, [open, attachments.clear]);
-  // The shell unmounts the draft when it closes (Back, navigating, a
-  // finished start), before `open` turns false here: clear then too, so the
-  // next draft never inherits another draft's uploads.
-  const clearAttachments = useRef(attachments.clear);
-  clearAttachments.current = attachments.clear;
-  useEffect(() => () => clearAttachments.current(), []);
+    if (!open) clearAttachmentDrafts(isNewThreadTray);
+  }, [open]);
+  useEffect(() => () => clearAttachmentDrafts(isNewThreadTray), []);
 
   // The start screen chose this draft's project for its host. When the
   // daemon's host changes under it (not a host the person picked), that
@@ -551,9 +565,9 @@ export function NewThreadView() {
   useEffect(() => {
     if (!open || !preset?.auto || hostChosen.current) return;
     if (boundHost === "" || boundHost === preset.host) return;
-    attachments.clear();
+    clearAttachmentDrafts(isNewThreadTray);
     closeNewThread();
-  }, [open, preset, boundHost, attachments.clear]);
+  }, [open, preset, boundHost]);
 
   // Straight into typing, like T3: once the chooser has closed (its modal
   // keeps the page inert while it animates out, and then returns focus to
@@ -660,17 +674,12 @@ export function NewThreadView() {
         );
       }
       if (!isChat) drafts.writeLastWorkspace(submission.host, submission.workspace);
-      // The tray is shared by every draft: a draft opened for another project
-      // while this start ran keeps what was added to it.
-      const shown = session?.snapshot();
-      if (
-        !shown ||
-        (shown.host === submission.host && shown.workspace === submission.slotWorkspace)
-      ) {
-        attachments.clear();
-      }
+      // Only the tray this start sent: a draft opened for another project
+      // while it ran keeps what was added there.
+      const sent = newThreadTray(submission.host, submission.slotWorkspace);
+      clearAttachmentDrafts((key) => key === sent);
     },
-    [attachments.clear],
+    [],
   );
 
   /**

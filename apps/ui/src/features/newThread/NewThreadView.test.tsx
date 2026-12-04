@@ -73,6 +73,8 @@ const mock = vi.hoisted(() => {
     running: new Set<string>(),
     /** The phone layout is on. */
     phone: false,
+    /** The attachment tray key the draft last asked for. */
+    trayKey: "",
   };
 });
 
@@ -124,7 +126,14 @@ vi.mock("@/hooks/use-media-query", () => ({
 }));
 
 vi.mock("@/features/attachments/use-attachments", () => ({
-  useAttachmentDrafts: () => mock.attachments,
+  // One tray stands in for all of them; it remembers which key it is showing.
+  useAttachmentDrafts: (key: string) => {
+    mock.trayKey = key;
+    return mock.attachments;
+  },
+  clearAttachmentDrafts: (match: (key: string) => boolean) => {
+    if (match(mock.trayKey)) mock.attachments.clear();
+  },
   useAttachShortcut: () => undefined,
 }));
 
