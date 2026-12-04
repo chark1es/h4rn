@@ -67,13 +67,30 @@ postgres_names() {
   echo "${user:-$default}/${database:-$default}"
 }
 
-# The URL the relay uses: REIN_CONNECT_DATABASE_URL, else DATABASE_URL.
+# The URL the relay uses: REIN_CONNECT_DATABASE_URL, else DATABASE_URL. The
+# Coolify file sets neither; its relay wrapper builds the URL from REIN_PG_*
+# with the same role/database choice as Postgres, modelled here.
 relay_url() {
-  local json=$1 url
+  local json=$1 url legacy user database password default=rein
   url=$(value "$json" services connect environment REIN_CONNECT_DATABASE_URL)
   [[ -n "$url" ]] || url=$(value "$json" services connect environment DATABASE_URL)
+  if [[ -z "$url" ]]; then
+    legacy=$(value "$json" services connect environment REIN_PG_LEGACY)
+    [[ -n "$legacy" ]] && default=h4rn
+    user=$(value "$json" services connect environment REIN_PG_USER)
+    database=$(value "$json" services connect environment REIN_PG_DATABASE)
+    password=$(value "$json" services connect environment REIN_PG_PASSWORD)
+    url="postgres://${user:-$default}:${password}@postgres:5432/${database:-$default}"
+  fi
   echo "$url"
 }
+
+# Coolify parses every `${...}` itself and accepts only the `:-`, `-`, `:?`
+# and `?` forms; a `:+` stops the deploy ("The key must start with a letter").
+if grep -nE '(^|[^$])\$\{[A-Za-z_][A-Za-z0-9_]*:?\+' deploy/coolify.compose.yml; then
+  fail 'deploy/coolify.compose.yml: Coolify cannot parse ${VAR:+...}'
+fi
+grep -q 'exec rein-connect' deploy/coolify.compose.yml || fail "coolify: relay wrapper missing"
 
 for file in deploy/coolify.compose.yml deploy/docker-compose.yml; do
   json=$(render "$file" "${OLD[@]}")
