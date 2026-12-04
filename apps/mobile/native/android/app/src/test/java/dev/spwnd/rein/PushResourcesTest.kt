@@ -1,4 +1,4 @@
-package dev.rein.app
+package dev.spwnd.rein
 
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory

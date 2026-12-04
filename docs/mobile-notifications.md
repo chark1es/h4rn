@@ -212,7 +212,7 @@ relay can carry Android, iOS or both.
 ### Android: Firebase
 
 1. Create a Firebase project and enable the Firebase Cloud Messaging API.
-2. Register the Android application id `dev.rein.app` in that project.
+2. Register the Android application id `dev.spwnd.rein` in that project.
 3. Create a service account with permission to send FCM messages and download
    its JSON key. Keep it outside the repository and the app bundle.
 4. Give it to the relay, either as the JSON itself or as a path to the file:
@@ -243,7 +243,7 @@ Firebase SDK, so the token it registers is an APNs device token; Connect talks
 to APNs itself with the operator's own auth key.
 
 1. In the Apple Developer portal, create an **APNs Auth Key** (`.p8`) for the
-   team that owns `dev.rein.app`. Download it once; Apple does not show it
+   team that owns `dev.spwnd.rein`. Download it once; Apple does not show it
    again. Note its **Key ID** and the **Team ID**.
 2. Give all three to the relay, either as the PEM itself or as a path to the
    file:
@@ -258,7 +258,7 @@ to APNs itself with the operator's own auth key.
    A partial set logs a warning naming all three variables, and a key that
    cannot be parsed logs an error; either way the relay still starts.
    Each iPhone's alerts go out under the bundle id it registered with, which
-   must be in `REIN_CONNECT_APNS_TOPICS` (default `dev.rein.app,dev.h4rn.app`);
+   must be in `REIN_CONNECT_APNS_TOPICS` (default `dev.spwnd.rein,dev.h4rn.app`);
    a registration that names none (h4rn 1.x phones) uses
    `REIN_CONNECT_APNS_TOPIC` (default `dev.h4rn.app`). A build with its own
    bundle id adds it to `REIN_CONNECT_APNS_TOPICS`. `REIN_CONNECT_APNS_URL`
@@ -321,7 +321,7 @@ it returns to the foreground, so a changed token reaches the relay.
 
 What the build still needs from the owner is Apple's usual signing material:
 
-1. The `dev.rein.app` bundle id with the **Push Notifications** capability
+1. The `dev.spwnd.rein` bundle id with the **Push Notifications** capability
    enabled, and a provisioning profile that includes the
    `aps-environment` entitlement. `Release` builds use `production`; a debug
    build installed from Xcode uses `development` and must talk to the sandbox
@@ -363,7 +363,7 @@ bun run --cwd apps/mobile tauri ios build      # or: tauri ios dev / open in Xco
 
 What the owner creates in the Apple Developer account, once:
 
-1. An **App ID** for the extension: `dev.rein.app.notifications` (the app's
+1. An **App ID** for the extension: `dev.spwnd.rein.notifications` (the app's
    id plus `.notifications`), with no capabilities. The extension does not
    need Push Notifications; the app's own App ID keeps it.
 2. A **provisioning profile** for that App ID next to the app's, of the same

@@ -29,7 +29,7 @@ class SecretDeleteArgs: Decodable {
 class ReinSecretStorePlugin: Plugin {
   /// Stable service namespace. The account is the caller's logical key, which
   /// keeps every secret addressable without a second index.
-  private static let service = "dev.rein.app.secrets"
+  private static let service = "dev.spwnd.rein.secrets"
 
   private func baseQuery(account: String) -> [String: Any] {
     return [

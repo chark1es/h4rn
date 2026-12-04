@@ -445,13 +445,13 @@ is skipped unless `IOS_CERTIFICATE`, `IOS_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID`
 and the three `APPLE_API_*` secrets all exist. Tauri imports the Apple
 Distribution certificate from `IOS_CERTIFICATE*`, and the API key lets
 xcodebuild create the provisioning profiles for the app and the extension
-(automatic signing); the App IDs `dev.rein.app` and
-`dev.rein.app.notifications` and the App Store Connect app record must exist
+(automatic signing); the App IDs `dev.spwnd.rein` and
+`dev.spwnd.rein.notifications` and the App Store Connect app record must exist
 first. The job always builds the
 simulator target, which compiles `apps/mobile/native/ios` (the Swift Keychain
 plugin) through `apps/mobile/src-tauri/build.rs`. After `tauri ios init` it runs
 `scripts/mobile-ios-notifications.sh`, which adds the Notification Service
-Extension (`dev.rein.app.notifications`) that words alerts in the phone's
+Extension (`dev.spwnd.rein.notifications`) that words alerts in the phone's
 language; `APPLE_TEAM_ID` becomes the extension's signing team. A signed build
 needs an App ID and a provisioning profile for the extension as well as for the
 app (see [mobile-notifications.md](mobile-notifications.md#the-notification-service-extension)).

@@ -1,4 +1,4 @@
-package dev.rein.app
+package dev.spwnd.rein
 
 import android.app.Notification
 import android.app.NotificationManager

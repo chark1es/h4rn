@@ -61,13 +61,13 @@ val hasReleaseSigning =
 
 android {
     compileSdk = 37
-    namespace = "dev.rein.app"
+    namespace = "dev.spwnd.rein"
     defaultConfig {
         // The transport is Noise end-to-end encrypted over a pinned daemon key,
         // so release builds permit cleartext candidates too; see
         // src/main/res/xml/network_security_config.xml and docs/mobile.md.
         manifestPlaceholders["usesCleartextTraffic"] = "true"
-        applicationId = "dev.rein.app"
+        applicationId = "dev.spwnd.rein"
         minSdk = 26
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

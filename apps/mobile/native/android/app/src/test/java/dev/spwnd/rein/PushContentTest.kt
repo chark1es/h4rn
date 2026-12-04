@@ -1,4 +1,4 @@
-package dev.rein.app
+package dev.spwnd.rein
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

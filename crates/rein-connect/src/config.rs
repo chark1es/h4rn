@@ -344,7 +344,7 @@ impl fmt::Debug for Config {
 const LEGACY_CONFIG_FILE: &str = "h4rn-connect.toml";
 
 /// The rein iPhone app's bundle id, and so its APNs topic.
-pub const APNS_TOPIC: &str = "dev.rein.app";
+pub const APNS_TOPIC: &str = "dev.spwnd.rein";
 
 /// h4rn 1.x's iPhone app bundle id (ADR-066). Its registrations name no app,
 /// so they are sent under [`Config::apns_topic`], which defaults to this.
@@ -1096,8 +1096,8 @@ mod tests {
         let config = Config::default();
         // A 2.0 phone names its bundle id; a 1.x phone names none.
         assert_eq!(
-            config.apns_topic_for(Some("dev.rein.app")).as_deref(),
-            Some("dev.rein.app")
+            config.apns_topic_for(Some("dev.spwnd.rein")).as_deref(),
+            Some("dev.spwnd.rein")
         );
         assert_eq!(
             config.apns_topic_for(Some("dev.h4rn.app")).as_deref(),
@@ -1121,7 +1121,7 @@ mod tests {
             custom.apns_topic_for(Some("com.example.rein")).as_deref(),
             Some("com.example.rein")
         );
-        assert_eq!(custom.apns_topic_for(Some("dev.rein.app")), None);
+        assert_eq!(custom.apns_topic_for(Some("dev.spwnd.rein")), None);
         assert_eq!(
             custom.apns_topic_for(None).as_deref(),
             Some("com.example.rein")

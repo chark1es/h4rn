@@ -70,7 +70,7 @@ WIN_USER="${REIN_WIN_USER:-${USER}}"
 ADB="${REIN_ADB:-/mnt/c/Users/${WIN_USER}/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
 EMULATOR="${REIN_EMULATOR:-/mnt/c/Users/${WIN_USER}/AppData/Local/Android/Sdk/emulator/emulator.exe}"
 AVD="${REIN_AVD:-Medium_Phone_API_36.0}"
-PACKAGE="dev.rein.app"
+PACKAGE="dev.spwnd.rein"
 PORT="${REIN_PORT:-47800}"
 DATA_DIR="${REIN_DATA_DIR:-${HOME}/.local/share/rein-mobile-daemon}"
 TARGET_DIR="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}"
@@ -259,7 +259,7 @@ run_unit_tests() {
   apply_native_overlay
   # Gradle passes a unit-test task with no test sources (NO-SOURCE), so a
   # broken overlay copy must fail here instead of passing with nothing run.
-  [[ -f "${GEN_DIR}/app/src/test/java/dev/rein/app/PushResourcesTest.kt" ]] \
+  [[ -f "${GEN_DIR}/app/src/test/java/dev/spwnd/rein/PushResourcesTest.kt" ]] \
     || die "the unit tests did not reach ${GEN_DIR}/app/src/test; check the native overlay"
 
   local -a targets

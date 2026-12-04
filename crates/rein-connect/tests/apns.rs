@@ -36,7 +36,7 @@ fn client(server: &MockServer, configured: bool) -> ApnsClient {
         apns_key_id: configured.then(|| "KEYID12345".to_string()),
         apns_team_id: configured.then(|| "TEAM123456".to_string()),
         apns_url: server.uri(),
-        apns_topic: "dev.rein.app".to_string(),
+        apns_topic: "dev.spwnd.rein".to_string(),
         ..Config::default()
     };
     ApnsClient::new(&config, reqwest::Client::new())
@@ -87,7 +87,7 @@ async fn an_alert_is_sent_as_an_apns_alert_with_a_cached_provider_token() {
             .headers
             .get("apns-topic")
             .and_then(|value| value.to_str().ok()),
-        Some("dev.rein.app")
+        Some("dev.spwnd.rein")
     );
     assert_eq!(
         first
@@ -319,7 +319,7 @@ async fn one_relay_serves_the_h4rn_and_the_rein_iphone_app() {
 
     // A 2.0 phone registered its bundle id; a 1.x phone registered none.
     client
-        .send_to_app("rein-phone", Some("dev.rein.app"), &payload)
+        .send_to_app("rein-phone", Some("dev.spwnd.rein"), &payload)
         .await
         .expect("rein phone");
     client
@@ -356,7 +356,7 @@ async fn one_relay_serves_the_h4rn_and_the_rein_iphone_app() {
         vec![
             (
                 "/3/device/rein-phone".to_string(),
-                "dev.rein.app".to_string()
+                "dev.spwnd.rein".to_string()
             ),
             (
                 "/3/device/h4rn-phone".to_string(),

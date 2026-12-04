@@ -1736,7 +1736,7 @@ async fn push_devices_register_rotate_and_leave_with_the_session() {
             Some(serde_json::json!({
                 "device_id": phone.device.id.to_string(),
                 "token": token_one,
-                "package_name": "dev.rein.app",
+                "package_name": "dev.spwnd.rein",
                 "app_version": "1.0.1",
             })),
         ),
@@ -1770,7 +1770,7 @@ async fn push_devices_register_rotate_and_leave_with_the_session() {
             Some(serde_json::json!({
                 "device_id": phone.device.id.to_string(),
                 "token": token_two,
-                "package_name": "dev.rein.app",
+                "package_name": "dev.spwnd.rein",
                 "app_version": "1.0.2",
             })),
         ),
@@ -1860,7 +1860,7 @@ async fn push_devices_register_rotate_and_leave_with_the_session() {
                 "device_id": phone.device.id.to_string(),
                 "token": token_three,
                 "platform": "ios",
-                "package_name": "dev.rein.app",
+                "package_name": "dev.spwnd.rein",
             })),
         ),
     )
@@ -1964,7 +1964,7 @@ async fn push_devices_register_rotate_and_leave_with_the_session() {
             Some(serde_json::json!({
                 "device_id": phone.device.id.to_string(),
                 "token": token_two,
-                "package_name": "dev.rein.app",
+                "package_name": "dev.spwnd.rein",
                 "app_version": "1.0.2",
             })),
         ),
@@ -2081,7 +2081,7 @@ async fn a_revoked_phone_loses_its_push_rows() {
             &phone.device.id.to_string(),
             "revoked-phone-token",
             "android",
-            Some("dev.rein.app"),
+            Some("dev.spwnd.rein"),
             Some("1.0.1"),
         )
         .await
@@ -2643,7 +2643,7 @@ async fn a_working_update_is_deduped_and_goes_to_android_only() {
         apns_key_id: Some("KEYID12345".to_string()),
         apns_team_id: Some("TEAM123456".to_string()),
         apns_url: server.uri(),
-        apns_topic: "dev.rein.app".to_string(),
+        apns_topic: "dev.spwnd.rein".to_string(),
         ..Config::default()
     };
     let state = test_state().await;
@@ -2663,7 +2663,7 @@ async fn a_working_update_is_deduped_and_goes_to_android_only() {
             &android.device.id.to_string(),
             "android-fcm-token",
             "android",
-            Some("dev.rein.app"),
+            Some("dev.spwnd.rein"),
             Some("1.0.2"),
         )
         .await
@@ -2676,7 +2676,7 @@ async fn a_working_update_is_deduped_and_goes_to_android_only() {
             &old_android.device.id.to_string(),
             "old-android-fcm-token",
             "android",
-            Some("dev.rein.app"),
+            Some("dev.spwnd.rein"),
             Some("1.0.1"),
         )
         .await
@@ -2805,7 +2805,7 @@ async fn a_queued_turn_start_arrives_after_the_previous_turns_finish() {
             &phone.device.id.to_string(),
             "android-fcm-token",
             "android",
-            Some("dev.rein.app"),
+            Some("dev.spwnd.rein"),
             Some("1.0.2"),
         )
         .await
@@ -2908,7 +2908,7 @@ async fn a_slow_push_provider_never_holds_up_ingest() {
             &phone.device.id.to_string(),
             "android-fcm-token",
             "android",
-            Some("dev.rein.app"),
+            Some("dev.spwnd.rein"),
             Some("1.0.2"),
         )
         .await
@@ -3022,7 +3022,7 @@ async fn slow_android_alerts(
             &phone.device.id.to_string(),
             "android-fcm-token",
             "android",
-            Some("dev.rein.app"),
+            Some("dev.spwnd.rein"),
             Some("1.0.2"),
         )
         .await
@@ -3307,7 +3307,7 @@ async fn an_alert_goes_to_each_phones_own_transport() {
         apns_key_id: Some("KEYID12345".to_string()),
         apns_team_id: Some("TEAM123456".to_string()),
         apns_url: server.uri(),
-        apns_topic: "dev.rein.app".to_string(),
+        apns_topic: "dev.spwnd.rein".to_string(),
         ..Config::default()
     };
     let state = test_state().await;
@@ -3322,7 +3322,7 @@ async fn an_alert_goes_to_each_phones_own_transport() {
             &android.device.id.to_string(),
             "android-fcm-token",
             "android",
-            Some("dev.rein.app"),
+            Some("dev.spwnd.rein"),
             None,
         )
         .await

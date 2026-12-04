@@ -78,7 +78,7 @@ async fn a_correct_message_shape_is_sent_with_a_cached_token() {
     let message = PushMessage {
         token: "device-token-one",
         platform: PushPlatform::Android,
-        package_name: Some("dev.rein.app"),
+        package_name: Some("dev.spwnd.rein"),
         data: data(),
     };
     client.send(&message).await.expect("first send");
@@ -97,7 +97,7 @@ async fn a_correct_message_shape_is_sent_with_a_cached_token() {
     assert_eq!(body["message"]["data"]["state"], "completed");
     assert_eq!(
         body["message"]["android"]["restricted_package_name"],
-        "dev.rein.app"
+        "dev.spwnd.rein"
     );
     assert_eq!(body["message"]["android"]["priority"], "HIGH");
 
