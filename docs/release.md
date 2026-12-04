@@ -451,7 +451,7 @@ first. The job always builds the
 simulator target, which compiles `apps/mobile/native/ios` (the Swift Keychain
 plugin) through `apps/mobile/src-tauri/build.rs`. After `tauri ios init` it runs
 `scripts/mobile-ios-notifications.sh`, which adds the Notification Service
-Extension (`dev.rein.app.notifications`) that words alerts in the phone's
+Extension (`dev.spwnd.rein.notifications`) that words alerts in the phone's
 language; `APPLE_TEAM_ID` becomes the extension's signing team. A signed build
 needs an App ID and a provisioning profile for the extension as well as for the
 app (see [mobile-notifications.md](mobile-notifications.md#the-notification-service-extension)).

@@ -3778,3 +3778,23 @@ the chart refuses to render without the override while the 1.x Deployment is the
 `dev.rein.app` is a new app: install it beside or instead of the 1.x app and pair again.
 Its secure storage cannot read the old app's. Push needs a Firebase app registered for
 `dev.rein.app` (the `google-services.json` and APNs key are supplied at build time).
+
+## ADR-067: The phone app's id is dev.spwnd.rein
+
+**Status:** Accepted (2.2.0)
+
+The phone app was `dev.rein.app` from 2.0 (ADR-066) but never reached a store: Android
+builds were debug-signed APKs on the GitHub release and iOS was never signed. The store
+listings are registered as `dev.spwnd.rein`, under the `spwnd.dev` domain the owner holds,
+so the phone app now uses that id on both platforms: the Android application id, namespace
+and Kotlin package, the iOS bundle id (and `dev.spwnd.rein.notifications` for the
+Notification Service Extension), the fastlane Appfiles, the package name a phone sends when
+it registers for pushes, and the relay's default APNs topic. The desktop app keeps
+`dev.rein.desktop`.
+
+An Android phone with a 2.0 or 2.1 APK keeps that app and its pushes: the relay stores each
+device's registered package name, so the Firebase project should keep listing `dev.rein.app`
+until those phones move. Moving means installing the new app and pairing again, since Android
+treats a new id as a different app with its own storage. No iPhone ran `dev.rein.app`, so it
+is no longer a default APNs topic.
+

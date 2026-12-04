@@ -1,4 +1,4 @@
-package dev.rein.app
+package dev.spwnd.rein
 
 import android.Manifest
 import android.content.Context

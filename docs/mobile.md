@@ -156,7 +156,7 @@ rein://connect?daemon=ws%3A%2F%2F127.0.0.1%3A47800%2Fws&token=<token>
 rein://pair?daemon=...&token=...
 ```
 
-- Cold start: `am start -a android.intent.action.VIEW -d 'rein://connect?…' dev.rein.app` (what
+- Cold start: `am start -a android.intent.action.VIEW -d 'rein://connect?…' dev.spwnd.rein` (what
   the script does).
 - Warm start: the deep-link plugin delivers the URL; the shell forwards it to the WebView as a
   `rein-deep-link` DOM event.
@@ -201,7 +201,7 @@ trusted differently from a typed one.
   MagicDNS and CGNAT/Tailscale candidates work; see
   [Cleartext candidates on mobile](#cleartext-candidates-on-mobile) above. `wss://` remains
   the relay's transport and adds defence in depth there, not a requirement for direct paths.
-- **Icons and id.** `dev.rein.app`, product name `rein`, min SDK 26, target SDK 37. The
+- **Icons and id.** `dev.spwnd.rein`, product name `rein`, min SDK 26, target SDK 37. The
   launcher icons (`mipmap-*`, an adaptive icon on the `#0D1017` tile) and the white
   notification icon (`drawable-*/ic_stat_rein.png`) live in the overlay under
   `apps/mobile/native/android/app/src/main/res/`. iOS takes its AppIcon set from
@@ -248,9 +248,9 @@ simulator, and the simulator build only proves the Swift and Rust compile.
 
 Nothing in this repository can complete an App Store upload without account credentials:
 
-1. **Apple Developer Program** membership for the account that owns `dev.rein.app` (or a new
+1. **Apple Developer Program** membership for the account that owns `dev.spwnd.rein` (or a new
    bundle id registered in Certificates, Identifiers & Profiles).
-2. An **App Store Connect app record** for `dev.rein.app` and the display name `rein`.
+2. An **App Store Connect app record** for `dev.spwnd.rein` and the display name `rein`.
 3. A **distribution certificate** (`.p12` + password) and a **provisioning profile** for that
    bundle id, or an App Store Connect API key (`.p8`, key id, issuer id) with App Manager access.
 4. The **team id**, and in CI: `IOS_CERTIFICATE`, `IOS_CERTIFICATE_PASSWORD` (the Apple

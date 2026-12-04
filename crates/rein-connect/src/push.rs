@@ -505,7 +505,7 @@ mod tests {
         PushMessage {
             token: "device-token",
             platform,
-            package_name: Some("dev.rein.app"),
+            package_name: Some("dev.spwnd.rein"),
             data: BTreeMap::from([
                 ("rein_alert".to_string(), "agent".to_string()),
                 ("h4rn_alert".to_string(), "agent".to_string()),
@@ -564,7 +564,7 @@ mod tests {
         assert_eq!(body["message"]["data"]["thread_id"], "th_one");
         assert_eq!(
             body["message"]["android"]["restricted_package_name"],
-            "dev.rein.app"
+            "dev.spwnd.rein"
         );
         assert!(body["message"].get("apns").is_none());
         // The display text is composed by the phone, not the server: a data

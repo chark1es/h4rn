@@ -99,7 +99,7 @@ describe("turning iPhone alerts on", () => {
       platform: "ios",
       appVersion: "1.2.3",
       // The bundle id picks this app's APNs topic on the relay.
-      packageName: "dev.rein.app",
+      packageName: "dev.spwnd.rein",
     });
     expect(enabled.enabled).toBe(true);
     expect(deviceStatusLine(enabled, true)).toBe("Registered with this phone.");

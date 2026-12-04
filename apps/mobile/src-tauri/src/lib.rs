@@ -431,7 +431,7 @@ pub fn run() {
                     #[cfg(target_os = "android")]
                     {
                         let handle =
-                            api.register_android_plugin("dev.rein.app", "SecretStorePlugin")?;
+                            api.register_android_plugin("dev.spwnd.rein", "SecretStorePlugin")?;
                         app.manage(SecretStore(handle));
                     }
                     #[cfg(target_os = "ios")]
@@ -452,7 +452,7 @@ pub fn run() {
                 .setup(|app, api| {
                     #[cfg(target_os = "android")]
                     {
-                        let handle = api.register_android_plugin("dev.rein.app", "PushPlugin")?;
+                        let handle = api.register_android_plugin("dev.spwnd.rein", "PushPlugin")?;
                         app.manage(PushBridge(handle));
                     }
                     #[cfg(target_os = "ios")]

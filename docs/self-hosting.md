@@ -98,7 +98,8 @@ volume, Secret and database. Without the name override the chart refuses to rend
 An external database needs nothing: its URL names it.
 
 Phone pushes: Android devices keep the package name they registered with, so 1.x phones still
-get alerts as long as the Firebase project lists both `dev.h4rn.app` and `dev.rein.app`. iPhones
+get alerts as long as the Firebase project lists `dev.h4rn.app`, `dev.rein.app` (the 2.0 and 2.1
+Android app) and `dev.spwnd.rein`. iPhones
 work the same way: a 2.0 iPhone registers its bundle id and gets alerts under that APNs topic, and
 a 1.x iPhone, which registers none, gets them under `REIN_CONNECT_APNS_TOPIC` (default
 `dev.h4rn.app`, as in 1.x). A relay that set `H4RN_CONNECT_APNS_TOPIC` for its own build keeps it,
@@ -178,7 +179,7 @@ both, using the snake_case names shown below.
 | `REIN_CONNECT_APNS_KEY_ID` | unset | Key ID of `REIN_CONNECT_APNS_KEY`. |
 | `REIN_CONNECT_APNS_TEAM_ID` | unset | Apple Developer team id that owns the key. |
 | `REIN_CONNECT_APNS_TOPIC` | `dev.h4rn.app` | APNs topic for an iPhone registration that names no app; only h4rn 1.x phones do (ADR-066). |
-| `REIN_CONNECT_APNS_TOPICS` | `dev.rein.app,dev.h4rn.app` | Bundle ids an iPhone may register with; each phone's alerts go out under its own as the APNs topic. `REIN_CONNECT_APNS_TOPIC` is always allowed. |
+| `REIN_CONNECT_APNS_TOPICS` | `dev.spwnd.rein,dev.h4rn.app` | Bundle ids an iPhone may register with; each phone's alerts go out under its own as the APNs topic. `REIN_CONNECT_APNS_TOPIC` is always allowed. |
 | `REIN_CONNECT_APNS_URL` | `https://api.push.apple.com` | APNs base URL; tests point it at a mock, and a development build needs `https://api.sandbox.push.apple.com`. |
 | `REIN_CONNECT_PUSH_GROUP_WINDOW_MS` | `1000` | Window that groups simultaneous transitions into one alert. |
 | `REIN_CONNECT_PUSH_COMPLETION_MAX_AGE_SECS` | `120` | Finished work older than this never alerts. |

@@ -1,4 +1,4 @@
-package dev.rein.app
+package dev.spwnd.rein
 
 /**
  * The words an alert is written in, in the phone's language.
