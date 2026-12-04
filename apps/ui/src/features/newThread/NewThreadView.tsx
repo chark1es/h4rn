@@ -537,6 +537,12 @@ export function NewThreadView() {
     if (!open) attachments.clear();
     // Clearing on close drops stale drafts between sessions.
   }, [open, attachments.clear]);
+  // The shell unmounts the draft when it closes (Back, navigating, a
+  // finished start), before `open` turns false here: clear then too, so the
+  // next draft never inherits another draft's uploads.
+  const clearAttachments = useRef(attachments.clear);
+  clearAttachments.current = attachments.clear;
+  useEffect(() => () => clearAttachments.current(), []);
 
   // The start screen chose this draft's project for its host. When the
   // daemon's host changes under it (not a host the person picked), that

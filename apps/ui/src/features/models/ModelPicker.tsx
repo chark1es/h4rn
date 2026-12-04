@@ -143,12 +143,18 @@ export function ModelPickerList({
                 const selected =
                   option.id === value &&
                   (selectedGroup === undefined || selectedGroup === group.key);
-                const named = !hideIds && option.label && option.label !== option.id;
+                // Two models with one name are told apart by their ids.
+                const twin =
+                  option.label != null &&
+                  group.options.some(
+                    (other) => other.id !== option.id && other.label === option.label,
+                  );
+                const named = (!hideIds || twin) && option.label && option.label !== option.id;
                 return (
                   <CommandItem
                     key={option.id}
                     value={itemValue(group.key, option.id)}
-                    label={option.label ?? option.id}
+                    label={twin ? `${option.label} (${option.id})` : (option.label ?? option.id)}
                     keywords={[option.id, group.label]}
                     data-current={selected ? "" : undefined}
                     disabled={option.disabled === true}

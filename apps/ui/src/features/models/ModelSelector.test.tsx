@@ -260,6 +260,33 @@ describe("ModelSelector", () => {
     expect(screen.getByText("No favorites here yet.")).toBeTruthy();
   });
 
+  it("tells apart two models with one name by their ids", () => {
+    renderSelector({
+      providers: [
+        {
+          key: "codex",
+          harness: "codex",
+          label: "Codex",
+          groups: [
+            {
+              key: "harness",
+              label: "",
+              options: [
+                { id: "gpt-x-2026", label: "GPT X" },
+                { id: "gpt-x-2027", label: "GPT X" },
+              ],
+            },
+          ],
+        },
+      ],
+      provider: "codex",
+      value: "gpt-x-2026",
+    });
+    openPanel();
+    expect(screen.getByRole("option", { name: /gpt-x-2026/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /gpt-x-2027/ })).toBeTruthy();
+  });
+
   it("says how to fill an empty Favorites tab", () => {
     renderSelector();
     openPanel();

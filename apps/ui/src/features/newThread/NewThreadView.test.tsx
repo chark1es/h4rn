@@ -1921,6 +1921,23 @@ describe("NewThreadView drafts", () => {
     }
   });
 
+  it("drops its uploads when the shell unmounts it (Back, navigating)", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    const clear = vi.fn();
+    const before = mock.attachments.clear;
+    mock.attachments.clear = clear;
+    try {
+      const view = render(<NewThreadView />);
+      await waitFor(() => expect(textarea().disabled).toBe(false));
+      clear.mockClear();
+      view.unmount();
+      expect(clear).toHaveBeenCalled();
+    } finally {
+      mock.attachments.clear = before;
+    }
+  });
+
   it("keeps the start screen's draft when the person picks another host", async () => {
     mock.state.hosts = { host_a: host("host_a", "alpha"), host_b: host("host_b", "beta") };
     mock.state.localHostId = null;
