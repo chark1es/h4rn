@@ -148,9 +148,12 @@ export async function loadProjects(): Promise<void> {
   if (!host) return;
   try {
     const response = await send({ type: "list_projects", host });
+    // An answer for a daemon this window has since left says nothing now.
+    if (projectHost() !== host) return;
     if (response.type === "projects")
       set({ projects: response.projects, loaded: true, failed: false, listedHost: host });
   } catch {
+    if (projectHost() !== host) return;
     set({ loaded: true, failed: true, listedHost: host });
   }
   // The home folder is only needed to expand a typed `~` path, so it is read

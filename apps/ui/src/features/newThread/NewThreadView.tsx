@@ -356,6 +356,13 @@ export function NewThreadView() {
     textareaRef.current?.focus();
   }, [open, preset, chat, hosts, draftSession, showDraft]);
 
+  // The start screen chose this draft's project for its host. On another
+  // host that folder means nothing: close, and the start screen picks again
+  // from that host's own projects.
+  useEffect(() => {
+    if (open && preset?.auto && boundHost !== "" && boundHost !== preset.host) closeNewThread();
+  }, [open, preset, boundHost]);
+
   const selectedHost = boundHost ? hosts[boundHost] : undefined;
   const harnessChoices = detectedHarnesses(HARNESSES, installed, selectedHost?.harnesses);
   const selectedAgent = agentId ? agents.find((agent) => agent.id === agentId) : undefined;
@@ -394,7 +401,13 @@ export function NewThreadView() {
   const noBuiltIn = installed !== null && harnessChoices.length === 0;
   useEffect(() => {
     if (!open) return;
-    if (noBuiltIn && harness !== "acp" && firstAgent) {
+    // Also when the agent in use stops being one (removed, or it cannot
+    // start a chat and the draft became one).
+    if (
+      noBuiltIn &&
+      firstAgent &&
+      (harness !== "acp" || ((agentGone || agentRefused) && agentId !== firstAgent))
+    ) {
       setHarness("acp");
       setAgentId(firstAgent);
       return;
@@ -403,7 +416,17 @@ export function NewThreadView() {
     if (!firstChoice) return;
     setHarness(firstChoice);
     setAgentId(null);
-  }, [open, noBuiltIn, harness, firstAgent, harnessMissing, agentGone, agentRefused, firstChoice]);
+  }, [
+    open,
+    noBuiltIn,
+    harness,
+    agentId,
+    firstAgent,
+    harnessMissing,
+    agentGone,
+    agentRefused,
+    firstChoice,
+  ]);
 
   // The model list comes from the agent's own handshake. Probe once when the
   // picker selects it; the daemon starts the command once and stops it. A

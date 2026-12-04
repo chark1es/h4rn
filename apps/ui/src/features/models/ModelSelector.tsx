@@ -215,7 +215,9 @@ export function ModelSelector({
     // position decides, so the digit printed on it works everywhere.
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const digit = Number.parseInt(
-      /^(?:Digit|Numpad)([1-9])$/.exec(event.code)?.[1] ?? event.key,
+      // A keypad key is a digit only with NumLock on; off, it is an arrow.
+      (/^Digit([1-9])$/.exec(event.code) ??
+        (/^[1-9]$/.test(event.key) ? /^Numpad([1-9])$/.exec(event.code) : null))?.[1] ?? event.key,
       10,
     );
     if (!(digit >= 1 && digit <= SHORTCUTS)) return;
@@ -315,8 +317,8 @@ export function ModelSelector({
       >
         <PopoverTitle className="sr-only">{label}</PopoverTitle>
         {/* At most 20rem tall, less in a short window: every column scrolls on its own. */}
-        <div className="flex h-80 max-h-full min-h-0 shrink phone:h-auto phone:flex-col">
-          <div className="flex min-h-0 min-w-0 flex-1 phone:h-[45dvh] phone:flex-none">
+        <div className="flex h-80 max-h-full min-h-0 shrink phone:h-auto phone:flex-col phone:overflow-y-auto">
+          <div className="flex min-h-0 min-w-0 flex-1 phone:h-[min(45dvh,20rem)] phone:min-h-40 phone:flex-none">
             {/* The harnesses, T3 Code's rail: Favorites first, then each provider. */}
             <div
               ref={railRef}

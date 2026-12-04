@@ -214,6 +214,28 @@ describe("ModelSelector", () => {
     await waitFor(() => expect(panelOpen()).toBe(false));
   });
 
+  it("leaves the keypad's arrows to the search when NumLock is off", () => {
+    window.localStorage.setItem(
+      "rein.modelFavorites.v1",
+      JSON.stringify([{ provider: "codex", model: "gpt-x" }]),
+    );
+    resetFavoritesForTest();
+    const props = renderSelector();
+    openPanel();
+    fireEvent.keyDown(document.querySelector("[data-model-selector]") as Element, {
+      key: "End",
+      code: "Numpad1",
+      ctrlKey: true,
+    });
+    expect(props.onPick).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.querySelector("[data-model-selector]") as Element, {
+      key: "1",
+      code: "Numpad1",
+      ctrlKey: true,
+    });
+    expect(props.onPick).toHaveBeenCalledWith("codex", "gpt-x", "harness");
+  });
+
   it("opens on the first harness there is when the chosen one has no tab", async () => {
     renderSelector({ provider: "claude_code", providers: PROVIDERS.slice(1) });
     openPanel();
@@ -232,7 +254,7 @@ describe("ModelSelector", () => {
     renderSelector();
     openPanel();
     fireEvent.click(screen.getByRole("button", { name: "Favorites" }));
-    expect(screen.getByText("No favorites for this harness yet.")).toBeTruthy();
+    expect(screen.getByText("No favorites here yet.")).toBeTruthy();
   });
 
   it("says how to fill an empty Favorites tab", () => {

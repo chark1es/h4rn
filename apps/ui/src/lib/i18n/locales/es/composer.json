@@ -192,6 +192,6 @@
     "unstar": "Quitar {{model}} de favoritos",
     "starShort": "Añadir a favoritos",
     "unstarShort": "Quitar de favoritos",
-    "noFavoritesHere": "Todavía no hay favoritos para este harness."
+    "noFavoritesHere": "Todavía no hay favoritos aquí."
   }
 }

@@ -1867,6 +1867,50 @@ describe("NewThreadView drafts", () => {
     expect((modelTrigger() as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("moves to another agent when the one in use cannot start the chat it became", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.rows = [{ harness: "claude_code", installed: null }];
+    const agent = (id: string, name: string, fixed: boolean) => ({
+      id,
+      name,
+      command: id,
+      env: {},
+      working_dir: fixed
+        ? { kind: "fixed_path", path: "/srv/fixed" }
+        : { kind: "thread_workspace" },
+      installed: true,
+      models: [{ id: `${id}-model`, name: null }],
+      modes: [],
+      version: null,
+      path: `/usr/bin/${id}`,
+    });
+    mock.harness.agents = [agent("fixed", "Fixed agent", true), agent("free", "Free agent", false)];
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(providerShown()).toBe("Fixed agent"));
+    // "or start without a project": the fixed-folder agent cannot run a chat.
+    mock.state.ui.newThreadPreset = { host: "host_a", chat: true };
+    view.rerender(<NewThreadView />);
+    await waitFor(() => expect(providerShown()).toBe("Free agent"));
+  });
+
+  it("closes a draft the start screen picked when the host changes under it", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.route = { kind: "inbox" };
+    mock.state.ui.newThreadPreset = { host: "host_a", workspace: "/tmp/api", auto: true };
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    expect(mock.closeNewThread).not.toHaveBeenCalled();
+    // Another daemon: its host replaces this one.
+    mock.state.hosts = { host_b: host("host_b", "orion") };
+    mock.state.localHostId = "host_b";
+    view.rerender(<NewThreadView />);
+    await waitFor(() => expect(mock.closeNewThread).toHaveBeenCalled());
+  });
+
   it("keeps its close button when a failed start moves the route to the start screen", async () => {
     mock.state.hosts = { host_a: host("host_a", "atlas") };
     mock.state.localHostId = "host_a";

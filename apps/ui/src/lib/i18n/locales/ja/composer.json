@@ -186,6 +186,6 @@
     "unstar": "{{model}} をお気に入りから削除",
     "starShort": "お気に入りに追加",
     "unstarShort": "お気に入りから削除",
-    "noFavoritesHere": "この harness のお気に入りはまだありません。"
+    "noFavoritesHere": "ここにはまだお気に入りがありません。"
   }
 }
