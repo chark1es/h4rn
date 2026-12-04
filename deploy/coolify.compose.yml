@@ -21,11 +21,14 @@ services:
     # REIN_PG_DATABASE (or 1.x's H4RN_PG_USER/H4RN_PG_DATABASE) always win.
     # Compose interpolation cannot pick between two defaults, so the official
     # entrypoint is wrapped to choose, and the health check repeats the choice.
+    # Coolify reads only the `:-`, `-`, `:?` and `?` forms of `${...}` (a `:+`
+    # stops the deploy), so REIN_PG_LEGACY carries H4RN_PG_PASSWORD itself and
+    # the wrapper only tests whether it is empty.
     environment:
       POSTGRES_PASSWORD: ${REIN_PG_PASSWORD:-${H4RN_PG_PASSWORD:?set REIN_PG_PASSWORD}}
       REIN_PG_USER: ${REIN_PG_USER:-${H4RN_PG_USER:-}}
       REIN_PG_DATABASE: ${REIN_PG_DATABASE:-${H4RN_PG_DATABASE:-}}
-      REIN_PG_LEGACY: ${H4RN_PG_PASSWORD:+1}
+      REIN_PG_LEGACY: ${H4RN_PG_PASSWORD:-}
     entrypoint:
       - /bin/sh
       - -c
@@ -57,11 +60,12 @@ services:
       REIN_CONNECT_BIND: 0.0.0.0:8787
       REIN_CONNECT_PUBLIC_BASE_URL: ${REIN_CONNECT_PUBLIC_BASE_URL:-${H4RN_CONNECT_PUBLIC_BASE_URL:?set REIN_CONNECT_PUBLIC_BASE_URL}}
       REIN_CONNECT_PUBLIC_BASE_URL_ALIASES: ${REIN_CONNECT_PUBLIC_BASE_URL_ALIASES:-${H4RN_CONNECT_PUBLIC_BASE_URL_ALIASES:-}}
-      # The same choice for the relay: an h4rn deployment's URL is rendered
-      # only when H4RN_PG_PASSWORD is set, and the relay reads
-      # REIN_CONNECT_DATABASE_URL first and DATABASE_URL when it is empty.
-      REIN_CONNECT_DATABASE_URL: ${H4RN_PG_PASSWORD:+postgres://${REIN_PG_USER:-${H4RN_PG_USER:-h4rn}}:${REIN_PG_PASSWORD:-${H4RN_PG_PASSWORD}}@postgres:5432/${REIN_PG_DATABASE:-${H4RN_PG_DATABASE:-h4rn}}}
-      DATABASE_URL: postgres://${REIN_PG_USER:-${H4RN_PG_USER:-rein}}:${REIN_PG_PASSWORD:-}@postgres:5432/${REIN_PG_DATABASE:-${H4RN_PG_DATABASE:-rein}}
+      # The same choice for the relay, made by the wrapper below: it builds
+      # REIN_CONNECT_DATABASE_URL from these and drops them before starting.
+      REIN_PG_USER: ${REIN_PG_USER:-${H4RN_PG_USER:-}}
+      REIN_PG_DATABASE: ${REIN_PG_DATABASE:-${H4RN_PG_DATABASE:-}}
+      REIN_PG_PASSWORD: ${REIN_PG_PASSWORD:-${H4RN_PG_PASSWORD:?set REIN_PG_PASSWORD}}
+      REIN_PG_LEGACY: ${H4RN_PG_PASSWORD:-}
       REIN_CONNECT_KEK: ${REIN_CONNECT_KEK:-${H4RN_CONNECT_KEK:?set REIN_CONNECT_KEK}}
       REIN_CONNECT_SIGNING_KEY: ${REIN_CONNECT_SIGNING_KEY:-${H4RN_CONNECT_SIGNING_KEY:?set REIN_CONNECT_SIGNING_KEY}}
       REIN_CONNECT_MODE: ${REIN_CONNECT_MODE:-${H4RN_CONNECT_MODE:-self_hosted}}
@@ -69,6 +73,14 @@ services:
       REIN_CONNECT_TRUST_FORWARDED_FOR: ${REIN_CONNECT_TRUST_FORWARDED_FOR:-${H4RN_CONNECT_TRUST_FORWARDED_FOR:-false}}
       REIN_CONNECT_OIDC_PROVIDERS: ${REIN_CONNECT_OIDC_PROVIDERS:-${H4RN_CONNECT_OIDC_PROVIDERS:-[]}}
       RUST_LOG: ${RUST_LOG:-rein_connect=info,tower_http=info}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        d=rein; [ -n "$$REIN_PG_LEGACY" ] && d=h4rn;
+        export REIN_CONNECT_DATABASE_URL="postgres://$${REIN_PG_USER:-$$d}:$${REIN_PG_PASSWORD}@postgres:5432/$${REIN_PG_DATABASE:-$$d}";
+        unset REIN_PG_LEGACY REIN_PG_PASSWORD REIN_PG_USER REIN_PG_DATABASE;
+        exec rein-connect
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/healthz"]
       interval: 15s
