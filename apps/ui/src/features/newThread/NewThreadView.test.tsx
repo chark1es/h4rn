@@ -13,7 +13,7 @@ const mock = vi.hoisted(() => {
     ui: {
       newThreadOpen: boolean;
       newThreadChooserOpen?: boolean;
-      newThreadPreset: { host: string; workspace?: string; chat?: boolean } | null;
+      newThreadPreset: { host: string; workspace?: string; chat?: boolean; auto?: true } | null;
       /** What is under the draft: a thread, or the start screen (`inbox`). */
       route: { kind: string };
     };
@@ -139,6 +139,7 @@ import {
 import { readPendingDraftStart, writePendingDraftStart } from "@/lib/pendingStarts";
 import { installPopupStubs } from "@/test/popups";
 import { NewThreadView } from "./NewThreadView";
+import { readHomeTarget } from "./prefs";
 
 function host(hostId: string, name: string): HostSummary {
   return {
@@ -1837,6 +1838,61 @@ describe("NewThreadView drafts", () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
     expect(document.activeElement).toBe(search);
     search.remove();
+  });
+
+  it("starts on a configured agent when no built-in harness is installed", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.rows = [
+      { harness: "claude_code", installed: null },
+      { harness: "codex", installed: null },
+    ];
+    mock.harness.agents = [
+      {
+        id: "demo",
+        name: "Demo agent",
+        command: "demo-agent",
+        env: {},
+        working_dir: { kind: "thread_workspace" },
+        installed: true,
+        models: [{ id: "cached-model", name: "Cached" }],
+        modes: [],
+        version: null,
+        path: "/usr/bin/demo-agent",
+      },
+    ];
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(providerShown()).toBe("Demo agent"));
+    expect((modelTrigger() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("keeps its close button when a failed start moves the route to the start screen", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    // A refused start navigates to the start screen and keeps the draft.
+    mock.state.ui.route = { kind: "inbox" };
+    view.rerender(<NewThreadView />);
+    expect(screen.getByRole("button", { name: "Close new thread" })).toBeTruthy();
+  });
+
+  it("remembers the project the person chose, not the start screen's own pick", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.newThreadPreset = { host: "host_a", chat: true, auto: true };
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    expect(readHomeTarget()).toBeNull();
+
+    mock.state.ui.newThreadPreset = { host: "host_a", workspace: "/tmp/api" };
+    view.rerender(<NewThreadView />);
+    await waitFor(() =>
+      expect(readHomeTarget()).toEqual({ workspace: "/tmp/api", host: "host_a" }),
+    );
   });
 
   it("closes on Escape", async () => {

@@ -18,6 +18,7 @@ const mock = vi.hoisted(() => ({
   projects: [] as Project[],
   projectsLoaded: true,
   projectsFailed: false,
+  listedHost: "host_local" as string | null,
   openNewThread: vi.fn(),
   navigate: vi.fn(),
 }));
@@ -30,7 +31,12 @@ vi.mock("@/lib/store/appStore", () => ({
 
 vi.mock("@/features/projects/store", () => ({
   useProjects: (selector: (value: unknown) => unknown) =>
-    selector({ projects: mock.projects, loaded: mock.projectsLoaded, failed: mock.projectsFailed }),
+    selector({
+      projects: mock.projects,
+      loaded: mock.projectsLoaded,
+      failed: mock.projectsFailed,
+      listedHost: mock.listedHost,
+    }),
 }));
 
 import { setLocalePreference } from "@/lib/i18n";
@@ -75,6 +81,7 @@ beforeEach(() => {
   mock.projects = [project("p_api", "/home/me/code/api")];
   mock.projectsLoaded = true;
   mock.projectsFailed = false;
+  mock.listedHost = "host_local";
   mock.openNewThread.mockReset();
   mock.navigate.mockReset();
 });
@@ -89,6 +96,7 @@ describe("home draft target", () => {
     expect(homeDraftTarget(null, "host_local", [], "loaded")).toEqual({
       host: "host_local",
       chat: true,
+      auto: true,
     });
   });
 
@@ -96,20 +104,29 @@ describe("home draft target", () => {
     const projects = [project("p_api", "/home/me/code/api")];
     expect(
       homeDraftTarget({ workspace: "/home/me/code/api/" }, "host_local", projects, "loaded"),
-    ).toEqual({ host: "host_local", workspace: "/home/me/code/api" });
+    ).toEqual({ host: "host_local", workspace: "/home/me/code/api", auto: true });
     // A removed project, or one on another host, falls back to a chat.
     expect(
       homeDraftTarget({ workspace: "/home/me/code/gone" }, "host_local", projects, "loaded"),
-    ).toEqual({ host: "host_local", chat: true });
+    ).toEqual({ host: "host_local", chat: true, auto: true });
     expect(
       homeDraftTarget({ workspace: "/home/me/code/api" }, "host_other", projects, "loaded"),
-    ).toEqual({ host: "host_other", chat: true });
+    ).toEqual({ host: "host_other", chat: true, auto: true });
   });
 
-  it("keeps a saved project when the project list could not be read", () => {
-    expect(homeDraftTarget({ workspace: "/home/me/code/api" }, "host_local", [], "failed")).toEqual(
-      { host: "host_local", workspace: "/home/me/code/api" },
-    );
+  it("keeps a project saved on this host when the project list could not be read", () => {
+    const saved = { workspace: "/home/me/code/api", host: "host_local" };
+    expect(homeDraftTarget(saved, "host_local", [], "failed")).toEqual({
+      host: "host_local",
+      workspace: "/home/me/code/api",
+      auto: true,
+    });
+    // Another daemon's path means nothing here.
+    expect(homeDraftTarget(saved, "host_other", [], "failed")).toEqual({
+      host: "host_other",
+      chat: true,
+      auto: true,
+    });
   });
 
   it("waits for the project list before choosing a saved project", () => {
@@ -119,6 +136,7 @@ describe("home draft target", () => {
     expect(homeDraftTarget({ chat: true }, "host_local", [], "loading")).toEqual({
       host: "host_local",
       chat: true,
+      auto: true,
     });
   });
 });
@@ -126,7 +144,7 @@ describe("home draft target", () => {
 describe("inbox start screen", () => {
   it("opens the draft straight away, as T3 Code's home does", () => {
     render(<InboxStart />);
-    expect(mock.openNewThread).toHaveBeenCalledWith({ host: "host_local", chat: true });
+    expect(mock.openNewThread).toHaveBeenCalledWith({ host: "host_local", chat: true, auto: true });
     // Nothing of its own: the draft is the view.
     expect(screen.queryByRole("heading")).toBeNull();
   });
@@ -137,7 +155,16 @@ describe("inbox start screen", () => {
     expect(mock.openNewThread).toHaveBeenCalledWith({
       host: "host_local",
       workspace: "/home/me/code/api",
+      auto: true,
     });
+  });
+
+  it("waits for this host's own project list after a daemon switch", () => {
+    writeHomeTarget({ workspace: "/home/me/code/api", host: "host_local" });
+    // The list on hand is the previous daemon's.
+    mock.listedHost = "host_before";
+    render(<InboxStart />);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
   });
 
   it("leaves an open chooser or draft alone", () => {
@@ -159,6 +186,9 @@ describe("inbox start screen", () => {
     };
     render(<InboxStart />);
     expect(mock.openNewThread).not.toHaveBeenCalled();
+    // Not a blank pane: the way back to the start screen.
+    fireEvent.click(screen.getByRole("button", { name: "Back to start" }));
+    expect(mock.navigate).toHaveBeenCalledWith({ kind: "inbox" });
   });
 
   it("shows the question while the saved project's list loads", () => {

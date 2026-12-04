@@ -39,6 +39,8 @@ export type ProjectsState = {
   loaded: boolean;
   /** The last list request failed, so `projects` may be stale or empty. */
   failed?: boolean;
+  /** The host the last list request (answered or failed) was for. */
+  listedHost?: HostId | null;
   /**
    * The local host's home folder, for expanding a `~` path exactly as the
    * daemon does. Null until the daemon has answered.
@@ -147,9 +149,9 @@ export async function loadProjects(): Promise<void> {
   try {
     const response = await send({ type: "list_projects", host });
     if (response.type === "projects")
-      set({ projects: response.projects, loaded: true, failed: false });
+      set({ projects: response.projects, loaded: true, failed: false, listedHost: host });
   } catch {
-    set({ loaded: true, failed: true });
+    set({ loaded: true, failed: true, listedHost: host });
   }
   // The home folder is only needed to expand a typed `~` path, so it is read
   // once from any listing (the same answer the daemon itself expands with).

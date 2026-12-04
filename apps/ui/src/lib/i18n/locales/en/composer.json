@@ -188,6 +188,7 @@
     "star": "Add {{model}} to favorites",
     "unstar": "Remove {{model}} from favorites",
     "starShort": "Add to favorites",
-    "unstarShort": "Remove from favorites"
+    "unstarShort": "Remove from favorites",
+    "noFavoritesHere": "No favorites for this harness yet."
   }
 }

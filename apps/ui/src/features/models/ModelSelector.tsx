@@ -112,6 +112,9 @@ export function ModelSelector({
   const searchRef = useRef<HTMLInputElement>(null);
 
   const current = providers.find((entry) => entry.key === provider);
+  // The chosen harness may have no tab (none installed but an agent is):
+  // open on the first one there is, so the panel is never empty.
+  const homeTab = current ? provider : (providers[0]?.key ?? provider);
   const chosen = current?.groups
     .filter((group) => selectedGroup === undefined || group.key === selectedGroup)
     .flatMap((group) => group.options)
@@ -121,11 +124,17 @@ export function ModelSelector({
   const shownTab =
     browsing === FAVORITES || providers.some((entry) => entry.key === browsing)
       ? browsing
-      : provider;
+      : homeTab;
   const shown = providers.find((entry) => entry.key === shownTab);
 
-  // Favourites whose provider is here, in the order they were starred.
+  // Favourites whose provider is here, in the order they were starred. The
+  // shortcuts go to those that can be picked here, in that order.
   const starred = favorites.filter((entry) => providers.some((p) => p.key === entry.provider));
+  const pickable = starred.filter(
+    (entry) => !providers.find((p) => p.key === entry.provider)?.disabled,
+  );
+  const shortcutOf = (owner: string, model: string): number =>
+    pickable.findIndex((entry) => entry.provider === owner && entry.model === model);
   const favoriteOptions: ModelPickerOption[] = starred.map((entry) => {
     const owner = providers.find((p) => p.key === entry.provider);
     const option = owner?.groups
@@ -177,8 +186,8 @@ export function ModelSelector({
     setOpen(next);
     // Each open starts on the chosen harness, like T3 Code.
     if (next) {
-      setBrowsing(provider);
-      onBrowse?.(provider);
+      setBrowsing(homeTab);
+      onBrowse?.(homeTab);
     }
   };
 
@@ -202,10 +211,15 @@ export function ModelSelector({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
-    const digit = Number.parseInt(event.key, 10);
+    // Shift is allowed: some layouts (AZERTY) need it for digits. The key's
+    // position decides, so the digit printed on it works everywhere.
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const digit = Number.parseInt(
+      /^(?:Digit|Numpad)([1-9])$/.exec(event.code)?.[1] ?? event.key,
+      10,
+    );
     if (!(digit >= 1 && digit <= SHORTCUTS)) return;
-    const entry = starred[digit - 1];
+    const entry = pickable[digit - 1];
     if (!entry) return;
     event.preventDefault();
     event.stopPropagation();
@@ -300,8 +314,9 @@ export function ModelSelector({
         data-model-selector=""
       >
         <PopoverTitle className="sr-only">{label}</PopoverTitle>
-        <div className="flex min-h-0 phone:flex-col">
-          <div className="flex h-80 min-h-0 min-w-0 flex-1 phone:h-[45dvh]">
+        {/* At most 20rem tall, less in a short window: every column scrolls on its own. */}
+        <div className="flex h-80 max-h-full min-h-0 shrink phone:h-auto phone:flex-col">
+          <div className="flex min-h-0 min-w-0 flex-1 phone:h-[45dvh] phone:flex-none">
             {/* The harnesses, T3 Code's rail: Favorites first, then each provider. */}
             <div
               ref={railRef}
@@ -349,8 +364,11 @@ export function ModelSelector({
                     allowCustom={false}
                     hideIds
                     extra={(option) => {
-                      const index = favoriteOptions.findIndex((entry) => entry.id === option.id);
                       const at = option.id.indexOf(FAV_SEP);
+                      const index = shortcutOf(
+                        option.id.slice(0, at),
+                        option.id.slice(at + FAV_SEP.length),
+                      );
                       return (
                         <>
                           {star(
@@ -367,7 +385,9 @@ export function ModelSelector({
                   />
                 ) : (
                   <p className="m-auto max-w-56 px-4 text-center text-xs text-muted-foreground">
-                    {t("composer:picker.noFavorites")}
+                    {favorites.length > 0
+                      ? t("composer:picker.noFavoritesHere")
+                      : t("composer:picker.noFavorites")}
                   </p>
                 )
               ) : shown ? (
@@ -413,7 +433,7 @@ export function ModelSelector({
           </div>
 
           {/* The chosen model's reasoning levels; Default leaves it to the harness. */}
-          <div className="flex w-48 shrink-0 flex-col border-s border-border phone:w-auto phone:border-s-0 phone:border-t">
+          <div className="flex min-h-0 w-48 shrink-0 flex-col border-s border-border phone:w-auto phone:border-s-0 phone:border-t">
             <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
               <span className="text-xs font-medium text-muted-foreground">
                 {t("composer:picker.reasoning")}
@@ -423,7 +443,7 @@ export function ModelSelector({
             {levels.length > 0 ? (
               <fieldset
                 aria-label={t("composer:controls.effort")}
-                className="m-0 flex min-w-0 flex-col gap-px border-0 p-1 phone:flex-row phone:flex-wrap"
+                className="m-0 flex min-h-0 min-w-0 flex-col gap-px overflow-y-auto border-0 p-1 phone:flex-row phone:flex-wrap"
               >
                 <LevelButton
                   checked={effort === null}

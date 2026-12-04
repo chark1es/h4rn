@@ -17,7 +17,8 @@
     "nothingRunning": "何も実行されていません。",
     "stillStarting": "{{host}} でまだ開始中です。",
     "stillStartingHint": "ブランチの取得には数分かかることがあります。準備ができるとスレッドがここで開きます。もう一度開始する必要はありません。",
-    "stillStartingOfflineHint": "開始中に接続が切れました。再接続すると rein がサーバーにもう一度確認します。もう一度開始する必要はありません。"
+    "stillStartingOfflineHint": "開始中に接続が切れました。再接続すると rein がサーバーにもう一度確認します。もう一度開始する必要はありません。",
+    "goHome": "スタートに戻る"
   },
   "phoneIde": {
     "title": "IDE はデスクトップ向けの表示です。",

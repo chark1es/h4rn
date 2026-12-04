@@ -35,15 +35,16 @@ const HOME_KEY = "rein.newThread.homeTarget";
  * this device last drafted in, like T3 Code's home draft. `null` when nothing
  * was saved; the screen then opens a chat.
  */
-export type HomeTarget = { chat: true } | { workspace: string };
+export type HomeTarget = { chat: true } | { workspace: string; host?: string };
 
 export function readHomeTarget(): HomeTarget | null {
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(HOME_KEY) ?? "null");
     if (typeof parsed !== "object" || parsed === null) return null;
     if ((parsed as { chat?: unknown }).chat === true) return { chat: true };
-    const workspace = (parsed as { workspace?: unknown }).workspace;
-    return typeof workspace === "string" && workspace !== "" ? { workspace } : null;
+    const { workspace, host } = parsed as { workspace?: unknown; host?: unknown };
+    if (typeof workspace !== "string" || workspace === "") return null;
+    return typeof host === "string" ? { workspace, host } : { workspace };
   } catch {
     return null;
   }

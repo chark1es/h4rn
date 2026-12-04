@@ -186,6 +186,55 @@ describe("ModelSelector", () => {
     );
   });
 
+  it("numbers only favourites that can be picked here, by the key's position", async () => {
+    window.localStorage.setItem(
+      "rein.modelFavorites.v1",
+      JSON.stringify([
+        { provider: "acp:fixed", model: "agent-model" },
+        { provider: "codex", model: "gpt-x" },
+      ]),
+    );
+    resetFavoritesForTest();
+    const props = renderSelector();
+    openPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Favorites" }));
+    const agentRow = screen.getByRole("option", { name: /agent-model/ });
+    expect(agentRow.getAttribute("aria-disabled")).toBe("true");
+    expect(agentRow.querySelector("kbd")).toBeNull();
+    expect(screen.getByRole("option", { name: /GPT X/ }).textContent).toMatch(/1/);
+
+    // AZERTY: the key printed 1 sends "&" without Shift, "1" with it.
+    fireEvent.keyDown(document.querySelector("[data-model-selector]") as Element, {
+      key: "1",
+      code: "Digit1",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(props.onPick).toHaveBeenCalledWith("codex", "gpt-x", "harness");
+    await waitFor(() => expect(panelOpen()).toBe(false));
+  });
+
+  it("opens on the first harness there is when the chosen one has no tab", async () => {
+    renderSelector({ provider: "claude_code", providers: PROVIDERS.slice(1) });
+    openPanel();
+    expect(screen.getByRole("button", { name: "Codex" }).getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Search Codex models"),
+    );
+  });
+
+  it("says when the stars are all under other harnesses", () => {
+    window.localStorage.setItem(
+      "rein.modelFavorites.v1",
+      JSON.stringify([{ provider: "antigravity", model: "x" }]),
+    );
+    resetFavoritesForTest();
+    renderSelector();
+    openPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Favorites" }));
+    expect(screen.getByText("No favorites for this harness yet.")).toBeTruthy();
+  });
+
   it("says how to fill an empty Favorites tab", () => {
     renderSelector();
     openPanel();

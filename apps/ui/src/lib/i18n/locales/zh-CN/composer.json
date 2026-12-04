@@ -185,6 +185,7 @@
     "star": "将 {{model}} 加入收藏",
     "unstar": "将 {{model}} 移出收藏",
     "starShort": "加入收藏",
-    "unstarShort": "移出收藏"
+    "unstarShort": "移出收藏",
+    "noFavoritesHere": "此 harness 还没有收藏。"
   }
 }

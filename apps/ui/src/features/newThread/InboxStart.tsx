@@ -31,14 +31,19 @@ export function homeDraftTarget(
 ): NewThreadTarget | null {
   if (saved && "workspace" in saved) {
     if (status === "loading") return null;
-    if (status === "failed") return { host, workspace: saved.workspace };
+    // Only a project saved on this host is trusted without a list.
+    if (status === "failed") {
+      return saved.host === host
+        ? { host, workspace: saved.workspace, auto: true }
+        : { host, chat: true, auto: true };
+    }
     const project = projects.find(
       (candidate) =>
         candidate.host === host && folderKey(candidate.path) === folderKey(saved.workspace),
     );
-    if (project) return { host, workspace: project.path };
+    if (project) return { host, workspace: project.path, auto: true };
   }
-  return { host, chat: true };
+  return { host, chat: true, auto: true };
 }
 
 /**
@@ -58,9 +63,9 @@ export function InboxStart() {
   // falls back to this view does not.
   const isHome = useApp((state) => state.ui.route.kind === "inbox");
   const projects = useProjects((state) => state.projects);
-  const projectsStatus = useProjects(
-    (state): ProjectsStatus => (!state.loaded ? "loading" : state.failed ? "failed" : "loaded"),
-  );
+  const projectsLoaded = useProjects((state) => state.loaded);
+  const projectsFailed = useProjects((state) => state.failed === true);
+  const listedHost = useProjects((state) => state.listedHost ?? null);
 
   // New threads start on this daemon's own host for now, as the chooser and
   // the draft enforce; a host switched off in Connect offers nothing.
@@ -73,6 +78,9 @@ export function InboxStart() {
   );
   const startHost = defaultThreadHostId(startHosts, localHostId);
 
+  // A list read for another daemon's host says nothing about this one.
+  const projectsStatus: ProjectsStatus =
+    !projectsLoaded || listedHost !== startHost ? "loading" : projectsFailed ? "failed" : "loaded";
   const target = startHost
     ? homeDraftTarget(readHomeTarget(), startHost, projects, projectsStatus)
     : null;
@@ -89,7 +97,7 @@ export function InboxStart() {
   return (
     <main className="q-main">
       <div className="q-center-empty">
-        {startHost && !(isHome && target === null) ? null : (
+        {isHome && startHost && target !== null ? null : (
           <section
             className="flex flex-col items-center gap-3 pb-[12vh] text-center"
             aria-labelledby="inbox-start-title"
@@ -100,7 +108,18 @@ export function InboxStart() {
             >
               {t("dialogs:newThread.hero.chat")}
             </h2>
-            {startHost ? null : (
+            {startHost ? (
+              isHome ? null : (
+                // An address this app does not know lands here: offer the way back.
+                <button
+                  type="button"
+                  className="q-hero-pick"
+                  onClick={() => navigate({ kind: "inbox" })}
+                >
+                  {t("start.goHome")}
+                </button>
+              )
+            ) : (
               <p className="q-hero-hint">
                 <Trans
                   t={t}

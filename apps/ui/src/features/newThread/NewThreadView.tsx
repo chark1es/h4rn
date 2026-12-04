@@ -147,10 +147,15 @@ export function NewThreadView() {
   const localHostId = useApp((state) => state.localHostId);
   const connection = useApp((state) => state.connection.status);
   const isPhone = useIsPhone();
+  // Where this draft was opened. A start that fails moves the route to the
+  // start screen under the draft; one opened over a thread still closes.
+  const [openedOnStart, setOpenedOnStart] = useState<boolean | null>(null);
+  if (open && openedOnStart === null) setOpenedOnStart(onStartScreen);
+  if (!open && openedOnStart !== null) setOpenedOnStart(null);
   // On the desktop start screen the draft is the home view (T3 Code's):
   // there is nothing under it to close back to. A phone's inbox is its
   // thread list, so a draft there always closes back to it.
-  const home = onStartScreen && !isPhone;
+  const home = (openedOnStart ?? onStartScreen) && onStartScreen && !isPhone;
   useProxyCatalog();
   useHarnessVersions();
   useAcpAgents();
@@ -338,8 +343,13 @@ export function NewThreadView() {
         ? session.showWorkspace(CHAT_DRAFT_SLOT)
         : session.commitWorkspace(preset.workspace ?? ""),
     );
-    // The start screen reopens on the last project (or chat) drafted here.
-    writeHomeTarget(chat ? { chat: true } : { workspace: preset.workspace ?? "" });
+    // The start screen reopens on the last project (or chat) the person chose
+    // here; its own fallback never overwrites that.
+    if (!preset.auto) {
+      writeHomeTarget(
+        chat ? { chat: true } : { workspace: preset.workspace ?? "", host: preset.host },
+      );
+    }
     setEnvMode("local");
     setWorktreeBranch("");
     setOriginError(null);
@@ -378,13 +388,22 @@ export function NewThreadView() {
     harness !== "acp" &&
     harnessChoices.length > 0 &&
     !harnessChoices.includes(harness);
+  // With no built-in harness installed, a configured agent that can run here
+  // is the choice: the draft starts on it rather than on nothing.
+  const firstAgent = agents.find((agent) => agent.installed && !agentCannotChat(agent))?.id;
+  const noBuiltIn = installed !== null && harnessChoices.length === 0;
   useEffect(() => {
     if (!open) return;
+    if (noBuiltIn && harness !== "acp" && firstAgent) {
+      setHarness("acp");
+      setAgentId(firstAgent);
+      return;
+    }
     if (!harnessMissing && !agentGone && !agentRefused) return;
     if (!firstChoice) return;
     setHarness(firstChoice);
     setAgentId(null);
-  }, [open, harnessMissing, agentGone, agentRefused, firstChoice]);
+  }, [open, noBuiltIn, harness, firstAgent, harnessMissing, agentGone, agentRefused, firstChoice]);
 
   // The model list comes from the agent's own handshake. Probe once when the
   // picker selects it; the daemon starts the command once and stops it. A
