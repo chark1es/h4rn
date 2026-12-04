@@ -21,6 +21,8 @@ export type ModelPickerOption = {
   hint?: string | null;
   /** Shown before the name: the provider's logo, in the Favorites tab. */
   icon?: ReactNode;
+  /** Listed but not choosable here (a harness that cannot run this thread). */
+  disabled?: boolean;
 };
 
 /** The models one provider offers, under its name. */
@@ -149,6 +151,7 @@ export function ModelPickerList({
                     label={option.label ?? option.id}
                     keywords={[option.id, group.label]}
                     data-current={selected ? "" : undefined}
+                    disabled={option.disabled === true}
                     className="group/row h-7 gap-2 rounded-sm px-2"
                     icon={option.icon}
                     trailing={

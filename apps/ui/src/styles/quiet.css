@@ -3428,6 +3428,13 @@
   outline-offset: 1px;
   border-radius: 4px;
 }
+@media (max-width: 639px) {
+  /* On a phone these are the only way to change the project: touch-sized. */
+  .q-hero-pick {
+    height: 36px;
+    padding: 0 10px;
+  }
+}
 .q-hero-hint {
   margin: 0;
   color: var(--fg-3);

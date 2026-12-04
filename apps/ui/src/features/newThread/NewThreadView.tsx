@@ -114,6 +114,14 @@ function expandHome(path: string, home: string | null): string {
   return trimmed;
 }
 
+/** Something outside the draft that takes typing has the cursor. */
+function editableOutsideDraft(): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active === document.body) return false;
+  if (active.closest("[data-testid=new-thread-view]")) return false;
+  return active.isContentEditable || active.matches("input, textarea, select");
+}
+
 /** Where the thread runs: the project's own checkout, or a new worktree. */
 type EnvMode = "local" | "worktree";
 
@@ -134,13 +142,15 @@ type EnvMode = "local" | "worktree";
 export function NewThreadView() {
   const { t } = useTranslation(["dialogs", "common", "composer", "settings"]);
   const open = useApp((state) => state.ui.newThreadOpen);
-  // On the start screen the draft is the home view (T3 Code's): there is
-  // nothing under it to close back to.
-  const home = useApp((state) => state.ui.route.kind === "inbox");
+  const onStartScreen = useApp((state) => state.ui.route.kind === "inbox");
   const hosts = useApp((state) => state.hosts);
   const localHostId = useApp((state) => state.localHostId);
   const connection = useApp((state) => state.connection.status);
   const isPhone = useIsPhone();
+  // On the desktop start screen the draft is the home view (T3 Code's):
+  // there is nothing under it to close back to. A phone's inbox is its
+  // thread list, so a draft there always closes back to it.
+  const home = onStartScreen && !isPhone;
   useProxyCatalog();
   useHarnessVersions();
   useAcpAgents();
@@ -507,6 +517,8 @@ export function NewThreadView() {
         if (active === box) return;
         if (active && active !== document.body && active.closest("[data-testid=new-thread-view]"))
           return;
+        // A field the person is already typing in elsewhere keeps the cursor.
+        if (editableOutsideDraft()) return;
         box.focus();
       }, delay),
     );
@@ -821,6 +833,8 @@ export function NewThreadView() {
               : t("newThread.noHarness")
         }
         providers={providers}
+        // With no harness installed there is nothing to choose.
+        disabled={providers.length === 0}
         provider={harnessValue}
         value={model}
         onPick={(key, next) => {
@@ -1098,8 +1112,10 @@ export function NewThreadView() {
                 <textarea
                   ref={textareaRef}
                   id="new-thread-task"
+                  // The start screen's draft can open while the person types
+                  // elsewhere (the sidebar search, say): it does not take over.
                   // biome-ignore lint/a11y/noAutofocus: the draft exists to be typed in; T3 focuses it too.
-                  autoFocus
+                  autoFocus={!editableOutsideDraft()}
                   data-autofocus
                   aria-label={t("fields.task")}
                   disabled={!boundHost}

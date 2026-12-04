@@ -37,6 +37,8 @@ export type Prefs = { projectSort: ProjectSort; threadSort: ThreadSort; order: s
 export type ProjectsState = {
   projects: Project[];
   loaded: boolean;
+  /** The last list request failed, so `projects` may be stale or empty. */
+  failed?: boolean;
   /**
    * The local host's home folder, for expanding a `~` path exactly as the
    * daemon does. Null until the daemon has answered.
@@ -144,9 +146,10 @@ export async function loadProjects(): Promise<void> {
   if (!host) return;
   try {
     const response = await send({ type: "list_projects", host });
-    if (response.type === "projects") set({ projects: response.projects, loaded: true });
+    if (response.type === "projects")
+      set({ projects: response.projects, loaded: true, failed: false });
   } catch {
-    set({ loaded: true });
+    set({ loaded: true, failed: true });
   }
   // The home folder is only needed to expand a typed `~` path, so it is read
   // once from any listing (the same answer the daemon itself expands with).

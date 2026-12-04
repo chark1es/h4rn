@@ -155,6 +155,37 @@ describe("ModelSelector", () => {
     await waitFor(() => expect(panelOpen()).toBe(false));
   });
 
+  it("opens in the search, and the rail is one tab stop walked with the arrows", async () => {
+    renderSelector();
+    openPanel();
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Search Claude Code models"),
+    );
+    const rail = screen.getByRole("toolbar", { name: "Harnesses" });
+    const stops = Array.from(rail.querySelectorAll("button")).filter(
+      (button) => button.tabIndex === 0,
+    );
+    expect(stops.map((button) => button.getAttribute("aria-label"))).toEqual(["Claude Code"]);
+
+    const claude = screen.getByRole("button", { name: "Claude Code" });
+    claude.focus();
+    fireEvent.keyDown(claude, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Codex" }));
+    fireEvent.click(document.activeElement as Element);
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Search Codex models"),
+    );
+  });
+
+  it("lists an unavailable harness's models as unavailable", () => {
+    renderSelector();
+    openPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Fixed agent" }));
+    expect(screen.getByRole("option", { name: /agent-model/ }).getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+  });
+
   it("says how to fill an empty Favorites tab", () => {
     renderSelector();
     openPanel();

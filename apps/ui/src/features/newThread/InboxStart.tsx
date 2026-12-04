@@ -13,19 +13,25 @@ function folderKey(path: string): string {
   return path.trim().replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
+/** How far the project list got: still loading, listed, or the request failed. */
+export type ProjectsStatus = "loading" | "loaded" | "failed";
+
 /**
  * Where the start screen's draft opens: the project this device last drafted
  * in, while it is still a registered project on the host, else a chat with
- * no project. `null` while the project list it needs is still loading.
+ * no project. `null` while the project list it needs is still loading. When
+ * the list could not be read, the saved project is trusted rather than
+ * forgotten (the daemon still checks the folder when the thread starts).
  */
 export function homeDraftTarget(
   saved: HomeTarget | null,
   host: HostId,
   projects: readonly Project[],
-  projectsLoaded: boolean,
+  status: ProjectsStatus,
 ): NewThreadTarget | null {
   if (saved && "workspace" in saved) {
-    if (!projectsLoaded) return null;
+    if (status === "loading") return null;
+    if (status === "failed") return { host, workspace: saved.workspace };
     const project = projects.find(
       (candidate) =>
         candidate.host === host && folderKey(candidate.path) === folderKey(saved.workspace),
@@ -47,8 +53,14 @@ export function InboxStart() {
   const localHostId = useApp((state) => state.localHostId);
   const drafting = useApp((state) => state.ui.newThreadOpen);
   const choosing = useApp((state) => state.ui.newThreadChooserOpen);
+  const paletteOpen = useApp((state) => state.ui.paletteOpen);
+  // Only the start screen itself opens a draft; an unknown address that
+  // falls back to this view does not.
+  const isHome = useApp((state) => state.ui.route.kind === "inbox");
   const projects = useProjects((state) => state.projects);
-  const projectsLoaded = useProjects((state) => state.loaded);
+  const projectsStatus = useProjects(
+    (state): ProjectsStatus => (!state.loaded ? "loading" : state.failed ? "failed" : "loaded"),
+  );
 
   // New threads start on this daemon's own host for now, as the chooser and
   // the draft enforce; a host switched off in Connect offers nothing.
@@ -61,17 +73,23 @@ export function InboxStart() {
   );
   const startHost = defaultThreadHostId(startHosts, localHostId);
 
+  const target = startHost
+    ? homeDraftTarget(readHomeTarget(), startHost, projects, projectsStatus)
+    : null;
+  const targetKey = target ? JSON.stringify(target) : "";
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `targetKey` is `target` by value.
   useEffect(() => {
-    // The chooser, once open, decides where the draft goes.
-    if (!startHost || drafting || choosing) return;
-    const target = homeDraftTarget(readHomeTarget(), startHost, projects, projectsLoaded);
-    if (target) openNewThread(target);
-  }, [startHost, drafting, choosing, projects, projectsLoaded]);
+    // The chooser, once open, decides where the draft goes; the palette
+    // keeps the screen as it is until it closes.
+    if (!isHome || !target || drafting || choosing || paletteOpen) return;
+    openNewThread(target);
+  }, [isHome, targetKey, drafting, choosing, paletteOpen]);
 
   return (
     <main className="q-main">
       <div className="q-center-empty">
-        {startHost ? null : (
+        {startHost && !(isHome && target === null) ? null : (
           <section
             className="flex flex-col items-center gap-3 pb-[12vh] text-center"
             aria-labelledby="inbox-start-title"
@@ -82,29 +100,31 @@ export function InboxStart() {
             >
               {t("dialogs:newThread.hero.chat")}
             </h2>
-            <p className="q-hero-hint">
-              <Trans
-                t={t}
-                i18nKey="start.noHostYet"
-                values={{ command: "rein host" }}
-                components={{
-                  pair: (
-                    <button
-                      type="button"
-                      className="q-link"
-                      onClick={() =>
-                        navigate({
-                          kind: "placeholder",
-                          surface: "settings",
-                          path: "/settings/devices",
-                        })
-                      }
-                    />
-                  ),
-                  code: <span className="q-mono" />,
-                }}
-              />
-            </p>
+            {startHost ? null : (
+              <p className="q-hero-hint">
+                <Trans
+                  t={t}
+                  i18nKey="start.noHostYet"
+                  values={{ command: "rein host" }}
+                  components={{
+                    pair: (
+                      <button
+                        type="button"
+                        className="q-link"
+                        onClick={() =>
+                          navigate({
+                            kind: "placeholder",
+                            surface: "settings",
+                            path: "/settings/devices",
+                          })
+                        }
+                      />
+                    ),
+                    code: <span className="q-mono" />,
+                  }}
+                />
+              </p>
+            )}
           </section>
         )}
       </div>

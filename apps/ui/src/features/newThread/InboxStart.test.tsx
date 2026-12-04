@@ -8,10 +8,16 @@ const mock = vi.hoisted(() => ({
   state: {
     hosts: {} as Record<string, HostSummary>,
     localHostId: "host_local" as string | null,
-    ui: { newThreadOpen: false, newThreadChooserOpen: false },
+    ui: {
+      newThreadOpen: false,
+      newThreadChooserOpen: false,
+      paletteOpen: false,
+      route: { kind: "inbox" },
+    },
   },
   projects: [] as Project[],
   projectsLoaded: true,
+  projectsFailed: false,
   openNewThread: vi.fn(),
   navigate: vi.fn(),
 }));
@@ -24,7 +30,7 @@ vi.mock("@/lib/store/appStore", () => ({
 
 vi.mock("@/features/projects/store", () => ({
   useProjects: (selector: (value: unknown) => unknown) =>
-    selector({ projects: mock.projects, loaded: mock.projectsLoaded }),
+    selector({ projects: mock.projects, loaded: mock.projectsLoaded, failed: mock.projectsFailed }),
 }));
 
 import { setLocalePreference } from "@/lib/i18n";
@@ -60,9 +66,15 @@ beforeEach(() => {
   window.localStorage.clear();
   mock.state.hosts = { host_local: host("host_local", "atlas") };
   mock.state.localHostId = "host_local";
-  mock.state.ui = { newThreadOpen: false, newThreadChooserOpen: false };
+  mock.state.ui = {
+    newThreadOpen: false,
+    newThreadChooserOpen: false,
+    paletteOpen: false,
+    route: { kind: "inbox" },
+  };
   mock.projects = [project("p_api", "/home/me/code/api")];
   mock.projectsLoaded = true;
+  mock.projectsFailed = false;
   mock.openNewThread.mockReset();
   mock.navigate.mockReset();
 });
@@ -74,7 +86,7 @@ afterEach(async () => {
 
 describe("home draft target", () => {
   it("opens a chat when nothing was saved", () => {
-    expect(homeDraftTarget(null, "host_local", [], true)).toEqual({
+    expect(homeDraftTarget(null, "host_local", [], "loaded")).toEqual({
       host: "host_local",
       chat: true,
     });
@@ -83,20 +95,28 @@ describe("home draft target", () => {
   it("reopens the last project while it is still registered on the host", () => {
     const projects = [project("p_api", "/home/me/code/api")];
     expect(
-      homeDraftTarget({ workspace: "/home/me/code/api/" }, "host_local", projects, true),
+      homeDraftTarget({ workspace: "/home/me/code/api/" }, "host_local", projects, "loaded"),
     ).toEqual({ host: "host_local", workspace: "/home/me/code/api" });
     // A removed project, or one on another host, falls back to a chat.
     expect(
-      homeDraftTarget({ workspace: "/home/me/code/gone" }, "host_local", projects, true),
+      homeDraftTarget({ workspace: "/home/me/code/gone" }, "host_local", projects, "loaded"),
     ).toEqual({ host: "host_local", chat: true });
     expect(
-      homeDraftTarget({ workspace: "/home/me/code/api" }, "host_other", projects, true),
+      homeDraftTarget({ workspace: "/home/me/code/api" }, "host_other", projects, "loaded"),
     ).toEqual({ host: "host_other", chat: true });
   });
 
+  it("keeps a saved project when the project list could not be read", () => {
+    expect(homeDraftTarget({ workspace: "/home/me/code/api" }, "host_local", [], "failed")).toEqual(
+      { host: "host_local", workspace: "/home/me/code/api" },
+    );
+  });
+
   it("waits for the project list before choosing a saved project", () => {
-    expect(homeDraftTarget({ workspace: "/home/me/code/api" }, "host_local", [], false)).toBeNull();
-    expect(homeDraftTarget({ chat: true }, "host_local", [], false)).toEqual({
+    expect(
+      homeDraftTarget({ workspace: "/home/me/code/api" }, "host_local", [], "loading"),
+    ).toBeNull();
+    expect(homeDraftTarget({ chat: true }, "host_local", [], "loading")).toEqual({
       host: "host_local",
       chat: true,
     });
@@ -121,9 +141,33 @@ describe("inbox start screen", () => {
   });
 
   it("leaves an open chooser or draft alone", () => {
-    mock.state.ui = { newThreadOpen: false, newThreadChooserOpen: true };
+    mock.state.ui = { ...mock.state.ui, newThreadChooserOpen: true };
     render(<InboxStart />);
     expect(mock.openNewThread).not.toHaveBeenCalled();
+  });
+
+  it("leaves the palette open, and opens nothing off the start screen", () => {
+    mock.state.ui = { ...mock.state.ui, paletteOpen: true };
+    const { unmount } = render(<InboxStart />);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
+    unmount();
+    // An unknown address falls back to this view; it is not the home draft.
+    mock.state.ui = {
+      ...mock.state.ui,
+      paletteOpen: false,
+      route: { kind: "placeholder" },
+    };
+    render(<InboxStart />);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
+  });
+
+  it("shows the question while the saved project's list loads", () => {
+    writeHomeTarget({ workspace: "/home/me/code/api" });
+    mock.projectsLoaded = false;
+    render(<InboxStart />);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "What should we work on?" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pair a device" })).toBeNull();
   });
 
   it("asks the question and says how to pair when no host is online", () => {

@@ -1,5 +1,5 @@
 import { CheckIcon, ChevronDownIcon, StarIcon, ZapIcon } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { HarnessIcon } from "@/components/thread/HarnessIcon";
@@ -136,13 +136,41 @@ export function ModelSelector({
       label: option?.label ?? entry.model,
       hint: owner?.label ?? null,
       icon: owner ? <HarnessIcon harness={owner.harness} className="size-3.5" /> : null,
+      // A favourite under a harness that cannot be chosen here is shown, not picked.
+      ...(owner?.disabled ? { disabled: true } : {}),
     };
   });
 
   const browse = (key: string) => {
     setBrowsing(key);
     if (key !== FAVORITES) onBrowse?.(key);
-    searchRef.current?.focus();
+  };
+
+  // A new tab mounts a new list: put the cursor in its search, as T3 does.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the tab shown changes.
+  useEffect(() => {
+    if (open) searchRef.current?.focus();
+  }, [shownTab]);
+
+  // The rail is one stop in the tab order; the arrow keys move along it.
+  const railRef = useRef<HTMLDivElement>(null);
+  const onRailKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const buttons = Array.from(railRef.current?.querySelectorAll("button") ?? []);
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    const next =
+      event.key === "ArrowDown"
+        ? (at + 1) % buttons.length
+        : event.key === "ArrowUp"
+          ? (at - 1 + buttons.length) % buttons.length
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? buttons.length - 1
+              : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    buttons[next]?.focus();
   };
 
   const setOpenState = (next: boolean) => {
@@ -215,7 +243,8 @@ export function ModelSelector({
           "inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground",
           on
             ? "text-foreground"
-            : "opacity-0 group-hover/row:opacity-100 in-data-highlighted:opacity-100",
+            : // Always in sight on a phone, which has no hover.
+              "opacity-0 group-hover/row:opacity-100 in-data-highlighted:opacity-100 phone:opacity-60",
         )}
         onPointerDown={(event) => event.stopPropagation()}
         onPointerUp={(event) => event.stopPropagation()}
@@ -266,6 +295,8 @@ export function ModelSelector({
         align={align}
         className="flex w-[38rem] flex-col overflow-hidden p-0 whitespace-normal phone:w-[calc(100vw-1rem)]"
         onKeyDown={onKeyDown}
+        // Straight into the search, as T3 Code opens its picker.
+        initialFocus={() => searchRef.current}
         data-model-selector=""
       >
         <PopoverTitle className="sr-only">{label}</PopoverTitle>
@@ -273,13 +304,16 @@ export function ModelSelector({
           <div className="flex h-80 min-h-0 min-w-0 flex-1 phone:h-[45dvh]">
             {/* The harnesses, T3 Code's rail: Favorites first, then each provider. */}
             <div
+              ref={railRef}
               role="toolbar"
               aria-orientation="vertical"
+              onKeyDown={onRailKeyDown}
               aria-label={t("composer:picker.providers")}
               className="flex w-11 shrink-0 flex-col gap-1 overflow-y-auto border-e border-border bg-muted/40 p-1 [scrollbar-width:none]"
             >
               <RailButton
                 active={shownTab === FAVORITES}
+                focusable={shownTab === FAVORITES}
                 label={t("composer:picker.favorites")}
                 onClick={() => browse(FAVORITES)}
               >
@@ -290,6 +324,7 @@ export function ModelSelector({
                 <RailButton
                   key={entry.key}
                   active={shownTab === entry.key}
+                  focusable={shownTab === entry.key}
                   label={entry.disabled && entry.disabledHint ? entry.disabledHint : entry.label}
                   name={entry.label}
                   dimmed={entry.disabled === true}
@@ -341,7 +376,19 @@ export function ModelSelector({
                     key={shown.key}
                     className="min-h-0 flex-1"
                     inputRef={searchRef}
-                    groups={shown.groups}
+                    // A harness that cannot be chosen here lists its models
+                    // as unavailable, so they read as such, not as choices.
+                    groups={
+                      shown.disabled
+                        ? shown.groups.map((group) => ({
+                            ...group,
+                            options: group.options.map((option) => ({
+                              ...option,
+                              disabled: true,
+                            })),
+                          }))
+                        : shown.groups
+                    }
                     value={shown.key === provider ? value : ""}
                     selectedGroup={shown.key === provider ? selectedGroup : undefined}
                     onPick={(model, group) => pick(shown.key, model, group)}
@@ -431,6 +478,7 @@ export function ModelSelector({
 
 function RailButton({
   active,
+  focusable,
   label,
   name,
   dimmed = false,
@@ -438,6 +486,8 @@ function RailButton({
   children,
 }: {
   active: boolean;
+  /** The rail's one tab stop: the tab shown. */
+  focusable: boolean;
   /** The tooltip: the name, or why it cannot be chosen. */
   label: string;
   /** The accessible name, when it differs from the tooltip. */
@@ -452,6 +502,7 @@ function RailButton({
         type="button"
         aria-pressed={active}
         aria-label={name ?? label}
+        tabIndex={focusable ? 0 : -1}
         onClick={onClick}
         className={cn(
           "relative flex aspect-square w-full shrink-0 items-center justify-center rounded-md text-fg-2 transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring",

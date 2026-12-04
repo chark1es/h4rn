@@ -1021,6 +1021,8 @@ export function startConnection(): void {
           route,
           selectedThreadId: route.kind === "thread" ? route.threadId : state.ui.selectedThreadId,
           pendingRouteFocus: true,
+          // Back and Forward leave a draft as navigating does (its text stays saved).
+          newThreadOpen: false,
           layout: { ...state.ui.layout, view },
         },
       });

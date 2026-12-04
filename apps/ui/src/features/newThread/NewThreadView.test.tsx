@@ -71,6 +71,8 @@ const mock = vi.hoisted(() => {
     startCounter: 0,
     /** Start ids this window is running, as the real store tracks them. */
     running: new Set<string>(),
+    /** The phone layout is on. */
+    phone: false,
   };
 });
 
@@ -118,7 +120,7 @@ vi.mock("@/features/proxy/proxyStore", () => ({
 }));
 
 vi.mock("@/hooks/use-media-query", () => ({
-  useIsPhone: () => false,
+  useIsPhone: () => mock.phone,
 }));
 
 vi.mock("@/features/attachments/use-attachments", () => ({
@@ -339,6 +341,7 @@ describe("NewThreadView drafts", () => {
     mock.state.ui.newThreadOpen = true;
     mock.state.ui.newThreadChooserOpen = false;
     mock.state.ui.route = { kind: "thread" };
+    mock.phone = false;
     // The chooser (or a project's own action) names the folder.
     mock.state.ui.newThreadPreset = { host: "host_a", workspace: DEFAULT_NEW_THREAD_WORKSPACE };
     mock.harness.agents = [];
@@ -858,10 +861,9 @@ describe("NewThreadView drafts", () => {
     const start = screen.getByRole("button", { name: "Start" }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
     expect(start.title).toBe("Install a harness to start a thread.");
-    await openModelPanel();
-    expect(railTabs()).toEqual(["Favorites"]);
-    await closeModelPanel();
+    // Nothing to choose: the picker says why and does not open.
     expect(modelTrigger().textContent).toContain("No harness detected");
+    expect((modelTrigger() as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("offers no harness until detection answers", async () => {
@@ -1796,6 +1798,45 @@ describe("NewThreadView drafts", () => {
     mock.state.ui.newThreadChooserOpen = false;
     view.rerender(<NewThreadView />);
     await waitFor(() => expect(document.activeElement).toBe(textarea()));
+  });
+
+  it("is the desktop start screen's home view, with nothing to close", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.route = { kind: "inbox" };
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    expect(screen.queryByRole("button", { name: "Close new thread" })).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(mock.closeNewThread).not.toHaveBeenCalled();
+  });
+
+  it("closes back to a phone's inbox, which is its thread list", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.route = { kind: "inbox" };
+    mock.phone = true;
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Close new thread" }));
+    expect(mock.closeNewThread).toHaveBeenCalled();
+  });
+
+  it("leaves the cursor in a field the person is typing in elsewhere", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.route = { kind: "inbox" };
+    const search = document.createElement("input");
+    document.body.append(search);
+    search.focus();
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+    expect(document.activeElement).toBe(search);
+    search.remove();
   });
 
   it("closes on Escape", async () => {
