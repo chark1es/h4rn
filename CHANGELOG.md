@@ -3,7 +3,15 @@
 All notable changes to rein are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
-## Unreleased
+## 2.1.0 — 2026-12-04
+
+A release for reading threads and tracking spend. Tool calls fold under one line between the
+messages they came between, open in a modal, and can be hidden entirely. Usage and Limits update
+live, and you can set your own model prices (cache reads and writes included) that reprice past
+turns too. New threads start the way T3 Code starts them, with one model picker; harness updates
+have Update all; and the desktop and phone apps both sign in with `rein://callback`. The daemon
+protocol version is still 1, so 2.0 apps and daemons keep working with 2.1 ones; custom prices need
+a 2.1 daemon.
 
 ### Added
 

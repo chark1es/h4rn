@@ -55,7 +55,7 @@ services:
   connect:
     # Pinned to the published multi-arch image. For a local build add
     # `-f deploy/docker-compose.build.yml` (see packaging/docker/README.md).
-    image: ${REIN_CONNECT_IMAGE:-ghcr.io/chark1es/rein-connect:2.0.0}
+    image: ${REIN_CONNECT_IMAGE:-ghcr.io/chark1es/rein-connect:2.1.0}
     restart: unless-stopped
     depends_on:
       postgres:
