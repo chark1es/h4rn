@@ -13,20 +13,17 @@ export const SCHEME = "rein";
 
 /**
  * The scheme 1.x registered and printed in pairing links and QR codes
- * (`h4rn://pair`, `h4rn://connect`) and used for its OAuth redirect. Accepted.
+ * (`h4rn://pair`, `h4rn://connect`) and used for its OAuth redirect. Links
+ * under it still open; the apps no longer send it as a redirect.
  */
 export const LEGACY_SCHEME = "h4rn";
 
-/** The phone's OAuth redirect. */
-export const MOBILE_REDIRECT = `${SCHEME}://callback`;
-
 /**
- * The phone's 1.x OAuth redirect. A 1.x relay compares redirects exactly
- * against its configured list, which names only this one, and refuses
- * `rein://callback`; the phone then signs in with this redirect. Both schemes
- * are registered, so the provider's redirect comes back either way.
+ * The OAuth redirect of the desktop and phone apps. Always this one: the
+ * provider sends the code back through the OS to the registered `rein://`
+ * scheme. Only a browser tab returns through its own `/auth/callback`.
  */
-export const LEGACY_MOBILE_REDIRECT = `${LEGACY_SCHEME}://callback`;
+export const APP_REDIRECT = `${SCHEME}://callback`;
 
 /** Whether a parsed URL's `protocol` (`"rein:"`) is one of the app's schemes. */
 export function isAppProtocol(protocol: string): boolean {

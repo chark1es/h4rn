@@ -3,6 +3,20 @@
 All notable changes to rein are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## Unreleased
+
+### Changed
+
+- **The desktop and phone apps always sign in with `rein://callback`.** The desktop app no longer
+  listens on a local port (`127.0.0.1:47812`) for the sign-in to come back: like the phone, it opens
+  the provider in your browser and the provider returns to `rein://callback`, which the OS hands to
+  the running app. The phone no longer retries with `h4rn://callback` when a relay refuses
+  `rein://callback`; update a 1.x relay instead (a 2.x relay accepts both), and make sure the
+  provider lists `rein://callback`. The sign-in form stays
+  usable while the browser is open, so an abandoned sign-in tab no longer locks it. Self-hosters:
+  the provider and `REIN_CONNECT_OIDC_PROVIDERS` need `rein://callback` for the apps; keep
+  `http://127.0.0.1:47812/auth/callback` listed until desktop apps up to 2.0.0 have updated.
+
 ## 2.0.0 — 2026-12-03
 
 **h4rn is now rein.** Same app, new name: the desktop app, the `reind` daemon (was `h4rnd`), the

@@ -114,7 +114,8 @@ impl ProviderConfig {
     /// flow lives in the database, so a callback on either domain finishes it,
     /// but the identity provider must list each callback the relay is reached
     /// by. OrbitID's TS build matches exactly (quirk 19), so the deployment
-    /// must register the concrete loopback port and the mobile deep link.
+    /// must register the apps' `rein://callback` and, when it serves the web
+    /// UI, that origin's `/auth/callback`.
     ///
     /// An app redirect listed under the pre-rename `h4rn://` scheme also
     /// allows the same `rein://` redirect, and the reverse, so a provider

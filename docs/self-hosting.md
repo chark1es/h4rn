@@ -110,8 +110,10 @@ and an `./h4rn-connect.toml` file is still read when there is no `./rein-connect
 
 Clients need nothing: 1.x apps and daemons keep working against a 2.0 relay, and 2.0 apps and
 daemons against a 1.x relay (the wire names that changed are sent and accepted under both
-names; ADR-066 lists them). OIDC providers that list `h4rn://callback` as a redirect keep
-working for 1.x phones; add `rein://callback` for 2.0 phones.
+names; ADR-066 lists them). The exception is a browser sign-in from a desktop or phone app
+newer than 2.0.0: it always sends `rein://callback`, which a 1.x relay listing only `h4rn://callback`
+refuses, so update the relay first (device-code sign-in still works). OIDC providers that list
+`h4rn://callback` keep working for 1.x phones; add `rein://callback` for the 2.x apps.
 
 #### Renaming your relay's domain: keep the old one as an alias
 
@@ -198,10 +200,7 @@ frame sizes), never payloads or secrets.
     "client_id": "oa_...",
     "client_secret": "...",
     "scopes": ["openid", "profile", "email", "offline_access"],
-    "redirect_uris": [
-      "http://127.0.0.1:53682/callback",
-      "rein://callback"
-    ],
+    "redirect_uris": ["rein://callback"],
     "device_grant": true
   }
 ]
@@ -213,8 +212,12 @@ frame sizes), never payloads or secrets.
   root.
 - `scopes`: `openid` and `offline_access` are added automatically. OrbitID treats scopes as an
   allowlist, so register the same set on the application.
-- `redirect_uris` is an exact-match allowlist. Register the fixed desktop loopback port and
-  the mobile `rein://callback` deep link on the provider as well.
+- `redirect_uris` is an exact-match allowlist. The desktop and phone apps always sign in with
+  `rein://callback`; list it here and on the provider. A browser-served UI returns to
+  `<its origin>/auth/callback`; list that only if you serve the web UI. Desktop apps up to
+  and including 2.0.0 sign in through `http://127.0.0.1:47812/auth/callback` instead: keep
+  that entry here and on the provider until every desktop app that signs in to your relay
+  has updated.
 - `device_grant` only enables the local policy; the provider must also advertise
   `device_authorization_endpoint` (OrbitID has it off by default).
 
@@ -232,7 +235,7 @@ SK=sk_...                                   # orbitid keys / derived secret
 curl -sS -X POST "$ORBITID_URL/v1/oauth_applications" \
   -H "Authorization: Bearer $SK" -H "Content-Type: application/json" \
   -d '{"name":"rein-connect",
-       "redirect_uris":["http://127.0.0.1:53682/callback","rein://callback"],
+       "redirect_uris":["rein://callback"],
        "scopes":"openid profile email offline_access",
        "public":false,"consent_screen_enabled":false,"pkce_required":true}'
 ```

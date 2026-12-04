@@ -167,8 +167,8 @@ The token is not kept in the URL: the adapter writes it to the platform secret s
 Keystore / iOS Keychain behind `secret_*`) and rewrites the URL with only the non-secret
 `?daemon=`. A `?token=` bootstrap value is consumed on boot and stripped from the address bar;
 legacy `localStorage` copies are migrated and deleted (ADR-041). OIDC callbacks are registered
-under the same scheme (`rein://oidc/callback`, `rein://callback`) and forwarded to the remote
-store. Sign-in opens the provider in the system browser through the opener plugin, so the
+under the same scheme and forwarded to the remote store; the app always signs in with
+`rein://callback`, as the desktop app does. Sign-in opens the provider in the system browser through the opener plugin, so the
 webview keeps the app bundle and the deep link returns the authorization code.
 
 ### QR format
