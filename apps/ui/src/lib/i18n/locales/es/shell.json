@@ -12,16 +12,13 @@
     "dismiss": "Descartar"
   },
   "start": {
-    "title": "Iniciar un hilo",
-    "lead": "Elige un proyecto para empezar un borrador, o inicia un chat sin proyecto. Puedes supervisarlo desde cualquier dispositivo vinculado.",
-    "choices": "Dónde empezar",
-    "allProjects": "Nuevo hilo…",
     "noHostYet": "¿Aún no tienes un host? <pair>Vincula un dispositivo</pair> o ejecuta <code>{{command}}</code> en la máquina.",
     "failed": "No se pudo iniciar el hilo en {{host}}.",
     "nothingRunning": "No hay nada en ejecución.",
     "stillStarting": "Todavía se está iniciando en {{host}}.",
     "stillStartingHint": "Obtener la rama puede tardar unos minutos. El hilo se abrirá aquí cuando esté listo; no hace falta iniciarlo de nuevo.",
-    "stillStartingOfflineHint": "La conexión se cortó mientras se iniciaba. rein volverá a preguntar al servidor cuando se reconecte; no hace falta iniciarlo de nuevo."
+    "stillStartingOfflineHint": "La conexión se cortó mientras se iniciaba. rein volverá a preguntar al servidor cuando se reconecte; no hace falta iniciarlo de nuevo.",
+    "goHome": "Volver al inicio"
   },
   "phoneIde": {
     "title": "El IDE es una vista de escritorio.",

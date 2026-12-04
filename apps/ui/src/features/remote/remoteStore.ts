@@ -13,7 +13,6 @@ import type {
   ConnectDeviceKind,
   ConnectUser,
   DeviceRegistration,
-  LoginStartResponse,
   MachineSummary,
   PairingInfo,
   PairScope,
@@ -30,13 +29,15 @@ import {
   withHostEnabled,
 } from "@/lib/host-switch";
 import { i18n } from "@/lib/i18n";
-import { isAppProtocol, LEGACY_MOBILE_REDIRECT, MOBILE_REDIRECT } from "@/lib/legacy";
+import { APP_REDIRECT, isAppProtocol } from "@/lib/legacy";
+import { parsePairingUrl } from "@/lib/platform/pairingUrl";
 import { takeConnectPair, takeOidcCallback } from "@/lib/platform/pending";
 import {
   readSessionState,
   removeSessionState,
   writeSessionState,
 } from "@/lib/platform/sessionState";
+import { listenOnShell } from "@/lib/platform/tauri";
 import {
   getState as getAppState,
   navigate,
@@ -53,7 +54,6 @@ import {
 import {
   base64UrlToHex,
   ConnectClient,
-  type ConnectError,
   clearCredentials,
   completeLogin,
   deviceRegistration,
@@ -180,7 +180,6 @@ export type SasConfirm = {
 };
 
 const PENDING_LOGIN_KEY = "rein.remote.pending-login";
-const LOOPBACK_PORT = 47812;
 export const DEFAULT_CONNECT_URL = "https://rein.spwnd.dev";
 
 /** Which app shell is hosting this page; mobile has no local daemon. */
@@ -473,9 +472,35 @@ export function initializeRemote(): void {
     window.addEventListener("rein-oidc-callback", (event) => {
       const detail = (event as CustomEvent<unknown>).detail;
       if (detail && typeof detail === "object") {
-        void finishCallback(new URLSearchParams(detail as Record<string, string>));
+        void finishCallback(new URLSearchParams(detail as Record<string, string>), {
+          deepLink: true,
+        });
       }
     });
+    if (shellKind() === "desktop") {
+      listenOnShell<unknown>(DESKTOP_DEEP_LINK, finishDeepLinks).catch(() => undefined);
+    }
+  }
+}
+
+/** The event the desktop shell emits with the `rein://` URLs the OS opened. */
+const DESKTOP_DEEP_LINK = "rein://deep-link";
+
+/** Finishes a sign-in from a desktop deep link (`rein://callback?code=&state=`). */
+function finishDeepLinks(urls: unknown): void {
+  if (!Array.isArray(urls)) return;
+  for (const raw of urls) {
+    if (typeof raw !== "string") continue;
+    try {
+      const target = parsePairingUrl(raw);
+      // Every sign-in link goes through: a stale one is ignored there and
+      // must not hide the current one after it.
+      if (target?.kind === "oidc") {
+        void finishCallback(new URLSearchParams(target.detail), { deepLink: true });
+      }
+    } catch {
+      // Not a sign-in link; other desktop links are not handled here.
+    }
   }
 }
 
@@ -523,7 +548,9 @@ function writePendingLogin(pending: PendingLogin): void {
   writeSessionState(PENDING_LOGIN_KEY, JSON.stringify(pending));
 }
 
-function clearPendingLogin(): void {
+/** Forgets the pending login, or only the one for `state` when given. */
+function clearPendingLogin(state?: string): void {
+  if (state !== undefined && readPendingLogin()?.state !== state) return;
   removeSessionState(PENDING_LOGIN_KEY);
 }
 
@@ -531,7 +558,7 @@ function clearPendingLogin(): void {
 async function consumePendingDeepLinks(): Promise<void> {
   const pair = takeConnectPair();
   const oidc = takeOidcCallback();
-  if (oidc) await finishCallback(new URLSearchParams(oidc));
+  if (oidc) await finishCallback(new URLSearchParams(oidc), { deepLink: true });
   if (pair) await pairMachine(pair);
 }
 
@@ -594,29 +621,59 @@ function forgetRevokedDevice(): Promise<void> {
 }
 
 /**
+ * The `state` of the last callback taken up. Each sign-in has its own state,
+ * so a second delivery of the same callback (a replayed or reopened deep link)
+ * is dropped instead of spending the flow twice.
+ */
+let claimedState: string | null = null;
+
+/**
  * Completes a sign-in callback.
  *
  * Returns the path to return to on success (used by the full-page redirect
- * flow); deep-link and loopback callers ignore it because their view never
- * navigated away.
+ * flow); deep-link callers ignore it because their view never navigated away.
+ *
+ * A `rein://callback` deep link acts only on the sign-in waiting for its
+ * state: the OS can hand the app a link from any old browser tab, and that
+ * must never cancel, overwrite or replace what the app is doing now.
  */
-async function finishCallback(params: URLSearchParams): Promise<string | null> {
+async function finishCallback(
+  params: URLSearchParams,
+  { deepLink = false }: { deepLink?: boolean } = {},
+): Promise<string | null> {
+  const state = params.get("state");
+  const pending = readPendingLogin();
+  // A callback for another attempt (a stale browser tab, or a deep link with
+  // no state) leaves the current attempt alone, as does a second delivery. A
+  // browser tab has only its own attempt, so a stateless error there is its.
+  if (pending && pending.state !== state && (deepLink || state !== null)) return null;
+  if (deepLink && !pending) return null;
+  if (state !== null && state === claimedState) return null;
+  if (!pending) {
+    // Nothing is waiting: an attempt is still starting, or the person is
+    // already signed in. A stale tab cannot overwrite either.
+    const now = remoteStore.getState();
+    if (now.busy?.kind === "openingSignIn" || now.phase === "signed_in") return null;
+  }
   const error = params.get("error");
   if (error) {
+    if (state !== null) claimedState = state;
     patch({
       phase: "error",
+      busy: null,
       error: { kind: "sent", text: params.get("error_description") ?? error },
     });
-    clearPendingLogin();
+    clearPendingLogin(state ?? undefined);
     return null;
   }
   const code = params.get("code");
-  const state = params.get("state");
-  const pending = readPendingLogin();
-  if (!code || !state || !pending || pending.state !== state) {
-    patch({ phase: "error", error: { kind: "callbackState" } });
+  if (!code || !state || !pending) {
+    patch({ phase: "error", busy: null, error: { kind: "callbackState" } });
     return null;
   }
+  // Claimed only once the callback is usable, so a truncated delivery never
+  // blocks the real one for the same state.
+  claimedState = state;
   patch({ phase: "signing_in", busy: { kind: "completingSignIn" } });
   try {
     const result = await completeLogin(
@@ -626,14 +683,18 @@ async function finishCallback(params: URLSearchParams): Promise<string | null> {
       code,
       pending.redirectUri,
     );
+    // This sign-in was given up while the code was exchanged.
+    if (readPendingLogin()?.state !== state) return null;
     await establish(pending.connectUrl, result.tokens, result.user, result.device);
-    clearPendingLogin();
+    clearPendingLogin(state);
     return pending.returnTo;
   } catch (failure) {
+    // A sign-in that was given up reports nothing and replaces no key.
+    if (readPendingLogin()?.state !== state) return null;
     if (isDeviceRevoked(failure)) {
       // Revoked after the sign-in started, so the start could not catch it.
       // The flow is spent; replace the key now so the next attempt works.
-      clearPendingLogin();
+      clearPendingLogin(state);
       const replaced = await replaceDeviceKey();
       patch({ phase: "signed_out", error: revokedDuringSignIn(replaced) });
       return null;
@@ -641,7 +702,15 @@ async function finishCallback(params: URLSearchParams): Promise<string | null> {
     patch({ phase: "error", error: describe(failure) });
     return null;
   } finally {
-    patch({ busy: null });
+    // Only this completion's own busy state is cleared; a sign-in given up
+    // part way returns the form to signed out rather than leaving it locked.
+    const now = remoteStore.getState();
+    if (now.busy?.kind === "completingSignIn") {
+      patch({
+        busy: null,
+        ...(now.phase === "signing_in" ? { phase: "signed_out" as const } : {}),
+      });
+    }
   }
 }
 
@@ -978,9 +1047,8 @@ async function persistAccount(user: ConnectUser, device: ConnectDevice): Promise
 // ---------------------------------------------------------------------------
 
 function redirectUriForShell(): string {
-  const shell = shellKind();
-  if (shell === "mobile") return MOBILE_REDIRECT;
-  if (shell === "desktop") return `http://127.0.0.1:${LOOPBACK_PORT}/auth/callback`;
+  // The desktop and phone apps always return through their registered scheme.
+  if (shellKind() !== "web") return APP_REDIRECT;
   return `${window.location.origin}/auth/callback`;
 }
 
@@ -1010,48 +1078,35 @@ async function startWithUsableKey<T>(
   }
 }
 
-/** A relay's answer to a redirect that is not on its provider's list. */
-const REDIRECT_NOT_ALLOWED = "redirect_uri_not_allowed";
-
-/**
- * Starts a sign-in and returns the redirect the relay accepted.
- *
- * A 1.x relay lists only the phone's 1.x redirect and refuses the rein one,
- * so that refusal is answered by starting again with `h4rn://callback`
- * (ADR-066). The accepted redirect must also be the one completion sends.
- */
-async function startLoginFor(
-  connectUrl: string,
-  provider: string,
-  redirectUri: string,
-): Promise<{ start: LoginStartResponse; redirectUri: string }> {
-  const begin = (redirect: string) =>
-    startWithUsableKey((device) => startLogin(connectUrl, provider, redirect, device));
-  try {
-    return { start: await begin(redirectUri), redirectUri };
-  } catch (error) {
-    const refused = (error as Partial<ConnectError> | null)?.code === REDIRECT_NOT_ALLOWED;
-    if (!refused || redirectUri !== MOBILE_REDIRECT) throw error;
-    return { start: await begin(LEGACY_MOBILE_REDIRECT), redirectUri: LEGACY_MOBILE_REDIRECT };
-  }
-}
+/** Counts sign-in starts, so an older one never resets a newer one's form. */
+let signInAttempt = 0;
 
 /**
  * Starts an OIDC sign-in.
  *
- * Browsers and mobile redirect; the desktop shell opens the OS browser and
- * waits for a loopback callback so the provider never sees a custom scheme.
+ * Browsers navigate to the provider and come back through `/auth/callback`.
+ * The desktop and phone apps open the system browser instead; the provider
+ * redirects to `rein://callback`, which the OS hands back to the app.
  */
 export async function signIn(provider: string): Promise<void> {
   const state = remoteStore.getState();
   const shell = shellKind();
+  const attempt = ++signInAttempt;
+  // The earlier attempt is over: its callback must not complete while this
+  // one is starting, and then clear this one's state.
+  clearPendingLogin();
   patch({ phase: "signing_in", busy: { kind: "openingSignIn" }, error: null });
   try {
-    const { start, redirectUri } = await startLoginFor(
-      state.connectUrl,
-      provider,
-      redirectUriForShell(),
+    const redirectUri = redirectUriForShell();
+    const start = await startWithUsableKey((device) =>
+      startLogin(state.connectUrl, provider, redirectUri, device),
     );
+    // The relay changed (or another attempt began) while this one started.
+    if (attempt !== signInAttempt) return;
+    // Only a web page is opened, never another scheme the relay names.
+    if (!/^https?:\/\//i.test(start.authorize_url)) {
+      throw new RemoteFailure({ kind: "noSignInWindow" });
+    }
     writePendingLogin({
       provider,
       state: start.state,
@@ -1063,35 +1118,31 @@ export async function signIn(provider: string): Promise<void> {
           : `${window.location.pathname}${window.location.search}`,
     });
 
-    if (shell === "desktop") {
-      // The Rust command binds the loopback listener, opens the browser and
-      // resolves with the callback's query string.
-      const query = await tauriInvoke<string>("auth_loopback", {
-        url: start.authorize_url,
-        path: "/auth/callback",
-        port: LOOPBACK_PORT,
-      });
-      await finishCallback(new URLSearchParams(query));
-      return;
-    }
-
-    if (shell === "mobile") {
-      // Open the provider in the system browser so this webview keeps the app
-      // bundle. The provider redirects to `rein://callback` (`h4rn://callback`
-      // for a 1.x relay), which the OS
-      // hands back to the deep-link adapter.
+    if (shell !== "web") {
+      // Open the provider in the system browser so this webview keeps the app.
+      // The `rein://callback` deep link finishes the sign-in; until it lands
+      // the form stays usable, so an abandoned browser tab never locks it.
       try {
         await tauriInvoke("plugin:opener|open_url", { url: start.authorize_url });
+        // Unless the callback already landed or a newer attempt took over.
+        const now = remoteStore.getState();
+        const opening = now.phase === "signing_in" && now.busy?.kind === "openingSignIn";
+        if (attempt === signInAttempt && opening) {
+          patch({ phase: "signed_out", busy: null });
+        }
         return;
-      } catch {
-        // Fall back to an in-webview navigation; the deep link still lands.
+      } catch (error) {
+        // Navigating the desktop view away would unload the app that the
+        // deep link returns to; report the failure and keep the form.
+        if (shell === "desktop") throw error;
+        // The phone falls back to an in-webview navigation; the link still lands.
+        if (attempt !== signInAttempt) return;
       }
     }
 
-    // Browsers navigate and come back through `/auth/callback`.
     window.location.assign(start.authorize_url);
   } catch (error) {
-    patch({ phase: "error", busy: null, error: describe(error) });
+    if (attempt === signInAttempt) patch({ phase: "error", busy: null, error: describe(error) });
   }
 }
 
@@ -1103,6 +1154,8 @@ export async function signIn(provider: string): Promise<void> {
  */
 export async function signInWithDeviceCode(provider: string): Promise<DeviceCodeLogin | null> {
   const state = remoteStore.getState();
+  // A browser sign-in left open is over; its tab must not sign in later.
+  clearPendingLogin();
   patch({ phase: "signing_in", busy: { kind: "requestingCode" }, error: null });
   try {
     const start = await startWithUsableKey((device) =>
@@ -1198,12 +1251,32 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Sign-in steps during which the relay is fixed: they belong to that relay. */
+const RELAY_LOCKED: ReadonlySet<RemoteBusy["kind"]> = new Set([
+  "openingSignIn",
+  "completingSignIn",
+  "requestingCode",
+]);
+
 /** Targets a different connect deployment before sign-in. */
 export function setConnectUrl(url: string): void {
   const trimmed = url.replace(/\/+$/, "");
+  const next = trimmed || DEFAULT_CONNECT_URL;
+  const now = remoteStore.getState();
+  // The same relay again (Enter in an unchanged field) changes nothing, and a
+  // sign-in that is starting or finishing keeps the relay it started on.
+  if (next === now.connectUrl) return;
+  if (now.busy && RELAY_LOCKED.has(now.busy.kind)) return;
+  if (!now.user) {
+    // A browser sign-in started on the old relay is over: its callback must
+    // not sign in there, and its start must not touch this relay's form.
+    signInAttempt += 1;
+    clearPendingLogin();
+  }
   patch({
-    connectUrl: trimmed || DEFAULT_CONNECT_URL,
-    phase: remoteStore.getState().user ? remoteStore.getState().phase : "signed_out",
+    connectUrl: next,
+    phase: now.user ? now.phase : "signed_out",
+    busy: !now.user && now.busy?.kind === "openingSignIn" ? null : now.busy,
     error: null,
   });
 }

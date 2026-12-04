@@ -143,6 +143,36 @@ describe("mod+shift+n", () => {
   });
 });
 
+describe("palette toggle", () => {
+  const before = getState();
+  afterEach(() => store.setState(before));
+
+  it("keeps the start screen's draft open under the palette", () => {
+    store.setState({
+      ...before,
+      ui: { ...before.ui, route: { kind: "inbox" }, newThreadOpen: true, paletteOpen: false },
+    });
+    runCommand("palette.toggle");
+    expect(getState().ui.paletteOpen).toBe(true);
+    expect(getState().ui.newThreadOpen).toBe(true);
+  });
+
+  it("closes a draft opened over a thread", () => {
+    store.setState({
+      ...before,
+      ui: {
+        ...before.ui,
+        route: { kind: "thread", threadId: "t1" },
+        newThreadOpen: true,
+        paletteOpen: false,
+      },
+    });
+    runCommand("palette.toggle");
+    expect(getState().ui.paletteOpen).toBe(true);
+    expect(getState().ui.newThreadOpen).toBe(false);
+  });
+});
+
 describe("Next and Previous thread", () => {
   const settled = Array.from({ length: 12 }, (_, index) =>
     row(`s${String(index).padStart(2, "0")}`, {

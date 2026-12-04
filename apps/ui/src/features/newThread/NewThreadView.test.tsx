@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessKind, HarnessModel, HarnessModelCatalog, HostSummary } from "@/gen";
 
@@ -13,14 +13,16 @@ const mock = vi.hoisted(() => {
     ui: {
       newThreadOpen: boolean;
       newThreadChooserOpen?: boolean;
-      newThreadPreset: { host: string; workspace?: string; chat?: boolean } | null;
+      newThreadPreset: { host: string; workspace?: string; chat?: boolean; auto?: true } | null;
+      /** What is under the draft: a thread, or the start screen (`inbox`). */
+      route: { kind: string };
     };
   } = {
     connection: { status: "online" },
     hosts: {},
     localHostId: null,
     threads: {},
-    ui: { newThreadOpen: true, newThreadPreset: null },
+    ui: { newThreadOpen: true, newThreadPreset: null, route: { kind: "thread" } },
   };
   const harness: {
     agents: unknown[];
@@ -69,6 +71,10 @@ const mock = vi.hoisted(() => {
     startCounter: 0,
     /** Start ids this window is running, as the real store tracks them. */
     running: new Set<string>(),
+    /** The phone layout is on. */
+    phone: false,
+    /** The attachment tray key the draft last asked for. */
+    trayKey: "",
   };
 });
 
@@ -116,11 +122,18 @@ vi.mock("@/features/proxy/proxyStore", () => ({
 }));
 
 vi.mock("@/hooks/use-media-query", () => ({
-  useIsPhone: () => false,
+  useIsPhone: () => mock.phone,
 }));
 
 vi.mock("@/features/attachments/use-attachments", () => ({
-  useAttachmentDrafts: () => mock.attachments,
+  // One tray stands in for all of them; it remembers which key it is showing.
+  useAttachmentDrafts: (key: string) => {
+    mock.trayKey = key;
+    return mock.attachments;
+  },
+  clearAttachmentDrafts: (match: (key: string) => boolean) => {
+    if (match(mock.trayKey)) mock.attachments.clear();
+  },
   useAttachShortcut: () => undefined,
 }));
 
@@ -135,6 +148,7 @@ import {
 import { readPendingDraftStart, writePendingDraftStart } from "@/lib/pendingStarts";
 import { installPopupStubs } from "@/test/popups";
 import { NewThreadView } from "./NewThreadView";
+import { readHomeTarget } from "./prefs";
 
 function host(hostId: string, name: string): HostSummary {
   return {
@@ -199,35 +213,128 @@ function modelValue(): string {
   return modelTrigger().getAttribute("data-value") ?? "";
 }
 
-/** Opens the model list, reads its rows, and closes it again. */
+/** The harness (or agent) the draft will start on, as the trigger names it. */
+function providerShown(): string {
+  return modelTrigger().getAttribute("title")?.split(" · ")[0] ?? "";
+}
+
+/** The open model panel, or null. */
+function modelPanel(): HTMLElement | null {
+  return document.querySelector<HTMLElement>("[data-model-selector]");
+}
+
+/** Drafts whose opening focus has settled. */
+/** Opens the model panel (harness rail, models, reasoning, speed) unless it is open. */
+async function openModelPanel(): Promise<HTMLElement> {
+  if (!modelPanel()) {
+    await act(async () => {
+      // A real click starts with a pointerdown, which ends the draft's
+      // opening focus on the task box.
+      fireEvent.pointerDown(modelTrigger());
+      fireEvent.click(modelTrigger());
+    });
+  }
+  const panel = modelPanel();
+  if (!panel) throw new Error("the model panel did not open");
+  return panel;
+}
+
+async function closeModelPanel(): Promise<void> {
+  const panel = modelPanel();
+  if (!panel) return;
+  await act(async () => {
+    fireEvent.keyDown(within(panel).queryByRole("combobox") ?? panel, { key: "Escape" });
+  });
+  await waitFor(() => expect(modelPanel()).toBeNull());
+}
+
+/** The panel's rail of harnesses and agents. */
+function rail(): HTMLElement {
+  return screen.getByRole("toolbar", { name: "Harnesses" });
+}
+
+/** The rail's tabs by name: Favorites, then each harness and agent. */
+function railTabs(): string[] {
+  return within(rail())
+    .getAllByRole("button")
+    .map((tab) => tab.getAttribute("aria-label") ?? "");
+}
+
+/** Shows one provider's models in the open panel (choosing nothing yet). */
+async function browse(provider: string): Promise<void> {
+  await openModelPanel();
+  await act(async () => {
+    fireEvent.click(within(rail()).getByRole("button", { name: provider }));
+  });
+}
+
+/** A model row's visible text, without its screen-reader-only "(current)". */
+function rowText(row: Element): string {
+  const copy = row.cloneNode(true) as Element;
+  for (const hidden of copy.querySelectorAll(".sr-only")) hidden.remove();
+  return copy.textContent ?? "";
+}
+
+/** The model rows the panel lists for the tab shown. */
+function modelRows(): HTMLElement[] {
+  return within(modelPanel() ?? document.body)
+    .queryAllByRole("option")
+    .filter((row) => !row.closest("[hidden]"));
+}
+
+/** Opens the model panel on the chosen harness, reads its rows, and closes it again. */
 async function modelChoicesShown(): Promise<string[]> {
-  await act(async () => {
-    fireEvent.click(modelTrigger());
-  });
-  const rows = screen
-    .getAllByRole("option")
-    .filter((row) => !row.closest("[hidden]"))
-    .map((row) => row.textContent ?? "");
-  await act(async () => {
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Model" }), { key: "Escape" });
-  });
+  await openModelPanel();
+  const rows = modelRows().map(rowText);
+  await closeModelPanel();
   return rows;
 }
 
-/** Picks a model from the list, typing it into the search (a listed id or a custom one). */
-async function chooseModel(id: string): Promise<void> {
-  await act(async () => {
-    fireEvent.click(modelTrigger());
+/**
+ * Picks a model from the tab shown (or `provider`'s), typing it into the
+ * search: a listed id or a custom one. Picking from another provider's tab
+ * chooses that harness or agent too.
+ */
+async function chooseModel(id: string, provider?: string): Promise<void> {
+  if (provider) await browse(provider);
+  else await openModelPanel();
+  fireEvent.change(screen.getByRole("combobox", { name: /^Search .+ models$/ }), {
+    target: { value: id },
   });
-  fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: id } });
-  const rows = screen.getAllByRole("option").filter((row) => !row.closest("[hidden]"));
+  // The search keeps the rows whose id matches; a row shows its name, so an
+  // id that is listed is the one row left, and any other id is "Use “…”".
+  const rows = modelRows();
   const row =
     rows.find((candidate) => candidate.textContent?.includes(`“${id}”`)) ??
-    rows.find((candidate) => candidate.textContent?.includes(id));
+    rows.find((candidate) => rowText(candidate) === id) ??
+    (rows.length === 1 ? rows[0] : undefined);
   if (!row) throw new Error(`no row for ${id}`);
   await act(async () => {
     fireEvent.click(row);
   });
+}
+
+/** Clicks the model row named `name` in the tab shown (or `provider`'s). */
+async function pickRow(name: string, provider?: string): Promise<void> {
+  if (provider) await browse(provider);
+  else await openModelPanel();
+  const row = modelRows().find((candidate) => rowText(candidate) === name);
+  if (!row) throw new Error(`no row named ${name}`);
+  await act(async () => {
+    fireEvent.click(row);
+  });
+}
+
+/** The panel's reasoning levels, or null when the model offers none. */
+function effortGroup(): HTMLElement | null {
+  return screen.queryByRole("group", { name: "Reasoning effort" });
+}
+
+/** The reasoning levels the open panel offers, "Default" first. */
+function levelButtons(): HTMLElement[] {
+  const group = effortGroup();
+  if (!group) throw new Error("no reasoning levels");
+  return within(group).getAllByRole("button");
 }
 
 describe("NewThreadView drafts", () => {
@@ -243,6 +350,8 @@ describe("NewThreadView drafts", () => {
     mock.state.threads = {};
     mock.state.ui.newThreadOpen = true;
     mock.state.ui.newThreadChooserOpen = false;
+    mock.state.ui.route = { kind: "thread" };
+    mock.phone = false;
     // The chooser (or a project's own action) names the folder.
     mock.state.ui.newThreadPreset = { host: "host_a", workspace: DEFAULT_NEW_THREAD_WORKSPACE };
     mock.harness.agents = [];
@@ -467,25 +576,19 @@ describe("NewThreadView drafts", () => {
     };
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    // The agent's tab already lists the daemon's stored models.
+    await browse("Demo agent");
+    expect(modelRows().map(rowText)).toEqual(["cached-model"]);
+    await chooseModel("cached-model");
 
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Demo agent" })).toBeTruthy(),
-    );
+    await waitFor(() => expect(providerShown()).toBe("Demo agent"));
     const options = await modelChoicesShown();
     expect(options).toEqual(["cached-model"]);
     expect(screen.getByText("the agent exited before the handshake")).toBeTruthy();
   });
 
-  it("keeps the model as default after a probe unless the user picks one", async () => {
+  it("keeps the agent's own default first after a probe, and starts on it when picked", async () => {
     mock.state.hosts = { host_a: host("host_a", "atlas") };
     mock.state.localHostId = "host_a";
     mock.harness.agents = [
@@ -518,18 +621,12 @@ describe("NewThreadView drafts", () => {
     applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Demo agent" })).toBeTruthy(),
-    );
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    // The probe's models follow the agent's own default; none replaces it.
+    await browse("Demo agent");
+    expect(modelRows().map(rowText)).toEqual(["Default", "first-model", "second-model"]);
+    await pickRow("Default");
+    await waitFor(() => expect(providerShown()).toBe("Demo agent"));
 
     expect(modelValue()).toBe("default");
   });
@@ -567,21 +664,12 @@ describe("NewThreadView drafts", () => {
     };
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    await chooseModel("demo-model", "Demo agent");
 
     // The permission control says the agent manages its mode instead of
     // offering a row of modes it would refuse.
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Demo agent" })).toBeTruthy(),
-    );
+    await waitFor(() => expect(providerShown()).toBe("Demo agent"));
     fireEvent.pointerDown(screen.getByRole("button", { name: /^Permissions:/ }), {
       button: 0,
       ctrlKey: false,
@@ -622,19 +710,10 @@ describe("NewThreadView drafts", () => {
     };
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    await chooseModel("demo-model", "Demo agent");
 
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Demo agent" })).toBeTruthy(),
-    );
+    await waitFor(() => expect(providerShown()).toBe("Demo agent"));
     fireEvent.pointerDown(screen.getByRole("button", { name: /^Permissions:/ }), {
       button: 0,
       ctrlKey: false,
@@ -644,7 +723,7 @@ describe("NewThreadView drafts", () => {
     expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
   });
 
-  it("groups the harness menu: detected harnesses, then configured agents", async () => {
+  it("lists detected harnesses, then configured agents, down the picker's rail", async () => {
     mock.state.hosts = {
       host_a: { ...host("host_a", "atlas"), harnesses: ["claude_code", "codex"] },
     };
@@ -670,19 +749,16 @@ describe("NewThreadView drafts", () => {
     ];
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    const rows = await screen.findAllByRole("menuitemradio");
-    expect(rows.map((row) => row.textContent)).toEqual(["Claude Code", "Codex", "Demo agent"]);
-    expect(screen.getByText("Harnesses")).toBeTruthy();
-    expect(screen.getByText("Agents")).toBeTruthy();
-    expect(rows[0]?.getAttribute("aria-checked")).toBe("true");
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    await openModelPanel();
+    expect(railTabs()).toEqual(["Favorites", "Claude Code", "Codex", "Demo agent"]);
+    // The panel opens on the chosen harness's tab.
+    const pressed = within(rail())
+      .getAllByRole("button")
+      .filter((tab) => tab.getAttribute("aria-pressed") === "true")
+      .map((tab) => tab.getAttribute("aria-label"));
+    expect(pressed).toEqual(["Claude Code"]);
+    expect(screen.getByRole("combobox", { name: "Search Claude Code models" })).toBeTruthy();
   });
 
   it("offers an agent with a fixed folder in a chat draft only as unavailable, with why", async () => {
@@ -700,7 +776,7 @@ describe("NewThreadView drafts", () => {
       env: {},
       working_dir: workingDir,
       installed: true,
-      models: [],
+      models: [{ id: `${id}-model`, name }],
       modes: [],
       version: null,
       path: `/usr/bin/${id}`,
@@ -711,20 +787,33 @@ describe("NewThreadView drafts", () => {
     ];
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    const rows = await screen.findAllByRole("menuitemradio");
-    const pinned = rows.find((row) => row.textContent?.includes("Pinned agent"));
-    const roaming = rows.find((row) => row.textContent?.includes("Roaming agent"));
-    expect(pinned?.getAttribute("aria-disabled")).toBe("true");
-    expect(pinned?.textContent).toContain("Runs in its own folder, so it can't start a chat");
-    expect(roaming?.getAttribute("aria-disabled")).not.toBe("true");
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    await openModelPanel();
+    expect(railTabs()).toEqual(["Favorites", "Claude Code", "Pinned agent", "Roaming agent"]);
+
+    // The pinned agent can be browsed, says why it can't start a chat, and
+    // ignores a pick.
+    await browse("Pinned agent");
+    expect(
+      within(await openModelPanel()).getByText("Runs in its own folder, so it can't start a chat", {
+        selector: "p",
+      }),
+    ).toBeTruthy();
+    await pickRow("pinned-model");
+    expect(providerShown()).toBe("Claude Code");
+    expect(modelPanel()).not.toBeNull();
+
+    await browse("Roaming agent");
+    expect(
+      within(await openModelPanel()).queryByText(
+        "Runs in its own folder, so it can't start a chat",
+        {
+          selector: "p",
+        },
+      ),
+    ).toBeNull();
+    await pickRow("roaming-model");
+    await waitFor(() => expect(providerShown()).toBe("Roaming agent"));
   });
 
   it("offers only installed harnesses, and a missing agent only as unavailable", async () => {
@@ -746,7 +835,7 @@ describe("NewThreadView drafts", () => {
         env: {},
         working_dir: { kind: "thread_workspace" },
         installed: false,
-        models: [],
+        models: [{ id: "gone-model", name: "Gone" }],
         modes: [],
         version: null,
         path: null,
@@ -755,17 +844,17 @@ describe("NewThreadView drafts", () => {
 
     render(<NewThreadView />);
     // Claude Code is not installed, so the draft starts on Codex instead.
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Codex" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Codex" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    const rows = await screen.findAllByRole("menuitemradio");
-    expect(rows.map((row) => row.textContent)).toEqual(["Codex", "Gone agent · not installed"]);
-    expect(rows[1]?.getAttribute("aria-disabled")).toBe("true");
+    await waitFor(() => expect(providerShown()).toBe("Codex"));
+    await openModelPanel();
+    expect(railTabs()).toEqual(["Favorites", "Codex", "Gone agent"]);
+
+    // The missing agent says so, and picking its model changes nothing.
+    await browse("Gone agent");
+    expect(
+      within(await openModelPanel()).getByText("Gone agent · not installed", { selector: "p" }),
+    ).toBeTruthy();
+    await pickRow("gone-model");
+    expect(providerShown()).toBe("Codex");
   });
 
   it("keeps Start disabled while no harness is installed", async () => {
@@ -782,9 +871,9 @@ describe("NewThreadView drafts", () => {
     const start = screen.getByRole("button", { name: "Start" }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
     expect(start.title).toBe("Install a harness to start a thread.");
-    expect(screen.getByRole("button", { name: /Harness/ }).textContent).toContain(
-      "No harness detected",
-    );
+    // Nothing to choose: the picker says why and does not open.
+    expect(modelTrigger().textContent).toContain("No harness detected");
+    expect((modelTrigger() as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("offers no harness until detection answers", async () => {
@@ -807,9 +896,7 @@ describe("NewThreadView drafts", () => {
     setDefaultPermissionMode("plan");
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
     // Claude Code has a real plan mode, so the draft offers it and does not
     // coerce the device's Plan default to the first row.
     await waitFor(() =>
@@ -849,15 +936,8 @@ describe("NewThreadView drafts", () => {
     };
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    await chooseModel("demo-model", "Demo agent");
 
     // The daemon maps these ids to auto-accept-edits and full-access, so the
     // dialog offers them instead of deciding the agent manages its own mode.
@@ -898,15 +978,8 @@ describe("NewThreadView drafts", () => {
     applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    await pickRow("Default", "Demo agent");
     await waitFor(() =>
       expect(screen.getByText("This agent always runs in /srv/agent-home.")).toBeTruthy(),
     );
@@ -950,26 +1023,20 @@ describe("NewThreadView drafts", () => {
     );
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    await pickRow("Default", "Demo agent");
+    await waitFor(() => expect(providerShown()).toBe("Demo agent"));
 
-    const effort = await screen.findByRole("button", { name: "Reasoning effort: Default" });
-    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
-    const levels = (await screen.findAllByRole("menuitemradio")).map(
-      (option) => option.textContent,
-    );
-    expect(levels).toEqual(["Default", "Low", "High"]);
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "High" }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Reasoning effort: High" })).toBeTruthy(),
-    );
+    await openModelPanel();
+    expect(levelButtons().map((level) => level.textContent)).toEqual(["Default", "Low", "High"]);
+    expect(levelButtons()[0]?.getAttribute("aria-pressed")).toBe("true");
+    const high = levelButtons().find((level) => level.textContent === "High");
+    if (!high) throw new Error("High is offered");
+    fireEvent.click(high);
+    // A level applies at once and leaves the panel open.
+    await waitFor(() => expect(modelTrigger().textContent).toContain("High"));
+    expect(modelPanel()).not.toBeNull();
+    await closeModelPanel();
 
     fireEvent.change(textarea(), { target: { value: "think it through" } });
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -1004,25 +1071,20 @@ describe("NewThreadView drafts", () => {
     applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    await pickRow("Default", "Demo agent");
+    await waitFor(() => expect(providerShown()).toBe("Demo agent"));
 
-    const effort = await screen.findByRole("button", { name: "Reasoning effort: Default" });
-    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await openModelPanel();
     // The first "Default" sends nothing; the second is the agent's level.
-    const options = await screen.findAllByRole("menuitemradio");
-    expect(options.map((option) => option.textContent)).toEqual(["Default", "Default", "High"]);
-    const level = options[1];
+    const levels = levelButtons();
+    expect(levels.map((level) => level.textContent)).toEqual(["Default", "Default", "High"]);
+    const level = levels[1];
     if (!level) throw new Error("the agent's level is listed");
     fireEvent.click(level);
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(levelButtons()[1]?.getAttribute("aria-pressed")).toBe("true"));
+    expect(levelButtons()[0]?.getAttribute("aria-pressed")).toBe("false");
+    await closeModelPanel();
 
     fireEvent.change(textarea(), { target: { value: "use the default level" } });
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -1065,22 +1127,12 @@ describe("NewThreadView drafts", () => {
     applyCatalog(native("acp", [listed("default", "Default", true)], "demo"));
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    await pickRow("Default", "Demo agent");
+    await waitFor(() => expect(providerShown()).toBe("Demo agent"));
 
-    const effort = await screen.findByRole("button", { name: "Reasoning effort: Default" });
-    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
-    const levels = (await screen.findAllByRole("menuitemradio")).map(
-      (option) => option.textContent,
-    );
-    expect(levels).toEqual(["Default", "Minimal", "Max"]);
+    await openModelPanel();
+    expect(levelButtons().map((level) => level.textContent)).toEqual(["Default", "Minimal", "Max"]);
   });
 
   it("shows no levels for a concrete ACP model, or when a fresh probe found none", async () => {
@@ -1108,22 +1160,18 @@ describe("NewThreadView drafts", () => {
     );
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
-    await screen.findByRole("button", { name: "Reasoning effort: Default" });
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    await pickRow("Default", "Demo agent");
+    await waitFor(() => expect(providerShown()).toBe("Demo agent"));
+    await openModelPanel();
+    expect(levelButtons().map((level) => level.textContent)).toEqual(["Default", "Low", "High"]);
 
     // The probe described the default model only; a concrete one shows none.
-    await chooseModel("demo-model");
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: /Reasoning effort/ })).toBeNull(),
-    );
+    await pickRow("Demo");
+    await waitFor(() => expect(modelValue()).toBe("demo-model"));
+    await openModelPanel();
+    expect(effortGroup()).toBeNull();
+    expect(screen.getByText("This model has no reasoning levels.")).toBeTruthy();
 
     // A probe that ran and found no level beats the stored list.
     cleanup();
@@ -1140,17 +1188,12 @@ describe("NewThreadView drafts", () => {
       },
     };
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Demo agent/ }));
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    await pickRow("Default", "Demo agent");
     await waitFor(() => expect(modelValue()).toBe("default"));
-    expect(screen.queryByRole("button", { name: /Reasoning effort/ })).toBeNull();
+    expect(providerShown()).toBe("Demo agent");
+    await openModelPanel();
+    expect(effortGroup()).toBeNull();
   });
 
   it("shows no effort note for a model with no effort control", async () => {
@@ -1167,7 +1210,9 @@ describe("NewThreadView drafts", () => {
     await waitFor(() => expect(modelValue()).toBe("default"));
     await chooseModel("plain");
     await waitFor(() => expect(modelValue()).toBe("plain"));
-    expect(screen.queryByRole("button", { name: /Reasoning effort/ })).toBeNull();
+    await openModelPanel();
+    expect(effortGroup()).toBeNull();
+    await closeModelPanel();
     expect(screen.queryByText("Effort")).toBeNull();
   });
 
@@ -1449,7 +1494,7 @@ describe("NewThreadView drafts", () => {
     await waitFor(() => expect(modelValue()).toBe("model-d"));
   });
 
-  it("starts the new harness on its own default when the harness changes", async () => {
+  it("takes the new harness's model with it when the harness changes", async () => {
     mock.state.hosts = {
       host_a: { ...host("host_a", "atlas"), harnesses: ["claude_code", "codex"] },
     };
@@ -1463,16 +1508,20 @@ describe("NewThreadView drafts", () => {
     render(<NewThreadView />);
     await waitFor(() => expect(modelValue()).toBe("default"));
     await chooseModel("model-a");
+    await waitFor(() => expect(modelValue()).toBe("model-a"));
 
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Codex/ }));
+    // Claude Code's model means nothing to Codex: its tab marks no row, and
+    // browsing it changes nothing.
+    await browse("Codex");
+    expect(modelRows().map(rowText)).toEqual(["Default (Model C)", "Model C", "model-d"]);
+    expect(modelRows().filter((row) => row.hasAttribute("data-current"))).toEqual([]);
+    expect(providerShown()).toBe("Claude Code");
+    expect(modelValue()).toBe("model-a");
 
-    // Claude Code's model means nothing to Codex.
-    await waitFor(() => expect(modelValue()).toBe("default"));
+    // Its own default is picked with it.
+    await pickRow("Default (Model C)");
+    await waitFor(() => expect(providerShown()).toBe("Codex"));
+    expect(modelValue()).toBe("default");
   });
 
   it("keeps a non-first harness and its typed model when the bound host is picked again", async () => {
@@ -1487,19 +1536,11 @@ describe("NewThreadView drafts", () => {
     ];
 
     render(<NewThreadView />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Claude Code" })).toBeTruthy(),
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness: Claude Code" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Codex/ }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Codex" })).toBeTruthy(),
-    );
-    await chooseModel("gpt-6.2-astra");
+    await waitFor(() => expect(providerShown()).toBe("Claude Code"));
+    // Typed into Codex's tab: Codex and the typed id are chosen together.
+    await chooseModel("gpt-6.2-astra", "Codex");
+    await waitFor(() => expect(providerShown()).toBe("Codex"));
+    expect(modelValue()).toBe("gpt-6.2-astra");
 
     // Picking the host that is already bound changes nothing, even though its
     // first detected harness is Claude Code.
@@ -1510,9 +1551,7 @@ describe("NewThreadView drafts", () => {
     });
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /atlas/ }));
 
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Harness: Codex" })).toBeTruthy(),
-    );
+    await waitFor(() => expect(providerShown()).toBe("Codex"));
     expect(modelValue()).toBe("gpt-6.2-astra");
   });
 
@@ -1732,7 +1771,9 @@ describe("NewThreadView drafts", () => {
     fireEvent.change(textarea(), { target: { value: "api work" } });
 
     // The header's project button reopens the chooser.
-    fireEvent.click(screen.getByRole("button", { name: /Change project/ }));
+    const header = document.querySelector("header");
+    if (!header) throw new Error("the draft has a header");
+    fireEvent.click(within(header).getByRole("button", { name: /Change project/ }));
     expect(mock.openNewThread).toHaveBeenCalledWith();
 
     mock.state.ui.newThreadPreset = { host: "host_a", workspace: "~/code/web" };
@@ -1767,6 +1808,189 @@ describe("NewThreadView drafts", () => {
     mock.state.ui.newThreadChooserOpen = false;
     view.rerender(<NewThreadView />);
     await waitFor(() => expect(document.activeElement).toBe(textarea()));
+  });
+
+  it("is the desktop start screen's home view, with nothing to close", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.route = { kind: "inbox" };
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    expect(screen.queryByRole("button", { name: "Close new thread" })).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(mock.closeNewThread).not.toHaveBeenCalled();
+  });
+
+  it("closes back to a phone's inbox, which is its thread list", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.route = { kind: "inbox" };
+    mock.phone = true;
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Close new thread" }));
+    expect(mock.closeNewThread).toHaveBeenCalled();
+  });
+
+  it("leaves the cursor in a field the person is typing in elsewhere", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.route = { kind: "inbox" };
+    const search = document.createElement("input");
+    document.body.append(search);
+    search.focus();
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+    expect(document.activeElement).toBe(search);
+    search.remove();
+  });
+
+  it("starts on a configured agent when no built-in harness is installed", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.rows = [
+      { harness: "claude_code", installed: null },
+      { harness: "codex", installed: null },
+    ];
+    mock.harness.agents = [
+      {
+        id: "demo",
+        name: "Demo agent",
+        command: "demo-agent",
+        env: {},
+        working_dir: { kind: "thread_workspace" },
+        installed: true,
+        models: [{ id: "cached-model", name: "Cached" }],
+        modes: [],
+        version: null,
+        path: "/usr/bin/demo-agent",
+      },
+    ];
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(providerShown()).toBe("Demo agent"));
+    expect((modelTrigger() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("moves to another agent when the one in use cannot start the chat it became", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.harness.rows = [{ harness: "claude_code", installed: null }];
+    const agent = (id: string, name: string, fixed: boolean) => ({
+      id,
+      name,
+      command: id,
+      env: {},
+      working_dir: fixed
+        ? { kind: "fixed_path", path: "/srv/fixed" }
+        : { kind: "thread_workspace" },
+      installed: true,
+      models: [{ id: `${id}-model`, name: null }],
+      modes: [],
+      version: null,
+      path: `/usr/bin/${id}`,
+    });
+    mock.harness.agents = [agent("fixed", "Fixed agent", true), agent("free", "Free agent", false)];
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(providerShown()).toBe("Fixed agent"));
+    // "or start without a project": the fixed-folder agent cannot run a chat.
+    mock.state.ui.newThreadPreset = { host: "host_a", chat: true };
+    view.rerender(<NewThreadView />);
+    await waitFor(() => expect(providerShown()).toBe("Free agent"));
+  });
+
+  it("closes a draft the start screen picked when the host changes under it", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.route = { kind: "inbox" };
+    mock.state.ui.newThreadPreset = { host: "host_a", workspace: "/tmp/api", auto: true };
+
+    const clear = vi.fn();
+    const before = mock.attachments.clear;
+    mock.attachments.clear = clear;
+    try {
+      const view = render(<NewThreadView />);
+      await waitFor(() => expect(textarea().disabled).toBe(false));
+      expect(mock.closeNewThread).not.toHaveBeenCalled();
+      clear.mockClear();
+      // Another daemon: its host replaces this one.
+      mock.state.hosts = { host_b: host("host_b", "orion") };
+      mock.state.localHostId = "host_b";
+      view.rerender(<NewThreadView />);
+      await waitFor(() => expect(mock.closeNewThread).toHaveBeenCalled());
+      // The old daemon's uploads go with it.
+      expect(clear).toHaveBeenCalled();
+    } finally {
+      mock.attachments.clear = before;
+    }
+  });
+
+  it("drops its uploads when the shell unmounts it (Back, navigating)", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    const clear = vi.fn();
+    const before = mock.attachments.clear;
+    mock.attachments.clear = clear;
+    try {
+      const view = render(<NewThreadView />);
+      await waitFor(() => expect(textarea().disabled).toBe(false));
+      clear.mockClear();
+      view.unmount();
+      expect(clear).toHaveBeenCalled();
+    } finally {
+      mock.attachments.clear = before;
+    }
+  });
+
+  it("keeps the start screen's draft when the person picks another host", async () => {
+    mock.state.hosts = { host_a: host("host_a", "alpha"), host_b: host("host_b", "beta") };
+    mock.state.localHostId = null;
+    mock.state.ui.route = { kind: "inbox" };
+    mock.state.ui.newThreadPreset = { host: "host_a", chat: true, auto: true };
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Host: alpha" })).toBeTruthy());
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Host: alpha" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /beta/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Host: beta" })).toBeTruthy());
+    expect(mock.closeNewThread).not.toHaveBeenCalled();
+  });
+
+  it("keeps its close button when a failed start moves the route to the start screen", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    // A refused start navigates to the start screen and keeps the draft.
+    mock.state.ui.route = { kind: "inbox" };
+    view.rerender(<NewThreadView />);
+    expect(screen.getByRole("button", { name: "Close new thread" })).toBeTruthy();
+  });
+
+  it("remembers the project the person chose, not the start screen's own pick", async () => {
+    mock.state.hosts = { host_a: host("host_a", "atlas") };
+    mock.state.localHostId = "host_a";
+    mock.state.ui.newThreadPreset = { host: "host_a", chat: true, auto: true };
+
+    const view = render(<NewThreadView />);
+    await waitFor(() => expect(textarea().disabled).toBe(false));
+    expect(readHomeTarget()).toBeNull();
+
+    mock.state.ui.newThreadPreset = { host: "host_a", workspace: "/tmp/api" };
+    view.rerender(<NewThreadView />);
+    await waitFor(() =>
+      expect(readHomeTarget()).toEqual({ workspace: "/tmp/api", host: "host_a" }),
+    );
   });
 
   it("closes on Escape", async () => {

@@ -10,7 +10,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { CompactPicker } from "@/components/thread/CompactPicker";
 import { PermissionPicker } from "@/components/thread/PermissionPicker";
 import { Button } from "@/components/ui/button";
@@ -20,25 +20,29 @@ import { Switch } from "@/components/ui/switch";
 import { Tip } from "@/components/ui/tooltip";
 import { AttachmentTray } from "@/features/attachments/AttachmentTray";
 import { FILE_ACCEPT } from "@/features/attachments/picker";
-import { useAttachmentDrafts, useAttachShortcut } from "@/features/attachments/use-attachments";
 import {
-  acpEffortChoices,
-  acpModeChoices,
-  acpModelChoices,
-  acpPickerOptions,
-} from "@/features/harnesses/acpForm";
+  clearAttachmentDrafts,
+  useAttachmentDrafts,
+  useAttachShortcut,
+} from "@/features/attachments/use-attachments";
+import { acpEffortChoices, acpModeChoices, acpModelChoices } from "@/features/harnesses/acpForm";
 import {
   probeAcpAgent,
   useAcpAgents,
   useHarnesses,
   useHarnessVersions,
 } from "@/features/harnesses/harnessStore";
-import { EffortPicker } from "@/features/models/EffortPicker";
 import { useEffortChoice } from "@/features/models/effortChoice";
 import { ModelStatus, useModelStatus } from "@/features/models/ModelField";
-import { ModelPicker, modelOptions } from "@/features/models/ModelPicker";
+import { modelOptions } from "@/features/models/ModelPicker";
+import { type ModelProvider, ModelSelector } from "@/features/models/ModelSelector";
 import { useModelChoice } from "@/features/models/modelChoice";
-import { detectedModel, useHarnessModels } from "@/features/models/modelStore";
+import {
+  catalogKey,
+  detectedModel,
+  useHarnessModels,
+  useModels,
+} from "@/features/models/modelStore";
 import { shortPath, useProjects } from "@/features/projects/store";
 import { useProxy, useProxyCatalog } from "@/features/proxy/proxyStore";
 import { useThreadSettings } from "@/features/threads/settings";
@@ -74,7 +78,12 @@ import {
   threadModeChoices,
 } from "@/lib/threadControls";
 import { cn } from "@/lib/utils";
-import { CHAT_DRAFT_SLOT, readStartFromOrigin, writeStartFromOrigin } from "./prefs";
+import {
+  CHAT_DRAFT_SLOT,
+  readStartFromOrigin,
+  writeHomeTarget,
+  writeStartFromOrigin,
+} from "./prefs";
 
 const HARNESSES: HarnessKind[] = ["claude_code", "codex", "opencode", "antigravity"];
 
@@ -109,6 +118,25 @@ function expandHome(path: string, home: string | null): string {
   return trimmed;
 }
 
+const TRAY_PREFIX = "new-thread:";
+
+/** The attachment tray of one new-thread draft slot on one host. */
+function newThreadTray(host: string, slot: string): string {
+  return `${TRAY_PREFIX}${host}\u001f${slot}`;
+}
+
+function isNewThreadTray(key: string): boolean {
+  return key.startsWith(TRAY_PREFIX);
+}
+
+/** Something outside the draft that takes typing has the cursor. */
+function editableOutsideDraft(): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active === document.body) return false;
+  if (active.closest("[data-testid=new-thread-view]")) return false;
+  return active.isContentEditable || active.matches("input, textarea, select");
+}
+
 /** Where the thread runs: the project's own checkout, or a new worktree. */
 type EnvMode = "local" | "worktree";
 
@@ -127,12 +155,22 @@ type EnvMode = "local" | "worktree";
  * offers to start from the local branch instead.
  */
 export function NewThreadView() {
-  const { t } = useTranslation(["dialogs", "common", "composer"]);
+  const { t } = useTranslation(["dialogs", "common", "composer", "settings"]);
   const open = useApp((state) => state.ui.newThreadOpen);
+  const onStartScreen = useApp((state) => state.ui.route.kind === "inbox");
   const hosts = useApp((state) => state.hosts);
   const localHostId = useApp((state) => state.localHostId);
   const connection = useApp((state) => state.connection.status);
   const isPhone = useIsPhone();
+  // Where this draft was opened. A start that fails moves the route to the
+  // start screen under the draft; one opened over a thread still closes.
+  const [openedOnStart, setOpenedOnStart] = useState<boolean | null>(null);
+  if (open && openedOnStart === null) setOpenedOnStart(onStartScreen);
+  if (!open && openedOnStart !== null) setOpenedOnStart(null);
+  // On the desktop start screen the draft is the home view (T3 Code's):
+  // there is nothing under it to close back to. A phone's inbox is its
+  // thread list, so a draft there always closes back to it.
+  const home = (openedOnStart ?? onStartScreen) && onStartScreen && !isPhone;
   useProxyCatalog();
   useHarnessVersions();
   useAcpAgents();
@@ -170,11 +208,14 @@ export function NewThreadView() {
   // model is passed) and follows the detected list until the person picks
   // one. A new open, host, harness or agent starts over; rein never names a
   // model itself.
+  const modelTarget = (nextHarness: HarnessKind, nextAgent: string | null) =>
+    `${open ? "open" : "closed"}|${boundHost}|${nextHarness}|${nextAgent ?? ""}`;
   const { model, pick: setModel } = useModelChoice(
     harness,
     harness === "acp" ? agentId : null,
-    `${open ? "open" : "closed"}|${boundHost}|${harness}|${agentId ?? ""}`,
+    modelTarget(harness, agentId),
   );
+  const catalogs = useModels((value) => value.catalogs);
   const detected = useHarnessModels(harness, harness === "acp" ? agentId : null);
   const [workspace, setWorkspace] = useState(DEFAULT_NEW_THREAD_WORKSPACE);
   const threadSettings = useThreadSettings();
@@ -317,6 +358,13 @@ export function NewThreadView() {
         ? session.showWorkspace(CHAT_DRAFT_SLOT)
         : session.commitWorkspace(preset.workspace ?? ""),
     );
+    // The start screen reopens on the last project (or chat) the person chose
+    // here; its own fallback never overwrites that.
+    if (!preset.auto) {
+      writeHomeTarget(
+        chat ? { chat: true } : { workspace: preset.workspace ?? "", host: preset.host },
+      );
+    }
     setEnvMode("local");
     setWorktreeBranch("");
     setOriginError(null);
@@ -355,13 +403,38 @@ export function NewThreadView() {
     harness !== "acp" &&
     harnessChoices.length > 0 &&
     !harnessChoices.includes(harness);
+  // With no built-in harness installed, a configured agent that can run here
+  // is the choice: the draft starts on it rather than on nothing.
+  const firstAgent = agents.find((agent) => agent.installed && !agentCannotChat(agent))?.id;
+  const noBuiltIn = installed !== null && harnessChoices.length === 0;
   useEffect(() => {
     if (!open) return;
+    // Also when the agent in use stops being one (removed, or it cannot
+    // start a chat and the draft became one).
+    if (
+      noBuiltIn &&
+      firstAgent &&
+      (harness !== "acp" || ((agentGone || agentRefused) && agentId !== firstAgent))
+    ) {
+      setHarness("acp");
+      setAgentId(firstAgent);
+      return;
+    }
     if (!harnessMissing && !agentGone && !agentRefused) return;
     if (!firstChoice) return;
     setHarness(firstChoice);
     setAgentId(null);
-  }, [open, harnessMissing, agentGone, agentRefused, firstChoice]);
+  }, [
+    open,
+    noBuiltIn,
+    harness,
+    agentId,
+    firstAgent,
+    harnessMissing,
+    agentGone,
+    agentRefused,
+    firstChoice,
+  ]);
 
   // The model list comes from the agent's own handshake. Probe once when the
   // picker selects it; the daemon starts the command once and stops it. A
@@ -468,17 +541,33 @@ export function NewThreadView() {
   }, [gitProject]);
   const worktree = gitProject && envMode === "worktree";
   const offline = connection !== "online";
-  const attachments = useAttachmentDrafts("new-thread", {
+  // One tray per host and draft slot, like the text: uploads made for one
+  // daemon or project never travel to another.
+  const attachments = useAttachmentDrafts(newThreadTray(boundHost, workspace), {
     enabled: !offline && Boolean(boundHost),
     disabledReason: offline ? t("newThread.reconnectToAttach") : t("newThread.pickHostFirst"),
   });
 
   useAttachShortcut(attachments.openPicker, open && !offline && Boolean(boundHost));
 
+  // Closing drops every draft tray's uploads (only the text is kept). The
+  // shell unmounts the draft when it closes (Back, navigating, a finished
+  // start), so this runs on unmount as well as on `open` turning false.
   useEffect(() => {
-    if (!open) attachments.clear();
-    // Clearing on close drops stale drafts between sessions.
-  }, [open, attachments.clear]);
+    if (!open) clearAttachmentDrafts(isNewThreadTray);
+  }, [open]);
+  useEffect(() => () => clearAttachmentDrafts(isNewThreadTray), []);
+
+  // The start screen chose this draft's project for its host. When the
+  // daemon's host changes under it (not a host the person picked), that
+  // folder and its uploads mean nothing there: drop the uploads and close,
+  // and the start screen picks again from that host's own projects.
+  useEffect(() => {
+    if (!open || !preset?.auto || hostChosen.current) return;
+    if (boundHost === "" || boundHost === preset.host) return;
+    clearAttachmentDrafts(isNewThreadTray);
+    closeNewThread();
+  }, [open, preset, boundHost]);
 
   // Straight into typing, like T3: once the chooser has closed (its modal
   // keeps the page inert while it animates out, and then returns focus to
@@ -494,18 +583,29 @@ export function NewThreadView() {
         if (active === box) return;
         if (active && active !== document.body && active.closest("[data-testid=new-thread-view]"))
           return;
+        // A field the person is already typing in elsewhere keeps the cursor.
+        if (editableOutsideDraft()) return;
         box.focus();
       }, delay),
     );
-    return () => {
+    // Once the person clicks or types anywhere (the model panel, say, which
+    // renders outside the view), the cursor is theirs: stop putting it back.
+    const stop = () => {
       for (const timer of timers) window.clearTimeout(timer);
+    };
+    document.addEventListener("pointerdown", stop, true);
+    document.addEventListener("keydown", stop, true);
+    return () => {
+      stop();
+      document.removeEventListener("pointerdown", stop, true);
+      document.removeEventListener("keydown", stop, true);
     };
   }, [open, chooserOpen, preset]);
 
   // Escape leaves the draft (its text stays saved), unless a popup or the
   // chooser is on top: those handle Escape themselves first.
   useEffect(() => {
-    if (!open) return;
+    if (!open || home) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (document.querySelector("[role=dialog], [role=listbox], [role=menu]")) return;
@@ -513,7 +613,7 @@ export function NewThreadView() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
+  }, [open, home]);
 
   const target = (): string => (chat ? "" : (fixedWorkspace ?? workspace));
   const disabledReason =
@@ -574,17 +674,12 @@ export function NewThreadView() {
         );
       }
       if (!isChat) drafts.writeLastWorkspace(submission.host, submission.workspace);
-      // The tray is shared by every draft: a draft opened for another project
-      // while this start ran keeps what was added to it.
-      const shown = session?.snapshot();
-      if (
-        !shown ||
-        (shown.host === submission.host && shown.workspace === submission.slotWorkspace)
-      ) {
-        attachments.clear();
-      }
+      // Only the tray this start sent: a draft opened for another project
+      // while it ran keeps what was added there.
+      const sent = newThreadTray(submission.host, submission.slotWorkspace);
+      clearAttachmentDrafts((key) => key === sent);
     },
-    [attachments.clear],
+    [],
   );
 
   /**
@@ -723,13 +818,63 @@ export function NewThreadView() {
       />
     ) : null;
 
-  const harnessName =
-    harness === "acp"
-      ? (selectedAgent?.name ?? t("newThread.agent.theAgent"))
-      : HARNESS_LABELS[harness];
-  // The same compact triggers as a thread's composer: the harness (or
-  // configured agent), the model grouped under it, the thinking level with
-  // the speed tier, and the permission mode.
+  // Every detected harness and configured agent, with its models, for the
+  // picker's rail. The chosen one's list includes what a probe from this
+  // device found; the others show what the daemon has listed.
+  const providers: ModelProvider[] = [
+    ...harnessChoices.map((kind): ModelProvider => {
+      const list = kind === harness ? detected : (catalogs[catalogKey(kind)]?.models ?? []);
+      const ids = kind === harness ? modelIds : list.map((entry) => entry.id);
+      return {
+        key: kind,
+        harness: kind,
+        label: HARNESS_LABELS[kind],
+        groups: [{ key: "harness", label: "", options: modelOptions(ids, list) }],
+        status: (
+          <ModelStatus
+            harness={kind}
+            name={HARNESS_LABELS[kind]}
+            {...(kind === harness ? { value: model } : {})}
+          />
+        ),
+      };
+    }),
+    ...agents.map((agent): ModelProvider => {
+      const key = `acp:${agent.id}`;
+      const list = catalogs[catalogKey("acp", agent.id)]?.models ?? [];
+      const agentProbe = probes[agent.id];
+      const failed = Boolean(probeErrors[agent.id]) || Boolean(agentProbe?.error);
+      const ids = [
+        ...new Set([
+          ...list.map((entry) => entry.id),
+          ...acpModelChoices(agentProbe, failed, agent.models),
+        ]),
+      ];
+      const disabledHint = !agent.installed
+        ? t("settings:harnesses.acp.notInstalledOption", { name: agent.name })
+        : agentCannotChat(agent)
+          ? t("newThread.agentFixedNoChat")
+          : undefined;
+      return {
+        key,
+        harness: "acp",
+        label: agent.name,
+        groups: [{ key: "harness", label: "", options: modelOptions(ids, list) }],
+        ...(disabledHint ? { disabled: true, disabledHint } : {}),
+        status: (
+          <ModelStatus
+            harness="acp"
+            agentId={agent.id}
+            name={agent.name}
+            {...(key === harnessValue ? { value: model } : {})}
+          />
+        ),
+      };
+    }),
+  ];
+
+  // T3 Code's one model control (the harness, its model, the reasoning level
+  // and the speed tier), then the permission mode, as in a thread's composer.
   const controls = (
     <div
       className={cn(
@@ -739,64 +884,50 @@ export function NewThreadView() {
         isPhone && "flex-1 overflow-x-auto [scrollbar-width:none] [&>*]:shrink-0",
       )}
     >
-      <CompactPicker
-        kind="harness"
-        label={t("fields.harness")}
+      <ModelSelector
+        label={t("fields.model")}
         placeholder={
-          installed === null ? t("newThread.detectingHarnesses") : t("newThread.noHarness")
+          providers.length > 0
+            ? t("common:models.choose")
+            : installed === null
+              ? t("newThread.detectingHarnesses")
+              : t("newThread.noHarness")
         }
-        value={harnessValue === harness && !harnessChoices.includes(harness) ? "" : harnessValue}
-        groups={[
-          {
-            key: "harnesses",
-            label: t("newThread.harnesses"),
-            options: harnessChoices.map((option) => ({
-              value: option as string,
-              label: HARNESS_LABELS[option],
-            })),
-          },
-          {
-            key: "agents",
-            label: t("newThread.acpAgents"),
-            options: acpPickerOptions([], agents).map((option, index) => {
-              const agent = agents[index];
-              return agent && agentCannotChat(agent)
-                ? { ...option, disabled: true, hint: t("newThread.agentFixedNoChat") }
-                : option;
-            }),
-          },
-        ]}
-        onChange={(next) => {
-          if (next.startsWith("acp:")) {
-            setHarness("acp");
-            setAgentId(next.slice(4));
+        providers={providers}
+        // With no harness installed there is nothing to choose.
+        disabled={providers.length === 0}
+        provider={harnessValue}
+        value={model}
+        onPick={(key, next) => {
+          const picked = next.trim();
+          if (key === harnessValue) {
+            setModel(picked);
             return;
           }
-          setHarness(next as HarnessKind);
+          if (key.startsWith("acp:")) {
+            const id = key.slice(4);
+            setHarness("acp");
+            setAgentId(id);
+            setModel(picked, modelTarget("acp", id));
+            return;
+          }
+          const kind = key as HarnessKind;
+          setHarness(kind);
           setAgentId(null);
+          setModel(picked, modelTarget(kind, null));
         }}
-      />
-      <ModelPicker
-        label={t("fields.model")}
-        placeholder={t("common:models.choose")}
-        // A probe from this device can name models the stored list does not
-        // have yet.
-        groups={[{ key: "harness", label: harnessName, options: modelOptions(modelIds, detected) }]}
-        value={model}
-        onPick={(next) => setModel(next.trim())}
-        footer={
-          <ModelStatus
-            harness={harness}
-            agentId={harness === "acp" ? agentId : null}
-            name={harnessName}
-            value={model}
-          />
-        }
-      />
-      <EffortPicker
+        onBrowse={(key) => {
+          // A configured agent names its models in its handshake: probe it
+          // once when its tab opens, as choosing it would.
+          if (!key.startsWith("acp:")) return;
+          const id = key.slice(4);
+          if (probes[id] || probeErrors[id] || probingAgents[id] === true) return;
+          if (!agents.some((agent) => agent.id === id && agent.installed)) return;
+          void probeAcpAgent(id);
+        }}
         efforts={efforts}
-        value={reasoningEffort}
-        onChange={setReasoningEffort}
+        effort={reasoningEffort}
+        onEffort={setReasoningEffort}
         defaultHint={t("composer:controls.harnessDefaultHint")}
         fast={{
           offered: fastAvailable,
@@ -918,186 +1049,230 @@ export function NewThreadView() {
       data-testid="new-thread-view"
     >
       <header className="q-th-head" style={{ gap: 8 }}>
-        <h1 className="m-0 shrink-0 text-base font-semibold tracking-[-0.01em]">{title}</h1>
-        <span className="text-fg-3" aria-hidden>
-          /
-        </span>
-        <div className="flex min-w-0 flex-1 items-center">{targetButton}</div>
-        <Tip label={t("newThread.close")}>
-          <button
-            type="button"
-            className="q-ibtn"
-            aria-label={t("newThread.close")}
-            onClick={closeNewThread}
-          >
-            <XIcon className="q-icon" strokeWidth={1.5} aria-hidden />
-          </button>
-        </Tip>
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          {targetButton}
+          <span className="shrink-0 text-fg-3" aria-hidden>
+            /
+          </span>
+          <h1 className="m-0 truncate ps-1.5 text-sm font-medium">{title}</h1>
+        </div>
+        {home ? null : (
+          <Tip label={t("newThread.close")}>
+            <button
+              type="button"
+              className="q-ibtn"
+              aria-label={t("newThread.close")}
+              onClick={closeNewThread}
+            >
+              <XIcon className="q-icon" strokeWidth={1.5} aria-hidden />
+            </button>
+          </Tip>
+        )}
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col justify-end overflow-y-auto">
-        <div className="q-col w-full pb-6">
-          <p className="m-0 text-xl font-semibold tracking-[-0.02em] text-fg">
-            {chat ? t("newThread.chatHeading") : targetName}
-          </p>
-          <p className="mt-1 mb-0 text-sm text-fg-2">
-            {chat
-              ? t("newThread.chatLede")
-              : selectedHost && preset
-                ? t("newThread.lede", { path: shownPath, host: selectedHost.name })
-                : !selectedHost
-                  ? t("newThread.pairHost")
-                  : t("newThread.chooseLede")}
-          </p>
-        </div>
-      </div>
-
-      <div className="q-dock">
-        <div className="q-col w-full" style={{ gap: 8 }}>
-          {originError ? (
-            <div
-              role="alert"
-              className="flex flex-col gap-2 rounded-lg bg-warn-soft px-3 py-2.5 text-sm text-fg sm:flex-row sm:items-center"
-            >
-              <p className="m-0 min-w-0 flex-1">
-                <span className="font-medium">{t("newThread.origin.title")}</span>{" "}
-                <span className="text-fg-2">{originError.message}</span>
-              </p>
-              <div className="flex shrink-0 gap-1.5">
-                <Button size="sm" variant="ghost" onClick={() => void submit()}>
-                  {t("newThread.origin.retry")}
-                </Button>
-                <Button size="sm" onClick={() => void submit({ fromOrigin: false })}>
-                  {t("newThread.origin.local")}
-                </Button>
-              </div>
-            </div>
-          ) : null}
-          {savedStart && !starting ? (
-            <p role="status" className="m-0 px-1 text-xs text-fg-2">
-              {t("newThread.savedStart", { prompt: savedStartPrompt(savedStart) })}
-            </p>
-          ) : null}
-
-          <fieldset
-            aria-label={t("newThread.composer")}
-            className="q-composer"
-            style={{ margin: 0, minWidth: 0 }}
-          >
-            <AttachmentTray
-              tasks={attachments.tasks}
-              onRemove={attachments.remove}
-              onRetry={attachments.retry}
-            />
-            <input
-              ref={attachments.inputRef}
-              type="file"
-              multiple
-              accept={FILE_ACCEPT}
-              aria-label={t("newThread.attachFiles")}
-              className="sr-only"
-              tabIndex={-1}
-              onChange={(event) => attachments.onInputChange(event.target.files)}
-            />
-            <div className="q-comp-in">
-              <textarea
-                ref={textareaRef}
-                id="new-thread-task"
-                // biome-ignore lint/a11y/noAutofocus: the draft exists to be typed in; T3 focuses it too.
-                autoFocus
-                data-autofocus
-                aria-label={t("fields.task")}
-                disabled={!boundHost}
-                value={prompt}
-                rows={isPhone ? 3 : 4}
-                style={{ height: "auto", minHeight: isPhone ? 63 : 84 }}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setPrompt(value);
-                  draftSession().setText(value);
-                }}
-                onPaste={(event) => {
-                  const files = Array.from(event.clipboardData.files);
-                  if (files.length > 0) {
-                    event.preventDefault();
-                    attachments.addFiles(files);
-                    return;
-                  }
-                  const pasted = event.clipboardData.getData("text/plain");
-                  if (attachments.addPastedText(pasted)) event.preventDefault();
-                }}
-                onKeyDown={(event) => {
-                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                    event.preventDefault();
-                    void submit();
-                  }
-                }}
-                placeholder={
-                  !boundHost
-                    ? t("newThread.connecting")
-                    : chat
-                      ? t("newThread.chatPlaceholder")
-                      : t("newThread.placeholder")
-                }
-              />
-            </div>
-            <div
-              className={cn("q-comp-f", isPhone ? "flex-nowrap gap-1.5" : "flex-wrap")}
-              style={{ rowGap: 6 }}
-            >
-              <Tip label={offline ? t("newThread.reconnectToAttach") : t("newThread.attachTitle")}>
+      {/* T3 Code's draft: the question and the composer together in the
+          middle of the view (at the bottom on a phone, in thumb reach). */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div
+          className={cn(
+            "flex min-h-full flex-col py-8",
+            isPhone ? "justify-end pb-3" : "justify-center pb-[12vh]",
+          )}
+        >
+          <div className="q-col flex w-full flex-col" style={{ gap: 8 }}>
+            <div className="mb-6 flex flex-col items-center gap-2 text-center">
+              <h2 className="m-0 max-w-full text-2xl font-normal tracking-[-0.02em] text-fg sm:text-3xl">
+                {chat || !preset ? (
+                  t("newThread.hero.chat")
+                ) : (
+                  <Trans
+                    t={t}
+                    i18nKey="newThread.hero.project"
+                    values={{ name: targetName }}
+                    components={{
+                      project: (
+                        <button
+                          type="button"
+                          className="q-hero-project"
+                          aria-label={t("newThread.changeProjectNamed", { name: targetName })}
+                          onClick={() => openNewThread()}
+                        />
+                      ),
+                    }}
+                  />
+                )}
+              </h2>
+              {chat || !preset ? (
                 <button
                   type="button"
-                  className="q-ibtn"
-                  disabled={offline || !boundHost}
-                  onClick={attachments.openPicker}
-                  aria-label={t("newThread.attachFiles")}
+                  className="q-hero-pick"
+                  data-target=""
+                  aria-label={t("newThread.changeProjectNamed", { name: targetName })}
+                  onClick={() => openNewThread()}
                 >
-                  <PaperclipIcon className="q-icon" strokeWidth={1.5} aria-hidden />
+                  {targetName}
+                  <ChevronDownIcon className="size-3.5 shrink-0 text-fg-3" aria-hidden />
                 </button>
-              </Tip>
-              {isPhone ? null : <span className="grow" />}
-              {controls}
-              <button
-                type="button"
-                className={cn("q-send", canStart && "ready")}
-                disabled={!canStart}
-                onClick={() => void submit()}
-                title={disabledReason ?? undefined}
-                aria-label={
-                  starting
-                    ? t("newThread.starting")
-                    : savedStart
-                      ? t("newThread.checkStart")
-                      : t("newThread.start")
-                }
-              >
-                <ArrowUpIcon className="q-icon" strokeWidth={2} aria-hidden />
-              </button>
+              ) : boundHost ? (
+                <button
+                  type="button"
+                  className="q-hero-pick"
+                  onClick={() => openNewThread({ host: boundHost, chat: true })}
+                >
+                  {t("newThread.hero.withoutProject")}
+                </button>
+              ) : null}
+              {!selectedHost ? <p className="q-hero-hint">{t("newThread.pairHost")}</p> : null}
             </div>
-          </fieldset>
-
-          <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-1">
-            {hostChip}
-            {branchToolbar}
-            {note ? (
-              <span
-                role={modelProblem ? "alert" : undefined}
-                className={cn("text-xs", modelProblem ? "text-destructive" : "text-fg-3")}
+            {originError ? (
+              <div
+                role="alert"
+                className="flex flex-col gap-2 rounded-lg bg-warn-soft px-3 py-2.5 text-sm text-fg sm:flex-row sm:items-center"
               >
-                {note}
-              </span>
+                <p className="m-0 min-w-0 flex-1">
+                  <span className="font-medium">{t("newThread.origin.title")}</span>{" "}
+                  <span className="text-fg-2">{originError.message}</span>
+                </p>
+                <div className="flex shrink-0 gap-1.5">
+                  <Button size="sm" variant="ghost" onClick={() => void submit()}>
+                    {t("newThread.origin.retry")}
+                  </Button>
+                  <Button size="sm" onClick={() => void submit({ fromOrigin: false })}>
+                    {t("newThread.origin.local")}
+                  </Button>
+                </div>
+              </div>
             ) : null}
-            <span className="ms-auto hidden shrink-0 items-center gap-1.5 text-xs text-fg-3 sm:inline-flex">
-              <Kbd>
-                {MOD} {ENTER}
-              </Kbd>
-              {starting
-                ? worktree && fromOrigin
-                  ? t("newThread.fetching")
-                  : t("newThread.starting")
-                : t("newThread.startShortcut")}
-            </span>
+            {savedStart && !starting ? (
+              <p role="status" className="m-0 px-1 text-xs text-fg-2">
+                {t("newThread.savedStart", { prompt: savedStartPrompt(savedStart) })}
+              </p>
+            ) : null}
+
+            <fieldset
+              aria-label={t("newThread.composer")}
+              className="q-composer"
+              style={{ margin: 0, minWidth: 0 }}
+            >
+              <AttachmentTray
+                tasks={attachments.tasks}
+                onRemove={attachments.remove}
+                onRetry={attachments.retry}
+              />
+              <input
+                ref={attachments.inputRef}
+                type="file"
+                multiple
+                accept={FILE_ACCEPT}
+                aria-label={t("newThread.attachFiles")}
+                className="sr-only"
+                tabIndex={-1}
+                onChange={(event) => attachments.onInputChange(event.target.files)}
+              />
+              <div className="q-comp-in">
+                <textarea
+                  ref={textareaRef}
+                  id="new-thread-task"
+                  // The start screen's draft can open while the person types
+                  // elsewhere (the sidebar search, say): it does not take over.
+                  // biome-ignore lint/a11y/noAutofocus: the draft exists to be typed in; T3 focuses it too.
+                  autoFocus={!editableOutsideDraft()}
+                  data-autofocus
+                  aria-label={t("fields.task")}
+                  disabled={!boundHost}
+                  value={prompt}
+                  rows={isPhone ? 3 : 4}
+                  style={{ height: "auto", minHeight: isPhone ? 63 : 84 }}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setPrompt(value);
+                    draftSession().setText(value);
+                  }}
+                  onPaste={(event) => {
+                    const files = Array.from(event.clipboardData.files);
+                    if (files.length > 0) {
+                      event.preventDefault();
+                      attachments.addFiles(files);
+                      return;
+                    }
+                    const pasted = event.clipboardData.getData("text/plain");
+                    if (attachments.addPastedText(pasted)) event.preventDefault();
+                  }}
+                  onKeyDown={(event) => {
+                    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                      event.preventDefault();
+                      void submit();
+                    }
+                  }}
+                  placeholder={
+                    !boundHost
+                      ? t("newThread.connecting")
+                      : chat
+                        ? t("newThread.chatPlaceholder")
+                        : t("newThread.placeholder")
+                  }
+                />
+              </div>
+              <div
+                className={cn("q-comp-f", isPhone ? "flex-nowrap gap-1.5" : "flex-wrap")}
+                style={{ rowGap: 6 }}
+              >
+                <Tip
+                  label={offline ? t("newThread.reconnectToAttach") : t("newThread.attachTitle")}
+                >
+                  <button
+                    type="button"
+                    className="q-ibtn"
+                    disabled={offline || !boundHost}
+                    onClick={attachments.openPicker}
+                    aria-label={t("newThread.attachFiles")}
+                  >
+                    <PaperclipIcon className="q-icon" strokeWidth={1.5} aria-hidden />
+                  </button>
+                </Tip>
+                {isPhone ? null : <span className="grow" />}
+                {controls}
+                <button
+                  type="button"
+                  className={cn("q-send", canStart && "ready")}
+                  disabled={!canStart}
+                  onClick={() => void submit()}
+                  title={disabledReason ?? undefined}
+                  aria-label={
+                    starting
+                      ? t("newThread.starting")
+                      : savedStart
+                        ? t("newThread.checkStart")
+                        : t("newThread.start")
+                  }
+                >
+                  <ArrowUpIcon className="q-icon" strokeWidth={2} aria-hidden />
+                </button>
+              </div>
+            </fieldset>
+
+            <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-1">
+              {hostChip}
+              {branchToolbar}
+              {note ? (
+                <span
+                  role={modelProblem ? "alert" : undefined}
+                  className={cn("text-xs", modelProblem ? "text-destructive" : "text-fg-3")}
+                >
+                  {note}
+                </span>
+              ) : null}
+              <span className="ms-auto hidden shrink-0 items-center gap-1.5 text-xs text-fg-3 sm:inline-flex">
+                <Kbd>
+                  {MOD} {ENTER}
+                </Kbd>
+                {starting
+                  ? worktree && fromOrigin
+                    ? t("newThread.fetching")
+                    : t("newThread.starting")
+                  : t("newThread.startShortcut")}
+              </span>
+            </div>
           </div>
         </div>
       </div>

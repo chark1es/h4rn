@@ -3654,97 +3654,54 @@
   max-width: none;
 }
 
-/* The inbox start screen: a short list into the new-thread flow. */
-.q-start {
-  width: min(520px, 100%);
-  min-width: 0;
-  padding: 24px 0;
-}
-.q-start-title {
-  margin: 0 0 6px;
-  color: var(--fg);
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 600;
-}
-.q-start-lead {
-  margin: 0 0 16px;
-  color: var(--fg-2);
-  line-height: 19px;
-}
-.q-start-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-radius: 10px;
-  background: var(--bg-raised);
-  box-shadow: inset 0 0 0 1px var(--line);
-  overflow: hidden;
-}
-.q-start-item + .q-start-item {
-  border-top: 1px solid var(--line);
-}
-.q-start-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-width: 0;
-  height: 38px;
-  padding: 0 12px;
-  color: var(--fg);
-  text-align: start;
-}
-.q-start-row:hover:not(:disabled) {
-  background: var(--hover);
-}
-.q-start-row:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-.q-start-row:disabled {
-  opacity: 0.45;
-}
-.q-start-icon {
+/* The new-thread draft's heading, after T3 Code: the question, the project
+   it starts in (an inline picker), and a way out of the project. */
+.q-hero-pick {
   display: inline-flex;
-  flex: none;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
   color: var(--fg-3);
+  font-size: 13px;
 }
-.q-start-icon svg {
-  width: 14px;
-  height: 14px;
-}
-.q-start-label {
-  flex: none;
-  max-width: 55%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.q-hero-pick[data-target] {
+  color: var(--fg);
   font-weight: 500;
 }
-.q-start-detail {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: end;
-  color: var(--fg-3);
-  font-size: 12px;
+.q-hero-pick:hover {
+  background: var(--hover);
+  color: var(--fg);
 }
-.q-start-foot {
-  display: flex;
-  margin-top: 12px;
+.q-hero-project {
+  font: inherit;
+  font-weight: 500;
+  color: var(--fg);
+  border-bottom: 1px dotted var(--line-strong);
+  cursor: pointer;
 }
-.q-start-hint {
-  margin: 12px 0 0;
-  color: var(--fg-3);
-  font-size: 12px;
+.q-hero-project:hover {
+  border-bottom-color: var(--fg-3);
+}
+.q-hero-pick:focus-visible,
+.q-hero-project:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  border-radius: 4px;
 }
 @media (max-width: 639px) {
-  .q-start-row {
-    height: 44px;
+  /* On a phone these are the only way to change the project: touch-sized. */
+  .q-hero-pick {
+    height: 36px;
+    padding: 0 10px;
   }
+}
+.q-hero-hint {
+  margin: 0;
+  color: var(--fg-3);
+  font-size: 13px;
 }
 
 .q-chips {
@@ -4931,12 +4888,6 @@
 }
 .q-probe .v {
   color: var(--fg);
-}
-/* The stand-in for Update on rows with nothing to update: takes the button's
-   space and nothing else, so versions share an edge. */
-.q-harness-slot {
-  visibility: hidden;
-  pointer-events: none;
 }
 /* A row that stays on one line on a phone: label left, short value right. */
 @media (max-width: 639px) {
@@ -6852,40 +6803,118 @@
   color: var(--fg-2);
   border-bottom: 1px solid var(--line);
 }
+/* A result block under a settings list (Worktrees uses it). */
 .q-harness-out {
   padding: 8px 0 10px;
   border-bottom: 1px solid var(--line);
   font-size: 12px;
   color: var(--fg-2);
 }
-.q-harness-out pre {
-  margin: 0 0 6px;
-  padding: 8px 10px;
-  max-height: 140px;
-  overflow: auto;
-  border-radius: 6px;
-  background: var(--bg-sunk);
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-}
-
-.q-harness-log section {
-  max-height: 140px;
-  overflow: auto;
-  margin-bottom: 6px;
-  border-radius: 6px;
-}
-.q-harness-log pre {
-  max-height: none;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
 .q-harness-out .res {
   margin: 0;
 }
 .q-harness-out .res.bad {
   color: var(--danger);
+}
+/* A harness row, as T3 Code lists providers: name, version and the update
+   arrow on one line; where it stands below. */
+.q-harness-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.q-harness-name > code {
+  font-size: 12px;
+  font-weight: 400;
+}
+.q-harness-adv,
+.q-harness-copy {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+}
+/* The arrow's hover pad sits beside the version, not a full gap away, and
+   overhangs the line so rows with an update keep the same height. */
+.q-harness-adv {
+  margin-inline-start: -4px;
+  margin-block: -4px;
+}
+.q-harness-row .lab .s {
+  overflow-wrap: anywhere;
+}
+.q-harness-row .lab .s.bad {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--danger);
+}
+.q-harness-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  translate: 0 -1px;
+}
+.q-harness-ctl {
+  justify-content: flex-end;
+}
+.q-harness-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+/* Inside the update popover. */
+.q-harness-now {
+  width: 100%;
+  justify-content: center;
+}
+.q-harness-or {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+.q-harness-rule {
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.q-harness-cmd {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 2px 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-sunk);
+}
+.q-harness-cmd > code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+/* The update log dialog. */
+.q-harness-logbox {
+  max-height: min(60vh, 420px);
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--bg-sunk);
+}
+.q-harness-logbox pre {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 /* The desktop update capsule above the sidebar footer (SidebarUpdatePill).
    Neutral like a banner; only "Restart to update" carries the accent. The

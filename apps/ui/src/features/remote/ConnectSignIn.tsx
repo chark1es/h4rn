@@ -53,7 +53,7 @@ function providerLabel(provider: ProviderInfo): string {
 /**
  * Connect sign-in: choose a deployment, then use OIDC or a device code.
  *
- * The browser redirect, the desktop loopback and the mobile custom scheme all
+ * The browser redirect and the apps' `rein://callback` deep link both
  * resolve back into `remoteStore`, so this form never handles a token.
  */
 export function ConnectSignIn() {
@@ -113,6 +113,8 @@ export function ConnectSignIn() {
             aria-label={t("connect.urlLabel")}
             spellCheck={false}
             style={{ maxWidth: 320, fontSize: 12 }}
+            // A sign-in in progress belongs to the relay it started on.
+            disabled={signingIn}
             onChange={(event) => setDraftUrl(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && draftUrl.trim()) {
@@ -123,7 +125,7 @@ export function ConnectSignIn() {
           <button
             type="button"
             className="q-btn secondary"
-            disabled={!draftUrl.trim() || draftUrl.trim() === connectUrl}
+            disabled={signingIn || !draftUrl.trim() || draftUrl.trim() === connectUrl}
             onClick={() => setConnectUrl(draftUrl.trim() || DEFAULT_CONNECT_URL)}
           >
             {t("connect.use")}

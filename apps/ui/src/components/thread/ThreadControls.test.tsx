@@ -99,19 +99,34 @@ function press(trigger: HTMLElement) {
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
 }
 
-const effortTrigger = () => screen.queryByRole("button", { name: /^Reasoning effort|^Fast$/ });
 const permissionTrigger = () => screen.getByRole("button", { name: /^Permissions:/ });
 const modelTrigger = () => screen.getByRole("button", { name: /^Model:/ });
 
-function openEffort() {
-  const trigger = effortTrigger();
-  if (!trigger) throw new Error("no effort control");
-  press(trigger);
+/** Opens the model panel (model, reasoning level, speed) and returns it. */
+function openModelPanel(): HTMLElement {
+  fireEvent.click(modelTrigger());
+  const panel = document.querySelector<HTMLElement>("[data-model-selector]");
+  if (!panel) throw new Error("the model panel did not open");
+  return panel;
+}
+
+/** The panel's reasoning levels, or null when the model offers none. */
+function effortGroup(): HTMLElement | null {
+  return screen.queryByRole("group", { name: "Reasoning effort" });
 }
 
 function levelsOffered(): (string | null)[] {
-  return screen.getAllByRole("menuitemradio").map((row) => row.textContent);
+  const group = effortGroup();
+  if (!group) throw new Error("no reasoning levels");
+  return within(group)
+    .getAllByRole("button")
+    .map((row) => row.textContent);
 }
+
+const level = (name: string) =>
+  within(effortGroup() ?? document.body).getByRole("button", { name });
+const speedRow = () => screen.queryByRole("radiogroup", { name: "Speed" });
+const fastOption = () => screen.getByRole("radio", { name: /Fast/ });
 
 describe("ThreadControls", () => {
   it("shows the model, and names the mode only when it differs from the default", () => {
@@ -153,29 +168,31 @@ describe("ThreadControls", () => {
         summary={summary({ harness: "codex", reasoning_effort: "high", fast_available: true })}
       />,
     );
-    expect(effortTrigger()?.textContent).toContain("High");
-    openEffort();
-    expect(screen.getByRole("menuitemradio", { name: "High" }).getAttribute("aria-checked")).toBe(
-      "true",
-    );
-    expect(screen.getByRole("menuitemcheckbox", { name: /Fast/ })).toBeTruthy();
+    expect(modelTrigger().textContent).toContain("High");
+    openModelPanel();
+    expect(level("High").getAttribute("aria-pressed")).toBe("true");
+    expect(speedRow()).toBeTruthy();
+    expect(fastOption()).toBeTruthy();
     cleanup();
 
     render(<ThreadControls summary={summary({ harness: "opencode" })} />);
-    expect(effortTrigger()).toBeNull();
+    openModelPanel();
+    expect(effortGroup()).toBeNull();
+    expect(speedRow()).toBeNull();
   });
 
-  it("changes the level and turns Fast on from the menu", () => {
+  it("changes the level and turns Fast on from the panel", () => {
     render(
       <ThreadControls
         summary={summary({ harness: "codex", model: "gpt-a", fast_available: true })}
       />,
     );
-    openEffort();
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Low" }));
+    const panel = openModelPanel();
+    fireEvent.click(level("Low"));
     expect(mock.actions.setThreadReasoningEffort).toHaveBeenCalledWith("th_1", "low");
-    openEffort();
-    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Fast/ }));
+    // A level applies at once and leaves the panel open for the speed.
+    expect(panel.isConnected).toBe(true);
+    fireEvent.click(fastOption());
     expect(mock.actions.setThreadFast).toHaveBeenCalledWith("th_1", true);
   });
 
@@ -183,8 +200,8 @@ describe("ThreadControls", () => {
     // Nothing has described this model (an older daemon, or a model this
     // thread never ran): the harness-wide answer must not offer the row.
     render(<ThreadControls summary={summary({ harness: "codex", model: "gpt-c" })} />);
-    if (effortTrigger()) openEffort();
-    expect(screen.queryByRole("menuitemcheckbox", { name: /Fast/ })).toBeNull();
+    openModelPanel();
+    expect(speedRow()).toBeNull();
   });
 
   it("drops the Fast row when a switch lands on a model without one", () => {
@@ -194,8 +211,8 @@ describe("ThreadControls", () => {
         summary={summary({ harness: "codex", model: "gpt-a", models, fast_available: true })}
       />,
     );
-    openEffort();
-    expect(screen.getByRole("menuitemcheckbox", { name: /Fast/ })).toBeTruthy();
+    openModelPanel();
+    expect(fastOption()).toBeTruthy();
     cleanup();
 
     // The daemon reports the new model has no service tier: the row is gone.
@@ -204,8 +221,8 @@ describe("ThreadControls", () => {
         summary={summary({ harness: "codex", model: "gpt-b", models, fast_available: false })}
       />,
     );
-    if (effortTrigger()) openEffort();
-    expect(screen.queryByRole("menuitemcheckbox", { name: /Fast/ })).toBeNull();
+    openModelPanel();
+    expect(speedRow()).toBeNull();
   });
 
   it("keeps a checked Fast row when the model has no tier, so it can be turned off", () => {
@@ -214,9 +231,10 @@ describe("ThreadControls", () => {
         summary={summary({ harness: "codex", model: "gpt-b", fast: true, fast_available: false })}
       />,
     );
-    openEffort();
+    openModelPanel();
     expect(screen.getByText("This model has no fast tier")).toBeTruthy();
-    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Fast/ }));
+    expect(fastOption().getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("radio", { name: "Standard" }));
     expect(mock.actions.setThreadFast).toHaveBeenCalledWith("th_1", false);
   });
 
@@ -237,7 +255,7 @@ describe("ThreadControls", () => {
     render(
       <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "default" })} />,
     );
-    openEffort();
+    openModelPanel();
     expect(levelsOffered()).toEqual(["Default", "Low", "High"]);
     cleanup();
 
@@ -245,7 +263,8 @@ describe("ThreadControls", () => {
     render(
       <ThreadControls summary={summary({ harness: "acp", agent_id: "demo", model: "m-1" })} />,
     );
-    expect(effortTrigger()).toBeNull();
+    openModelPanel();
+    expect(effortGroup()).toBeNull();
   });
 
   it("can always reset a saved level, even one no longer offered", () => {
@@ -262,10 +281,11 @@ describe("ThreadControls", () => {
         })}
       />,
     );
-    openEffort();
+    openModelPanel();
     // The saved level still shows, checked, beside the default that clears it.
     expect(levelsOffered()).toEqual(["Default", "Max"]);
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Default" }));
+    expect(level("Max").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(level("Default"));
     expect(mock.actions.setThreadReasoningEffort).toHaveBeenCalledWith("th_1", null);
   });
 
@@ -282,7 +302,8 @@ describe("ThreadControls", () => {
         })}
       />,
     );
-    expect(effortTrigger()).toBeNull();
+    openModelPanel();
+    expect(effortGroup()).toBeNull();
   });
 
   it("offers the agent's advertised modes and the live session's models", () => {
@@ -305,9 +326,17 @@ describe("ThreadControls", () => {
       fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     });
 
-    fireEvent.click(modelTrigger());
+    const panel = openModelPanel();
+    // A thread's rail holds only its own harness.
+    expect(
+      within(screen.getByRole("toolbar", { name: "Harnesses" }))
+        .getAllByRole("button")
+        .map((tab) => tab.getAttribute("aria-label")),
+    ).toEqual(["Favorites", "ACP · demo"]);
     // The live session's catalogue wins over the probe's cached list.
-    const listed = screen.getAllByRole("option").map((row) => row.textContent);
+    const listed = within(panel)
+      .getAllByRole("option")
+      .map((row) => row.textContent);
     expect(listed).toEqual([expect.stringContaining("m-1"), expect.stringContaining("m-3")]);
   });
 
@@ -317,13 +346,15 @@ describe("ThreadControls", () => {
         summary={summary({ harness: "codex", model: "gpt-a", models: ["gpt-a", "gpt-b"] })}
       />,
     );
-    fireEvent.click(modelTrigger());
+    openModelPanel();
     fireEvent.click(screen.getByRole("option", { name: /gpt-b/ }));
     expect(mock.actions.setThreadModel).toHaveBeenCalledWith("th_1", "gpt-b");
-    await waitFor(() => expect(screen.queryByRole("combobox", { name: "Model" })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("combobox", { name: "Search Codex models" })).toBeNull(),
+    );
 
-    fireEvent.click(modelTrigger());
-    const search = screen.getByRole("combobox", { name: "Model" });
+    openModelPanel();
+    const search = screen.getByRole("combobox", { name: "Search Codex models" });
     fireEvent.change(search, { target: { value: "my-alias" } });
     fireEvent.click(screen.getByRole("option", { name: /Use “my-alias”/ }));
     expect(mock.actions.setThreadModel).toHaveBeenCalledWith("th_1", "my-alias");

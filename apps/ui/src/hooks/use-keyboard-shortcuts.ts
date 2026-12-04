@@ -116,7 +116,12 @@ export function runCommand(id: CommandId, state: State = getState()): boolean {
   const inThreadView = state.ui.route.kind === "thread" || state.ui.route.kind === "ide";
   switch (id) {
     case "palette.toggle":
-      setUi({ paletteOpen: !state.ui.paletteOpen, newThreadOpen: false });
+      // The start screen's draft is the home view and stays under the
+      // palette; a draft over anything else gives way to it.
+      setUi({
+        paletteOpen: !state.ui.paletteOpen,
+        newThreadOpen: state.ui.route.kind === "inbox" ? state.ui.newThreadOpen : false,
+      });
       return true;
     case "shortcuts.open":
       if (state.ui.shortcutsOpen) setUi({ shortcutsOpen: false });

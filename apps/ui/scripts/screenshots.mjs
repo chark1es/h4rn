@@ -383,10 +383,14 @@ const SHOTS = [
     wait: "text=CLI versions",
     settle: 1200,
     action: async (page) => {
-      await page.getByRole("button", { name: "Update Codex" }).click();
-      await page.getByRole("button", { name: "Update log" }).click({ timeout: 10_000 });
+      await page.getByRole("button", { name: "Codex: Update available, view details" }).click();
+      await page.getByRole("button", { name: "Update now" }).click();
+      await page.keyboard.press("Escape");
+      await page
+        .getByRole("button", { name: "View the Codex update log" })
+        .click({ timeout: 10_000 });
       await page.getByText("added 1 package in 4s").waitFor({ timeout: 5_000 });
-      // The log panel fades in; let it finish so the shot shows the log.
+      // The log dialog fades in; let it finish so the shot shows the log.
       await page.waitForTimeout(400);
     },
   },

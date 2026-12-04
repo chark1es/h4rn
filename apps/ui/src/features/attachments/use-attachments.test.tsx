@@ -4,7 +4,17 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Attachment } from "@/gen";
-import { useAttachmentDrafts } from "./use-attachments";
+import { clearAttachmentDrafts, useAttachmentDrafts } from "./use-attachments";
+
+const picker = vi.hoisted(() => ({ answer: null as null | ((files: File[]) => void) }));
+
+vi.mock("./picker", () => ({
+  // A native dialog that answers whenever the test says.
+  pickWithDesktop: () =>
+    new Promise<File[]>((resolve) => {
+      picker.answer = resolve;
+    }),
+}));
 
 vi.mock("@/lib/store/appStore", () => ({
   // Restored attachments are already committed, so no upload ever starts.
@@ -50,5 +60,51 @@ describe("restoring a rewound prompt's attachments", () => {
     expect(latest?.blockedReason).toBe(
       "A message can carry 10 attachments. Remove 1 before sending.",
     );
+  });
+});
+
+const TRAY_A = "new-thread:host_a/code/api";
+const TRAY_B = "new-thread:host_b/code/api";
+
+describe("separate trays", () => {
+  it("keeps each key's uploads apart and empties only the trays asked for", () => {
+    const view = render(<Probe threadId={TRAY_A} />);
+    act(() => {
+      latest?.restore([attachment(1)]);
+    });
+    view.rerender(<Probe threadId={TRAY_B} />);
+    expect(latest?.tasks).toHaveLength(0);
+    act(() => {
+      latest?.restore([attachment(2)]);
+    });
+
+    act(() => {
+      clearAttachmentDrafts((key) => key === TRAY_A);
+    });
+    // The tray on screen kept its file and was not touched.
+    expect(latest?.tasks).toHaveLength(1);
+    view.rerender(<Probe threadId={TRAY_A} />);
+    expect(latest?.tasks).toHaveLength(0);
+
+    act(() => {
+      clearAttachmentDrafts((key) => key.startsWith("new-thread:"));
+    });
+    view.rerender(<Probe threadId={TRAY_B} />);
+    expect(latest?.tasks).toHaveLength(0);
+  });
+
+  it("drops a picker answer that arrives after its tray changed", async () => {
+    const view = render(<Probe threadId="new-thread:host_a/slot" />);
+    act(() => {
+      latest?.openPicker();
+    });
+    // The draft moves to another host before the dialog answers.
+    view.rerender(<Probe threadId="new-thread:host_b/slot" />);
+    await act(async () => {
+      picker.answer?.([new File(["x"], "late.txt", { type: "text/plain" })]);
+    });
+    expect(latest?.tasks).toHaveLength(0);
+    view.rerender(<Probe threadId="new-thread:host_a/slot" />);
+    expect(latest?.tasks).toHaveLength(0);
   });
 });

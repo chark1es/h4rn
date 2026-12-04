@@ -2,36 +2,46 @@
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostSummary, Project, ThreadSummary } from "@/gen";
+import type { HostSummary, Project } from "@/gen";
 
 const mock = vi.hoisted(() => ({
   state: {
     hosts: {} as Record<string, HostSummary>,
     localHostId: "host_local" as string | null,
-    threads: {} as Record<string, ThreadSummary>,
+    ui: {
+      newThreadOpen: false,
+      newThreadChooserOpen: false,
+      paletteOpen: false,
+      route: { kind: "inbox" },
+    },
   },
   projects: [] as Project[],
+  projectsLoaded: true,
+  projectsFailed: false,
+  listedHost: "host_local" as string | null,
   openNewThread: vi.fn(),
-  openAddProject: vi.fn(),
   navigate: vi.fn(),
 }));
 
 vi.mock("@/lib/store/appStore", () => ({
   useApp: (selector: (state: unknown) => unknown) => selector(mock.state),
   openNewThread: mock.openNewThread,
-  openAddProject: mock.openAddProject,
   navigate: mock.navigate,
 }));
 
-vi.mock("@/features/projects/store", async (importOriginal) => ({
-  shortPath: (await importOriginal<typeof import("@/features/projects/store")>()).shortPath,
+vi.mock("@/features/projects/store", () => ({
   useProjects: (selector: (value: unknown) => unknown) =>
-    selector({ projects: mock.projects, home: "/home/me" }),
+    selector({
+      projects: mock.projects,
+      loaded: mock.projectsLoaded,
+      failed: mock.projectsFailed,
+      listedHost: mock.listedHost,
+    }),
 }));
 
 import { setLocalePreference } from "@/lib/i18n";
-import { clearPendingAdd, pendingAdd } from "./continueAfterAdd";
-import { InboxStart } from "./InboxStart";
+import { homeDraftTarget, InboxStart } from "./InboxStart";
+import { writeHomeTarget } from "./prefs";
 
 function host(hostId: string, name: string, online = true): HostSummary {
   return {
@@ -47,91 +57,164 @@ function host(hostId: string, name: string, online = true): HostSummary {
   };
 }
 
-function project(id: string, path: string, created: string): Project {
+function project(id: string, path: string): Project {
   return {
     id,
     host: "host_local",
     path,
     name: path.split("/").at(-1) ?? path,
-    created_at: created,
+    created_at: "2026-11-01T00:00:00Z",
     git: true,
   };
 }
 
-const rows = () =>
-  screen
-    .getAllByRole("listitem")
-    .map((item) => item.querySelector(".q-start-label")?.textContent ?? "");
-
 beforeEach(() => {
+  window.localStorage.clear();
   mock.state.hosts = { host_local: host("host_local", "atlas") };
   mock.state.localHostId = "host_local";
-  mock.state.threads = {};
-  mock.projects = [
-    project("p_api", "/home/me/code/api", "2026-11-01T00:00:00Z"),
-    project("p_web", "/home/me/code/web", "2026-11-20T00:00:00Z"),
-  ];
+  mock.state.ui = {
+    newThreadOpen: false,
+    newThreadChooserOpen: false,
+    paletteOpen: false,
+    route: { kind: "inbox" },
+  };
+  mock.projects = [project("p_api", "/home/me/code/api")];
+  mock.projectsLoaded = true;
+  mock.projectsFailed = false;
+  mock.listedHost = "host_local";
   mock.openNewThread.mockReset();
-  mock.openAddProject.mockReset();
   mock.navigate.mockReset();
-  clearPendingAdd();
 });
 
 afterEach(async () => {
   cleanup();
-  clearPendingAdd();
   await act(() => setLocalePreference("system"));
 });
 
-describe("inbox start screen", () => {
-  it("lists recent projects first, then No project and Add project", () => {
-    render(<InboxStart />);
-    expect(screen.getByRole("heading", { name: "Start a thread" })).toBeTruthy();
-    // The newer project leads: the same order as the New thread chooser.
-    expect(rows()).toEqual(["web", "api", "No project", "Add project…"]);
-    expect(screen.getByText("~/code/web")).toBeTruthy();
-    // Nothing here starts a thread by itself: no second composer.
-    expect(screen.queryByRole("textbox")).toBeNull();
+describe("home draft target", () => {
+  it("opens a chat when nothing was saved", () => {
+    expect(homeDraftTarget(null, "host_local", [], "loaded")).toEqual({
+      host: "host_local",
+      chat: true,
+      auto: true,
+    });
   });
 
-  it("lists at most four projects; New thread… opens the full chooser", () => {
-    mock.projects = ["a", "b", "c", "d", "e"].map((name, index) =>
-      project(`p_${name}`, `/home/me/code/${name}`, `2026-11-0${index + 1}T00:00:00Z`),
-    );
-    render(<InboxStart />);
-    expect(rows()).toEqual(["e", "d", "c", "b", "No project", "Add project…"]);
-    fireEvent.click(screen.getByRole("button", { name: /New thread…/ }));
-    expect(mock.openNewThread).toHaveBeenCalledWith();
+  it("reopens the last project while it is still registered on the host", () => {
+    const projects = [project("p_api", "/home/me/code/api")];
+    expect(
+      homeDraftTarget({ workspace: "/home/me/code/api/" }, "host_local", projects, "loaded"),
+    ).toEqual({ host: "host_local", workspace: "/home/me/code/api", auto: true });
+    // A removed project, or one on another host, falls back to a chat.
+    expect(
+      homeDraftTarget({ workspace: "/home/me/code/gone" }, "host_local", projects, "loaded"),
+    ).toEqual({ host: "host_local", chat: true, auto: true });
+    expect(
+      homeDraftTarget({ workspace: "/home/me/code/api" }, "host_other", projects, "loaded"),
+    ).toEqual({ host: "host_other", chat: true, auto: true });
   });
 
-  it("opens the draft for a project, or a chat, in one click", () => {
-    render(<InboxStart />);
-    fireEvent.click(screen.getByRole("button", { name: /^api/ }));
-    expect(mock.openNewThread).toHaveBeenLastCalledWith({
+  it("keeps a project saved on this host when the project list could not be read", () => {
+    const saved = { workspace: "/home/me/code/api", host: "host_local" };
+    expect(homeDraftTarget(saved, "host_local", [], "failed")).toEqual({
       host: "host_local",
       workspace: "/home/me/code/api",
+      auto: true,
     });
-    fireEvent.click(screen.getByRole("button", { name: /^No project/ }));
-    expect(mock.openNewThread).toHaveBeenLastCalledWith({ host: "host_local", chat: true });
+    // Another daemon's path means nothing here.
+    expect(homeDraftTarget(saved, "host_other", [], "failed")).toEqual({
+      host: "host_other",
+      chat: true,
+      auto: true,
+    });
   });
 
-  it("continues Add project into a new thread", () => {
+  it("never matches a project saved on another host, even at the same path", () => {
+    const saved = { workspace: "/home/me/code/api", host: "host_before" };
+    const projects = [project("p_api", "/home/me/code/api")];
+    expect(homeDraftTarget(saved, "host_local", projects, "loaded")).toEqual({
+      host: "host_local",
+      chat: true,
+      auto: true,
+    });
+  });
+
+  it("waits for the project list before choosing a saved project", () => {
+    expect(
+      homeDraftTarget({ workspace: "/home/me/code/api" }, "host_local", [], "loading"),
+    ).toBeNull();
+    expect(homeDraftTarget({ chat: true }, "host_local", [], "loading")).toEqual({
+      host: "host_local",
+      chat: true,
+      auto: true,
+    });
+  });
+});
+
+describe("inbox start screen", () => {
+  it("opens the draft straight away, as T3 Code's home does", () => {
     render(<InboxStart />);
-    fireEvent.click(screen.getByRole("button", { name: /^Add project…/ }));
-    expect(mock.openAddProject).toHaveBeenCalled();
-    // The chooser (always mounted) finishes the wait once a project is added.
-    expect(pendingAdd()).toEqual({ added: null });
+    expect(mock.openNewThread).toHaveBeenCalledWith({ host: "host_local", chat: true, auto: true });
+    // Nothing of its own: the draft is the view.
+    expect(screen.queryByRole("heading")).toBeNull();
   });
 
-  it("offers nothing to start and says how to pair when no host is online", () => {
+  it("reopens the project last drafted in", () => {
+    writeHomeTarget({ workspace: "/home/me/code/api" });
+    render(<InboxStart />);
+    expect(mock.openNewThread).toHaveBeenCalledWith({
+      host: "host_local",
+      workspace: "/home/me/code/api",
+      auto: true,
+    });
+  });
+
+  it("waits for this host's own project list after a daemon switch", () => {
+    writeHomeTarget({ workspace: "/home/me/code/api", host: "host_local" });
+    // The list on hand is the previous daemon's.
+    mock.listedHost = "host_before";
+    render(<InboxStart />);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
+  });
+
+  it("leaves an open chooser or draft alone", () => {
+    mock.state.ui = { ...mock.state.ui, newThreadChooserOpen: true };
+    render(<InboxStart />);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
+  });
+
+  it("leaves the palette open, and opens nothing off the start screen", () => {
+    mock.state.ui = { ...mock.state.ui, paletteOpen: true };
+    const { unmount } = render(<InboxStart />);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
+    unmount();
+    // An unknown address falls back to this view; it is not the home draft.
+    mock.state.ui = {
+      ...mock.state.ui,
+      paletteOpen: false,
+      route: { kind: "placeholder" },
+    };
+    render(<InboxStart />);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
+    // Not a blank pane: the way back to the start screen.
+    fireEvent.click(screen.getByRole("button", { name: "Back to start" }));
+    expect(mock.navigate).toHaveBeenCalledWith({ kind: "inbox" });
+  });
+
+  it("shows the question while the saved project's list loads", () => {
+    writeHomeTarget({ workspace: "/home/me/code/api" });
+    mock.projectsLoaded = false;
+    render(<InboxStart />);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "What should we work on?" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pair a device" })).toBeNull();
+  });
+
+  it("asks the question and says how to pair when no host is online", () => {
     mock.state.hosts = { host_local: host("host_local", "atlas", false) };
     render(<InboxStart />);
-    expect(
-      (screen.getByRole("button", { name: /^No project/ }) as HTMLButtonElement).disabled,
-    ).toBe(true);
-    expect(
-      (screen.getByRole("button", { name: /New thread…/ }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "What should we work on?" })).toBeTruthy();
     expect(screen.getByText("rein host").className).toContain("q-mono");
     fireEvent.click(screen.getByRole("button", { name: "Pair a device" }));
     expect(mock.navigate).toHaveBeenCalledWith({
@@ -142,11 +225,11 @@ describe("inbox start screen", () => {
   });
 
   it("switches language in place", async () => {
+    mock.state.hosts = {};
     render(<InboxStart />);
     await act(() => setLocalePreference("es"));
-    expect(screen.getByRole("heading", { name: "Iniciar un hilo" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "¿En qué trabajamos?" })).toBeTruthy();
     await act(() => setLocalePreference("ja"));
-    expect(screen.getByRole("heading", { name: "スレッドを開始" })).toBeTruthy();
-    expect(screen.queryByText("Start a thread")).toBeNull();
+    expect(screen.getByRole("heading", { name: "何に取り組みましょうか？" })).toBeTruthy();
   });
 });
