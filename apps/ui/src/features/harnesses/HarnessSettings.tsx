@@ -1,13 +1,40 @@
-import { PencilIcon, PlusIcon, RefreshCwIcon, Trash2Icon, UnplugIcon } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Trans, useTranslation } from "react-i18next";
+import {
+  CheckIcon,
+  CircleArrowUpIcon,
+  CopyIcon,
+  DownloadIcon,
+  LoaderCircleIcon,
+  PencilIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  ScrollTextIcon,
+  Trash2Icon,
+  UnplugIcon,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { ChipSelect } from "@/components/common/ChipSelect";
 import { RefreshButton } from "@/components/common/RefreshButton";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import type { AcpAgent, HarnessKind, HarnessVersionInfo } from "@/gen";
 import { HARNESS_LABELS } from "@/lib/entities";
 import { formatList, i18n } from "@/lib/i18n";
 import { useApp } from "@/lib/store/appStore";
+import { cn } from "@/lib/utils";
 
 import {
   type AcpAgentForm,
@@ -23,6 +50,7 @@ import {
   probeAcpAgent,
   removeAcpAgent,
   updateAcpAgent,
+  updateAllHarnesses,
   updateHarness,
   useAcpAgents,
   useHarnesses,
@@ -35,110 +63,251 @@ export function statusText(row: HarnessVersionInfo): string {
     return i18n.t("settings:harnesses.status.versionUnavailable");
   }
   if (row.installed === null) return i18n.t("settings:harnesses.status.notInstalled");
-  if (row.update_available) return i18n.t("settings:harnesses.status.updateAvailable");
+  if (row.update_available) {
+    return row.latest
+      ? i18n.t("settings:harnesses.status.updateAvailableTo", { version: row.latest })
+      : i18n.t("settings:harnesses.status.updateAvailable");
+  }
   if (row.latest === null) return i18n.t("settings:harnesses.status.latestUnknown");
   return i18n.t("settings:harnesses.status.upToDate");
 }
 
-/** Whether rein can run this harness's update itself (an Update button). */
+/** Whether rein can run this harness's update itself (Update now). */
 function canUpdate(row: HarnessVersionInfo): boolean {
   const runnable =
     row.method.kind === "self_update" || row.method.kind === "npm" || row.method.kind === "bun";
   return row.update_available && runnable;
 }
 
+/** The command a person would type to update, when there is one. */
+function updateCommand(row: HarnessVersionInfo): string | null {
+  return row.method.kind === "unavailable" ? null : row.method.command;
+}
+
+/** An update command with a Copy button that confirms for a moment. */
+function CopyCommand({ command }: { command: string }) {
+  const { t } = useTranslation(["settings", "common"]);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1_500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return (
+    <div className="q-harness-cmd">
+      <code className="q-mono">{command}</code>
+      <button
+        type="button"
+        className="q-btn ghost q-harness-copy"
+        aria-label={copied ? t("common:copied") : t("harnesses.copyCommand")}
+        title={copied ? t("common:copied") : t("harnesses.copyCommand")}
+        onClick={() => {
+          void navigator.clipboard?.writeText(command).then(
+            () => setCopied(true),
+            () => undefined,
+          );
+        }}
+      >
+        {copied ? (
+          <CheckIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+        ) : (
+          <CopyIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+        )}
+      </button>
+    </div>
+  );
+}
+
 /**
- * One harness: its status, then the version and, when rein can run it, Update.
- * `reserveAction` keeps an empty Update-sized slot on rows without the button,
- * so every version number ends on the same edge.
+ * The arrow beside a version with an update. It opens the details: what to
+ * install, Update now when rein can run it, and the command to run by hand.
  */
-function HarnessRow({ row, reserveAction }: { row: HarnessVersionInfo; reserveAction: boolean }) {
+function UpdateAdvisory({ row }: { row: HarnessVersionInfo }) {
+  const { t } = useTranslation(["settings", "common"]);
+  const kind = row.harness;
+  const name = HARNESS_LABELS[kind];
+  const updating = useHarnesses((state) => state.updating[kind] === true);
+  const online = useApp((state) => state.connection.status) === "online";
+  const runnable = canUpdate(row);
+  const command = updateCommand(row);
+  const title = t("harnesses.status.updateAvailable");
+
+  return (
+    <Popover>
+      <PopoverTrigger
+        className="q-btn ghost q-harness-adv"
+        aria-label={t("harnesses.detailsLabel", {
+          harness: name,
+          status: updating ? t("harnesses.updating") : title,
+        })}
+        title={updating ? t("harnesses.updating") : title}
+      >
+        {updating ? (
+          <LoaderCircleIcon className="q-icon s14 q-spin" strokeWidth={1.5} aria-hidden />
+        ) : (
+          <CircleArrowUpIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+        )}
+      </PopoverTrigger>
+      <PopoverContent side="bottom" align="start" className="grid gap-3">
+        <div className="grid gap-0.5">
+          <PopoverTitle>{title}</PopoverTitle>
+          <PopoverDescription>
+            {runnable
+              ? row.latest
+                ? t("harnesses.install", { harness: name, version: row.latest })
+                : t("harnesses.installLatest", { harness: name })
+              : t("harnesses.manual")}
+          </PopoverDescription>
+        </div>
+        {runnable ? (
+          <button
+            type="button"
+            className="q-btn secondary q-harness-now"
+            disabled={updating || !online}
+            onClick={() => void updateHarness(kind)}
+          >
+            {updating ? (
+              <LoaderCircleIcon className="q-icon s14 q-spin" strokeWidth={1.5} aria-hidden />
+            ) : (
+              <DownloadIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+            )}
+            {updating ? t("harnesses.updating") : t("harnesses.updateNow")}
+          </button>
+        ) : null}
+        {runnable && command ? (
+          <div className="q-harness-or">
+            <span className="q-harness-rule" aria-hidden />
+            {t("harnesses.orManually")}
+            <span className="q-harness-rule" aria-hidden />
+          </div>
+        ) : null}
+        {command ? <CopyCommand command={command} /> : null}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** The update's output in a dialog, following new lines while it runs. */
+function UpdateLogDialog({
+  kind,
+  open,
+  onOpenChange,
+}: {
+  kind: HarnessKind;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { t } = useTranslation(["settings", "common"]);
+  const output = useHarnesses((state) => state.output[kind]);
+  const updating = useHarnesses((state) => state.updating[kind] === true);
+  const result = useHarnesses((state) => state.results[kind]);
+  const scroller = useRef<HTMLElement | null>(null);
+  const name = HARNESS_LABELS[kind];
+  const lines = output?.length ?? 0;
+
+  // New lines keep the end in view, as a terminal would.
+  useEffect(() => {
+    if (!open || lines === 0) return;
+    const node = scroller.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [open, lines]);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent size="lg">
+        <DialogHeader>
+          <DialogTitle>{t("harnesses.logTitle", { harness: name })}</DialogTitle>
+          <DialogDescription className={cn(result && !result.ok && "text-destructive")}>
+            {updating
+              ? t("harnesses.updating")
+              : result
+                ? result.ok
+                  ? result.message
+                  : `${t("harnesses.failed")} · ${result.message}`
+                : t("harnesses.logLead")}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          <section
+            ref={scroller}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: A scrollable log needs keyboard focus.
+            tabIndex={0}
+            aria-label={t("harnesses.logTitle", { harness: name })}
+            className="q-harness-logbox"
+          >
+            <pre className="q-mono">{lines > 0 ? output?.join("\n") : t("harnesses.logEmpty")}</pre>
+          </section>
+        </DialogBody>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** The line under a harness's name: progress, the last result, or where it stands. */
+function RowStatus({ row }: { row: HarnessVersionInfo }) {
+  const { t } = useTranslation(["settings", "common"]);
+  const kind = row.harness;
+  const updating = useHarnesses((state) => state.updating[kind] === true);
+  const last = useHarnesses((state) => state.output[kind]?.at(-1));
+  const result = useHarnesses((state) => state.results[kind]);
+
+  if (updating) {
+    return (
+      <div className="s" role="status">
+        {last ? t("harnesses.updatingLine", { line: last }) : t("harnesses.updating")}
+      </div>
+    );
+  }
+  if (result) {
+    return (
+      <div className={result.ok ? "s" : "s bad"} role="status">
+        {result.ok ? null : <span className="q-harness-dot" aria-hidden />}
+        {result.ok ? result.message : `${t("harnesses.failed")} · ${result.message}`}
+      </div>
+    );
+  }
+  return <div className="s">{statusText(row)}</div>;
+}
+
+/**
+ * One harness, as T3 Code lists providers: the name with its version and, when
+ * a newer one exists, an arrow that opens the update; where it stands below;
+ * View log once an update has printed anything.
+ */
+function HarnessRow({ row }: { row: HarnessVersionInfo }) {
   const { t } = useTranslation(["settings", "common"]);
   const kind: HarnessKind = row.harness;
+  const name = HARNESS_LABELS[kind];
   const updating = useHarnesses((state) => state.updating[kind] === true);
-  const output = useHarnesses((state) => state.output[kind]);
-  const result = useHarnesses((state) => state.results[kind]);
-  const showOutput = updating || Boolean(output?.length) || result !== undefined;
+  const hasLog = useHarnesses((state) => Boolean(state.output[kind]?.length));
+  const [logOpen, setLogOpen] = useState(false);
 
   return (
     <div className="q-harness-row">
       <div className="q-field q-field-inline">
         <div className="lab">
-          <div className="t">{HARNESS_LABELS[kind]}</div>
-          <div className="s">{statusText(row)}</div>
-        </div>
-        <div className="ctl">
-          <span className="q-mono q-muted">
-            {row.installed ?? "—"}
-            {row.update_available && row.latest ? ` → ${row.latest}` : ""}
-          </span>
-          {reserveAction ? (
-            // Every row holds the same button, sized to the longer of its two
-            // labels in this language; rows with nothing to update keep it
-            // invisible, so all versions end on one edge.
-            canUpdate(row) ? (
-              <button
-                type="button"
-                className="q-btn secondary"
-                disabled={updating}
-                aria-label={t("harnesses.updateLabel", { harness: HARNESS_LABELS[kind] })}
-                onClick={() => void updateHarness(kind)}
-              >
-                <span className="q-swap">
-                  <span className="q-swap-i" data-on={!updating || undefined}>
-                    {t("harnesses.update")}
-                  </span>
-                  <span className="q-swap-i" data-on={updating || undefined}>
-                    {t("harnesses.updating")}
-                  </span>
-                </span>
-              </button>
-            ) : (
-              <span className="q-btn secondary q-harness-slot" aria-hidden>
-                <span className="q-swap">
-                  <span className="q-swap-i">{t("harnesses.update")}</span>
-                  <span className="q-swap-i">{t("harnesses.updating")}</span>
-                </span>
-              </span>
-            )
-          ) : null}
-        </div>
-      </div>
-      {row.update_available && row.method.kind === "manual" ? (
-        <p className="q-harness-manual">
-          <Trans
-            t={t}
-            i18nKey="harnesses.manual"
-            values={{ command: row.method.command }}
-            components={{ code: <span className="q-mono" /> }}
-          />
-        </p>
-      ) : null}
-      {showOutput ? (
-        <div className="q-harness-out">
-          {output?.length ? (
-            <Collapsible className="q-harness-log">
-              <CollapsibleTrigger className="min-h-7">
-                {t("harnesses.updateLog")}
-              </CollapsibleTrigger>
-              <CollapsiblePanel>
-                {/* biome-ignore lint/a11y/noNoninteractiveTabindex: A scrollable log needs keyboard focus. */}
-                <section tabIndex={0} aria-label={t("harnesses.updateLog")}>
-                  <pre className="q-mono">{output.join("\n")}</pre>
-                </section>
-              </CollapsiblePanel>
-            </Collapsible>
-          ) : null}
-          <div role="status">
-            {result ? (
-              <p className={result.ok ? "res" : "res bad"}>
-                {result.ok ? "" : `${t("harnesses.failed")} · `}
-                {result.message}
-              </p>
-            ) : null}
+          <div className="t q-harness-name">
+            <span>{name}</span>
+            {row.installed ? <code className="q-mono q-muted">{row.installed}</code> : null}
+            {row.update_available ? <UpdateAdvisory row={row} /> : null}
           </div>
+          <RowStatus row={row} />
         </div>
-      ) : null}
+        {hasLog || updating ? (
+          <div className="ctl q-harness-ctl">
+            <button
+              type="button"
+              className="q-btn ghost"
+              aria-label={t("harnesses.viewLogLabel", { harness: name })}
+              onClick={() => setLogOpen(true)}
+            >
+              <ScrollTextIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+              {t("harnesses.viewLog")}
+            </button>
+          </div>
+        ) : null}
+      </div>
+      <UpdateLogDialog kind={kind} open={logOpen} onOpenChange={setLogOpen} />
     </div>
   );
 }
@@ -539,6 +708,8 @@ export function HarnessSettings() {
   useHarnessVersions();
   useAcpAgents();
   const rows = useHarnesses((state) => state.rows);
+  const updatingAll = useHarnesses((state) => state.updatingAll);
+  const updatable = rows.filter(canUpdate).map((row) => row.harness);
   const loaded = useHarnesses((state) => state.loaded);
   const loading = useHarnesses((state) => state.loading);
   const error = useHarnesses((state) => state.error);
@@ -555,20 +726,44 @@ export function HarnessSettings() {
       <div className="q-group">
         <div className="q-group-head">
           <h2>{t("harnesses.cliVersions")}</h2>
-          <RefreshButton
-            label={t("harnesses.checkAgain")}
-            disabled={loading || connection !== "online"}
-            onRefresh={loadHarnessVersions}
-          />
+          <div className="q-harness-head">
+            {updatable.length > 0 || updatingAll ? (
+              <button
+                type="button"
+                className="q-btn ghost"
+                disabled={updatingAll || connection !== "online"}
+                aria-label={updatingAll ? t("harnesses.updating") : t("harnesses.updateAll")}
+                title={formatList(
+                  updatable.map((kind) => HARNESS_LABELS[kind]),
+                  "conjunction",
+                  "narrow",
+                )}
+                onClick={() => void updateAllHarnesses(updatable)}
+              >
+                <span className="q-swap">
+                  <span className="q-swap-i" data-on={!updatingAll || undefined}>
+                    {t("harnesses.updateAll")}
+                  </span>
+                  <span className="q-swap-i" data-on={updatingAll || undefined}>
+                    {t("harnesses.updating")}
+                  </span>
+                </span>
+              </button>
+            ) : null}
+            <RefreshButton
+              variant="ghost"
+              label={t("harnesses.checkAgain")}
+              disabled={loading || connection !== "online"}
+              onRefresh={loadHarnessVersions}
+            />
+          </div>
         </div>
         {!loaded ? (
           <div className="q-skel h-30" />
         ) : error ? (
           <p className="q-muted">{error.message}</p>
         ) : (
-          rows.map((row) => (
-            <HarnessRow key={row.harness} row={row} reserveAction={rows.some(canUpdate)} />
-          ))
+          rows.map((row) => <HarnessRow key={row.harness} row={row} />)
         )}
       </div>
 

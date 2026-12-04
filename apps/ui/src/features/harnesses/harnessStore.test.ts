@@ -18,6 +18,7 @@ import {
   probeAcpAgent,
   resetHarnessStoreForTests,
   updateAcpAgent,
+  updateAllHarnesses,
   updateHarness,
 } from "./harnessStore";
 
@@ -89,6 +90,56 @@ describe("harness versions store", () => {
       message: "Updated Codex from 0.168.0 to 0.169.0.",
     });
     await vi.waitFor(() => expect(getHarnessState().rows[0]?.installed).toBe("0.169.0"));
+  });
+
+  it("updates every harness in turn, starting the next only when one finishes", async () => {
+    request.mockResolvedValue({ type: "ack" });
+    const all = updateAllHarnesses(["codex", "opencode"]);
+    expect(getHarnessState().updatingAll).toBe(true);
+    await vi.waitFor(() => expect(getHarnessState().updating.codex).toBe(true));
+    // OpenCode waits while Codex's install still runs.
+    expect(getHarnessState().updating.opencode).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    // A second Update all while this one runs starts nothing.
+    await updateAllHarnesses(["codex"]);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    const finished = (harness: "codex" | "opencode") =>
+      applyHarnessEvent({
+        type: "finished",
+        harness,
+        ok: true,
+        message: "Updated.",
+        from_version: null,
+        to_version: null,
+      });
+    finished("codex");
+    await vi.waitFor(() => expect(getHarnessState().updating.opencode).toBe(true));
+    expect(request).toHaveBeenCalledWith({ type: "update_harness", harness: "opencode" });
+
+    finished("opencode");
+    await all;
+    expect(getHarnessState().updatingAll).toBe(false);
+  });
+
+  it("moves on from a harness whose update was refused", async () => {
+    request
+      .mockRejectedValueOnce(new ReinRequestError({ code: "conflict", message: "Busy.", hint: null }))
+      .mockResolvedValue({ type: "ack" });
+    const all = updateAllHarnesses(["codex", "opencode"]);
+    await vi.waitFor(() => expect(getHarnessState().updating.opencode).toBe(true));
+    expect(getHarnessState().results.codex?.ok).toBe(false);
+    applyHarnessEvent({
+      type: "finished",
+      harness: "opencode",
+      ok: true,
+      message: "Updated.",
+      from_version: null,
+      to_version: null,
+    });
+    await all;
+    expect(getHarnessState().updatingAll).toBe(false);
   });
 
   it("surfaces a refused update with its hint", async () => {

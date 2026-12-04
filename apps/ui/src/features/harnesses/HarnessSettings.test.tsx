@@ -8,26 +8,37 @@ vi.mock("@/lib/store/appStore", () => ({
   useApp: (selector: (state: unknown) => unknown) => selector({ connection: { status: "online" } }),
 }));
 
+const store = vi.hoisted(() => {
+  const base = {
+    rows: [] as unknown[],
+    loaded: true,
+    loading: false,
+    error: null,
+    agents: [],
+    agentsLoaded: true,
+    agentsError: null,
+    probes: {},
+    probing: {},
+    updating: {} as Record<string, boolean>,
+    output: {} as Record<string, string[]>,
+    results: {} as Record<string, { ok: boolean; message: string }>,
+    updatingAll: false,
+  };
+  return {
+    base,
+    state: { ...base },
+    updateHarness: vi.fn(() => Promise.resolve()),
+    updateAllHarnesses: vi.fn(() => Promise.resolve()),
+  };
+});
+
 vi.mock("./harnessStore", () => ({
   useHarnessVersions: () => undefined,
   useAcpAgents: () => undefined,
-  useHarnesses: (selector: (state: unknown) => unknown) =>
-    selector({
-      rows: [],
-      loaded: true,
-      loading: false,
-      error: null,
-      agents: [],
-      agentsLoaded: true,
-      agentsError: null,
-      probes: {},
-      probing: {},
-      updating: {},
-      output: {},
-      results: {},
-    }),
+  useHarnesses: (selector: (state: unknown) => unknown) => selector(store.state),
   loadHarnessVersions: () => Promise.resolve(),
-  updateHarness: () => Promise.resolve(),
+  updateHarness: store.updateHarness,
+  updateAllHarnesses: store.updateAllHarnesses,
   probeAcpAgent: () => Promise.resolve(null),
   addAcpAgent: () => Promise.resolve(null),
   updateAcpAgent: () => Promise.resolve(null),
@@ -87,5 +98,120 @@ describe("harness row status", () => {
     const older = row({});
     delete older.version_timed_out;
     expect(statusText(older)).toBe("Not installed");
+  });
+});
+
+describe("harness rows, as T3 Code lists providers", () => {
+  const codex: HarnessVersionInfo = {
+    harness: "codex",
+    installed: "0.172.0",
+    latest: "0.173.0",
+    update_available: true,
+    method: { kind: "npm", package: "@openai/codex", command: "npm i -g @openai/codex@latest" },
+    path: null,
+  };
+  const claude: HarnessVersionInfo = {
+    harness: "claude_code",
+    installed: "2.1.336",
+    latest: "2.1.336",
+    update_available: false,
+    method: { kind: "self_update", program: "claude", args: ["update"], command: "claude update" },
+    path: null,
+  };
+  const opencode: HarnessVersionInfo = {
+    harness: "opencode",
+    installed: "2.1.3",
+    latest: "2.4.4",
+    update_available: true,
+    method: { kind: "manual", command: "brew upgrade opencode" },
+    path: null,
+  };
+
+  afterEach(() => {
+    cleanup();
+    store.state = { ...store.base };
+    store.updateHarness.mockClear();
+    store.updateAllHarnesses.mockClear();
+  });
+
+  it("puts the version beside the name and the update behind its arrow", async () => {
+    store.state = { ...store.base, rows: [codex, claude] };
+    render(<HarnessSettings />);
+
+    expect(screen.getByText("0.172.0")).toBeTruthy();
+    expect(screen.getByText("Update available · 0.173.0")).toBeTruthy();
+    // No Update button sits in the row; it lives in the arrow's popover.
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Codex: Update available, view details" }));
+    expect(await screen.findByText("Install Codex 0.173.0.")).toBeTruthy();
+    expect(screen.getByText("npm i -g @openai/codex@latest")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    expect(store.updateHarness).toHaveBeenCalledWith("codex");
+
+    // Claude Code is current: a version, no arrow.
+    expect(screen.queryByRole("button", { name: /Claude Code: .*view details/ })).toBeNull();
+  });
+
+  it("offers only the command for an install rein won't change", async () => {
+    store.state = { ...store.base, rows: [opencode] };
+    render(<HarnessSettings />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "OpenCode: Update available, view details" }),
+    );
+    expect(await screen.findByText("brew upgrade opencode")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+    // Nothing rein can run, so no Update all either.
+    expect(screen.queryByRole("button", { name: "Update all" })).toBeNull();
+  });
+
+  it("updates every runnable harness from Update all", () => {
+    store.state = { ...store.base, rows: [codex, claude, opencode] };
+    render(<HarnessSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "Update all" }));
+    expect(store.updateAllHarnesses).toHaveBeenCalledWith(["codex"]);
+  });
+
+  it("shows the update log from a button, not a dropdown", async () => {
+    store.state = {
+      ...store.base,
+      rows: [claude],
+      output: { claude_code: ["Checking for updates", "Updated to 2.1.336"] },
+      results: {
+        claude_code: { ok: true, message: "Updated Claude Code from 2.1.333 to 2.1.336." },
+      },
+    };
+    render(<HarnessSettings />);
+
+    expect(screen.getByText("Updated Claude Code from 2.1.333 to 2.1.336.")).toBeTruthy();
+    expect(screen.queryByText(/Updated to 2\.1\.336/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "View the Claude Code update log" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Checking for updates\nUpdated to 2.1.336");
+    expect(dialog.textContent).toContain("Claude Code update log");
+  });
+
+  it("reads a failed update in the row and keeps its log", () => {
+    store.state = {
+      ...store.base,
+      rows: [codex],
+      output: { codex: ["npm ERR! EACCES"] },
+      results: { codex: { ok: false, message: "npm exited with status 243." } },
+    };
+    render(<HarnessSettings />);
+    expect(screen.getByText("Failed · npm exited with status 243.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "View the Codex update log" })).toBeTruthy();
+  });
+
+  it("shows the latest output line while an update runs", () => {
+    store.state = {
+      ...store.base,
+      rows: [codex],
+      updating: { codex: true },
+      output: { codex: ["resolving", "added 1 package in 4s"] },
+    };
+    render(<HarnessSettings />);
+    expect(screen.getByText("Updating · added 1 package in 4s")).toBeTruthy();
   });
 });
