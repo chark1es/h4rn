@@ -356,13 +356,6 @@ export function NewThreadView() {
     textareaRef.current?.focus();
   }, [open, preset, chat, hosts, draftSession, showDraft]);
 
-  // The start screen chose this draft's project for its host. On another
-  // host that folder means nothing: close, and the start screen picks again
-  // from that host's own projects.
-  useEffect(() => {
-    if (open && preset?.auto && boundHost !== "" && boundHost !== preset.host) closeNewThread();
-  }, [open, preset, boundHost]);
-
   const selectedHost = boundHost ? hosts[boundHost] : undefined;
   const harnessChoices = detectedHarnesses(HARNESSES, installed, selectedHost?.harnesses);
   const selectedAgent = agentId ? agents.find((agent) => agent.id === agentId) : undefined;
@@ -544,6 +537,17 @@ export function NewThreadView() {
     if (!open) attachments.clear();
     // Clearing on close drops stale drafts between sessions.
   }, [open, attachments.clear]);
+
+  // The start screen chose this draft's project for its host. When the
+  // daemon's host changes under it (not a host the person picked), that
+  // folder and its uploads mean nothing there: drop the uploads and close,
+  // and the start screen picks again from that host's own projects.
+  useEffect(() => {
+    if (!open || !preset?.auto || hostChosen.current) return;
+    if (boundHost === "" || boundHost === preset.host) return;
+    attachments.clear();
+    closeNewThread();
+  }, [open, preset, boundHost, attachments.clear]);
 
   // Straight into typing, like T3: once the chooser has closed (its modal
   // keeps the page inert while it animates out, and then returns focus to

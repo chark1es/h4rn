@@ -216,8 +216,11 @@ export function ModelSelector({
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const digit = Number.parseInt(
       // A keypad key is a digit only with NumLock on; off, it is an arrow.
+      // Shift can flip a keypad digit to its arrow while NumLock stays on.
       (/^Digit([1-9])$/.exec(event.code) ??
-        (/^[1-9]$/.test(event.key) ? /^Numpad([1-9])$/.exec(event.code) : null))?.[1] ?? event.key,
+        (event.getModifierState("NumLock") || /^[1-9]$/.test(event.key)
+          ? /^Numpad([1-9])$/.exec(event.code)
+          : null))?.[1] ?? event.key,
       10,
     );
     if (!(digit >= 1 && digit <= SHORTCUTS)) return;

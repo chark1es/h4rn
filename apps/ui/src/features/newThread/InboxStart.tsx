@@ -30,6 +30,9 @@ export function homeDraftTarget(
   status: ProjectsStatus,
 ): NewThreadTarget | null {
   if (saved && "workspace" in saved) {
+    // A project saved on another daemon's host is not this one's, even at the
+    // same path.
+    if (saved.host !== undefined && saved.host !== host) return { host, chat: true, auto: true };
     if (status === "loading") return null;
     // Only a project saved on this host is trusted without a list.
     if (status === "failed") {

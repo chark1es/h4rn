@@ -129,6 +129,16 @@ describe("home draft target", () => {
     });
   });
 
+  it("never matches a project saved on another host, even at the same path", () => {
+    const saved = { workspace: "/home/me/code/api", host: "host_before" };
+    const projects = [project("p_api", "/home/me/code/api")];
+    expect(homeDraftTarget(saved, "host_local", projects, "loaded")).toEqual({
+      host: "host_local",
+      chat: true,
+      auto: true,
+    });
+  });
+
   it("waits for the project list before choosing a saved project", () => {
     expect(
       homeDraftTarget({ workspace: "/home/me/code/api" }, "host_local", [], "loading"),

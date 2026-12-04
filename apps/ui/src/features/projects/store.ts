@@ -163,6 +163,8 @@ export async function loadProjects(): Promise<void> {
   if (state.home === null) {
     try {
       const response = await send({ type: "browse_directories", host, path: null });
+      // Another daemon's home folder would expand `~` wrongly here.
+      if (projectHost() !== host) return;
       if (response.type === "directories") set({ home: response.listing.home });
     } catch {
       // Leave it unknown; the next load tries again.

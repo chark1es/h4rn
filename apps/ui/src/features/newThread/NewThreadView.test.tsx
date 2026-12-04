@@ -1911,6 +1911,24 @@ describe("NewThreadView drafts", () => {
     await waitFor(() => expect(mock.closeNewThread).toHaveBeenCalled());
   });
 
+  it("keeps the start screen's draft when the person picks another host", async () => {
+    mock.state.hosts = { host_a: host("host_a", "alpha"), host_b: host("host_b", "beta") };
+    mock.state.localHostId = null;
+    mock.state.ui.route = { kind: "inbox" };
+    mock.state.ui.newThreadPreset = { host: "host_a", chat: true, auto: true };
+
+    render(<NewThreadView />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Host: alpha" })).toBeTruthy());
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Host: alpha" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /beta/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Host: beta" })).toBeTruthy());
+    expect(mock.closeNewThread).not.toHaveBeenCalled();
+  });
+
   it("keeps its close button when a failed start moves the route to the start screen", async () => {
     mock.state.hosts = { host_a: host("host_a", "atlas") };
     mock.state.localHostId = "host_a";

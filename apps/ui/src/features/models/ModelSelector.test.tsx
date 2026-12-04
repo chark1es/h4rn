@@ -228,10 +228,13 @@ describe("ModelSelector", () => {
       ctrlKey: true,
     });
     expect(props.onPick).not.toHaveBeenCalled();
+    // NumLock on, with Shift flipping the key to its arrow (X11): still a digit.
     fireEvent.keyDown(document.querySelector("[data-model-selector]") as Element, {
-      key: "1",
+      key: "End",
       code: "Numpad1",
       ctrlKey: true,
+      shiftKey: true,
+      modifierNumLock: true,
     });
     expect(props.onPick).toHaveBeenCalledWith("codex", "gpt-x", "harness");
   });
