@@ -67,6 +67,8 @@
   "stats": {
     "tokens": "Tokens",
     "tokensIn": "{{tokens}} in",
+    "running_one": "{{count, number}} turn running",
+    "running_other": "{{count, number}} turns running",
     "cost": "Cost",
     "estimate": "estimate",
     "throughput": "Throughput",
@@ -94,7 +96,47 @@
     "tps": "tok/s",
     "ttft": "TTFT",
     "runs": "Runs",
-    "active": "Active"
+    "active": "Active",
+    "customPrice": "custom price"
+  },
+  "prices": {
+    "open": "Prices",
+    "title": "Model prices",
+    "description": "US dollars per million tokens. A custom price replaces the built-in price and the harness’s own cost for that model, including turns that already ran.",
+    "model": "Model",
+    "modelId": "Model ID",
+    "newModel": "new model",
+    "field": {
+      "input_per_million": "Input",
+      "output_per_million": "Output",
+      "cache_read_per_million": "Cache read",
+      "cache_write_per_million": "Cache write"
+    },
+    "inputRate": "Input rate",
+    "fieldFor": "{{field}} price for {{model}}",
+    "actions": "Actions",
+    "empty": "No custom prices yet. Add a model to set one.",
+    "readOnly": "This device can view prices but not change them.",
+    "removed": "Back to the built-in price after saving",
+    "add": "Add model",
+    "hint": "Blank cache rates cost the same as input. Enter 0 for free tokens.",
+    "discardRow": "Remove the new row for {{model}}",
+    "discardRowShort": "Remove row",
+    "undoReset": "Keep the custom price for {{model}}",
+    "undoResetShort": "Keep custom price",
+    "reset": "Go back to the built-in price for {{model}}",
+    "resetShort": "Use built-in price",
+    "editFor": "Set a price for {{model}}",
+    "cancel": "Cancel",
+    "close": "Close",
+    "save": "Save prices",
+    "saving": "Saving…",
+    "error": {
+      "model": "Enter a model ID.",
+      "duplicate": "This model already has a price.",
+      "required": "Input and output prices are required.",
+      "number": "Enter a price from 0 to 100,000."
+    }
   },
   "activeIdle": {
     "title": "Active vs idle",
@@ -147,6 +189,7 @@
       "error": "Couldn't read limits"
     },
     "coolingUntil": "Cooling down until {{time}}",
+    "blockedBy": "{{window}} limit reached, so nothing is left until it resets",
     "disabled": "Disabled",
     "resetCredits_one": "{{count, number}} reset credit",
     "resetCredits_other": "{{count, number}} reset credits",

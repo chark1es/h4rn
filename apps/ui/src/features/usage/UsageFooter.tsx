@@ -8,29 +8,40 @@ import { firstToken, formatPercent, formatRate, formatSpan } from "./presentatio
 import { useUsage } from "./usageStore";
 
 /**
- * The quiet footer under the composer. A live tick wins over the summary so
- * the numbers move while a turn runs; the context bar appears only when the
- * proxy catalogue reported a window for this model.
+ * The quiet footer under the composer: the thread's totals so far.
+ *
+ * The summary holds every finished turn; a live tick holds only the turn
+ * running now. While a turn runs the two are added, so the numbers move
+ * without dropping what earlier turns spent. A tick from a turn that already
+ * ended is ignored: its counters are in the summary by then, and showing it
+ * instead froze the footer on that turn (often "0 tokens", since Claude
+ * reports a turn's tokens only when it ends). The context bar appears only
+ * when the proxy catalogue reported a window for this model.
  */
 export function UsageFooter({ threadId }: { threadId: string }) {
   const summary = useApp((state) => state.threads[threadId]);
-  const live = useUsage((state) => state.live[threadId]);
+  const tick = useUsage((state) => state.live[threadId]);
   const isPhone = useIsPhone();
   const { t } = useTranslation("usage");
 
-  const usage = live?.usage ?? summary?.usage;
-  if (!usage) return null;
+  if (!summary) return null;
+  const done = summary.usage;
+  const running = summary.active_turn_id;
+  const live = tick && running && (tick.run_id === null || tick.run_id === running) ? tick : null;
+  const turn = live?.usage;
 
-  const total = usage.input_tokens + usage.output_tokens;
-  const tps = live?.tps ?? usage.tps;
-  const ttft = live?.ttft_ms ?? summary?.ttft_ms ?? 0;
-  const active = live?.elapsed_ms ?? usage.duration_ms;
-  const filled = summary?.context_fill_percent ?? null;
+  const total =
+    done.input_tokens + done.output_tokens + (turn ? turn.input_tokens + turn.output_tokens : 0);
+  const cost = done.cost_micros + (turn?.cost_micros ?? 0);
+  const tps = live?.tps ?? done.tps;
+  const ttft = live?.ttft_ms ?? summary.ttft_ms ?? 0;
+  const active = done.duration_ms + (live?.elapsed_ms ?? 0);
+  const filled = summary.context_fill_percent ?? null;
 
   return (
     <div className="q-usage-foot q-num">
       <span>{t("footer.tokens", { tokens: formatTokens(total) })}</span>
-      <span>{t("footer.cost", { cost: formatCost(usage.cost_micros) })}</span>
+      <span>{t("footer.cost", { cost: formatCost(cost) })}</span>
       <span>{t("footer.rate", { rate: formatRate(tps) })}</span>
       {isPhone ? null : <span>{t("footer.ttft", { time: firstToken(ttft) })}</span>}
       {isPhone ? null : <span>{t("footer.active", { duration: formatSpan(active) })}</span>}

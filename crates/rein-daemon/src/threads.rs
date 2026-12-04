@@ -1302,6 +1302,7 @@ struct SwitchSnapshot {
     meta: ThreadMeta,
     state: ThreadState,
     session_settings: Option<ThreadSettings>,
+    session_model: Option<String>,
     advertised_efforts: Option<Vec<String>>,
     controls_version: u64,
     model_change_pending: bool,
@@ -1321,6 +1322,7 @@ impl SwitchSnapshot {
         record.meta = self.meta;
         record.state = self.state;
         record.session_settings = self.session_settings;
+        record.session_model = self.session_model;
         record.advertised_efforts = self.advertised_efforts;
         record.controls_version = self.controls_version;
         record.model_change_pending = self.model_change_pending;
@@ -1474,6 +1476,11 @@ struct ThreadRecord {
     /// the next session starts; comparing this with the record's settings is
     /// what makes the next turn start a session that really uses them.
     session_settings: Option<ThreadSettings>,
+    /// The model the live session really runs: what the agent reported at
+    /// start (an alias such as `default` resolved), or what a live switch
+    /// last moved it to. A turn is recorded and priced as this model when its
+    /// prompt is delivered, since that is the model that answers it.
+    session_model: Option<String>,
     /// Serialises this thread's settings requests.
     ///
     /// One request is a live switch followed by a record write. Two requests
@@ -1514,8 +1521,22 @@ struct ThreadRecord {
 
 struct ActiveTurn {
     turn_id: TurnId,
+    /// The assistant message the provider's text is streaming into now.
     item_id: String,
+    /// The text streamed into `item_id` so far: only the current message, not
+    /// the whole turn. A tool call ends it (see [`ActiveTurn::end_message`]).
     text: String,
+    /// The model this turn was sent to, set again as its prompt is delivered
+    /// (a failover or a pick made while it waited applies). A model picked
+    /// after that applies to the next turn, so this turn's ticks and ledger
+    /// row are priced and labelled by the one it actually ran on.
+    model: String,
+    /// How many assistant messages this turn has already ended.
+    messages_ended: u32,
+    /// Every tool call id this turn has reported. Only a call's first report
+    /// ends the message before it: a later status update edits the call's
+    /// existing card in place and must not split the text around it.
+    seen_tools: HashSet<String>,
     usage: Usage,
     meter: TurnMeter,
     /// Tool call id -> whether the call is currently counted as running.
@@ -1560,6 +1581,40 @@ struct ActiveTurn {
     /// turn's report even when it names the same reset, so it must not consume
     /// the live generation's own first report.
     applied_limit_reset: Option<(u64, Option<DateTime<Utc>>)>,
+}
+
+impl ActiveTurn {
+    /// Ends the assistant message streamed so far, so the text that follows a
+    /// tool call is a message of its own.
+    ///
+    /// Without this a turn's text was one message: everything the agent said
+    /// between its tool calls ran together into one paragraph, and every tool
+    /// card sat after all of it. The ended message keeps the id its deltas
+    /// carried, so a client (and the journal's replay) folds the completion
+    /// into the entry it already shows, in the place it streamed.
+    fn end_message(&mut self, thread_id: &ThreadId) -> Option<Event> {
+        if self.text.is_empty() {
+            return None;
+        }
+        self.messages_ended += 1;
+        let next = format!(
+            "{}_{}",
+            assistant_item_id(&self.turn_id),
+            self.messages_ended
+        );
+        let item_id = std::mem::replace(&mut self.item_id, next);
+        Some(Event::ItemCompleted {
+            thread_id: thread_id.clone(),
+            turn_id: self.turn_id.clone(),
+            item: Item::Message {
+                item_id,
+                role: MessageRole::Assistant,
+                text: std::mem::take(&mut self.text),
+                attachments: Vec::new(),
+            },
+            at: None,
+        })
+    }
 }
 
 /// The record's turn-starting fields, kept so a failed write can put them back.
@@ -3341,6 +3396,7 @@ impl ThreadRecord {
             meta: self.meta.clone(),
             state: self.state.clone(),
             session_settings: self.session_settings.clone(),
+            session_model: self.session_model.clone(),
             advertised_efforts: self.advertised_efforts.clone(),
             controls_version: self.controls_version,
             model_change_pending: self.model_change_pending,
@@ -3419,6 +3475,9 @@ impl ThreadRecord {
             turn_id: turn_id.clone(),
             item_id: item_id.clone(),
             text: String::new(),
+            model: self.meta.model.clone(),
+            messages_ended: 0,
+            seen_tools: HashSet::new(),
             usage: Usage::default(),
             meter: TurnMeter::new(at),
             tools: HashMap::new(),
@@ -3806,6 +3865,7 @@ impl ThreadRecord {
         self.model_change_pending = false;
         self.level_reconcile = None;
         self.session_settings = None;
+        self.session_model = None;
         // A fresh session mints a fresh tool token, so whatever this one had
         // is no longer owed.
         self.mcp_token_revoked = false;
@@ -3871,6 +3931,7 @@ impl ThreadRecord {
         self.model_change_pending = false;
         self.level_reconcile = None;
         self.session_settings = None;
+        self.session_model = None;
         // The session that had the dead token is gone; the next startup mints
         // a new one, so there is nothing left to restart for.
         self.mcp_token_revoked = false;
@@ -4330,6 +4391,7 @@ impl ThreadRecord {
             RequeueReason::WriteFailed => {
                 if let Some(active) = self.active.as_mut() {
                     active.text.clear();
+                    active.seen_tools.clear();
                     active.tools.clear();
                     active.saw_work = false;
                     active.usage = Usage::default();
@@ -5803,6 +5865,7 @@ impl ThreadManager {
             efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
             session_settings: None,
+            session_model: None,
             settings_lock: Arc::new(Mutex::new(())),
             switch_lock: Arc::new(Mutex::new(())),
             ttft_ms: None,
@@ -6064,6 +6127,7 @@ impl ThreadManager {
             efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
             session_settings: None,
+            session_model: None,
             settings_lock: Arc::new(Mutex::new(())),
             ttft_ms: None,
             context_window: None,
@@ -6573,6 +6637,7 @@ impl ThreadManager {
             efforts_source: Arc::clone(&self.inner.reported_efforts),
             mcp_token_revoked: false,
             session_settings: None,
+            session_model: None,
             settings_lock: Arc::new(Mutex::new(())),
             switch_lock: Arc::new(Mutex::new(())),
             ttft_ms: None,
@@ -10076,6 +10141,7 @@ impl ThreadManager {
                 imported.native_resume = false;
             }
             record.session_settings = None;
+            record.session_model = None;
             record.meta.advertised_models.clear();
             // The new harness's models know nothing about the old one's
             // service tiers, so the per-model answers go with the catalogue.
@@ -10475,6 +10541,14 @@ impl ThreadManager {
                 // update stored meanwhile wins.
                 if matches!(change, ThreadSettingsChange::Model(_)) {
                     // The session now runs the model the thread selects.
+                    // What the agent now reports it runs (an alias such as
+                    // `default` resolved, as at session start), else the pick.
+                    record.session_model = Some(
+                        switched_controls
+                            .as_ref()
+                            .and_then(|controls| controls.current_model.clone())
+                            .unwrap_or_else(|| settings.model.clone()),
+                    );
                     cleared_pending = record.model_change_pending;
                     record.model_change_pending = false;
                 }
@@ -10970,6 +11044,120 @@ impl ThreadManager {
             .report(query)
             .await
             .map_err(|error| ManagerError::Internal(error.to_string()))
+    }
+
+    /// This machine's custom model prices and the models they can apply to.
+    pub async fn usage_prices(
+        &self,
+        editable: bool,
+    ) -> Result<rein_protocol::UsagePrices, ManagerError> {
+        let meter = self
+            .meter()
+            .ok_or_else(|| ManagerError::Unsupported("metering is not enabled".into()))?;
+        meter
+            .usage_prices(editable)
+            .await
+            .map_err(|error| ManagerError::Internal(error.to_string()))
+    }
+
+    /// Sets or clears custom model prices.
+    pub async fn set_usage_prices(
+        &self,
+        changes: std::collections::BTreeMap<String, Option<rein_protocol::ModelPriceOverride>>,
+    ) -> Result<rein_protocol::UsagePrices, ManagerError> {
+        let meter = self
+            .meter()
+            .ok_or_else(|| ManagerError::Unsupported("metering is not enabled".into()))?;
+        let models: std::collections::BTreeSet<String> = changes
+            .keys()
+            .map(|model| model.trim().to_owned())
+            .collect();
+        // One save and its thread update at a time: a later save cannot land
+        // between this one's update and the clearing of its pending marker.
+        let _repricing = meter.repricing().await;
+        let prices = meter
+            .set_usage_prices(changes)
+            .await
+            .map_err(|error| match error {
+                rein_meter::PriceError::Invalid(message) => ManagerError::InvalidRequest(message),
+                rein_meter::PriceError::Store(error) => ManagerError::Internal(error.to_string()),
+            })?;
+        self.reprice_thread_costs(&meter, &models).await;
+        Ok(prices)
+    }
+
+    /// Finishes a thread-cost update a stopped daemon left half done.
+    ///
+    /// A price save records its models as pending in the same transaction as
+    /// the prices; they are cleared only once every affected thread shows the
+    /// new cost. Call once at startup, after the meter is attached.
+    pub async fn resume_pending_reprice(&self) {
+        let Some(meter) = self.meter() else {
+            return;
+        };
+        let _repricing = meter.repricing().await;
+        match meter.pending_reprice().await {
+            Ok(models) if !models.is_empty() => {
+                self.reprice_thread_costs(&meter, &models).await;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not read the pending price changes");
+            }
+        }
+    }
+
+    /// Brings each affected thread's cost to what its turns cost at the new
+    /// prices, so the footer under the composer agrees with the Usage page.
+    ///
+    /// The thread's lock is held while its ledger rows are read: a turn that
+    /// finishes writes its row and adds its cost under that same lock, so it
+    /// is counted exactly once whichever comes first. A failure leaves that
+    /// thread's figure as it was; the prices themselves are already saved.
+    async fn reprice_thread_costs(
+        &self,
+        meter: &MeterHub,
+        models: &std::collections::BTreeSet<String>,
+    ) {
+        let threads = match meter.threads_using_models(models).await {
+            Ok(threads) => threads,
+            Err(error) => {
+                tracing::warn!(%error, "could not find the threads a price change affects");
+                return;
+            }
+        };
+        let mut done = true;
+        for thread_id in threads {
+            // A thread that is gone has no figure to fix.
+            let Ok(handle) = self.inner.handle(&ThreadId::new(thread_id.as_str())).await else {
+                continue;
+            };
+            let mut record = handle.lock().await;
+            let cost = match meter.thread_cost(&thread_id).await {
+                Ok(cost) => cost,
+                Err(error) => {
+                    tracing::warn!(%error, %thread_id, "could not reprice a thread's cost");
+                    done = false;
+                    continue;
+                }
+            };
+            let before = record.meta.usage.cost_micros;
+            if before == cost {
+                continue;
+            }
+            record.meta.usage.cost_micros = cost;
+            if let Err(error) = self.inner.emit(&mut record, Vec::new(), Vec::new()).await {
+                // Not saved: keep the figure that is on disk, so a retry sees
+                // the difference and writes it.
+                record.meta.usage.cost_micros = before;
+                tracing::warn!(%error, %thread_id, "could not publish a thread's new cost");
+                done = false;
+            }
+        }
+        // Left pending on any failure, so the next start tries again.
+        if done && let Err(error) = meter.clear_pending_reprice(models).await {
+            tracing::warn!(%error, "could not clear the pending price changes");
+        }
     }
 
     /// Metered token total for one thread, from the ledger when available.
@@ -12575,6 +12763,7 @@ impl Inner {
                 efforts_source: Arc::clone(&self.reported_efforts),
                 mcp_token_revoked: false,
                 session_settings: None,
+                session_model: None,
                 settings_lock: Arc::new(Mutex::new(())),
                 switch_lock: Arc::new(Mutex::new(())),
                 ttft_ms: None,
@@ -12699,6 +12888,9 @@ impl Inner {
                     turn_id: parked.turn_id.clone(),
                     item_id: assistant_item_id(&parked.turn_id),
                     text: String::new(),
+                    model: record.meta.model.clone(),
+                    messages_ended: 0,
+                    seen_tools: HashSet::new(),
                     usage: Usage::default(),
                     meter: TurnMeter::new(self.now()),
                     tools: HashMap::new(),
@@ -13814,12 +14006,26 @@ impl Inner {
                     || controls.models.is_none())
                 && record.meta.model != current
             {
-                record.meta.model = current.to_string();
+                let alias = std::mem::replace(&mut record.meta.model, current.to_string());
+                // A turn waiting on this start was sent to the same alias; it
+                // runs on the resolved model, so it is priced and recorded as
+                // that one.
+                if let Some(active) = record.active.as_mut()
+                    && active.model == alias
+                {
+                    active.model = current.to_string();
+                }
                 started_settings.model = current.to_string();
             }
             // The session was started from this snapshot of the thread's
             // settings; a later change it cannot switch in place is what
             // `detach_stale_session` notices.
+            // What the agent says it runs (an alias resolved), else what the
+            // session was started with.
+            record.session_model = controls
+                .as_ref()
+                .and_then(|controls| controls.current_model.clone())
+                .or_else(|| Some(started_settings.model.clone()));
             record.session_settings = Some(started_settings);
             if let (Some(agent_id), Some(controls)) =
                 (record.meta.agent_id.clone(), controls.as_ref())
@@ -14721,6 +14927,7 @@ impl Inner {
                             && let Some(active) = record.active.as_mut()
                         {
                             active.text.clear();
+                            active.seen_tools.clear();
                             active.tools.clear();
                             active.saw_work = false;
                             active.usage = Usage::default();
@@ -14936,12 +15143,25 @@ impl Inner {
         // only when it does, before the session lock and before the claim's
         // record lock: a long thread must not stall either.
         let handoff = {
-            let record = handle.lock().await;
+            let mut record = handle.lock().await;
             if record.dispatch_for(&dispatch.turn_id).is_none() || !record.session.is_live(&session)
             {
                 drop(record);
                 self.recover_delivery(&handle, &dispatch).await;
                 return;
+            }
+            // The turn runs on the model of the session its prompt goes out
+            // on: a failover or a pick made while it waited applies once the
+            // session took it, and one made after this point is the next
+            // turn's.
+            let model = record
+                .session_model
+                .clone()
+                .unwrap_or_else(|| record.meta.model.clone());
+            if let Some(active) = record.active.as_mut()
+                && active.turn_id == dispatch.turn_id
+            {
+                active.model = model;
             }
             if dispatch.handoff_applied() || !record.needs_history_handoff() {
                 None
@@ -16370,6 +16590,14 @@ impl Inner {
                         // this prompt, including one that has already finished
                         // (`tools` drops it on completion).
                         active.saw_work = true;
+                        // The text before this call is a finished message;
+                        // what the agent says after it starts a new one below
+                        // the call's card.
+                        if active.seen_tools.insert(tool_call.tool_call_id.clone())
+                            && let Some(ended) = active.end_message(&thread_id)
+                        {
+                            wire.push(ended);
+                        }
                         match tool_call.status {
                             ToolCallStatus::Running => {
                                 if active.tools.insert(tool_call.tool_call_id.clone(), true)
@@ -16707,6 +16935,12 @@ impl Inner {
                             // is projected, so a client that reacts to
                             // `TurnCompleted` already sees the cost in `GetUsage`.
                             if let Some(meter) = self.meter.get() {
+                                // The model the turn ran on, not one picked
+                                // while it ran.
+                                let model = record.active.as_ref().map_or_else(
+                                    || record.meta.model.clone(),
+                                    |active| active.model.clone(),
+                                );
                                 let context = TurnContext {
                                     thread_id: Some(record.meta.thread_id.as_str().to_owned()),
                                     parent_thread_id: record
@@ -16719,14 +16953,13 @@ impl Inner {
                                     machine: Some(self.local_host.as_str().to_owned()),
                                     account: None,
                                     harness: Some(record.meta.harness.slug().to_owned()),
-                                    model: Some(record.meta.model.clone()),
-                                    provider: provider_for_model(&record.meta.model),
+                                    model: Some(model.clone()),
+                                    provider: provider_for_model(&model),
                                     credential: None,
                                 };
-                                let model = record.meta.model.clone();
                                 let metered = record.active.as_mut().map(|active| {
                                     active.meter.set_final_usage(&usage);
-                                    active.meter.finish(now, status, meter.prices(), &model)
+                                    active.meter.finish(now, status, &meter.prices(), &model)
                                 });
                                 if let Some(metered) = &metered {
                                     // The meter owns the generation time (wall minus
@@ -16738,10 +16971,27 @@ impl Inner {
                                         .saturating_add(metered.generation_ms);
                                     record.meta.usage.refresh_tps();
                                 }
-                                if let Some(metered) = metered
-                                    && let Err(error) = meter.record_turn(context, &metered).await
-                                {
-                                    tracing::warn!(%error, "could not write the usage ledger row");
+                                if let Some(metered) = metered {
+                                    if let Err(error) = meter.record_turn(context, &metered).await {
+                                        tracing::warn!(%error, "could not write the usage ledger row");
+                                    }
+                                    // The summary's cost is the turn's priced cost:
+                                    // the harness's own figure, an estimate from
+                                    // the price table when it reported none, or
+                                    // the person's custom price, the same number
+                                    // the Usage page shows for this turn. It is
+                                    // priced only now, after the row is written:
+                                    // a price saved before this read is applied
+                                    // here, and one saved after it finds the row
+                                    // and reprices this thread once this lock is
+                                    // released.
+                                    let priced = metered.cost_under(&meter.prices(), &model);
+                                    record.meta.usage.cost_micros = record
+                                        .meta
+                                        .usage
+                                        .cost_micros
+                                        .saturating_sub(usage.cost_micros)
+                                        .saturating_add(priced);
                                 }
                             }
 
@@ -17815,12 +18065,14 @@ impl Inner {
             threads.values().cloned().collect()
         };
         let now = self.now();
+        let prices = meter.prices();
         for handle in handles {
             let mut record = handle.lock().await;
             let thread_id = record.meta.thread_id.clone();
             let Some(active) = record.active.as_mut() else {
                 continue;
             };
+            let model = active.model.clone();
             let due = active.last_tick.is_none_or(|last| {
                 let elapsed = now - last;
                 elapsed < chrono::TimeDelta::zero() || elapsed >= chrono::TimeDelta::seconds(1)
@@ -17829,7 +18081,20 @@ impl Inner {
                 continue;
             }
             active.last_tick = Some(now);
-            let live = active.meter.live(now);
+            let mut live = active.meter.live(now);
+            // A custom price is what the person wants to see while the turn
+            // runs too, not the harness's running figure.
+            if prices.custom_price(&model).is_some() {
+                live.usage.cost_micros = prices
+                    .estimate(
+                        &model,
+                        live.usage.input_tokens,
+                        live.usage.output_tokens,
+                        live.usage.cached_input_tokens,
+                        live.usage.cache_write_tokens,
+                    )
+                    .cost_micros;
+            }
             let run_id = Some(active.turn_id.as_str().to_owned());
             drop(record);
             meter.tick(&thread_id, run_id, live, now);
@@ -32413,12 +32678,23 @@ mod tests {
         let (harness, sessions) = harness.with_session_count();
         let host = HostId::new("host_test");
         let manager = open_test_manager(harness, host.clone()).await;
+        let meter = Arc::new(rein_meter::MeterHub::in_memory().await.expect("meter"));
+        manager.set_meter(Arc::clone(&meter));
         let mut request = new_thread(host, workspace.path(), "first");
         request.harness = HarnessKind::Acp;
         request.agent_id = Some("demo".into());
         request.model = "default".into();
         let created = manager.create_thread(request).await.expect("create");
         wait_for_idle(&manager, &created.thread_id).await;
+        // The first turn waited on the start that resolved the alias: it ran
+        // on, and is recorded and priced as, the model the agent restored.
+        let rows = meter.store().all_rows().await.expect("rows");
+        assert!(!rows.is_empty());
+        assert!(
+            rows.iter().all(|row| row.model.as_deref() == Some("m-2")),
+            "every turn is recorded on the resolved model: {:?}",
+            rows.iter().map(|row| row.model.clone()).collect::<Vec<_>>()
+        );
 
         let summary = manager
             .get_thread(&created.thread_id, 0)
@@ -32453,7 +32729,7 @@ mod tests {
     async fn a_model_chosen_during_startup_survives_the_startup_reconcile() {
         let workspace = tempfile::tempdir().expect("tempdir");
         let (harness, start) = FakeHarness::new().with_start_gate();
-        let (harness, _settings) = harness
+        let (harness, settings) = harness
             .with_kind(HarnessKind::Acp)
             .with_instance("demo")
             .with_advertised_models(["m-1".to_string(), "m-2".to_string()])
@@ -32465,6 +32741,8 @@ mod tests {
         let journal: Arc<dyn Journal> =
             Arc::new(SqliteJournal::in_memory().await.expect("journal"));
         let manager = open_test_manager_with_journal(harness, host.clone(), journal.clone()).await;
+        let meter = Arc::new(rein_meter::MeterHub::in_memory().await.expect("meter"));
+        manager.set_meter(Arc::clone(&meter));
         let mut events = manager.subscribe();
         let mut request = new_thread(host, workspace.path(), "first");
         request.harness = HarnessKind::Acp;
@@ -32506,6 +32784,20 @@ mod tests {
             stored.model, "default",
             "the journal keeps the model chosen during startup"
         );
+        // The pick waits for the next session: the one that answered the
+        // first prompt kept the model the agent restored, so that is the
+        // model the turn is recorded and priced as.
+        assert!(
+            !settings
+                .get()
+                .iter()
+                .any(|change| matches!(change, rein_harness::SettingChange::Model(_))),
+            "the session was not switched before the prompt: {:?}",
+            settings.get()
+        );
+        let rows = meter.store().all_rows().await.expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].model.as_deref(), Some("m-2"));
     }
 
     /// A model picked during startup beats the resumed default's reconcile.
@@ -37083,6 +37375,298 @@ mod tests {
         assert_eq!(summary.model, "gpt-next");
         assert_eq!(summary.reasoning_effort.as_deref(), Some("xhigh"));
         assert!(summary.fast);
+    }
+
+    #[tokio::test]
+    async fn text_after_a_tool_call_is_a_message_of_its_own() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let started_at = chrono::Utc::now();
+        let tool = |status: ToolCallStatus| HarnessEvent::ToolCall {
+            tool_call: rein_protocol::ToolCall {
+                tool_call_id: "tool-read".into(),
+                name: "Read".into(),
+                status,
+                summary: "src/lib.rs".into(),
+                input: None,
+                output: None,
+                started_at,
+                completed_at: None,
+                stats: None,
+            },
+        };
+        let harness = FakeHarness::with_events(vec![
+            HarnessEvent::TextDelta {
+                text: "Looking first.".into(),
+            },
+            tool(ToolCallStatus::Running),
+            tool(ToolCallStatus::Completed),
+            HarnessEvent::TextDelta {
+                text: "Found it.".into(),
+            },
+            HarnessEvent::TurnCompleted {
+                status: TurnStatus::Completed,
+                usage: Usage::default(),
+            },
+        ]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut events = manager.subscribe();
+        let created = manager
+            .create_thread(new_thread(host, workspace.path(), "look"))
+            .await
+            .expect("create");
+        assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+
+        let snapshot = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("thread");
+        // In journal order: the first message ends before the call's card,
+        // and the text after the call streams into a second message.
+        let mut order = Vec::new();
+        for seq in &snapshot.events {
+            match &seq.event {
+                Event::MessageDelta { item_id, text, .. } => {
+                    order.push(format!("delta {item_id} {text}"));
+                }
+                Event::ItemCompleted {
+                    item:
+                        Item::Message {
+                            item_id,
+                            role: MessageRole::Assistant,
+                            text,
+                            ..
+                        },
+                    ..
+                } => order.push(format!("done {item_id} {text}")),
+                Event::ToolCall { tool_call, .. } => {
+                    order.push(format!("tool {:?}", tool_call.status));
+                }
+                _ => {}
+            }
+        }
+        let first = assistant_item_id(&created.turn_id);
+        let second = format!("{first}_1");
+        assert_eq!(
+            order,
+            vec![
+                format!("delta {first} Looking first."),
+                format!("done {first} Looking first."),
+                "tool Running".to_owned(),
+                "tool Completed".to_owned(),
+                format!("delta {second} Found it."),
+                format!("done {second} Found it."),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_status_update_does_not_split_the_text_around_it() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let started_at = chrono::Utc::now();
+        let tool = |status: ToolCallStatus| HarnessEvent::ToolCall {
+            tool_call: rein_protocol::ToolCall {
+                tool_call_id: "tool-bash".into(),
+                name: "Bash".into(),
+                status,
+                summary: "cargo test".into(),
+                input: None,
+                output: None,
+                started_at,
+                completed_at: None,
+                stats: None,
+            },
+        };
+        let text = |text: &str| HarnessEvent::TextDelta { text: text.into() };
+        let harness = FakeHarness::with_events(vec![
+            text("Running the tests."),
+            tool(ToolCallStatus::Running),
+            text("While they run, "),
+            tool(ToolCallStatus::Completed),
+            text("they pass."),
+            HarnessEvent::TurnCompleted {
+                status: TurnStatus::Completed,
+                usage: Usage::default(),
+            },
+        ]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let mut events = manager.subscribe();
+        let created = manager
+            .create_thread(new_thread(host, workspace.path(), "test"))
+            .await
+            .expect("create");
+        assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+        let snapshot = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("thread");
+        let replies: Vec<String> = snapshot
+            .events
+            .iter()
+            .filter_map(|seq| match &seq.event {
+                Event::ItemCompleted {
+                    item:
+                        Item::Message {
+                            role: MessageRole::Assistant,
+                            text,
+                            ..
+                        },
+                    ..
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replies,
+            vec![
+                "Running the tests.".to_owned(),
+                "While they run, they pass.".to_owned()
+            ],
+            "only the call's first report ends a message"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_saved_price_moves_the_thread_cost_both_ways() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let harness = FakeHarness::with_events(vec![
+            HarnessEvent::TextDelta {
+                text: "done".into(),
+            },
+            HarnessEvent::TurnCompleted {
+                status: TurnStatus::Completed,
+                usage: Usage {
+                    input_tokens: 1_000_000,
+                    output_tokens: 100_000,
+                    // The harness's own figure: $0.10.
+                    cost_micros: 100_000,
+                    ..Usage::default()
+                },
+            },
+        ]);
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let meter = Arc::new(rein_meter::MeterHub::in_memory().await.expect("meter"));
+        manager.set_meter(Arc::clone(&meter));
+        let mut events = manager.subscribe();
+        let created = manager
+            .create_thread(new_thread(host, workspace.path(), "price"))
+            .await
+            .expect("create");
+        assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+        let cost = |manager: &ThreadManager| {
+            let manager = manager.clone();
+            let thread_id = created.thread_id.clone();
+            async move {
+                manager
+                    .get_thread(&thread_id, 0)
+                    .await
+                    .expect("thread")
+                    .summary
+                    .usage
+                    .cost_micros
+            }
+        };
+        assert_eq!(cost(&manager).await, 100_000);
+        let model = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("thread")
+            .summary
+            .model;
+
+        let mut changes = BTreeMap::new();
+        changes.insert(
+            model.clone(),
+            Some(rein_protocol::ModelPriceOverride {
+                input_per_million: 10_000,
+                output_per_million: 0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
+            }),
+        );
+        manager.set_usage_prices(changes).await.expect("save");
+        assert_eq!(
+            cost(&manager).await,
+            10_000,
+            "the custom price, as the page shows"
+        );
+
+        let mut reset = BTreeMap::new();
+        reset.insert(model.clone(), None);
+        manager.set_usage_prices(reset).await.expect("reset");
+        assert_eq!(cost(&manager).await, 100_000, "the harness's figure again");
+        assert!(
+            meter.pending_reprice().await.expect("pending").is_empty(),
+            "a finished update leaves nothing pending"
+        );
+
+        // A daemon that stops after saving prices but before the threads took
+        // them in: the save is in the ledger, the thread still shows the old
+        // cost, and the next start finishes the work.
+        let mut stopped = BTreeMap::new();
+        stopped.insert(
+            model,
+            Some(rein_protocol::ModelPriceOverride {
+                input_per_million: 20_000,
+                output_per_million: 0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
+            }),
+        );
+        meter
+            .set_usage_prices(stopped)
+            .await
+            .expect("save in the ledger only");
+        assert_eq!(cost(&manager).await, 100_000);
+        manager.resume_pending_reprice().await;
+        assert_eq!(cost(&manager).await, 20_000);
+        assert!(meter.pending_reprice().await.expect("pending").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_model_picked_mid_turn_does_not_reprice_the_running_turn() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let harness = FakeHarness::with_session_scripts(vec![vec![HarnessEvent::TextDelta {
+            text: "working".into(),
+        }]]);
+        let (harness, injector) = harness.with_event_injector();
+        let host = HostId::new("host_test");
+        let manager = open_test_manager(harness, host.clone()).await;
+        let meter = Arc::new(rein_meter::MeterHub::in_memory().await.expect("meter"));
+        manager.set_meter(Arc::clone(&meter));
+        let mut events = manager.subscribe();
+        let created = manager
+            .create_thread(new_thread(host, workspace.path(), "first"))
+            .await
+            .expect("create");
+        wait_for_running_turn(&mut events).await;
+        let ran_on = manager
+            .get_thread(&created.thread_id, 0)
+            .await
+            .expect("thread")
+            .summary
+            .model;
+
+        manager
+            .set_thread_model(&created.thread_id, "picked-mid-turn".into())
+            .await
+            .expect("pick a model");
+        injector
+            .send(HarnessEvent::TurnCompleted {
+                status: TurnStatus::Completed,
+                usage: Usage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    ..Usage::default()
+                },
+            })
+            .await;
+        assert_eq!(next_turn_status(&mut events).await, TurnStatus::Completed);
+        let rows = meter.store().all_rows().await.expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].model.as_deref(), Some(ran_on.as_str()));
     }
 
     /// A running fake turn: the script emits text and never completes, so the
@@ -44649,10 +45233,13 @@ mod tests {
                 // send journals it.
                 "item",
                 "started",
+                // The reply up to the tool call, then the text that followed
+                // it as a message of its own, each where it streamed.
                 "item",
                 "tool",
                 "plan",
                 "error",
+                "item",
                 "completed",
                 // This row was journaled after the turn's completion (the test
                 // writes it by hand, like a late attachment), so the copy keeps
@@ -44694,9 +45281,19 @@ mod tests {
                 Event::ItemCompleted {
                     item: Item::Message { text, .. },
                     ..
-                } if text == "checking done"
+                } if text == "checking"
             )),
-            "the streamed reply is one message, rebuilt from its deltas"
+            "the reply before the tool call is one message, rebuilt from its deltas"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::ItemCompleted {
+                    item: Item::Message { text, .. },
+                    ..
+                } if text == " done"
+            )),
+            "the text after the tool call is a message of its own"
         );
         assert!(
             events.iter().any(|event| matches!(
@@ -45221,6 +45818,7 @@ mod tests {
             input_tokens: 20,
             output_tokens: 7,
             cached_input_tokens: 2,
+            cache_write_tokens: 0,
             cost_micros: 1_200,
             duration_ms: 2_000,
             generation_ms: 1_500,

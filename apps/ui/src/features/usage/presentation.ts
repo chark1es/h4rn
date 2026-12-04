@@ -1,4 +1,11 @@
-import type { AccountLimit, AccountLimitMachine, LimitWindow, UsageBucketPoint } from "@/gen";
+import type {
+  AccountLimit,
+  AccountLimitMachine,
+  LimitWindow,
+  UsageBucketPoint,
+  UsageGroupBy,
+} from "@/gen";
+import { harnessFromKey, harnessLabel } from "@/lib/entities";
 import {
   activeLocale,
   formatClock,
@@ -20,6 +27,16 @@ export function seriesColor(key: string, index: number): string {
   if (harness.includes("opencode")) return "var(--s3)";
   if (harness.includes("antigravity") || harness.includes("gemini")) return "var(--s4)";
   return SERIES_COLORS[index % SERIES_COLORS.length] ?? "var(--fg-2)";
+}
+
+/**
+ * How a usage group or series key reads. A harness key is the ledger's slug
+ * ("claude-code"), shown by its name; any other key is shown as stored.
+ */
+export function groupLabel(key: string, groupBy: UsageGroupBy | null | undefined): string {
+  if (groupBy !== "harness") return key;
+  const harness = harnessFromKey(key);
+  return harness ? harnessLabel(harness) : key;
 }
 
 /** A length of time for a stat or a table cell: "9s", "2m 05s", "1h 30m". */
@@ -142,6 +159,66 @@ export function windowRemainingPercent(window: LimitWindow): number | null {
   if (left <= 0) return 0;
   if (left >= 100) return 100;
   return Math.max(1, Math.min(99, Math.round(left)));
+}
+
+/** Window kinds that bound everything an account does over their span. */
+const SPAN_KINDS: ReadonlySet<LimitWindow["kind"]> = new Set([
+  "session",
+  "daily",
+  "weekly",
+  "monthly",
+]);
+
+/** A span for a window that names its kind but not its length. */
+const KIND_MINUTES: Partial<Record<LimitWindow["kind"], number>> = {
+  session: 300,
+  daily: 1440,
+  weekly: 10_080,
+  monthly: 43_200,
+};
+
+/**
+ * How long a window runs, in minutes: its own length, else the usual length
+ * of its kind (OpenCode Go reports a monthly limit without one).
+ */
+function spanMinutes(window: LimitWindow): number | null {
+  return window.window_minutes ?? KIND_MINUTES[window.kind] ?? null;
+}
+
+/**
+ * Whether a window limits the whole account, not one model or metric. A
+ * scoped window's id names its scope after a colon (`seven_day:fable`).
+ */
+function isAccountWide(window: LimitWindow): boolean {
+  return SPAN_KINDS.has(window.kind) && !window.id.includes(":") && spanMinutes(window) !== null;
+}
+
+/**
+ * The used-up windows that stop `window` from being used; empty when none do.
+ *
+ * Once an account-wide limit is reached, nothing it covers can be used until
+ * it resets, whatever that window's own meter says: a weekly limit at 0 %
+ * leaves the 5-hour window and a model's weekly window nothing to spend. Only
+ * a window at least as long counts; a used-up 5-hour window leaves the week's
+ * allowance for later. Antigravity's buckets are separate quotas per model
+ * family, so none of them stands for another. Every blocker is returned: the
+ * window opens only once the last of them resets.
+ */
+export function blockingWindows(
+  window: LimitWindow,
+  windows: LimitWindow[],
+  provider?: string,
+): LimitWindow[] {
+  if (provider === "antigravity" || window.kind === "credits") return [];
+  const span = spanMinutes(window);
+  if (span === null) return [];
+  return windows.filter(
+    (other) =>
+      other.id !== window.id &&
+      isAccountWide(other) &&
+      (spanMinutes(other) ?? 0) >= span &&
+      windowRemainingPercent(other) === 0,
+  );
 }
 
 /** Amber when a quarter or less is left, red when nothing is. */

@@ -8,6 +8,8 @@ import {
   multilineEnter,
   setFollowUpBehavior,
   setMultilineEnter,
+  setShowToolCalls,
+  showsToolCalls,
 } from "@/lib/chatSettings";
 
 import { SettingsPage } from "./SettingsPage";
@@ -16,12 +18,14 @@ beforeEach(() => {
   window.localStorage.clear();
   setFollowUpBehavior("queue");
   setMultilineEnter(false);
+  setShowToolCalls(true);
 });
 
 afterEach(() => {
   cleanup();
   setFollowUpBehavior("queue");
   setMultilineEnter(false);
+  setShowToolCalls(true);
 });
 
 describe("chat settings", () => {
@@ -46,5 +50,15 @@ describe("chat settings", () => {
     fireEvent.click(toggle);
     expect(multilineEnter()).toBe(true);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("hides tool calls on this device when the switch is off", () => {
+    render(<SettingsPage section="chat" />);
+
+    const toggle = screen.getByRole("switch", { name: "Show tool calls" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    expect(showsToolCalls()).toBe(false);
+    expect(window.localStorage.getItem("rein.chat.showToolCalls")).toBe("false");
   });
 });

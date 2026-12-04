@@ -1112,6 +1112,19 @@ pub enum ClientRequest {
         /// The new settings.
         settings: crate::usage::AccountLimitsSettings,
     },
+    /// This machine's custom model prices.
+    ///
+    /// Answered with [`crate::ResponseBody::UsagePrices`]. Only a daemon that
+    /// reports `hello.usage_prices` understands it.
+    GetUsagePrices,
+    /// Set or clear custom model prices. `None` returns a model to the
+    /// built-in price; models not named keep theirs.
+    ///
+    /// Answered with the saved [`crate::ResponseBody::UsagePrices`].
+    SetUsagePrices {
+        /// Model id to its new price, or `None` to remove it.
+        changes: std::collections::BTreeMap<String, Option<crate::usage::ModelPriceOverride>>,
+    },
     /// List persisted auto-resume schedules and limit history.
     ListResets,
     /// Cancel auto-resume for one thread.
@@ -2047,6 +2060,7 @@ impl ClientRequest {
             | Self::GetLimits
             | Self::GetAccountLimits { .. }
             | Self::GetAccountLimitsSettings
+            | Self::GetUsagePrices
             | Self::ListResets
             | Self::ListFailoverOptions { .. }
             | Self::ListHarnessVersions
@@ -2213,6 +2227,7 @@ impl ClientRequest {
             | Self::SetWorktreeSettings { .. }
             | Self::SetRewindSettingsEnabled { .. }
             | Self::SetAccountLimitsSettings { .. }
+            | Self::SetUsagePrices { .. }
             | Self::AddTextGenerator { .. }
             | Self::UpdateTextGenerator { .. }
             | Self::RemoveTextGenerator { .. }

@@ -532,6 +532,9 @@ impl DaemonBuilder {
         );
         manager.set_meter(Arc::clone(&meter));
         manager.resync_meter_state().await;
+        // A price saved just before the daemon stopped may not have reached
+        // every thread's cost yet; finish that before clients read them.
+        manager.resume_pending_reprice().await;
         // The ticker starts only after the resync: a fire checks that the
         // thread's record names the schedule before claiming it, and a record
         // that has not learned its ledger schedule would leave that attempt
@@ -1606,7 +1609,8 @@ async fn proxy_usage_ingest_loop(
                         let model = call.model.clone().unwrap_or_default();
                         let estimate = meter.prices().estimate(
                             &model,
-                            call.output_tokens.saturating_mul(3),
+                            call.output_tokens
+                                .saturating_mul(rein_meter::PROXY_INPUT_PER_OUTPUT),
                             call.output_tokens,
                             0,
                             0,

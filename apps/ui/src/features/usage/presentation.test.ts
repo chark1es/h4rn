@@ -12,6 +12,7 @@ import type {
 import { setLocalePreference } from "@/lib/i18n";
 import {
   alsoOnText,
+  blockingWindows,
   bucketLabel,
   bucketTotal,
   countdownPrecise,
@@ -377,5 +378,71 @@ describe("account limit windows", () => {
     expect(resetCountdown(at(4 * 86_400_000 + 6 * 3_600_000), now)).toBe("4日6時間");
     await setLocalePreference("zh-CN");
     expect(resetCountdown(at(4 * 86_400_000 + 6 * 3_600_000), now)).toBe("4天6小时");
+  });
+});
+
+describe("a used-up limit blocks what it covers", () => {
+  const win = (id: string, fields: Partial<LimitWindow>): LimitWindow => ({
+    id,
+    kind: "session",
+    label: null,
+    used_percent: 0,
+    used: null,
+    limit: null,
+    unit: null,
+    window_minutes: 300,
+    resets_at: null,
+    observed: false,
+    observed_at: null,
+    ...fields,
+  });
+  const fiveHour = win("five_hour", {});
+  const weekly = win("seven_day", { kind: "weekly", window_minutes: 10_080, used_percent: 100 });
+  const fable = win("seven_day:fable", { kind: "weekly", window_minutes: 10_080, label: "Fable" });
+
+  it("leaves nothing in the 5-hour or a model's week once the week is used up", () => {
+    const windows = [fiveHour, weekly, fable];
+    expect(blockingWindows(fiveHour, windows, "claude")).toEqual([weekly]);
+    expect(blockingWindows(fable, windows, "claude")).toEqual([weekly]);
+    expect(blockingWindows(weekly, windows, "claude")).toEqual([]);
+  });
+
+  it("keeps the week's allowance when only the 5-hour window is used up", () => {
+    const spent = { ...fiveHour, used_percent: 100 };
+    const week = { ...weekly, used_percent: 40 };
+    expect(blockingWindows(week, [spent, week], "claude")).toEqual([]);
+  });
+
+  it("lets neither a model's own limit nor a partial week block anything", () => {
+    const spentFable = { ...fable, used_percent: 100 };
+    const partWeek = { ...weekly, used_percent: 90 };
+    expect(blockingWindows(fiveHour, [fiveHour, partWeek, spentFable], "claude")).toEqual([]);
+  });
+
+  it("treats Antigravity's model families as separate quotas", () => {
+    expect(blockingWindows(fiveHour, [fiveHour, weekly], "antigravity")).toEqual([]);
+  });
+
+  it("lets a used-up monthly limit with no stated length block the shorter ones", () => {
+    // OpenCode Go reports its monthly window without a length.
+    const rolling = win("go_rolling", { used_percent: 20 });
+    const week = win("go_weekly", { kind: "weekly", window_minutes: 10_080, used_percent: 30 });
+    const month = win("go_monthly", { kind: "monthly", window_minutes: null, used_percent: 100 });
+    const windows = [rolling, week, month];
+    expect(blockingWindows(rolling, windows, "opencode-go")).toEqual([month]);
+    expect(blockingWindows(week, windows, "opencode-go")).toEqual([month]);
+    expect(blockingWindows(month, windows, "opencode-go")).toEqual([]);
+  });
+
+  it("names every used-up limit, so the latest reset is the one that counts", () => {
+    const monthly = win("thirty_day", {
+      kind: "monthly",
+      window_minutes: 43_200,
+      used_percent: 100,
+    });
+    expect(blockingWindows(fiveHour, [fiveHour, weekly, monthly], "claude")).toEqual([
+      weekly,
+      monthly,
+    ]);
   });
 });

@@ -133,7 +133,14 @@
     "passed": "{{passed, number}} 个通过",
     "passedFailed": "{{passed, number}} 个通过 · {{failed, number}} 个失败",
     "files_other": "{{count, number}} 个文件",
-    "matches_other": "{{count, number}} 处匹配"
+    "matches_other": "{{count, number}} 处匹配",
+    "calls_other": "{{count, number}} 次工具调用",
+    "failedCount": "{{count, number}} 次失败",
+    "runningNow": "正在运行 {{tool}}",
+    "input": "输入",
+    "output": "输出",
+    "noOutput": "暂无输出。",
+    "took": "耗时 {{time}}"
   },
   "approval": {
     "label": "审批请求",

@@ -47,12 +47,35 @@ pub struct MeteredTurn {
     pub generation_ms: u64,
     /// Time spent inside tools.
     pub tool_ms: u64,
-    /// Cost in millionths of a US dollar.
+    /// Cost in millionths of a US dollar, the person's custom price included.
     pub cost_micros: u64,
     /// Where the cost came from.
     pub cost_source: CostSource,
     /// Price-table version when estimated.
     pub price_table: Option<String>,
+    /// What the turn cost without the person's custom price: the harness's
+    /// own figure, else the built-in table. The ledger keeps this one, so a
+    /// custom price set or taken away later reprices the turn either way.
+    pub baseline: crate::price::CostEstimate,
+}
+
+impl MeteredTurn {
+    /// What this turn costs under `prices`: the person's custom price for
+    /// `model` when there is one, else the baseline it was recorded with.
+    pub fn cost_under(&self, prices: &PriceTable, model: &str) -> u64 {
+        if prices.custom_price(model).is_none() {
+            return self.baseline.cost_micros;
+        }
+        prices
+            .estimate(
+                model,
+                self.usage.input_tokens,
+                self.usage.output_tokens,
+                self.usage.cached_input_tokens,
+                self.cached_creation_tokens,
+            )
+            .cost_micros
+    }
 }
 
 /// One turn's clock and counters.
@@ -188,26 +211,41 @@ impl TurnMeter {
         let tool_ms = self.tool_ms + self.open_tool_ms(at);
         let wall_ms = millis_between(self.started_at, at);
         let generation_ms = self.generation_ms(at).min(wall_ms).saturating_sub(tool_ms);
-        let estimate = match self.reported_cost_micros {
+        // Cache writes are counted in input; a harness that reports them on
+        // their own (Claude, ACP) says how many.
+        let cache_write = self
+            .cached_creation_tokens
+            .max(self.usage.cache_write_tokens);
+        let estimate_with = |prices: &PriceTable| {
+            prices.estimate(
+                model,
+                self.usage.input_tokens,
+                self.usage.output_tokens,
+                self.usage.cached_input_tokens,
+                cache_write,
+            )
+        };
+        let baseline = match self.reported_cost_micros {
             Some(cost) if cost > 0 => crate::price::CostEstimate {
                 cost_micros: cost,
                 source: CostSource::HarnessReported,
                 price_table: None,
             },
-            _ => prices.estimate(
-                model,
-                self.usage.input_tokens,
-                self.usage.output_tokens,
-                self.usage.cached_input_tokens,
-                self.cached_creation_tokens,
-            ),
+            _ => estimate_with(&prices.without_custom()),
+        };
+        // A price the person set for this model is what they want to see,
+        // even over the harness's own figure (T3 Code works the same way).
+        let estimate = if prices.custom_price(model).is_some() {
+            estimate_with(prices)
+        } else {
+            baseline.clone()
         };
         MeteredTurn {
             started_at: self.started_at,
             completed_at: at,
             status,
             usage: self.usage.clone(),
-            cached_creation_tokens: self.cached_creation_tokens,
+            cached_creation_tokens: cache_write,
             ttft_ms: self
                 .first_token_at
                 .map(|first| millis_between(self.started_at, first)),
@@ -218,6 +256,7 @@ impl TurnMeter {
             cost_micros: estimate.cost_micros,
             cost_source: estimate.source,
             price_table: estimate.price_table,
+            baseline,
         }
     }
 

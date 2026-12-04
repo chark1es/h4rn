@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AccountLimitsReport, ProxyEvent, UsageReport, UsageStreamEvent } from "@/gen";
 
@@ -22,6 +22,13 @@ const clients = vi.hoisted(() => ({
 
 const defaultClient = { request, onReady: clients.onReady };
 
+/** The raw thread events the usage store follows. */
+const appEvents = vi.hoisted(() => ({
+  listener: null as
+    | ((envelope: { seq: number; event: unknown; replayed?: boolean }) => void)
+    | null,
+}));
+
 vi.mock("@/lib/store/appStore", () => ({
   getClient: () => clients.current ?? defaultClient,
   onClientChange: (listener: (client: unknown) => void) => {
@@ -36,6 +43,14 @@ vi.mock("@/lib/store/appStore", () => ({
   }),
   applyResumeSchedule,
   applyLimitObservation,
+  onAppEvent: (
+    listener: (envelope: { seq: number; event: unknown; replayed?: boolean }) => void,
+  ) => {
+    appEvents.listener = listener;
+    return () => {
+      appEvents.listener = null;
+    };
+  },
 }));
 
 let streaming: ((event: UsageStreamEvent) => void) | null = null;
@@ -77,8 +92,12 @@ const {
   isNewerAccountLimits,
   setAccountLimitsInterval,
   loadLimits,
+  loadPrices,
   loadUsage,
+  LIVE_REFRESH_MS,
   resetUsageStoreForTests,
+  runningTotals,
+  savePrices,
   resumeNow,
   setAutoResumePolicy,
   setView,
@@ -753,5 +772,322 @@ describe("switching machines", () => {
     proxied?.({ type: "profiles_changed", profiles: [], config_revision: 901 });
     pushed?.(report("pre-edit", 900, "2026-12-01T09:06:00Z"), client);
     expect(getUsageState().accountLimits?.sources[0]?.label).toBe("restarted");
+  });
+});
+
+describe("the open Activity view keeps up", () => {
+  const completed = (replayed = false) =>
+    appEvents.listener?.({
+      seq: 9,
+      replayed,
+      event: { type: "turn_completed", thread_id: "thr_a", turn_id: "turn_1" },
+    });
+  const usageReads = () =>
+    request.mock.calls.filter(([body]) => (body as { type: string }).type === "get_usage").length;
+
+  beforeEach(() => {
+    request.mockReset();
+    request.mockImplementation(async (body: { type: string }) =>
+      body.type === "get_limits"
+        ? { type: "limits", report: { limits: [], policy: null } }
+        : { type: "usage_report", report: report() },
+    );
+    resetUsageStoreForTests();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads the report again when a turn finishes, quietly", async () => {
+    startUsageWatch();
+    await loadUsage();
+    const close = usagePageOpened();
+    const before = usageReads();
+
+    completed();
+    completed();
+    expect(getUsageState().reportLoading).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
+    // Two turns finishing together cost one read, and the page never shows
+    // its loading state for it.
+    expect(usageReads()).toBe(before + 1);
+    expect(getUsageState().reportLoading).toBe(false);
+
+    // A replayed completion is history; nothing is read for it.
+    completed(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(usageReads()).toBe(before + 1);
+    close();
+  });
+
+  it("does nothing while the page is closed, and polls while it is open", async () => {
+    startUsageWatch();
+    await loadUsage();
+    const before = usageReads();
+    completed();
+    await vi.advanceTimersByTimeAsync(LIVE_REFRESH_MS + 500);
+    expect(usageReads()).toBe(before);
+
+    const close = usagePageOpened();
+    await vi.advanceTimersByTimeAsync(LIVE_REFRESH_MS);
+    expect(usageReads()).toBe(before + 1);
+    close();
+    await vi.advanceTimersByTimeAsync(LIVE_REFRESH_MS * 2);
+    expect(usageReads()).toBe(before + 1);
+  });
+
+  it("leaves a foreground read alone, then reads once more after it", async () => {
+    startUsageWatch();
+    await loadUsage();
+    const close = usagePageOpened();
+    const pending: { answer: ((value: unknown) => void) | null } = { answer: null };
+    request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          pending.answer = resolve;
+        }),
+    );
+    // A range change is in flight when a turn finishes.
+    const foreground = loadUsage();
+    expect(getUsageState().reportLoading).toBe(true);
+    const before = usageReads();
+    completed();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(usageReads()).toBe(before);
+    pending.answer?.({ type: "usage_report", report: report({ group_by: "model" }) });
+    await foreground;
+    expect(getUsageState().reportLoading).toBe(false);
+    // The foreground rows may predate the finished turn, so one more read
+    // follows it, quietly.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(usageReads()).toBe(before + 1);
+    expect(getUsageState().reportLoading).toBe(false);
+    close();
+  });
+
+  it("never lets a background read cancel the very first load", async () => {
+    startUsageWatch();
+    const close = usagePageOpened();
+    const pending: { answer: ((value: unknown) => void) | null } = { answer: null };
+    request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          pending.answer = resolve;
+        }),
+    );
+    const first = loadUsage();
+    completed();
+    await vi.advanceTimersByTimeAsync(500);
+    // Nothing new was sent while the first load was in flight.
+    expect(usageReads()).toBe(1);
+    pending.answer?.({ type: "usage_report", report: report({ group_by: "model" }) });
+    await first;
+    // The first answer was taken (not discarded), then one read followed it.
+    expect(usageReads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getUsageState().report).not.toBeNull();
+    expect(getUsageState().reportError).toBeNull();
+    expect(getUsageState().reportLoading).toBe(false);
+    close();
+  });
+
+  it("keeps the report on screen when a background read fails", async () => {
+    startUsageWatch();
+    await loadUsage();
+    const close = usagePageOpened();
+    request.mockRejectedValueOnce(new Error("offline"));
+    completed();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getUsageState().report).not.toBeNull();
+    expect(getUsageState().reportError).toBeNull();
+    close();
+  });
+});
+
+describe("custom prices", () => {
+  beforeEach(() => {
+    request.mockReset();
+    resetUsageStoreForTests();
+  });
+
+  it("saves a price and reads the report again, since past turns reprice", async () => {
+    const prices = {
+      overrides: {
+        "claude-sonnet-5-5": {
+          input_per_million: 2_000_000,
+          output_per_million: 10_000_000,
+          cache_read_per_million: null,
+          cache_write_per_million: null,
+        },
+      },
+      models: [{ model: "claude-sonnet-5-5", builtin: null }],
+      editable: true,
+    };
+    request.mockImplementation(async (body: { type: string }) =>
+      body.type === "set_usage_prices"
+        ? { type: "usage_prices", prices }
+        : { type: "usage_report", report: report() },
+    );
+    await loadUsage();
+    const saved = await savePrices({ "claude-sonnet-5-5": prices.overrides["claude-sonnet-5-5"] });
+    expect(saved).toBe(true);
+    expect(getUsageState().prices).toEqual(prices);
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "set_usage_prices",
+        changes: { "claude-sonnet-5-5": prices.overrides["claude-sonnet-5-5"] },
+      }),
+    );
+    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({ type: "get_usage" });
+  });
+
+  it("never lets a read that began before a save undo it", async () => {
+    const before = { overrides: {}, models: [], editable: true };
+    const after = {
+      overrides: {
+        m: {
+          input_per_million: 1,
+          output_per_million: 1,
+          cache_read_per_million: null,
+          cache_write_per_million: null,
+        },
+      },
+      models: [],
+      editable: true,
+    };
+    const pending: { answer: ((value: unknown) => void) | null } = { answer: null };
+    request.mockImplementation((body: { type: string }) =>
+      body.type === "get_usage_prices"
+        ? new Promise((resolve) => {
+            pending.answer = resolve;
+          })
+        : Promise.resolve(
+            body.type === "set_usage_prices"
+              ? { type: "usage_prices", prices: after }
+              : { type: "usage_report", report: report() },
+          ),
+    );
+    const read = loadPrices();
+    await savePrices({ m: after.overrides.m });
+    pending.answer?.({ type: "usage_prices", prices: before });
+    await read;
+    expect(getUsageState().prices).toEqual(after);
+  });
+
+  it("shows saving until the last of two overlapping saves answers", async () => {
+    const answers: Array<(value: unknown) => void> = [];
+    request.mockImplementation((body: { type: string }) =>
+      body.type === "set_usage_prices"
+        ? new Promise((resolve) => answers.push(resolve))
+        : Promise.resolve({ type: "usage_report", report: report() }),
+    );
+    const prices = { overrides: {}, models: [], editable: true };
+    const first = savePrices({ a: null });
+    const second = savePrices({ b: null });
+    expect(getUsageState().pricesSaving).toBe(true);
+    answers[0]?.({ type: "usage_prices", prices });
+    await first;
+    expect(getUsageState().pricesSaving).toBe(true);
+    answers[1]?.({ type: "usage_prices", prices });
+    await second;
+    expect(getUsageState().pricesSaving).toBe(false);
+  });
+
+  it("never lets a save from the machine left behind end the new one's", async () => {
+    const answers: Array<(value: unknown) => void> = [];
+    request.mockImplementation((body: { type: string }) =>
+      body.type === "set_usage_prices"
+        ? new Promise((resolve) => answers.push(resolve))
+        : Promise.resolve({ type: "usage_report", report: report() }),
+    );
+    startUsageWatch();
+    const prices = { overrides: {}, models: [], editable: true };
+    const old = savePrices({ a: null });
+    // The person switches machines while that save is in flight.
+    clients.changed?.(defaultClient);
+    const first = savePrices({ b: null });
+    const second = savePrices({ c: null });
+    answers[0]?.({ type: "usage_prices", prices });
+    await old;
+    answers[1]?.({ type: "usage_prices", prices });
+    await first;
+    expect(getUsageState().pricesSaving).toBe(true);
+    answers[2]?.({ type: "usage_prices", prices });
+    await second;
+    expect(getUsageState().pricesSaving).toBe(false);
+  });
+
+  it("marks an older daemon as keeping no prices", async () => {
+    request.mockRejectedValueOnce(
+      new ReinRequestError(clientProto("unsupported", "usagePricesUnsupported")),
+    );
+    await loadPrices();
+    expect(getUsageState().pricesUnsupported).toBe(true);
+    expect(getUsageState().prices).toBeNull();
+  });
+});
+
+describe("turns still running", () => {
+  const now = Date.parse("2026-12-04T00:10:00");
+  const thread = (id: string, active: string | null, extra: Record<string, unknown> = {}) =>
+    ({
+      thread_id: id,
+      parent_thread_id: null,
+      host: "atlas",
+      workspace_path: "/work",
+      active_turn_id: active ?? undefined,
+      ...extra,
+    }) as never;
+  const tick = (thread_id: string, run_id: string, elapsed_ms: number) => ({
+    thread_id,
+    run_id,
+    usage: {
+      input_tokens: 100,
+      output_tokens: 10,
+      cached_input_tokens: 0,
+      cost_micros: 5,
+      duration_ms: 0,
+      generation_ms: 0,
+      tps: 0,
+    },
+    ttft_ms: 0,
+    tps: null,
+    elapsed_ms,
+    tool_ms: 0,
+    at: new Date(now).toISOString(),
+  });
+
+  it("counts running turns once, in scope and range", () => {
+    const threads = {
+      a: thread("a", "turn_a"),
+      b: thread("b", null),
+      c: thread("c", "turn_c", { workspace_path: "/other" }),
+      d: thread("d", "turn_d"),
+    };
+    const live = {
+      a: tick("a", "turn_a", 60_000),
+      // b's turn ended: its row is in the report now.
+      b: tick("b", "turn_b", 60_000),
+      c: tick("c", "turn_c", 60_000),
+      // d started before midnight, so Today does not count it.
+      d: tick("d", "turn_d", 20 * 60_000),
+    };
+    expect(
+      runningTotals(threads, live, {
+        scope: "global",
+        scope_id: null,
+        range: { since: new Date(now - 14 * 86_400_000).toISOString(), until: null },
+      }),
+    ).toEqual({ input: 300, output: 30, cost: 15, count: 3 });
+    expect(
+      runningTotals(threads, live, {
+        scope: "workspace",
+        scope_id: "/work",
+        // Today: from local midnight.
+        range: { since: new Date(now - 10 * 60_000).toISOString(), until: null },
+      }),
+    ).toEqual({ input: 100, output: 10, cost: 5, count: 1 });
   });
 });

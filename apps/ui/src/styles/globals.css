@@ -62,17 +62,14 @@ button {
     overflow-wrap: anywhere;
   }
 
-  .stream-prose > * + * {
-    margin-top: 12px;
-  }
-
-  .stream-prose p {
+  /* Zero specificity, and before the gap rule, so the reset cannot win over
+     it: every block in a message, paragraphs included, keeps its gap from
+     the one before. Headings keep their own larger top margin below. */
+  .stream-prose :where(p) {
     margin: 0;
   }
 
-  /* The p rule outranks the sibling rule above, so forge bodies,
-     which are mostly paragraphs, put the gap back between blocks. */
-  .md-forge > * + p {
+  .stream-prose > * + * {
     margin-top: 12px;
   }
 

@@ -21,6 +21,40 @@ pub struct ModelPrice {
     pub cached_creation_per_million: u64,
 }
 
+/// Version recorded on a row priced from a custom price.
+pub const CUSTOM_PRICE_TABLE: &str = "custom";
+
+/// Input tokens assumed per output token for a proxy call, whose performance
+/// report names only the output. Used when the row is stored and again when a
+/// custom price reprices it, so both price the same request.
+pub const PROXY_INPUT_PER_OUTPUT: u64 = 3;
+
+impl ModelPrice {
+    /// The rate a person set, with an unset cache rate at the input rate.
+    pub fn from_override(price: &rein_protocol::ModelPriceOverride) -> Self {
+        Self {
+            input_per_million: price.input_per_million,
+            output_per_million: price.output_per_million,
+            cached_read_per_million: price
+                .cache_read_per_million
+                .unwrap_or(price.input_per_million),
+            cached_creation_per_million: price
+                .cache_write_per_million
+                .unwrap_or(price.input_per_million),
+        }
+    }
+
+    /// The same rates as the wire shape the price editor shows.
+    pub fn to_override(&self) -> rein_protocol::ModelPriceOverride {
+        rein_protocol::ModelPriceOverride {
+            input_per_million: self.input_per_million,
+            output_per_million: self.output_per_million,
+            cache_read_per_million: Some(self.cached_read_per_million),
+            cache_write_per_million: Some(self.cached_creation_per_million),
+        }
+    }
+}
+
 /// A versioned price table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PriceTable {
@@ -28,6 +62,9 @@ pub struct PriceTable {
     entries: BTreeMap<String, ModelPrice>,
     /// Prefixes are matched longest-first, so `claude-opus` beats `claude`.
     prefixes: Vec<(String, ModelPrice)>,
+    /// Prices the person set, by exact model id. They beat every other entry
+    /// and a harness-reported cost.
+    custom: BTreeMap<String, ModelPrice>,
 }
 
 impl Default for PriceTable {
@@ -43,7 +80,45 @@ impl PriceTable {
             version: version.into(),
             entries: BTreeMap::new(),
             prefixes: Vec::new(),
+            custom: BTreeMap::new(),
         }
+    }
+
+    /// This table with the person's prices on top, replacing any set before.
+    pub fn with_custom(
+        &self,
+        overrides: &BTreeMap<String, rein_protocol::ModelPriceOverride>,
+    ) -> Self {
+        let mut table = self.clone();
+        table.custom = overrides
+            .iter()
+            .map(|(model, price)| (model.trim().to_owned(), ModelPrice::from_override(price)))
+            .collect();
+        table
+    }
+
+    /// This table without the person's prices.
+    pub fn without_custom(&self) -> Self {
+        Self {
+            custom: BTreeMap::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The person's price for `model`, when they set one.
+    pub fn custom_price(&self, model: &str) -> Option<&ModelPrice> {
+        self.custom.get(model.trim())
+    }
+
+    /// What the table charges for `model` without the person's prices.
+    pub fn builtin_price(&self, model: &str) -> Option<&ModelPrice> {
+        if let Some(price) = self.entries.get(model) {
+            return Some(price);
+        }
+        self.prefixes
+            .iter()
+            .find(|(prefix, _)| model.starts_with(prefix.as_str()))
+            .map(|(_, price)| price)
     }
 
     /// The table rein ships, with a small set of list prices.
@@ -114,15 +189,11 @@ impl PriceTable {
         &self.version
     }
 
-    /// An exact model entry, then the longest matching prefix.
+    /// The person's price, then an exact model entry, then the longest
+    /// matching prefix.
     pub fn price_for(&self, model: &str) -> Option<&ModelPrice> {
-        if let Some(price) = self.entries.get(model) {
-            return Some(price);
-        }
-        self.prefixes
-            .iter()
-            .find(|(prefix, _)| model.starts_with(prefix.as_str()))
-            .map(|(_, price)| price)
+        self.custom_price(model)
+            .or_else(|| self.builtin_price(model))
     }
 
     /// Adds an exact model entry.
@@ -147,6 +218,7 @@ impl PriceTable {
         cached_read_tokens: u64,
         cached_creation_tokens: u64,
     ) -> CostEstimate {
+        let custom = self.custom_price(model).is_some();
         let Some(price) = self.price_for(model) else {
             return CostEstimate {
                 cost_micros: 0,
@@ -169,7 +241,11 @@ impl PriceTable {
         CostEstimate {
             cost_micros: cost,
             source: CostSource::PriceTable,
-            price_table: Some(self.version.clone()),
+            price_table: Some(if custom {
+                CUSTOM_PRICE_TABLE.to_owned()
+            } else {
+                self.version.clone()
+            }),
         }
     }
 }
@@ -212,6 +288,54 @@ mod tests {
         assert_eq!(estimate.cost_micros, 3_495_000);
         assert_eq!(estimate.source, CostSource::PriceTable);
         assert_eq!(estimate.price_table.as_deref(), Some(table.version()));
+    }
+
+    #[test]
+    fn a_custom_price_beats_the_builtin_table_and_blank_cache_rates_cost_input() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "claude-sonnet-5-5".to_owned(),
+            rein_protocol::ModelPriceOverride {
+                input_per_million: 2_000_000,
+                output_per_million: 10_000_000,
+                cache_read_per_million: Some(0),
+                cache_write_per_million: None,
+            },
+        );
+        let table = PriceTable::builtin().with_custom(&overrides);
+        // 500k plain * $2/M + 100k out * $10/M + 400k read free
+        // + 100k creation at the input rate ($2/M) = 1 + 1 + 0 + 0.2 = 2.2 USD.
+        let estimate = table.estimate("claude-sonnet-5-5", 1_000_000, 100_000, 400_000, 100_000);
+        assert_eq!(estimate.cost_micros, 2_200_000);
+        assert_eq!(estimate.price_table.as_deref(), Some(CUSTOM_PRICE_TABLE));
+        // Another model of the same family keeps the built-in prefix price.
+        let other = table.estimate("claude-sonnet-4", 1_000_000, 100_000, 400_000, 100_000);
+        assert_eq!(other.cost_micros, 3_495_000);
+        assert_eq!(other.price_table.as_deref(), Some(table.version()));
+    }
+
+    #[test]
+    fn a_custom_price_prices_a_model_the_table_does_not_know() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "opencode-go/deepseek-v4.1-flash".to_owned(),
+            rein_protocol::ModelPriceOverride {
+                input_per_million: 300_000,
+                output_per_million: 1_200_000,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
+            },
+        );
+        let table = PriceTable::builtin().with_custom(&overrides);
+        let estimate = table.estimate(
+            "opencode-go/deepseek-v4.1-flash",
+            1_000_000,
+            1_000_000,
+            0,
+            0,
+        );
+        assert_eq!(estimate.cost_micros, 1_500_000);
+        assert_eq!(estimate.source, CostSource::PriceTable);
     }
 
     #[test]

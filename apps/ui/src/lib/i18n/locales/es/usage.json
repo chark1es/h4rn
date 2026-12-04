@@ -67,6 +67,9 @@
   "stats": {
     "tokens": "Tokens",
     "tokensIn": "{{tokens}} de entrada",
+    "running_one": "{{count, number}} turno en marcha",
+    "running_many": "{{count, number}} turnos en marcha",
+    "running_other": "{{count, number}} turnos en marcha",
     "cost": "Coste",
     "estimate": "estimado",
     "throughput": "Velocidad",
@@ -95,7 +98,47 @@
     "tps": "tok/s",
     "ttft": "TTFT",
     "runs": "Turnos",
-    "active": "Activo"
+    "active": "Activo",
+    "customPrice": "precio propio"
+  },
+  "prices": {
+    "open": "Precios",
+    "title": "Precios por modelo",
+    "description": "Dólares estadounidenses por millón de tokens. Un precio propio sustituye al precio integrado y al coste que informa el harness para ese modelo, incluidos los turnos que ya se ejecutaron.",
+    "model": "Modelo",
+    "modelId": "ID del modelo",
+    "newModel": "modelo nuevo",
+    "field": {
+      "input_per_million": "Entrada",
+      "output_per_million": "Salida",
+      "cache_read_per_million": "Lectura de caché",
+      "cache_write_per_million": "Escritura de caché"
+    },
+    "inputRate": "Precio de entrada",
+    "fieldFor": "Precio de {{field}} para {{model}}",
+    "actions": "Acciones",
+    "empty": "Aún no hay precios propios. Añade un modelo para definir uno.",
+    "readOnly": "Este dispositivo puede ver los precios, pero no cambiarlos.",
+    "removed": "Vuelve al precio integrado al guardar",
+    "add": "Añadir modelo",
+    "hint": "Si dejas vacía una tarifa de caché, cuesta lo mismo que la entrada. Escribe 0 para tokens gratuitos.",
+    "discardRow": "Quitar la fila nueva de {{model}}",
+    "discardRowShort": "Quitar fila",
+    "undoReset": "Mantener el precio propio de {{model}}",
+    "undoResetShort": "Mantener precio propio",
+    "reset": "Volver al precio integrado de {{model}}",
+    "resetShort": "Usar precio integrado",
+    "editFor": "Definir un precio para {{model}}",
+    "cancel": "Cancelar",
+    "close": "Cerrar",
+    "save": "Guardar precios",
+    "saving": "Guardando…",
+    "error": {
+      "model": "Escribe un ID de modelo.",
+      "duplicate": "Este modelo ya tiene un precio.",
+      "required": "Los precios de entrada y salida son obligatorios.",
+      "number": "Escribe un precio entre 0 y 100.000."
+    }
   },
   "activeIdle": {
     "title": "Activo frente a inactivo",
@@ -149,6 +192,7 @@
       "error": "No se pudieron leer los límites"
     },
     "coolingUntil": "En enfriamiento hasta las {{time}}",
+    "blockedBy": "Se alcanzó el límite {{window}}, así que no queda nada hasta que se restablezca",
     "disabled": "Desactivada",
     "resetCredits_one": "{{count, number}} crédito de restablecimiento",
     "resetCredits_many": "{{count, number}} créditos de restablecimiento",

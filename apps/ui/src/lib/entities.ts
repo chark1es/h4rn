@@ -65,6 +65,19 @@ export function harnessSlug(harness: HarnessKind): string {
   return HARNESS_SLUGS[harness];
 }
 
+/**
+ * The harness a stored key names, or null when it names none.
+ *
+ * The daemon's usage ledger keys a harness by its slug ("claude-code"), while
+ * the protocol names it by kind ("claude_code"); both resolve here.
+ */
+export function harnessFromKey(key: string): HarnessKind | null {
+  for (const [kind, slug] of Object.entries(HARNESS_SLUGS) as Array<[HarnessKind, string]>) {
+    if (key === kind || key === slug) return kind;
+  }
+  return null;
+}
+
 export function hostPlatformLabel(platform: string): string {
   if (platform.startsWith("wsl:")) return platform;
   if (platform === "macos") return "macOS";

@@ -1,5 +1,5 @@
-import { ClockIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react";
-import { useEffect } from "react";
+import { ClockIcon, RefreshCwIcon, TagIcon, TriangleAlertIcon } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { EntityAvatar } from "@/components/agent/EntityAvatar";
 import { ChipSelect } from "@/components/common/ChipSelect";
@@ -17,7 +17,7 @@ import type {
 } from "@/gen";
 import { useIsPhone } from "@/hooks/use-media-query";
 import { useNow } from "@/hooks/use-now";
-import { harnessLabel, harnessSeed } from "@/lib/entities";
+import { harnessFromKey, harnessLabel, harnessSeed } from "@/lib/entities";
 import { absoluteDateTime, absoluteTime, formatCost, formatTokens } from "@/lib/format";
 import { formatNumber, i18n } from "@/lib/i18n";
 import { navigate, useApp } from "@/lib/store/appStore";
@@ -32,19 +32,24 @@ import {
   formatPercent,
   formatRate,
   formatSpan,
+  groupLabel,
   percent,
   seriesColor,
   tokenParts,
 } from "./presentation";
 import { UsageLineChart } from "./UsageLineChart";
+import { UsagePricesDialog } from "./UsagePrices";
 import {
   type ChartMetric,
   type GroupKey,
   getUsageState,
   loadAccountLimitsIfStale,
+  loadPrices,
   loadUsage,
+  type RunningTotals,
   refreshAccountLimits,
   refreshUsage,
+  runningTotals,
   selectedThread,
   setGroupBy,
   setMetric,
@@ -52,6 +57,7 @@ import {
   setScope,
   setTableView,
   setView,
+  totalsValue,
   type UsageView,
   usagePageOpened,
   useUsage,
@@ -261,8 +267,7 @@ function MetricPicker() {
 }
 
 function Legend({ report }: { report: UsageReport }) {
-  const label = (key: string) =>
-    report.series_group_by === "harness" ? harnessLabel(key as never) : key;
+  const label = (key: string) => groupLabel(key, report.series_group_by);
   return (
     <div className="q-legend">
       {report.series.map((series: UsageSeries, index) => {
@@ -296,9 +301,7 @@ function SeriesTable({ report, metric }: { report: UsageReport; metric: ChartMet
           <th>{report.bucket === "hour" ? t("chart.hour") : t("chart.day")}</th>
           {report.series.map((series) => (
             <th key={series.key} className="r">
-              {report.series_group_by === "harness"
-                ? harnessLabel(series.key as never)
-                : series.key}
+              {groupLabel(series.key, report.series_group_by)}
             </th>
           ))}
           <th className="r">{t("chart.total")}</th>
@@ -330,62 +333,158 @@ function SeriesTable({ report, metric }: { report: UsageReport; metric: ChartMet
   );
 }
 
-function Breakdown({ report }: { report: UsageReport }) {
+/** The name cell of a breakdown row: who or what, and its share of the total. */
+function GroupName({
+  groupKey,
+  groupBy,
+  share,
+  color,
+  custom,
+}: {
+  groupKey: string;
+  groupBy: GroupKey;
+  share: number;
+  color: string;
+  custom: boolean;
+}) {
+  const { t } = useTranslation("usage");
+  const harness = groupBy === "harness" ? harnessFromKey(groupKey) : null;
+  return (
+    <span className="q-usage-name">
+      <span className="q-cell-id">
+        {harness ? (
+          <EntityAvatar
+            seed={harnessSeed("usage", harness)}
+            kind="harness"
+            label={harnessLabel(harness)}
+            size={14}
+          />
+        ) : null}
+        <span className={cn("q-usage-key", groupBy === "model" && "q-mono")} title={groupKey}>
+          {groupLabel(groupKey, groupBy)}
+        </span>
+        {custom ? <span className="q-usage-tag">{t("breakdown.customPrice")}</span> : null}
+      </span>
+      {/* The share of the chart's metric, in the series colour the chart uses. */}
+      <span className="q-usage-share" aria-hidden>
+        <i style={{ width: `${Math.max(share, share > 0 ? 1 : 0)}%`, background: color }} />
+      </span>
+    </span>
+  );
+}
+
+function Breakdown({
+  report,
+  onEditPrices,
+  phone = false,
+}: {
+  report: UsageReport;
+  /** Opens the price editor, for one model when a row names it. */
+  onEditPrices: ((model: string | null) => void) | null;
+  /** The phone layout titles the group itself, so only the action remains here. */
+  phone?: boolean;
+}) {
   const { t } = useTranslation("usage");
   const groupBy = useUsage((state) => state.query.groupBy);
+  const metric = useUsage((state) => state.query.metric);
+  const overrides = useUsage((state) => state.prices?.overrides);
+  // Any model the ledger names can be priced, including one first seen after
+  // the prices were read; "unknown" stands for rows with no model at all,
+  // which no price would match.
+  const priceable = (key: string) => key !== "unknown";
+  // Largest first by what the chart shows, so the table reads as its legend.
+  const order = new Map(report.series.map((series, index) => [series.key, index]));
+  const groups = [...report.groups].sort(
+    (a, b) =>
+      totalsValue(b.totals, metric) - totalsValue(a.totals, metric) || a.key.localeCompare(b.key),
+  );
+  const whole = groups.reduce((sum, group) => sum + totalsValue(group.totals, metric), 0);
   return (
     <div className="q-sec">
-      <div className="q-sec-h">
-        <h2>{t(`breakdown.title.${groupBy}`)}</h2>
-        <span className="aside">{t("breakdown.aside")}</span>
+      <div className={cn("q-sec-h", phone && "justify-end")}>
+        {phone ? null : <h2>{t(`breakdown.title.${groupBy}`)}</h2>}
+        {phone ? null : <span className="aside">{t("breakdown.aside")}</span>}
+        {onEditPrices ? (
+          <button
+            type="button"
+            className="q-btn ghost q-inline-end"
+            style={{ height: 24 }}
+            onClick={() => onEditPrices(null)}
+          >
+            <TagIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+            {t("prices.open")}
+          </button>
+        ) : null}
       </div>
-      {report.groups.length === 0 ? (
+      {groups.length === 0 ? (
         <p className="q-faint" style={{ margin: 0, fontSize: 13 }}>
           {t("breakdown.empty")}
         </p>
       ) : (
-        <table className="q-tbl">
+        <table className="q-tbl q-usage-tbl">
           <thead>
             <tr>
               <th>{t(`breakdown.${groupBy}`)}</th>
               <th className="r">{t("breakdown.tokens")}</th>
               <th className="r">{t("breakdown.cost")}</th>
-              <th className="r">{t("breakdown.tps")}</th>
-              <th className="r">{t("breakdown.ttft")}</th>
+              <th className="r opt">{t("breakdown.tps")}</th>
+              <th className="r opt">{t("breakdown.ttft")}</th>
               <th className="r">{t("breakdown.runs")}</th>
-              <th className="r">{t("breakdown.active")}</th>
+              <th className="r opt">{t("breakdown.active")}</th>
             </tr>
           </thead>
           <tbody>
-            {report.groups.map((group: UsageGroup) => (
-              <tr key={group.key} className="hov">
-                <td>
-                  {groupBy === "harness" ? (
-                    <span className="q-cell-id">
-                      <EntityAvatar
-                        seed={harnessSeed("atlas", group.key as never)}
-                        kind="harness"
-                        label={group.key}
-                        size={14}
-                      />
-                      {harnessLabel(group.key as never)}
-                    </span>
-                  ) : (
-                    <span className="q-mono">{group.key}</span>
-                  )}
-                </td>
-                <td className="r num">
-                  {formatTokens(group.totals.input_tokens + group.totals.output_tokens)}
-                </td>
-                <td className={cn("r num", group.totals.cost_micros <= 0 && "q-faint")}>
-                  {formatCost(group.totals.cost_micros)}
-                </td>
-                <td className="r num">{formatRate(group.totals.tps)}</td>
-                <td className="r num">{firstToken(group.totals.ttft_ms)}</td>
-                <td className="r num">{formatNumber(group.totals.turns)}</td>
-                <td className="r num">{formatSpan(group.totals.active_ms)}</td>
-              </tr>
-            ))}
+            {groups.map((group: UsageGroup, index) => {
+              const custom =
+                groupBy === "model" &&
+                overrides !== undefined &&
+                Object.hasOwn(overrides, group.key);
+              return (
+                <tr key={group.key} className="hov">
+                  <td>
+                    <GroupName
+                      groupKey={group.key}
+                      groupBy={groupBy}
+                      share={whole > 0 ? (totalsValue(group.totals, metric) / whole) * 100 : 0}
+                      color={seriesColor(group.key, order.get(group.key) ?? index)}
+                      custom={custom}
+                    />
+                  </td>
+                  <td className="r num" data-label={t("breakdown.tokens")}>
+                    {formatTokens(group.totals.input_tokens + group.totals.output_tokens)}
+                  </td>
+                  <td className="r num" data-label={t("breakdown.cost")}>
+                    {groupBy === "model" && onEditPrices && priceable(group.key) ? (
+                      <button
+                        type="button"
+                        className={cn("q-usage-cost", group.totals.cost_micros <= 0 && "q-faint")}
+                        aria-label={t("prices.editFor", { model: group.key })}
+                        title={t("prices.editFor", { model: group.key })}
+                        onClick={() => onEditPrices(group.key)}
+                      >
+                        {formatCost(group.totals.cost_micros)}
+                      </button>
+                    ) : (
+                      <span className={cn(group.totals.cost_micros <= 0 && "q-faint")}>
+                        {formatCost(group.totals.cost_micros)}
+                      </span>
+                    )}
+                  </td>
+                  <td className="r num sub opt" data-label={t("breakdown.tps")}>
+                    {formatRate(group.totals.tps)}
+                  </td>
+                  <td className="r num sub opt" data-label={t("breakdown.ttft")}>
+                    {firstToken(group.totals.ttft_ms)}
+                  </td>
+                  <td className="r num sub" data-label={t("breakdown.runs")}>
+                    {formatNumber(group.totals.turns)}
+                  </td>
+                  <td className="r num sub opt" data-label={t("breakdown.active")}>
+                    {formatSpan(group.totals.active_ms)}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}
@@ -535,8 +634,25 @@ function ResetHistory() {
   );
 }
 
+/**
+ * Turns still running, from their live ticks.
+ *
+ * The ledger gets a turn's row only when it ends, so without this the page
+ * stood still for as long as a turn ran.
+ */
+function useRunning(report: UsageReport | null): RunningTotals {
+  const threads = useApp((state) => state.threads);
+  const live = useUsage((state) => state.live);
+  return useMemo(
+    () =>
+      report ? runningTotals(threads, live, report) : { input: 0, output: 0, cost: 0, count: 0 },
+    [threads, live, report],
+  );
+}
+
 function Stats({ report, phone = false }: { report: UsageReport | null; phone?: boolean }) {
   const { t } = useTranslation("usage");
+  const running = useRunning(report);
   const marginBottom = phone ? 0 : 32;
   if (!report) {
     return (
@@ -555,19 +671,26 @@ function Stats({ report, phone = false }: { report: UsageReport | null; phone?: 
   const spark = (pick: (point: UsageTotals) => number) =>
     report.buckets.map((point) => pick(point.totals));
   const activeRatio = percent(totals.active_ms, totals.active_ms + totals.idle_ms);
-  const tokenTotal = tokenParts(totals.input_tokens + totals.output_tokens);
+  const tokenTotal = tokenParts(
+    totals.input_tokens + totals.output_tokens + running.input + running.output,
+  );
+  const costTotal = totals.cost_micros + running.cost;
   return (
     <div className="q-stats" style={{ marginBottom }}>
       <Stat
         label={t("stats.tokens")}
         value={tokenTotal.value}
         unit={tokenTotal.unit}
-        detail={t("stats.tokensIn", { tokens: formatTokens(totals.input_tokens) })}
+        detail={
+          running.count > 0
+            ? t("stats.running", { count: running.count })
+            : t("stats.tokensIn", { tokens: formatTokens(totals.input_tokens) })
+        }
         spark={spark((point) => point.input_tokens + point.output_tokens)}
       />
       <Stat
         label={t("stats.cost")}
-        value={formatCost(totals.cost_micros)}
+        value={formatCost(costTotal)}
         detail={t("stats.estimate")}
         spark={spark((point) => point.cost_micros / 1_000_000)}
       />
@@ -718,6 +841,19 @@ export function UsagePage() {
   );
   const connection = useApp((state) => state.connection.status);
   const accountLimitsLoading = useUsage((state) => state.accountLimitsLoading);
+  const pricesUnsupported = useUsage((state) => state.pricesUnsupported);
+  // The price editor, and the model it was opened for.
+  const [pricing, setPricing] = useState<{ model: string | null } | null>(null);
+  const editPrices = pricesUnsupported ? null : (model: string | null) => setPricing({ model });
+  const pricesDialog = (
+    <UsagePricesDialog
+      open={pricing !== null}
+      initialModel={pricing?.model ?? null}
+      onOpenChange={(open) => {
+        if (!open) setPricing(null);
+      }}
+    />
+  );
 
   // A direct link mounts the page before the handshake finishes; asking then
   // would surface a spurious "not connected" error, so wait for online.
@@ -804,11 +940,12 @@ export function UsagePage() {
               </div>
               <div className="q-ph-gh">{t(`breakdown.title.${groupBy}`)}</div>
               <div className="q-ph-group pt-1 px-4 pb-3">
-                <Breakdown report={report ?? emptyReport()} />
+                <Breakdown report={report ?? emptyReport()} onEditPrices={editPrices} phone />
               </div>
             </>
           )}
         </div>
+        {pricesDialog}
       </main>
     );
   }
@@ -889,14 +1026,16 @@ export function UsagePage() {
                 )}
               </div>
 
-              {report ? <Breakdown report={report} /> : null}
-              <p className="q-faint" style={{ fontSize: 12, marginTop: 16 }}>
-                <ClockIcon className="q-icon s14" aria-hidden /> {t("footnote")}
+              {report ? <Breakdown report={report} onEditPrices={editPrices} /> : null}
+              <p className="q-usage-foot-note q-faint">
+                <ClockIcon className="q-icon s14" strokeWidth={1.5} aria-hidden />
+                <span>{t("footnote")}</span>
               </p>
             </>
           )}
         </div>
       </div>
+      {pricesDialog}
     </main>
   );
 }
@@ -904,6 +1043,9 @@ export function UsagePage() {
 function startPage(): void {
   if (getUsageState().query.scope !== "global" && !selectedThread()) setScope("global");
   refreshUsage();
+  // Which models have a custom price, for the "By model" table; an older
+  // daemon says it keeps none and the editor is not offered.
+  void loadPrices();
   if (getUsageState().query.view === "limits") loadAccountLimitsIfStale();
 }
 

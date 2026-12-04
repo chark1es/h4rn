@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LimitStatus, ResumeSchedule, UsageReport, UsageTotals } from "@/gen";
@@ -64,8 +64,12 @@ const report: UsageReport = {
   series_group_by: "harness",
   totals: totals(),
   buckets: [point],
-  series: [{ key: "claude_code", points: [point] }],
-  groups: [{ key: "claude_code", totals: totals() }],
+  // The ledger keys a harness by its slug, not its protocol kind.
+  series: [{ key: "claude-code", points: [point] }],
+  groups: [
+    { key: "codex", totals: totals({ input_tokens: 100, output_tokens: 50 }) },
+    { key: "claude-code", totals: totals() },
+  ],
 } as UsageReport;
 
 const limit: LimitStatus = {
@@ -134,6 +138,10 @@ beforeEach(() => {
   mock.app.threads = { thread_1: thread };
   mock.responses = {
     get_usage: { type: "usage_report", report },
+    get_usage_prices: {
+      type: "usage_prices",
+      prices: { overrides: {}, models: [], editable: true },
+    },
     get_limits: { type: "limits", report: { limits: [limit] } },
     get_account_limits: {
       type: "account_limits",
@@ -328,6 +336,20 @@ describe("the usage page in another language", () => {
     expect(screen.getAllByRole("cell", { name: "2分05秒" }).length).toBeGreaterThan(0);
     expect(screen.queryAllByRole("cell", { name: "2m 05s" })).toHaveLength(0);
     expect(screen.getByText("万")).toBeTruthy();
+  });
+});
+
+describe("the breakdown", () => {
+  it("names each harness and lists the largest first", async () => {
+    await setLocalePreference("en");
+    render(<UsagePage />);
+    const table = await screen.findByRole("table");
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows.map((row) => within(row).getAllByRole("cell")[0]?.textContent)).toEqual([
+      "Claude Code",
+      "Codex",
+    ]);
+    expect(screen.getByRole("button", { name: "Prices" })).toBeTruthy();
   });
 });
 

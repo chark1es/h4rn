@@ -1750,6 +1750,7 @@ impl Connection {
                             daemon_timezone: crate::schedules::daemon_timezone().1,
                             thread_lifecycle: rein_protocol::THREAD_LIFECYCLE,
                             account_limits: true,
+                            usage_prices: true,
                         })
                     }
                 }

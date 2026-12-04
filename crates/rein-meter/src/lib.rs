@@ -20,11 +20,11 @@ mod price;
 mod report;
 mod schedule;
 
-pub use hub::{MeterHub, TurnContext};
+pub use hub::{MAX_PRICE_MODEL_LEN, MAX_PRICE_PER_MILLION, MeterHub, PriceError, TurnContext};
 pub use ledger::{MeterStore, StoreError, UsageFilter, UsageRow};
 pub use limits::{LimitHit, LimitRecord};
 pub use math::{LiveSnapshot, MeteredTurn, TurnMeter};
-pub use price::{CostEstimate, ModelPrice, PriceTable};
+pub use price::{CUSTOM_PRICE_TABLE, CostEstimate, ModelPrice, PROXY_INPUT_PER_OUTPUT, PriceTable};
 pub use report::{ReportQuery, build_report, counted_rows};
 pub use schedule::{SchedulePlan, is_due, plan_resume};
 

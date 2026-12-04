@@ -42,6 +42,7 @@ import type {
   McpTestCallResult,
   McpToolInfo,
   McpTransportView,
+  ModelPriceOverride,
   PairScope,
   Project,
   ProjectClone,
@@ -85,6 +86,7 @@ import type {
   Usage,
   UsageGroup,
   UsageGroupBy,
+  UsagePrices,
   UsageReport,
   UsageSeries,
   UsageTotals,
@@ -2047,6 +2049,7 @@ class MockDaemon {
   /** Settings → Labs → Rewind files with Edit from here, off by default. */
   private rewindFilesEnabled = false;
   private accountLimitsInterval: AccountLimitsInterval = "five_minutes";
+  private usagePriceOverrides: Record<string, ModelPriceOverride> = {};
   /** Bumped on every re-arm, so only the latest background read pushes. */
   private accountLimitsPush = 0;
   private accountLimitsPushArmed = false;
@@ -2415,6 +2418,7 @@ class MockDaemon {
           daemon_timezone: "Europe/Berlin",
           thread_lifecycle: 4,
           account_limits: true,
+          usage_prices: true,
         });
         return;
       case "list_hosts":
@@ -3409,6 +3413,25 @@ class MockDaemon {
           if (!this.accountLimitsPushArmed) this.scheduleAccountLimitsPush();
         }
         return;
+      case "get_usage_prices":
+        this.ok(frame.id, { type: "usage_prices", prices: this.usagePrices() });
+        return;
+      case "set_usage_prices": {
+        // A Map, so a model named "__proto__" is a key like any other.
+        const next = new Map(Object.entries(this.usagePriceOverrides));
+        for (const [model, price] of Object.entries(body.changes)) {
+          const id = model.trim();
+          if (!id) {
+            this.err(frame.id, "invalid_request", "a custom price needs a model id", null);
+            return;
+          }
+          if (price) next.set(id, price);
+          else next.delete(id);
+        }
+        this.usagePriceOverrides = Object.fromEntries(next);
+        this.ok(frame.id, { type: "usage_prices", prices: this.usagePrices() });
+        return;
+      }
       case "get_account_limits_settings":
         this.ok(frame.id, {
           type: "account_limits_settings",
@@ -4690,6 +4713,26 @@ class MockDaemon {
     this.handlers.onMessage(wire(frame));
   }
 
+  private usagePrices(): UsagePrices {
+    const models = new Set<string>(Object.keys(this.usagePriceOverrides));
+    for (const thread of this.threads.values()) models.add(thread.summary.model);
+    return {
+      overrides: { ...this.usagePriceOverrides },
+      models: [...models].sort().map((model) => ({
+        model,
+        builtin: model.startsWith("claude-sonnet")
+          ? {
+              input_per_million: 3_000_000,
+              output_per_million: 15_000_000,
+              cache_read_per_million: 300_000,
+              cache_write_per_million: 3_750_000,
+            }
+          : null,
+      })),
+      editable: true,
+    };
+  }
+
   private usageReport(body: Extract<ClientRequest, { type: "get_usage" }>): UsageReport {
     const bucket = body.bucket ?? "day";
     const span = bucket === "hour" ? 60 * 60_000 : 24 * 60 * 60_000;
@@ -4705,7 +4748,8 @@ class MockDaemon {
     const keyOf = (thread: ThreadSummary, grouping: UsageGroupBy): string => {
       switch (grouping) {
         case "harness":
-          return thread.harness;
+          // The daemon's ledger keys a harness by its slug ("claude-code").
+          return thread.harness.replaceAll("_", "-");
         case "model":
           return thread.model;
         case "machine":

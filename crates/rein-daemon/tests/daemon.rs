@@ -677,10 +677,12 @@ async fn creates_streams_and_moves_between_active_pinned_and_settled() {
             protocol_version,
             hosts,
             account_limits,
+            usage_prices,
             ..
         } => {
             assert_eq!(protocol_version, rein_protocol::PROTOCOL_VERSION);
             assert!(account_limits, "this daemon reads account limits");
+            assert!(usage_prices, "this daemon keeps custom prices");
             assert!(hosts[0].online);
             assert_eq!(hosts[0].host_id, host);
             // The fake harness stands in for Claude Code. The host lists only
@@ -6806,4 +6808,65 @@ async fn account_limits_push_a_frame_on_refresh_and_keep_their_interval() {
             .expect("get settings"),
     );
     assert_eq!(reread, saved);
+}
+
+#[tokio::test]
+async fn custom_model_prices_are_saved_cleared_and_checked() {
+    let daemon = boot().await;
+    let mut client = Client::connect(&daemon).await;
+    client.hello().await;
+    let prices = |response| match response {
+        ResponseBody::UsagePrices { prices } => prices,
+        other => panic!("unexpected usage prices response: {other:?}"),
+    };
+
+    let empty = prices(
+        client
+            .request(ClientRequest::GetUsagePrices)
+            .await
+            .expect("get prices"),
+    );
+    assert!(empty.overrides.is_empty());
+    assert!(empty.editable, "a loopback connection may change prices");
+
+    let price = rein_protocol::ModelPriceOverride {
+        input_per_million: 3_000_000,
+        output_per_million: 15_000_000,
+        cache_read_per_million: Some(300_000),
+        cache_write_per_million: None,
+    };
+    let mut changes = std::collections::BTreeMap::new();
+    changes.insert("team/model-x".to_owned(), Some(price));
+    let saved = prices(
+        client
+            .request(ClientRequest::SetUsagePrices { changes })
+            .await
+            .expect("set prices"),
+    );
+    assert_eq!(saved.overrides.get("team/model-x"), Some(&price));
+    assert!(
+        saved
+            .models
+            .iter()
+            .any(|model| model.model == "team/model-x"),
+        "a priced model is offered even before it runs"
+    );
+
+    let mut blank = std::collections::BTreeMap::new();
+    blank.insert("   ".to_owned(), Some(price));
+    let refused = client
+        .request(ClientRequest::SetUsagePrices { changes: blank })
+        .await
+        .expect_err("a blank model id is refused");
+    assert_eq!(refused.code, rein_protocol::ProtoErrorCode::InvalidRequest);
+
+    let mut clear = std::collections::BTreeMap::new();
+    clear.insert("team/model-x".to_owned(), None);
+    let cleared = prices(
+        client
+            .request(ClientRequest::SetUsagePrices { changes: clear })
+            .await
+            .expect("clear prices"),
+    );
+    assert!(cleared.overrides.is_empty());
 }

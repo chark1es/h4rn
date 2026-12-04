@@ -6024,6 +6024,7 @@ mod tests {
             input_tokens: 12,
             output_tokens: 5,
             cached_input_tokens: 3,
+            cache_write_tokens: 0,
             cost_micros: 900,
             duration_ms: 1_500,
             generation_ms: 1_200,
