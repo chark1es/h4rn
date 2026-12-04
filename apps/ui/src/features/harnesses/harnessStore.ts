@@ -26,6 +26,8 @@ export type HarnessState = {
   updating: Partial<Record<HarnessKind, boolean>>;
   output: Partial<Record<HarnessKind, string[]>>;
   results: Partial<Record<HarnessKind, HarnessResult>>;
+  /** An Update all is working through its list. */
+  updatingAll: boolean;
   /** Local ACP commands configured on this daemon. */
   agents: AcpAgent[];
   agentsLoaded: boolean;
@@ -46,6 +48,7 @@ const initialState: HarnessState = {
   updating: {},
   output: {},
   results: {},
+  updatingAll: false,
   agents: [],
   agentsLoaded: false,
   agentsLoading: false,
@@ -154,6 +157,44 @@ export async function updateHarness(harness: HarnessKind): Promise<void> {
         },
       },
     });
+  }
+}
+
+/** Longest an Update all waits for one harness before moving on. */
+const UPDATE_ALL_STEP_MS = 10 * 60_000;
+
+/** Resolves once `harness` has no update running (or after the step limit). */
+function whenIdle(harness: HarnessKind): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      listeners.delete(check);
+      clearTimeout(timer);
+      resolve();
+    };
+    const check = () => {
+      if (state.updating[harness] !== true) done();
+    };
+    const timer = setTimeout(done, UPDATE_ALL_STEP_MS);
+    listeners.add(check);
+    check();
+  });
+}
+
+/**
+ * Updates each harness in turn, waiting for one to finish before starting the
+ * next, so two package-manager installs never write the same global prefix at
+ * once. A second call while one runs does nothing.
+ */
+export async function updateAllHarnesses(harnesses: HarnessKind[]): Promise<void> {
+  if (state.updatingAll) return;
+  patch({ updatingAll: true });
+  try {
+    for (const harness of harnesses) {
+      if (state.updating[harness] !== true) await updateHarness(harness);
+      await whenIdle(harness);
+    }
+  } finally {
+    patch({ updatingAll: false });
   }
 }
 
