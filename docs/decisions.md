@@ -3792,9 +3792,7 @@ Notification Service Extension), the fastlane Appfiles, the package name a phone
 it registers for pushes, and the relay's default APNs topic. The desktop app keeps
 `dev.rein.desktop`.
 
-An Android phone with a 2.0 or 2.1 APK keeps that app and its pushes: the relay stores each
-device's registered package name, so the Firebase project should keep listing `dev.rein.app`
-until those phones move. Moving means installing the new app and pairing again, since Android
-treats a new id as a different app with its own storage. No iPhone ran `dev.rein.app`, so it
-is no longer a default APNs topic.
-
+Nothing in production ever registered as `dev.rein.app`, so no compatibility is kept for
+it: it is no longer a default APNs topic and the Firebase project does not need to list it. A
+phone that sideloaded a 2.0 or 2.1 APK installs the new app and pairs again; Android treats a
+new id as a different app with its own storage.

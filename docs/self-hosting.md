@@ -98,8 +98,7 @@ volume, Secret and database. Without the name override the chart refuses to rend
 An external database needs nothing: its URL names it.
 
 Phone pushes: Android devices keep the package name they registered with, so 1.x phones still
-get alerts as long as the Firebase project lists `dev.h4rn.app`, `dev.rein.app` (the 2.0 and 2.1
-Android app) and `dev.spwnd.rein`. iPhones
+get alerts as long as the Firebase project lists both `dev.h4rn.app` and `dev.spwnd.rein`. iPhones
 work the same way: a 2.0 iPhone registers its bundle id and gets alerts under that APNs topic, and
 a 1.x iPhone, which registers none, gets them under `REIN_CONNECT_APNS_TOPIC` (default
 `dev.h4rn.app`, as in 1.x). A relay that set `H4RN_CONNECT_APNS_TOPIC` for its own build keeps it,

@@ -445,8 +445,8 @@ is skipped unless `IOS_CERTIFICATE`, `IOS_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID`
 and the three `APPLE_API_*` secrets all exist. Tauri imports the Apple
 Distribution certificate from `IOS_CERTIFICATE*`, and the API key lets
 xcodebuild create the provisioning profiles for the app and the extension
-(automatic signing); the App IDs `dev.rein.app` and
-`dev.rein.app.notifications` and the App Store Connect app record must exist
+(automatic signing); the App IDs `dev.spwnd.rein` and
+`dev.spwnd.rein.notifications` and the App Store Connect app record must exist
 first. The job always builds the
 simulator target, which compiles `apps/mobile/native/ios` (the Swift Keychain
 plugin) through `apps/mobile/src-tauri/build.rs`. After `tauri ios init` it runs
