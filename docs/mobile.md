@@ -253,9 +253,10 @@ Nothing in this repository can complete an App Store upload without account cred
 2. An **App Store Connect app record** for `dev.rein.app` and the display name `rein`.
 3. A **distribution certificate** (`.p12` + password) and a **provisioning profile** for that
    bundle id, or an App Store Connect API key (`.p8`, key id, issuer id) with App Manager access.
-4. The **team id**, and in CI: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
-   `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`, plus `APPLE_ID` and `APPLE_PASSWORD` (app-specific
-   password) or the `APPLE_API_*` triple. These belong in repository secrets, never in the tree.
+4. The **team id**, and in CI: `IOS_CERTIFICATE`, `IOS_CERTIFICATE_PASSWORD` (the Apple
+   Distribution `.p12`), `APPLE_TEAM_ID` and the `APPLE_API_*` triple, which the signed build
+   needs to provision the app and its extension. These belong in the `release` environment's
+   secrets ([release.md §4](release.md#4-repository-secrets-and-variables)), never in the tree.
 5. A monotonically increasing build number; the release workflow passes the GitHub run number.
 
 ### TestFlight upload

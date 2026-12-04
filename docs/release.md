@@ -344,7 +344,12 @@ not: a large archive may legitimately take minutes, so they are bounded by a
 ## 4. Repository secrets and variables
 
 Set these under **Settings → Secrets and variables → Actions**. Names are used
-verbatim by the workflow.
+verbatim by the workflow. The platform signing secrets belong in the `release`
+**environment** (Settings → Environments), not in repository secrets: the
+desktop, Android and iOS jobs take that environment only on a pushed tag, so a
+pull request's dry run never sees them. Limit the environment's deployment
+rule to `v*` tags. The updater keys stay repository secrets, because the
+prepare, daemon and publish jobs read them too.
 
 ### Required for every release
 
@@ -365,15 +370,17 @@ unsigned desktop bundles and compiles the iOS simulator app.
 | `REIN_UPDATER_ENDPOINT` | updater | **Repository variable**, not a secret. Update manifest URL. `H4RN_UPDATER_ENDPOINT` is read when it is unset. |
 | `WINDOWS_CERTIFICATE_BASE64` | Windows | Base64 of an Authenticode `.pfx`. |
 | `WINDOWS_CERTIFICATE_PASSWORD` | Windows | `.pfx` password. |
-| `APPLE_CERTIFICATE` | macOS/iOS | Base64 of the distribution `.p12`. |
-| `APPLE_CERTIFICATE_PASSWORD` | macOS/iOS | `.p12` password. |
-| `APPLE_SIGNING_IDENTITY` | macOS/iOS | e.g. `Developer ID Application: …` / `Apple Distribution: …`. |
+| `MACOS_CERTIFICATE` | macOS | Base64 of the **Developer ID Application** `.p12` (certificate and private key). |
+| `MACOS_CERTIFICATE_PASSWORD` | macOS | That `.p12`'s password. |
+| `MACOS_SIGNING_IDENTITY` | macOS | `Developer ID Application: <name> (<team id>)`. |
+| `IOS_CERTIFICATE` | iOS | Base64 of the **Apple Distribution** `.p12`. |
+| `IOS_CERTIFICATE_PASSWORD` | iOS | That `.p12`'s password. |
 | `APPLE_TEAM_ID` | macOS/iOS | Apple team id. |
-| `APPLE_ID` | macOS/iOS | Apple account for notarisation and TestFlight upload. |
-| `APPLE_PASSWORD` | macOS/iOS | App-specific password for that account. |
-| `APPLE_API_KEY` | App Store Connect | `.p8` contents; preferred over `APPLE_ID`/`APPLE_PASSWORD` for upload. |
+| `APPLE_API_KEY` | App Store Connect | `.p8` contents of a Team key with the App Manager role. Notarises the Mac app, provisions the iOS app and uploads to TestFlight. |
 | `APPLE_API_KEY_ID` | App Store Connect | Key id; CI writes the key as `AuthKey_<id>.p8`. |
 | `APPLE_API_ISSUER` | App Store Connect | Issuer UUID. |
+| `APPLE_ID` | macOS/iOS | Fallback to the API key: Apple account for notarisation and TestFlight upload. |
+| `APPLE_PASSWORD` | macOS/iOS | App-specific password for that account. |
 | `ANDROID_KEYSTORE_BASE64` | Android | Base64 of the upload keystore. |
 | `ANDROID_KEYSTORE_PASSWORD` | Android | Keystore password. |
 | `ANDROID_KEY_ALIAS` | Android | Upload key alias. |
@@ -382,7 +389,8 @@ unsigned desktop bundles and compiles the iOS simulator app.
 
 Optional non-secret release environment values, set inline in the workflow when
 needed: `REIN_PLAY_TRACK` (default `internal`), `REIN_PLAY_RELEASE_STATUS`
-(default `completed`), `REIN_TESTFLIGHT_GROUPS` (comma-separated beta groups) and
+(the repository variable of that name; default `completed`, and it must be
+`draft` until Play has reviewed the app once), `REIN_TESTFLIGHT_GROUPS` (comma-separated beta groups) and
 `REIN_TESTFLIGHT_CHANGELOG`.
 
 `scripts/mobile-android.sh build-release` reads `ANDROID_KEYSTORE_PATH` (not
@@ -407,10 +415,16 @@ builds stay unsigned. `WINDOWS_TIMESTAMP_URL` overrides the timestamp server.
 
 ### macOS
 
-`tauri-action` uses `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
-`APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`, `APPLE_ID`/`APPLE_PASSWORD` or the
-`APPLE_API_*` triple to sign and notarise each architecture's bundle in its own
-job. Without them the DMGs are ad-hoc/unsigned and Gatekeeper warns.
+Each architecture's bundle is signed with the Developer ID certificate and
+notarised in its own job. The workflow exports the `MACOS_*` secrets under the
+`APPLE_CERTIFICATE*`/`APPLE_SIGNING_IDENTITY` names `tauri-action` reads, writes
+the API key to `AuthKey_<id>.p8` and sets `APPLE_API_KEY` (the key id),
+`APPLE_API_ISSUER` and `APPLE_API_KEY_PATH`, which is what Tauri notarises
+with. A job with a certificate but no notarisation credentials fails, because
+Gatekeeper refuses a signed but unnotarised app just like an unsigned one.
+Without a certificate the DMGs are unsigned, the release run warns, and a
+downloaded app opens only after
+`xattr -dr com.apple.quarantine /Applications/rein.app`.
 
 ### Android
 
@@ -427,7 +441,13 @@ artifact is collected. It is skipped when `PLAY_STORE_JSON_KEY` is empty.
 ### iOS
 
 `packaging/fastlane/ios` lane `beta` uploads `REIN_IPA_PATH` to TestFlight and
-is skipped unless the Apple signing secrets exist. The job always builds the
+is skipped unless `IOS_CERTIFICATE`, `IOS_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID`
+and the three `APPLE_API_*` secrets all exist. Tauri imports the Apple
+Distribution certificate from `IOS_CERTIFICATE*`, and the API key lets
+xcodebuild create the provisioning profiles for the app and the extension
+(automatic signing); the App IDs `dev.rein.app` and
+`dev.rein.app.notifications` and the App Store Connect app record must exist
+first. The job always builds the
 simulator target, which compiles `apps/mobile/native/ios` (the Swift Keychain
 plugin) through `apps/mobile/src-tauri/build.rs`. After `tauri ios init` it runs
 `scripts/mobile-ios-notifications.sh`, which adds the Notification Service
