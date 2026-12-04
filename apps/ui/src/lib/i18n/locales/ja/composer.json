@@ -172,5 +172,20 @@
       "send": "キュー内のメッセージを送信できませんでした。",
       "steer": "キュー内のメッセージをステアできませんでした。"
     }
+  },
+  "picker": {
+    "providers": "Harness",
+    "favorites": "お気に入り",
+    "searchFavorites": "お気に入りのモデルを検索",
+    "searchProvider": "{{provider}} のモデルを検索",
+    "noFavorites": "モデルにスターを付けるとここに表示されます。最初の 9 件にはショートカットがあります。",
+    "reasoning": "推論",
+    "noReasoning": "このモデルには推論レベルがありません。",
+    "standard": "標準",
+    "star": "{{model}} をお気に入りに追加",
+    "unstar": "{{model}} をお気に入りから削除",
+    "starShort": "お気に入りに追加",
+    "unstarShort": "お気に入りから削除",
+    "noFavoritesHere": "ここにはまだお気に入りがありません。"
   }
 }

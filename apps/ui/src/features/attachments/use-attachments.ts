@@ -53,6 +53,26 @@ export type AttachmentDrafts = {
 /** Drafts survive thread switches and reconnects; uploads keep running. */
 const draftsByThread = new Map<string, DraftTask[]>();
 let taskCounter = 0;
+/** Mounted trays, told when a tray is emptied from outside (see `clearAttachmentDrafts`). */
+const trayListeners = new Set<() => void>();
+
+/**
+ * Empties every tray whose key `match` accepts, mounted or not: a new-thread
+ * draft's trays when it closes, or the one a finished start sent.
+ */
+export function clearAttachmentDrafts(match: (key: string) => boolean): void {
+  let changed = false;
+  for (const [key, tasks] of draftsByThread) {
+    if (!match(key)) continue;
+    for (const task of tasks) {
+      task.uploader.cancel();
+      if (task.previewUrl) URL.revokeObjectURL(task.previewUrl);
+    }
+    draftsByThread.delete(key);
+    changed = true;
+  }
+  if (changed) for (const listener of trayListeners) listener();
+}
 
 function isActive(snapshot: UploadSnapshot): boolean {
   return (
@@ -78,6 +98,22 @@ export function useAttachmentDrafts(
   const inputRef = useRef<HTMLInputElement | null>(null);
   const tasks = draftsByThread.get(threadId) ?? [];
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  useEffect(() => {
+    trayListeners.add(refresh);
+    return () => {
+      trayListeners.delete(refresh);
+    };
+  }, [refresh]);
+  // A native picker can answer after its tray is gone (the draft closed, or
+  // moved to another host or project): its files then belong nowhere.
+  const liveKey = useRef<string | null>(threadId);
+  liveKey.current = threadId;
+  useEffect(
+    () => () => {
+      liveKey.current = null;
+    },
+    [],
+  );
 
   const setTasks = useCallback(
     (next: DraftTask[] | ((current: DraftTask[]) => DraftTask[])) => {
@@ -144,8 +180,10 @@ export function useAttachmentDrafts(
 
   const openPicker = useCallback(() => {
     if (!options.enabled) return;
+    const pickedFor = threadId;
     void pickWithDesktop()
       .then((files) => {
+        if (liveKey.current !== pickedFor) return;
         if (files === null) inputRef.current?.click();
         else if (files.length > 0) addFiles(files);
       })
@@ -154,7 +192,7 @@ export function useAttachmentDrafts(
         // the dependable path in every webview.
         inputRef.current?.click();
       });
-  }, [addFiles, options.enabled]);
+  }, [addFiles, options.enabled, threadId]);
 
   const onInputChange = useCallback(
     (files: FileList | null) => {

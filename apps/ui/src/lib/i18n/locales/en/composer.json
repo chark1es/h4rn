@@ -175,5 +175,20 @@
       "send": "Couldn’t send the queued message.",
       "steer": "Couldn’t steer the queued message."
     }
+  },
+  "picker": {
+    "providers": "Harnesses",
+    "favorites": "Favorites",
+    "searchFavorites": "Search favorite models",
+    "searchProvider": "Search {{provider}} models",
+    "noFavorites": "Star a model to keep it here. The first nine get a shortcut.",
+    "reasoning": "Reasoning",
+    "noReasoning": "This model has no reasoning levels.",
+    "standard": "Standard",
+    "star": "Add {{model}} to favorites",
+    "unstar": "Remove {{model}} from favorites",
+    "starShort": "Add to favorites",
+    "unstarShort": "Remove from favorites",
+    "noFavoritesHere": "No favorites here yet."
   }
 }

@@ -554,9 +554,13 @@ export function closeShortcuts(): void {
  * thread already ran in), or a chat, which has no project and gets its own
  * new folder on the host.
  */
-export type NewThreadTarget =
+export type NewThreadTarget = (
   | { host: string; workspace: string; chat?: false }
-  | { host: string; workspace?: undefined; chat: true };
+  | { host: string; workspace?: undefined; chat: true }
+) & {
+  /** The start screen opened it by itself; the person did not choose it. */
+  auto?: true;
+};
 
 /** Whether two new-thread drafts are for the same host and project (or both chats). */
 function sameNewThreadTarget(a: NewThreadTarget | null, b: NewThreadTarget | null): boolean {
@@ -1021,6 +1025,8 @@ export function startConnection(): void {
           route,
           selectedThreadId: route.kind === "thread" ? route.threadId : state.ui.selectedThreadId,
           pendingRouteFocus: true,
+          // Back and Forward leave a draft as navigating does (its text stays saved).
+          newThreadOpen: false,
           layout: { ...state.ui.layout, view },
         },
       });

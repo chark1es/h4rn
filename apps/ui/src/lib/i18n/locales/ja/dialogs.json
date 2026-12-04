@@ -94,10 +94,6 @@
     "changeProjectNamed": "プロジェクトを変更（{{name}}）",
     "chooseProject": "プロジェクトを選択",
     "chooseFirst": "先にプロジェクトを選択してください。",
-    "chooseLede": "開始するプロジェクトを選択してください。",
-    "chatHeading": "チャットを開始",
-    "chatLede": "プロジェクトなし。エージェントは専用の新しい空のフォルダーで作業します。",
-    "lede": "{{host}} の {{path}} で作業します。",
     "chatPlaceholder": "何でも聞いてください。画像の貼り付けやドロップもできます。",
     "composer": "新しいスレッドのメッセージ",
     "fetching": "リモートを取得中…",
@@ -130,6 +126,11 @@
       "current": "現在",
       "onHost": "{{host}} の {{path}}",
       "choose": "選択"
+    },
+    "hero": {
+      "chat": "何に取り組みましょうか？",
+      "project": "<project>{{name}}</project> で何を作りますか？",
+      "withoutProject": "またはプロジェクトなしで開始"
     }
   },
   "git": {

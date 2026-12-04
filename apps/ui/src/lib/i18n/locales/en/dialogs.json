@@ -96,10 +96,6 @@
     "changeProjectNamed": "Change project ({{name}})",
     "chooseProject": "Choose a project",
     "chooseFirst": "Choose a project first.",
-    "chooseLede": "Choose a project to start in.",
-    "chatHeading": "Start a chat",
-    "chatLede": "No project. The agent works in a new, empty folder of its own.",
-    "lede": "Works in {{path}} on {{host}}.",
     "chatPlaceholder": "Ask anything. Paste or drop images too.",
     "composer": "New thread message",
     "fetching": "Fetching the remote…",
@@ -132,6 +128,11 @@
       "current": "Current",
       "onHost": "{{path}} on {{host}}",
       "choose": "Choose"
+    },
+    "hero": {
+      "chat": "What should we work on?",
+      "project": "What should we build in <project>{{name}}</project>?",
+      "withoutProject": "or start without a project"
     }
   },
   "git": {
