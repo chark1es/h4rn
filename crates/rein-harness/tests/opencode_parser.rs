@@ -59,7 +59,8 @@ fn basic_turn_emits_session_text_and_usage() {
             _ => None,
         })
         .expect("usage event");
-    assert_eq!(usage.input_tokens, 8_232);
+    // Uncached input plus cache reads: rein's input counts cached input.
+    assert_eq!(usage.input_tokens, 8_232 + 256);
     assert_eq!(usage.output_tokens, 4);
     assert_eq!(usage.cached_input_tokens, 256);
     assert_eq!(usage.cost_micros, 0);
@@ -127,7 +128,7 @@ fn shell_tool_calls_report_state_summary_and_output() {
             assert_eq!(*status, TurnStatus::Completed);
             // The turn sums both model steps, not the cumulative session
             // snapshot in `session.usage.updated`.
-            assert_eq!(usage.input_tokens, 8_398);
+            assert_eq!(usage.input_tokens, 8_398 + 8_704);
             assert_eq!(usage.output_tokens, 52);
             assert_eq!(usage.cached_input_tokens, 8_704);
             assert_eq!(usage.duration_ms, 2_761);
@@ -188,7 +189,9 @@ fn permission_requests_become_approval_hands() {
     match events.last() {
         Some(HarnessEvent::TurnCompleted { status, usage }) => {
             assert_eq!(*status, TurnStatus::Completed);
-            assert_eq!(usage.input_tokens, 150);
+            // 43 + 107 uncached, plus 8,576 cache reads in each step.
+            assert_eq!(usage.input_tokens, 150 + 17_152);
+            assert_eq!(usage.cached_input_tokens, 17_152);
             assert_eq!(usage.output_tokens, 54);
         }
         other => panic!("expected a completed turn, got {other:?}"),
@@ -315,6 +318,28 @@ fn bare_json_and_sse_lines_are_both_accepted() {
 
     assert!(parser.push_line(": heartbeat").is_empty());
     assert!(parser.push_line("").is_empty());
+}
+
+#[test]
+fn cache_writes_are_counted_in_input_and_reported_on_their_own() {
+    let mut parser = OpenCodeParser::new();
+    parser.push_line(
+        r#"{"id":"evt_1","created":1000,"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"msg_1","delta":"a"}}"#,
+    );
+    let events = parser.push_line(
+        r#"{"id":"evt_2","created":1001,"type":"session.step.ended","data":{"sessionID":"ses_1","assistantMessageID":"msg_1","finish":"stop","tokens":{"input":10,"output":5,"reasoning":0,"cache":{"read":200,"write":40}},"cost":0}}"#,
+    );
+    let usage = events
+        .iter()
+        .find_map(|event| match event {
+            HarnessEvent::Usage { usage } => Some(usage.clone()),
+            HarnessEvent::TurnCompleted { usage, .. } => Some(usage.clone()),
+            _ => None,
+        })
+        .expect("usage");
+    assert_eq!(usage.input_tokens, 250);
+    assert_eq!(usage.cached_input_tokens, 200);
+    assert_eq!(usage.cache_write_tokens, 40);
 }
 
 #[test]

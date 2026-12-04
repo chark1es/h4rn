@@ -552,6 +552,50 @@ impl AccountLimitsInterval {
     }
 }
 
+/// A price the person set for one model, in millionths of a US dollar per
+/// million tokens (so `3_000_000` is $3 per million).
+///
+/// It replaces both the built-in price table and a harness-reported cost for
+/// that model, for past turns as well as new ones. A cache rate left unset
+/// costs what plain input costs; `0` makes those tokens free.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ModelPriceOverride {
+    /// Uncached input (prompt) tokens.
+    #[ts(type = "number")]
+    pub input_per_million: u64,
+    /// Output tokens, reasoning included.
+    #[ts(type = "number")]
+    pub output_per_million: u64,
+    /// Input read from the provider's cache; the input rate when unset.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub cache_read_per_million: Option<u64>,
+    /// Input written to the provider's cache; the input rate when unset.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub cache_write_per_million: Option<u64>,
+}
+
+/// One model the Usage page can set a price for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UsagePriceModel {
+    /// Model id exactly as the ledger records it.
+    pub model: String,
+    /// What the built-in table charges for it, when it knows the model.
+    pub builtin: Option<ModelPriceOverride>,
+}
+
+/// This machine's custom model prices.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UsagePrices {
+    /// Custom prices, keyed by model id.
+    pub overrides: std::collections::BTreeMap<String, ModelPriceOverride>,
+    /// Models that ran here or have a custom price, sorted by id.
+    pub models: Vec<UsagePriceModel>,
+    /// Whether this connection may change the prices (it holds `admin`).
+    pub editable: bool,
+}
+
 /// This machine's account-limit settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AccountLimitsSettings {

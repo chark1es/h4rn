@@ -17,6 +17,12 @@ output_tokens: number,
  */
 cached_input_tokens: number, 
 /**
+ * Input tokens written to the provider's cache, already counted in
+ * `input_tokens`. Providers bill them at their own rate. Omitted (zero)
+ * by a harness that does not report them and by older peers.
+ */
+cache_write_tokens?: number, 
+/**
  * Cost in millionths of a US dollar, to avoid floating-point drift.
  */
 cost_micros: number, 

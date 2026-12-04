@@ -21,6 +21,7 @@ import { ChangeSetCard } from "@/features/changes/ChangeSetCard";
 import type { PlanStep, ThreadSummary } from "@/gen";
 import { useSmoothText } from "@/hooks/use-smooth-text";
 import { agentStateIsActive, glyphForAgentState } from "@/lib/agent";
+import { useShowToolCalls } from "@/lib/chatSettings";
 import { harnessLabel, harnessSeed } from "@/lib/entities";
 import { forkableTurn } from "@/lib/fork";
 import { absoluteTime } from "@/lib/format";
@@ -32,13 +33,14 @@ import type {
   MessageItem,
   PlanItem,
   StreamTurn,
+  ToolItem,
   TurnItem,
 } from "@/lib/store/projection";
 import { localizeThreadError } from "@/lib/threadErrors";
 import { stoppedNotice } from "@/lib/turn";
 import { cn } from "@/lib/utils";
 import { Markdown } from "./Markdown";
-import { ToolCard } from "./ToolCard";
+import { ToolCard, ToolGroup } from "./ToolCard";
 
 function AssistantMessage({ item, streaming }: { item: MessageItem; streaming: boolean }) {
   const text = useSmoothText(item.text, streaming);
@@ -285,6 +287,7 @@ export function TurnBlock({
   staleAt?: number | null;
 }) {
   const { t } = useTranslation("thread");
+  const showToolCalls = useShowToolCalls();
   const userItems = turn.items.filter(
     (item): item is MessageItem => item.kind === "message" && item.role === "user",
   );
@@ -351,24 +354,30 @@ export function TurnBlock({
   }
 
   const content: ReactNode[] = [];
-  let toolGroup: TurnItem[] = [];
+  let toolGroup: ToolItem[] = [];
   const flushTools = () => {
     if (toolGroup.length === 0) return;
     const group = toolGroup;
     toolGroup = [];
     content.push(
-      <div className="q-tools" key={`tools:${group[0]?.itemId ?? content.length}`}>
-        {group.map((item) =>
-          item.kind === "tool" ? <ToolCard key={item.itemId} toolCall={item.toolCall} /> : null,
-        )}
-      </div>,
+      <ToolGroup
+        key={`tools:${group[0]?.itemId ?? content.length}`}
+        calls={group.map((item) => item.toolCall)}
+      />,
     );
   };
   for (const item of turn.items) {
     if (item.kind === "tool") {
-      toolGroup.push(item);
+      // Hidden calls leave the agent's messages next to each other; the live
+      // line still names the tool that is running.
+      if (showToolCalls) toolGroup.push(item);
       continue;
     }
+    // An approval renders nothing here (it has its own card), and neither
+    // does a reply with no words (a blank line a harness sent between two
+    // tool calls), so neither splits one run of calls into two folds.
+    if (item.kind === "approval") continue;
+    if (item.kind === "message" && item.role === "assistant" && item.text.trim() === "") continue;
     flushTools();
     content.push(
       item.kind === "message" && item.role === "user" ? (

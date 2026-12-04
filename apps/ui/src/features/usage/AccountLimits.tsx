@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 
 import {
   alsoOnText,
+  blockingWindows,
   formatPercent,
   limitTone,
   machineName,
@@ -385,7 +386,13 @@ function Account({
       {account.windows.length > 0 && !disabled ? (
         <div className="q-lw-list">
           {account.windows.map((window) => (
-            <WindowRow key={window.id} window={window} provider={account.provider} now={now} />
+            <WindowRow
+              key={window.id}
+              window={window}
+              provider={account.provider}
+              blockedBy={blockingWindows(window, account.windows, account.provider)}
+              now={now}
+            />
           ))}
         </div>
       ) : (
@@ -554,31 +561,54 @@ function AccountNote({ account, name }: { account: AccountLimit; name: string })
 function WindowRow({
   window,
   provider,
+  blockedBy,
   now,
 }: {
   window: LimitWindow;
   provider: string;
+  /** Used-up account-wide windows that leave this one nothing to spend. */
+  blockedBy: LimitWindow[];
   now: number;
 }) {
   const { t } = useTranslation("usage");
   const name = windowName(window, provider);
-  const remaining = windowRemainingPercent(window);
+  // A blocked window has nothing usable left whatever its own meter says, and
+  // opens again only once the limit holding it resets (the later of the two).
+  const blocked = blockedBy.length > 0;
+  const remaining = blocked ? 0 : windowRemainingPercent(window);
   const tone = limitTone(remaining);
-  const amount = windowAmountLeft(window);
+  const amount = blocked ? null : windowAmountLeft(window);
   const left =
     amount ??
     (remaining === null
       ? "—"
       : t("accountLimits.percentLeft", { percent: formatPercent(remaining) }));
-  const countdown = resetCountdown(window.resets_at, now);
-  const reset = window.resets_at
+  // A blocker with no reset time leaves the window's reopening unknown.
+  const resetsAt = blockedBy.some((blocker) => !blocker.resets_at)
+    ? null
+    : blockedBy.reduce(
+        (latest: string | null, blocker) => laterReset(latest, blocker.resets_at),
+        window.resets_at,
+      );
+  const countdown = resetCountdown(resetsAt, now);
+  const reset = resetsAt
     ? countdown
       ? t("accountLimits.resetsIn", { countdown })
       : t("accountLimits.resetsNow")
     : null;
-  const summary = countdown
-    ? t("accountLimits.meterResets", { window: name, left, countdown })
-    : t("accountLimits.meter", { window: name, left });
+  const blockedNote = blocked
+    ? t("accountLimits.blockedBy", {
+        window: formatList(blockedBy.map((blocker) => windowName(blocker, provider))),
+      })
+    : null;
+  const summary = [
+    countdown
+      ? t("accountLimits.meterResets", { window: name, left, countdown })
+      : t("accountLimits.meter", { window: name, left }),
+    blockedNote,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <div className="q-lw">
@@ -592,9 +622,15 @@ function WindowRow({
           <i style={{ width: `${remaining}%` }} />
         </div>
       )}
-      <span className={cn("q-lw-v", tone && `q-${tone}`)}>{left}</span>
-      {reset && window.resets_at ? (
-        <Tip label={absoluteDateTime(window.resets_at)} type="description">
+      {blockedNote ? (
+        <Tip label={blockedNote} type="description">
+          <span className={cn("q-lw-v", tone && `q-${tone}`)}>{left}</span>
+        </Tip>
+      ) : (
+        <span className={cn("q-lw-v", tone && `q-${tone}`)}>{left}</span>
+      )}
+      {reset && resetsAt ? (
+        <Tip label={absoluteDateTime(resetsAt)} type="description">
           <span className="q-lw-r">{reset}</span>
         </Tip>
       ) : (
@@ -602,6 +638,13 @@ function WindowRow({
       )}
     </div>
   );
+}
+
+/** The later of two reset times; a missing one leaves the other. */
+function laterReset(own: string | null, other: string | null): string | null {
+  if (!own) return other;
+  if (!other) return own;
+  return Date.parse(other) > Date.parse(own) ? other : own;
 }
 
 function AccountLimitsSkeleton({ phone }: { phone: boolean }) {

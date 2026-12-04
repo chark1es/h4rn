@@ -7,11 +7,14 @@ import type {
   FailoverOptions,
   LimitStatus,
   LimitsReport,
+  ModelPriceOverride,
   ProtoError,
   Resets,
   ThreadId,
+  ThreadSummary,
   Usage,
   UsageBucket,
+  UsagePrices,
   UsageRange,
   UsageReport,
   UsageScope,
@@ -23,6 +26,7 @@ import {
   applyResumeSchedule,
   getState as getAppState,
   getClient,
+  onAppEvent,
   onClientChange,
 } from "@/lib/store/appStore";
 
@@ -83,6 +87,13 @@ export type UsageState = {
   /** The daemon predates account limits (`hello.account_limits`); nothing is asked. */
   accountLimitsUnsupported: boolean;
   live: Record<ThreadId, LiveUsage>;
+  /** Custom model prices, as the daemon last said. */
+  prices: UsagePrices | null;
+  pricesLoading: boolean;
+  pricesSaving: boolean;
+  pricesError: ProtoError | null;
+  /** The daemon predates custom prices (`hello.usage_prices`). */
+  pricesUnsupported: boolean;
   pending: Record<ThreadId, "cancel" | "resume" | "failover" | undefined>;
   /** What each limit-hit thread could fail over to, as the daemon last said. */
   failover: Record<ThreadId, FailoverOptions | undefined>;
@@ -140,6 +151,11 @@ function initialState(): UsageState {
     accountLimitsSettingsEditable: true,
     accountLimitsUnsupported: false,
     live: {},
+    prices: null,
+    pricesLoading: false,
+    pricesSaving: false,
+    pricesError: null,
+    pricesUnsupported: false,
     pending: {},
     failover: {},
     actionError: null,
@@ -154,7 +170,15 @@ type Listener = () => void;
 let state = initialState();
 const listeners = new Set<Listener>();
 let reportRequest = 0;
+/** A background read was asked for while a foreground one was in flight. */
+let reportAgainAfterLoad = false;
 let accountLimitsRequest = 0;
+/** Moves on with every limits read; an older answer is dropped. */
+let limitsRequest = 0;
+/** Moves on with every price read and save; an older answer is dropped. */
+let pricesRequest = 0;
+/** Price saves sent and not yet answered. */
+let savesInFlight = 0;
 /**
  * Moves on whenever the transport client is replaced (a machine switch,
  * sign-in or pairing): an answer to a request made through an older client
@@ -184,6 +208,10 @@ let reconnectedSinceReport = false;
 function forgetAccountLimits(): void {
   clientGeneration += 1;
   accountLimitsRequest += 1;
+  // A limits read still in flight belongs to the machine left behind, and so
+  // does a save: its late answer is ignored, so it must not hold "Saving…".
+  limitsRequest += 1;
+  savesInFlight = 0;
   configRevision = 0;
   reconnectedSinceReport = false;
   patch({
@@ -196,18 +224,68 @@ function forgetAccountLimits(): void {
     accountLimitsSettingsError: null,
     accountLimitsSettingsEditable: true,
     accountLimitsUnsupported: false,
+    // Prices belong to the machine, so another one's are read afresh too.
+    prices: null,
+    pricesLoading: false,
+    pricesSaving: false,
+    pricesError: null,
+    pricesUnsupported: false,
   });
 }
 
 /** How many Usage pages are on screen; a proxy edit re-reads the Limits view only while one is. */
 let usagePagesOpen = 0;
 
+/**
+ * How often an open Activity view reads its report again even when no turn
+ * finished here: proxy rows land on their own minute-by-minute schedule, and
+ * a "today" range keeps moving.
+ */
+export const LIVE_REFRESH_MS = 30_000;
+/** Turns finishing together (a subagent fan-out) cost one read, not several. */
+const LIVE_REFRESH_DEBOUNCE_MS = 400;
+let liveTimer: ReturnType<typeof setInterval> | null = null;
+let liveDebounce: ReturnType<typeof setTimeout> | null = null;
+
 /** Marks the Usage page as on screen; call the returned function when it leaves. */
 export function usagePageOpened(): () => void {
   usagePagesOpen += 1;
+  if (usagePagesOpen === 1) {
+    liveTimer = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      refreshOpenReport();
+    }, LIVE_REFRESH_MS);
+  }
   return () => {
     usagePagesOpen -= 1;
+    if (usagePagesOpen === 0) {
+      if (liveTimer) clearInterval(liveTimer);
+      if (liveDebounce) clearTimeout(liveDebounce);
+      liveTimer = null;
+      liveDebounce = null;
+    }
   };
+}
+
+/**
+ * Reads the Activity report again without the page's loading state, so the
+ * numbers move in place: the refresh button does not spin and a failed read
+ * keeps the report already on screen.
+ */
+function refreshOpenReport(): void {
+  if (usagePagesOpen === 0 || state.query.view !== "activity") return;
+  void loadUsage({ quiet: true });
+}
+
+/** A turn finished: its ledger row is written by now (ADR-024), so read again. */
+function scheduleLiveRefresh(): void {
+  if (usagePagesOpen === 0) return;
+  if (liveDebounce) clearTimeout(liveDebounce);
+  liveDebounce = setTimeout(() => {
+    liveDebounce = null;
+    refreshOpenReport();
+    void loadLimits({ quiet: true });
+  }, LIVE_REFRESH_DEBOUNCE_MS);
 }
 
 /** The daemon caches a read for about a minute; asking sooner returns the same report. */
@@ -271,9 +349,63 @@ export function totalsValue(
   return totals.input_tokens + totals.output_tokens;
 }
 
-export async function loadUsage(): Promise<void> {
+/** What turns running right now have used so far, within a report's scope. */
+export type RunningTotals = { input: number; output: number; cost: number; count: number };
+
+/**
+ * Adds up the live ticks of turns still running that the report would count.
+ *
+ * A tick counts only while its turn is the thread's running one: once the
+ * turn ends its row is in the report (read again then), and counting the tick
+ * too would add it twice. The report counts a turn by when it started, so a
+ * turn that started before the range (yesterday, for Today) is left out.
+ */
+export function runningTotals(
+  threads: Record<string, ThreadSummary | undefined>,
+  live: Record<ThreadId, LiveUsage>,
+  report: Pick<UsageReport, "scope" | "scope_id" | "range">,
+): RunningTotals {
+  const running: RunningTotals = { input: 0, output: 0, cost: 0, count: 0 };
+  // The report's own scope and range, not the picker's: a read that failed
+  // leaves an older report on screen, and only its turns may be added to it.
+  const since = report.range.since;
+  const from = since ? Date.parse(since) : null;
+  for (const tick of Object.values(live)) {
+    const thread = threads[tick.thread_id];
+    if (!thread?.active_turn_id) continue;
+    if (tick.run_id !== null && tick.run_id !== thread.active_turn_id) continue;
+    if (from !== null && Date.parse(tick.at) - tick.elapsed_ms < from) continue;
+    const scope = report.scope;
+    const scopeId = report.scope_id;
+    const inScope =
+      scope === "global" ||
+      (scope === "thread" &&
+        (thread.thread_id === scopeId || thread.parent_thread_id === scopeId)) ||
+      (scope === "workspace" && thread.workspace_path === scopeId) ||
+      (scope === "machine" && thread.host === scopeId);
+    if (!inScope) continue;
+    running.input += tick.usage.input_tokens;
+    running.output += tick.usage.output_tokens;
+    running.cost += tick.usage.cost_micros;
+    running.count += 1;
+  }
+  return running;
+}
+
+export async function loadUsage(options: { quiet?: boolean } = {}): Promise<void> {
+  // A foreground read (the first load, a new range or scope) owns the
+  // loading state, and a background one would only cancel it. Its rows may
+  // predate what asked for this read (a turn that just finished), so one more
+  // read follows it.
+  if (options.quiet === true && state.reportLoading) {
+    reportAgainAfterLoad = true;
+    return;
+  }
+  // With no report yet there is nothing to keep on screen, so the read shows
+  // its loading state like any first load.
+  const quiet = options.quiet === true && state.report !== null;
   const request = ++reportRequest;
-  patch({ reportLoading: true, reportError: null });
+  if (!quiet) patch({ reportLoading: true, reportError: null });
   const query = state.query;
   try {
     const response = await getClient().request({
@@ -295,18 +427,97 @@ export async function loadUsage(): Promise<void> {
     });
   } catch (error) {
     if (request !== reportRequest) return;
-    patch({ reportLoading: false, reportError: toProtoError(error) });
+    // A background read that fails leaves the report on screen as it was.
+    if (!quiet) patch({ reportLoading: false, reportError: toProtoError(error) });
+  }
+  if (request === reportRequest && reportAgainAfterLoad) {
+    reportAgainAfterLoad = false;
+    void loadUsage({ quiet: true });
   }
 }
 
-export async function loadLimits(): Promise<void> {
-  patch({ limitsLoading: true, limitsError: null });
+export async function loadLimits(options: { quiet?: boolean } = {}): Promise<void> {
+  const quiet = options.quiet === true && state.limits !== null;
+  // As with the report, a background read leaves a foreground one alone.
+  if (quiet && state.limitsLoading) return;
+  const request = ++limitsRequest;
+  const generation = clientGeneration;
+  if (!quiet) patch({ limitsLoading: true, limitsError: null });
   try {
     const response = await getClient().request({ type: "get_limits" });
-    if (response.type !== "limits") return;
+    if (
+      generation !== clientGeneration ||
+      request !== limitsRequest ||
+      response.type !== "limits"
+    ) {
+      return;
+    }
     patch({ limits: response.report, limitsLoading: false, limitsError: null });
   } catch (error) {
+    if (generation !== clientGeneration || request !== limitsRequest || quiet) return;
     patch({ limitsLoading: false, limitsError: toProtoError(error) });
+  }
+}
+
+/** Reads this machine's custom model prices. */
+export async function loadPrices(): Promise<void> {
+  const generation = clientGeneration;
+  const request = ++pricesRequest;
+  patch({ pricesLoading: true, pricesError: null });
+  try {
+    const response = await getClient().request({ type: "get_usage_prices" });
+    if (
+      generation !== clientGeneration ||
+      request !== pricesRequest ||
+      response.type !== "usage_prices"
+    ) {
+      return;
+    }
+    patch({ prices: response.prices, pricesLoading: false, pricesUnsupported: false });
+  } catch (error) {
+    if (generation !== clientGeneration || request !== pricesRequest) return;
+    const proto = toProtoError(error);
+    patch({
+      pricesLoading: false,
+      pricesError: proto,
+      pricesUnsupported: clientSource(proto)?.kind === "usagePricesUnsupported",
+    });
+  }
+}
+
+/**
+ * Saves price changes: a model to its new price, or to `null` to go back to
+ * the built-in one. On success the report is read again, since a price also
+ * reprices past turns. Returns whether the save went through.
+ */
+export async function savePrices(
+  changes: Record<string, ModelPriceOverride | null>,
+): Promise<boolean> {
+  const generation = clientGeneration;
+  // A read still in flight began before this save; its answer is older.
+  const request = ++pricesRequest;
+  // Saving stays shown until the last of overlapping saves answers.
+  savesInFlight += 1;
+  patch({ pricesSaving: true, pricesError: null, pricesLoading: false });
+  const settle = (extra: Partial<UsageState> = {}) => {
+    // A save sent to the machine left behind no longer counts: the switch
+    // already reset the count for the new one.
+    if (generation !== clientGeneration) return;
+    savesInFlight = Math.max(0, savesInFlight - 1);
+    patch({ pricesSaving: savesInFlight > 0, ...extra });
+  };
+  try {
+    const response = await getClient().request({ type: "set_usage_prices", changes });
+    if (generation !== clientGeneration || response.type !== "usage_prices") {
+      settle();
+      return false;
+    }
+    settle(request === pricesRequest ? { prices: response.prices } : {});
+    void loadUsage({ quiet: true });
+    return true;
+  } catch (error) {
+    settle({ pricesError: toProtoError(error) });
+    return false;
   }
 }
 
@@ -670,6 +881,13 @@ export function startUsageWatch(): void {
     patch({ accountLimitsLoadedAt: null });
     rereadOpenLimits();
   });
+  // A finished turn has written its ledger row before the event arrives, so
+  // an open Activity view reads its report again and moves with the threads.
+  // A replayed completion is history the report already holds.
+  onAppEvent((envelope) => {
+    if (envelope.replayed) return;
+    if (envelope.event.type === "turn_completed") scheduleLiveRefresh();
+  });
   onUsageFrame((event) => {
     if (event.type === "usage_tick") {
       setState({
@@ -714,8 +932,17 @@ export function startUsageWatch(): void {
 
 export function resetUsageStoreForTests(): void {
   state = initialState();
+  if (liveTimer) clearInterval(liveTimer);
+  if (liveDebounce) clearTimeout(liveDebounce);
+  liveTimer = null;
+  liveDebounce = null;
+  usagePagesOpen = 0;
   reportRequest += 1;
+  reportAgainAfterLoad = false;
   accountLimitsRequest += 1;
+  limitsRequest += 1;
+  pricesRequest += 1;
+  savesInFlight = 0;
   configRevision = 0;
   reconnectedSinceReport = false;
   for (const listener of listeners) listener();

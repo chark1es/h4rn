@@ -67,6 +67,7 @@
   "stats": {
     "tokens": "トークン",
     "tokensIn": "入力 {{tokens}}",
+    "running_other": "{{count, number}} 件のターンが実行中",
     "cost": "コスト",
     "estimate": "推定",
     "throughput": "スループット",
@@ -93,7 +94,47 @@
     "tps": "tok/s",
     "ttft": "TTFT",
     "runs": "実行回数",
-    "active": "アクティブ"
+    "active": "アクティブ",
+    "customPrice": "カスタム価格"
+  },
+  "prices": {
+    "open": "価格",
+    "title": "モデルの価格",
+    "description": "100 万トークンあたりの米ドル。カスタム価格は、そのモデルの組み込み価格とハーネスが報告するコストの代わりに使われます。実行済みのターンにも適用されます。",
+    "model": "モデル",
+    "modelId": "モデル ID",
+    "newModel": "新しいモデル",
+    "field": {
+      "input_per_million": "入力",
+      "output_per_million": "出力",
+      "cache_read_per_million": "キャッシュ読み取り",
+      "cache_write_per_million": "キャッシュ書き込み"
+    },
+    "inputRate": "入力と同じ",
+    "fieldFor": "{{model}} の{{field}}価格",
+    "actions": "操作",
+    "empty": "カスタム価格はまだありません。モデルを追加して設定してください。",
+    "readOnly": "このデバイスでは価格を表示できますが、変更はできません。",
+    "removed": "保存すると組み込み価格に戻ります",
+    "add": "モデルを追加",
+    "hint": "キャッシュ料金を空欄にすると入力と同じ料金になります。無料にするには 0 を入力します。",
+    "discardRow": "{{model}} の新しい行を削除",
+    "discardRowShort": "行を削除",
+    "undoReset": "{{model}} のカスタム価格を維持",
+    "undoResetShort": "カスタム価格を維持",
+    "reset": "{{model}} を組み込み価格に戻す",
+    "resetShort": "組み込み価格を使う",
+    "editFor": "{{model}} の価格を設定",
+    "cancel": "キャンセル",
+    "close": "閉じる",
+    "save": "価格を保存",
+    "saving": "保存中…",
+    "error": {
+      "model": "モデル ID を入力してください。",
+      "duplicate": "このモデルにはすでに価格があります。",
+      "required": "入力と出力の価格は必須です。",
+      "number": "0〜100,000 の価格を入力してください。"
+    }
   },
   "activeIdle": {
     "title": "アクティブとアイドル",
@@ -145,6 +186,7 @@
       "error": "上限を読み取れませんでした"
     },
     "coolingUntil": "{{time}} までクールダウン中",
+    "blockedBy": "{{window}} の上限に達したため、リセットされるまで使えません",
     "disabled": "無効",
     "resetCredits_other": "リセットクレジット {{count, number}} 件",
     "observed": "{{when}}の時点",

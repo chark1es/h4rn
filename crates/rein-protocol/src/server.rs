@@ -213,6 +213,13 @@ pub enum ResponseBody {
         #[serde(default)]
         #[ts(as = "Option<bool>", optional)]
         account_limits: bool,
+        /// Whether the daemon answers `GetUsagePrices` and `SetUsagePrices`.
+        ///
+        /// Omitted (`false`) by a daemon that predates custom prices, for the
+        /// same reason as `account_limits`.
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        usage_prices: bool,
     },
     /// Host list.
     Hosts {
@@ -824,6 +831,11 @@ pub enum ResponseBody {
         #[serde(default = "editable_by_default")]
         #[ts(as = "Option<bool>", optional)]
         editable: bool,
+    },
+    /// This machine's custom model prices.
+    UsagePrices {
+        /// Prices and the models they can apply to.
+        prices: crate::usage::UsagePrices,
     },
     /// Persisted schedules and limit history.
     Resets {

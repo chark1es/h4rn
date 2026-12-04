@@ -42,6 +42,12 @@ const ACCOUNT_LIMIT_REQUESTS: ReadonlySet<ClientRequest["type"]> = new Set([
   "set_account_limits_settings",
 ]);
 
+/** Requests only a daemon that reports `hello.usage_prices` understands. */
+const USAGE_PRICE_REQUESTS: ReadonlySet<ClientRequest["type"]> = new Set([
+  "get_usage_prices",
+  "set_usage_prices",
+]);
+
 type ResponseOfRest<T extends ClientRequest["type"]> = T extends "hello" | "list_harness_models"
   ? Extract<ResponseBody, { type: T extends "hello" ? "hello" : "harness_models" }>
   : T extends "subscribe"
@@ -414,13 +420,15 @@ export type ResponseOf<T extends ClientRequest["type"]> = T extends "list_worktr
             ? Extract<ResponseBody, { type: "rewind_settings" }>
             : T extends "get_account_limits_settings" | "set_account_limits_settings"
               ? Extract<ResponseBody, { type: "account_limits_settings" }>
-              : T extends "get_agent_alert_settings" | "set_agent_alert_settings"
-                ? Extract<ResponseBody, { type: "agent_alert_settings" }>
-                : T extends "get_thread_lifecycle_settings" | "set_thread_lifecycle_settings"
-                  ? Extract<ResponseBody, { type: "thread_lifecycle_settings" }>
-                  : T extends "terminal_shells"
-                    ? Extract<ResponseBody, { type: "terminal_shells" }>
-                    : ResponseOfRest<T>;
+              : T extends "get_usage_prices" | "set_usage_prices"
+                ? Extract<ResponseBody, { type: "usage_prices" }>
+                : T extends "get_agent_alert_settings" | "set_agent_alert_settings"
+                  ? Extract<ResponseBody, { type: "agent_alert_settings" }>
+                  : T extends "get_thread_lifecycle_settings" | "set_thread_lifecycle_settings"
+                    ? Extract<ResponseBody, { type: "thread_lifecycle_settings" }>
+                    : T extends "terminal_shells"
+                      ? Extract<ResponseBody, { type: "terminal_shells" }>
+                      : ResponseOfRest<T>;
 
 /**
  * Events that carry no durable position: `seq` is the daemon's current
@@ -614,6 +622,8 @@ export class ReinClient {
    * out the timeout.
    */
   private accountLimitsSupported = false;
+  /** Whether the daemon keeps custom model prices (`hello.usage_prices`). */
+  private usagePricesSupported = false;
   private snapshot: ConnectionSnapshot;
   private readonly transportFactory: (context: {
     url: string;
@@ -767,6 +777,9 @@ export class ReinClient {
     await this.untilHandshaken(timeoutMs);
     if (ACCOUNT_LIMIT_REQUESTS.has(body.type) && !this.accountLimitsSupported) {
       throw new ReinRequestError(clientProto("unsupported", "accountLimitsUnsupported"));
+    }
+    if (USAGE_PRICE_REQUESTS.has(body.type) && !this.usagePricesSupported) {
+      throw new ReinRequestError(clientProto("unsupported", "usagePricesUnsupported"));
     }
     try {
       return await this.dispatch(body, { timeoutMs: Math.max(1, deadline - Date.now()) });
@@ -945,6 +958,7 @@ export class ReinClient {
         throw new ReinRequestError(clientProto("internal", "helloUnexpected"));
       }
       this.accountLimitsSupported = hello.account_limits ?? false;
+      this.usagePricesSupported = hello.usage_prices ?? false;
 
       const reconnected = this.everReady;
       this.everReady = true;

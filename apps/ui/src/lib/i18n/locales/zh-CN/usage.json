@@ -67,6 +67,7 @@
   "stats": {
     "tokens": "Token",
     "tokensIn": "输入 {{tokens}}",
+    "running_other": "{{count, number}} 个回合运行中",
     "cost": "费用",
     "estimate": "估算",
     "throughput": "吞吐量",
@@ -93,7 +94,47 @@
     "tps": "tok/s",
     "ttft": "TTFT",
     "runs": "运行次数",
-    "active": "活跃"
+    "active": "活跃",
+    "customPrice": "自定义价格"
+  },
+  "prices": {
+    "open": "价格",
+    "title": "模型价格",
+    "description": "每百万 token 的美元价格。自定义价格会替代该模型的内置价格和 harness 报告的费用，已经运行的回合也会按它计算。",
+    "model": "模型",
+    "modelId": "模型 ID",
+    "newModel": "新模型",
+    "field": {
+      "input_per_million": "输入",
+      "output_per_million": "输出",
+      "cache_read_per_million": "缓存读取",
+      "cache_write_per_million": "缓存写入"
+    },
+    "inputRate": "同输入价格",
+    "fieldFor": "{{model}} 的{{field}}价格",
+    "actions": "操作",
+    "empty": "还没有自定义价格。添加一个模型来设置价格。",
+    "readOnly": "此设备可以查看价格，但不能修改。",
+    "removed": "保存后恢复为内置价格",
+    "add": "添加模型",
+    "hint": "缓存价格留空时按输入价格计算。输入 0 表示免费。",
+    "discardRow": "移除 {{model}} 的新行",
+    "discardRowShort": "移除行",
+    "undoReset": "保留 {{model}} 的自定义价格",
+    "undoResetShort": "保留自定义价格",
+    "reset": "将 {{model}} 恢复为内置价格",
+    "resetShort": "使用内置价格",
+    "editFor": "为 {{model}} 设置价格",
+    "cancel": "取消",
+    "close": "关闭",
+    "save": "保存价格",
+    "saving": "正在保存…",
+    "error": {
+      "model": "请输入模型 ID。",
+      "duplicate": "该模型已有价格。",
+      "required": "输入和输出价格为必填项。",
+      "number": "请输入 0 到 100,000 之间的价格。"
+    }
   },
   "activeIdle": {
     "title": "活跃与空闲",
@@ -145,6 +186,7 @@
       "error": "无法读取限额"
     },
     "coolingUntil": "冷却中，{{time}} 结束",
+    "blockedBy": "已达到{{window}}上限，在重置前无剩余额度",
     "disabled": "已停用",
     "resetCredits_other": "{{count, number}} 次重置额度",
     "observed": "截至 {{when}}",

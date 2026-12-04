@@ -125,7 +125,9 @@ describe("harness versions store", () => {
 
   it("moves on from a harness whose update was refused", async () => {
     request
-      .mockRejectedValueOnce(new ReinRequestError({ code: "conflict", message: "Busy.", hint: null }))
+      .mockRejectedValueOnce(
+        new ReinRequestError({ code: "conflict", message: "Busy.", hint: null }),
+      )
       .mockResolvedValue({ type: "ack" });
     const all = updateAllHarnesses(["codex", "opencode"]);
     await vi.waitFor(() => expect(getHarnessState().updating.opencode).toBe(true));

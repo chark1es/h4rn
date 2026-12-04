@@ -719,6 +719,10 @@ impl OpenCodeParser {
             .turn_usage
             .cached_input_tokens
             .saturating_add(usage.cached_input_tokens);
+        self.turn_usage.cache_write_tokens = self
+            .turn_usage
+            .cache_write_tokens
+            .saturating_add(usage.cache_write_tokens);
         self.turn_usage.cost_micros = self
             .turn_usage
             .cost_micros
@@ -866,10 +870,17 @@ fn complete_tool_call(
 
 fn step_usage(data: &Value, duration_ms: u64) -> Usage {
     let tokens = &data["tokens"];
+    // OpenCode's `input` is the uncached part only; rein's input counts cached
+    // input too, and its cache reads and writes are priced at their own rates.
+    let cache_read = u64_field(&tokens["cache"], "read");
+    let cache_write = u64_field(&tokens["cache"], "write");
     Usage {
-        input_tokens: u64_field(tokens, "input"),
+        input_tokens: u64_field(tokens, "input")
+            .saturating_add(cache_read)
+            .saturating_add(cache_write),
         output_tokens: u64_field(tokens, "output"),
-        cached_input_tokens: u64_field(&tokens["cache"], "read"),
+        cached_input_tokens: cache_read,
+        cache_write_tokens: cache_write,
         cost_micros: cost_micros(&data["cost"]),
         duration_ms,
         ..Usage::default()
@@ -878,10 +889,17 @@ fn step_usage(data: &Value, duration_ms: u64) -> Usage {
 
 fn session_usage(data: &Value, duration_ms: u64) -> Usage {
     let tokens = &data["tokens"];
+    // OpenCode's `input` is the uncached part only; rein's input counts cached
+    // input too, and its cache reads and writes are priced at their own rates.
+    let cache_read = u64_field(&tokens["cache"], "read");
+    let cache_write = u64_field(&tokens["cache"], "write");
     Usage {
-        input_tokens: u64_field(tokens, "input"),
+        input_tokens: u64_field(tokens, "input")
+            .saturating_add(cache_read)
+            .saturating_add(cache_write),
         output_tokens: u64_field(tokens, "output"),
-        cached_input_tokens: u64_field(&tokens["cache"], "read"),
+        cached_input_tokens: cache_read,
+        cache_write_tokens: cache_write,
         cost_micros: cost_micros(&data["cost"]),
         duration_ms,
         ..Usage::default()

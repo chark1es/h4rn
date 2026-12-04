@@ -5,6 +5,17 @@ All notable changes to rein are recorded here. The format follows
 
 ## Unreleased
 
+### Added
+
+- **Custom model prices that account for caching.** Usage → Activity has a Prices button (or click
+  a model's cost) where you set dollars per million tokens for input and output, and optionally for
+  cache reads and cache writes, like T3 Code: a blank cache rate costs the input rate and 0 is free.
+  A custom price beats the built-in table and the cost a harness reports, applies to past turns as
+  well as new ones, and the model is tagged "custom price". Clear it to go back to the built-in
+  price. Reading prices needs read access; changing them needs admin.
+- **Hide tool calls.** Settings → Chat → Show tool calls. Turned off, a thread shows only what the
+  agent says.
+
 ### Changed
 
 - **The desktop and phone apps always sign in with `rein://callback`.** The desktop app no longer
@@ -16,6 +27,22 @@ All notable changes to rein are recorded here. The format follows
   usable while the browser is open, so an abandoned sign-in tab no longer locks it. Self-hosters:
   the provider and `REIN_CONNECT_OIDC_PROVIDERS` need `rein://callback` for the apps; keep
   `http://127.0.0.1:47812/auth/callback` listed until desktop apps up to 2.0.0 have updated.
+
+### Fixed
+
+- **Tool calls no longer bury the conversation.** A run of calls folds under one line ("3 tool calls
+  · Read 2 · Search") that sits between the messages it came between, instead of every call piling
+  up below the latest message. Clicking a call opens its input and output in a modal. Text the
+  agent writes after a call is its own message, so sentences no longer run together.
+- **The composer footer counts tokens, cost and speed while a turn runs**, instead of showing
+  "0 tokens — est. — tok/s".
+- **Usage updates live.** The Activity and Limits pages refresh when a turn finishes and every 30
+  seconds while open, and the running turn's tokens and cost are added to the totals.
+- **The By harness table names each harness**, sorts largest first and shows each row's share.
+- **A spent weekly limit shows the shorter windows as spent too.** When Weekly has 0% left, the
+  5-hour window shows 0% left with the weekly reset time, and says why.
+- **Cache writes are counted** for Claude Code, ACP agents and OpenCode, and OpenCode's input
+  tokens now include its cached tokens like every other harness.
 
 ## 2.0.0 — 2026-12-03
 

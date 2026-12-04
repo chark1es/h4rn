@@ -1362,22 +1362,46 @@ impl Inner {
             usage: snapshot.summary.usage.clone(),
             ..SubagentResult::default()
         };
-        for event in snapshot.events {
-            if let Event::ItemCompleted {
-                item:
-                    Item::Message {
-                        role: MessageRole::Assistant,
-                        text,
-                        ..
-                    },
-                ..
-            } = event.event
-                && !text.trim().is_empty()
-            {
-                result.text = text;
-            }
-        }
+        result.text = latest_reply(snapshot.events.into_iter().map(|event| event.event));
         result
+    }
+}
+
+/// A child's answer: everything its latest replying turn said.
+///
+/// A turn's text is split into one message per stretch between tool calls, so
+/// the parts are joined in order rather than the last one kept.
+fn latest_reply(events: impl IntoIterator<Item = Event>) -> String {
+    let mut turn = None;
+    let mut parts: Vec<String> = Vec::new();
+    for event in events {
+        if let Event::ItemCompleted {
+            turn_id,
+            item:
+                Item::Message {
+                    role: MessageRole::Assistant,
+                    text,
+                    ..
+                },
+            ..
+        } = event
+            && !text.trim().is_empty()
+        {
+            if turn.as_ref() != Some(&turn_id) {
+                turn = Some(turn_id);
+                parts.clear();
+            }
+            parts.push(text);
+        }
+    }
+    match parts.len() {
+        0 => String::new(),
+        1 => parts.remove(0),
+        _ => parts
+            .iter()
+            .map(|part| part.trim())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
     }
 }
 
@@ -1520,6 +1544,34 @@ fn child_model(requested: Option<String>, parent: &str, same_harness: bool) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_answer_is_its_whole_latest_turn_in_order() {
+        let thread_id = ThreadId::new("th_child");
+        let said = |turn: &str, text: &str| Event::ItemCompleted {
+            thread_id: thread_id.clone(),
+            turn_id: rein_protocol::TurnId::new(turn),
+            item: Item::Message {
+                item_id: format!("{turn}:{text}"),
+                role: MessageRole::Assistant,
+                text: text.into(),
+                attachments: Vec::new(),
+            },
+            at: None,
+        };
+        let events = vec![
+            said("turn_1", "an older answer"),
+            said("turn_2", "Found the bug in parse().\n"),
+            said("turn_2", "  "),
+            said("turn_2", "Fixed it; the tests pass."),
+        ];
+        assert_eq!(
+            latest_reply(events),
+            "Found the bug in parse().\n\nFixed it; the tests pass."
+        );
+        assert_eq!(latest_reply(vec![said("turn_1", "only one")]), "only one");
+        assert_eq!(latest_reply(Vec::new()), "");
+    }
 
     /// A child routed through CLIProxyAPI names the key it runs on, and
     /// shares the parent's credential only on the parent's harness.

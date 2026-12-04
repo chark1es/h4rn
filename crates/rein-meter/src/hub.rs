@@ -8,10 +8,12 @@
 use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
+
 use rein_protocol::{
-    AutoResumePolicy, HarnessKind, LimitSource, LimitsReport, Resets, ResumeFailover,
-    ResumeSchedule, ResumeState, RuntimeMode, ThreadId, UsageGroupBy, UsageProvenance, UsageReport,
-    UsageScope, UsageStreamEvent,
+    AutoResumePolicy, HarnessKind, LimitSource, LimitsReport, ModelPriceOverride, Resets,
+    ResumeFailover, ResumeSchedule, ResumeState, RuntimeMode, ThreadId, UsageGroupBy,
+    UsagePriceModel, UsagePrices, UsageProvenance, UsageReport, UsageScope, UsageStreamEvent,
 };
 use tokio::sync::broadcast;
 
@@ -55,9 +57,34 @@ pub struct MeterHub {
     inner: Arc<Inner>,
 }
 
+/// The longest model id a custom price may name.
+pub const MAX_PRICE_MODEL_LEN: usize = 256;
+
+/// The highest rate a custom price may set: $100,000 per million tokens, in
+/// millionths of a dollar. Far above any real price, and low enough that a
+/// turn's cost cannot overflow.
+pub const MAX_PRICE_PER_MILLION: u64 = 100_000_000_000;
+
+/// Why a set of custom prices was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum PriceError {
+    /// A model id or a rate was out of range; nothing was saved.
+    #[error("{0}")]
+    Invalid(String),
+    /// The ledger could not save them.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
 struct Inner {
     store: MeterStore,
-    prices: PriceTable,
+    /// The built-in table with the person's prices on top.
+    prices: RwLock<PriceTable>,
+    /// Serializes saves, so the table in memory is always the one last stored.
+    saving: tokio::sync::Mutex<()>,
+    /// Held by a caller across a save and the work that follows it (the
+    /// daemon's thread-cost update), so two such operations never interleave.
+    repricing: tokio::sync::Mutex<()>,
     policy: RwLock<AutoResumePolicy>,
     events: broadcast::Sender<UsageStreamEvent>,
 }
@@ -76,11 +103,14 @@ impl MeterHub {
     /// Wraps an existing store.
     pub async fn with_store(store: MeterStore) -> Result<Self, StoreError> {
         let _ = store.all_rows().await?;
+        let overrides = store.price_overrides().await?;
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         Ok(Self {
             inner: Arc::new(Inner {
                 store,
-                prices: PriceTable::builtin(),
+                prices: RwLock::new(PriceTable::builtin().with_custom(&overrides)),
+                saving: tokio::sync::Mutex::new(()),
+                repricing: tokio::sync::Mutex::new(()),
                 policy: RwLock::new(AutoResumePolicy::default()),
                 events,
             }),
@@ -92,9 +122,89 @@ impl MeterHub {
         &self.inner.store
     }
 
-    /// The price table.
-    pub fn prices(&self) -> &PriceTable {
-        &self.inner.prices
+    /// The price table in force, the person's prices included.
+    pub fn prices(&self) -> PriceTable {
+        self.inner
+            .prices
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// The person's prices and the models they can set one for.
+    pub async fn usage_prices(&self, editable: bool) -> Result<UsagePrices, StoreError> {
+        let overrides = self.inner.store.price_overrides().await?;
+        let prices = self.prices();
+        let mut models: Vec<String> = self.inner.store.models().await?;
+        models.extend(overrides.keys().cloned());
+        models.sort();
+        models.dedup();
+        Ok(UsagePrices {
+            models: models
+                .into_iter()
+                .map(|model| UsagePriceModel {
+                    builtin: prices
+                        .builtin_price(&model)
+                        .map(|price| price.to_override()),
+                    model,
+                })
+                .collect(),
+            overrides,
+            editable,
+        })
+    }
+
+    /// Sets or clears custom prices; models not named keep theirs.
+    ///
+    /// The whole set is checked before anything is saved, and the new prices
+    /// apply to the next turn and to every report from now on.
+    pub async fn set_usage_prices(
+        &self,
+        changes: BTreeMap<String, Option<ModelPriceOverride>>,
+    ) -> Result<UsagePrices, PriceError> {
+        let mut clean = BTreeMap::new();
+        for (model, price) in changes {
+            let model = model.trim().to_owned();
+            if model.is_empty() {
+                return Err(PriceError::Invalid(
+                    "a custom price needs a model id".into(),
+                ));
+            }
+            if model.chars().count() > MAX_PRICE_MODEL_LEN {
+                return Err(PriceError::Invalid(format!(
+                    "a model id can be at most {MAX_PRICE_MODEL_LEN} characters"
+                )));
+            }
+            if let Some(price) = &price {
+                let rates = [
+                    Some(price.input_per_million),
+                    Some(price.output_per_million),
+                    price.cache_read_per_million,
+                    price.cache_write_per_million,
+                ];
+                if rates
+                    .into_iter()
+                    .flatten()
+                    .any(|rate| rate > MAX_PRICE_PER_MILLION)
+                {
+                    return Err(PriceError::Invalid(format!(
+                        "the price for {model} is more than $100,000 per million tokens"
+                    )));
+                }
+            }
+            clean.insert(model, price);
+        }
+        let saving = self.inner.saving.lock().await;
+        self.inner.store.set_price_overrides(&clean).await?;
+        let overrides = self.inner.store.price_overrides().await?;
+        *self
+            .inner
+            .prices
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            PriceTable::builtin().with_custom(&overrides);
+        drop(saving);
+        Ok(self.usage_prices(true).await?)
     }
 
     /// The policy currently in force.
@@ -169,9 +279,11 @@ impl MeterHub {
             tokens_out: turn.usage.output_tokens,
             tokens_cached_read: turn.usage.cached_input_tokens,
             tokens_cached_creation: turn.cached_creation_tokens,
-            cost_micros: turn.cost_micros,
-            cost_source: turn.cost_source,
-            price_table: turn.price_table.clone(),
+            // The baseline, not a custom price: reports apply the person's
+            // current prices when they are read (see `reprice`).
+            cost_micros: turn.baseline.cost_micros,
+            cost_source: turn.baseline.source,
+            price_table: turn.baseline.price_table.clone(),
             ttft_ms: turn.ttft_ms,
             tps: turn.tps,
             generation_ms: turn.generation_ms,
@@ -367,6 +479,48 @@ impl MeterHub {
         })
     }
 
+    /// Waits for, then holds, the price-change lock: a save and the work
+    /// that follows it run under one guard. [`Self::set_usage_prices`] does
+    /// not take it, so a caller may hold it across the save.
+    pub async fn repricing(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.inner.repricing.lock().await
+    }
+
+    /// Models whose price changed and whose threads still show the old cost.
+    pub async fn pending_reprice(&self) -> Result<std::collections::BTreeSet<String>, StoreError> {
+        self.inner.store.pending_reprice().await
+    }
+
+    /// Marks these models' threads as showing the new cost.
+    pub async fn clear_pending_reprice(
+        &self,
+        models: &std::collections::BTreeSet<String>,
+    ) -> Result<(), StoreError> {
+        self.inner.store.clear_pending_reprice(models).await
+    }
+
+    /// Threads whose cost a change to these models' prices moves.
+    pub async fn threads_using_models(
+        &self,
+        models: &std::collections::BTreeSet<String>,
+    ) -> Result<Vec<String>, StoreError> {
+        self.inner.store.threads_using_models(models).await
+    }
+
+    /// What one thread's own turns cost at today's prices (its subagents'
+    /// turns are theirs), the same figure a thread-scoped report shows.
+    pub async fn thread_cost(&self, thread_id: &str) -> Result<u64, StoreError> {
+        let filter = UsageFilter {
+            thread_id: Some(thread_id.to_owned()),
+            ..UsageFilter::default()
+        };
+        let mut rows = self.inner.store.rows(&filter).await?;
+        reprice(&mut rows, &self.prices());
+        Ok(crate::report::counted_rows(&rows)
+            .iter()
+            .fold(0_u64, |sum, row| sum.saturating_add(row.cost_micros)))
+    }
+
     /// Builds a usage report from the local ledger.
     pub async fn report(&self, query: ReportQuery) -> Result<UsageReport, StoreError> {
         let filter = UsageFilter {
@@ -383,7 +537,8 @@ impl MeterHub {
                 .then(|| query.scope_id.clone())
                 .flatten(),
         };
-        let rows = self.inner.store.rows(&filter).await?;
+        let mut rows = self.inner.store.rows(&filter).await?;
+        reprice(&mut rows, &self.prices());
         Ok(build_report(&rows, &query))
     }
 
@@ -420,6 +575,46 @@ impl MeterHub {
             limit: None,
             source: LimitSource::Harness,
         }
+    }
+}
+
+/// Prices every row of a model that has a custom price at that price.
+///
+/// The ledger keeps what each turn cost without custom prices (the harness's
+/// figure or the built-in table); a price set later still answers "what did
+/// this cost me", so reports apply it to past turns too. Rows of other models
+/// keep their stored cost.
+fn reprice(rows: &mut [UsageRow], prices: &PriceTable) {
+    let builtin = prices.without_custom();
+    for row in rows {
+        let Some(model) = row.model.as_deref() else {
+            continue;
+        };
+        let custom = prices.custom_price(model).is_some();
+        // A row an earlier build stored at a custom price that has since been
+        // taken away goes back to the built-in price.
+        let stale = !custom && row.price_table.as_deref() == Some(crate::CUSTOM_PRICE_TABLE);
+        if !custom && !stale {
+            continue;
+        }
+        // A proxy call's report names only its output; price it on the same
+        // input estimate it was stored with.
+        let input = if row.source == UsageProvenance::ProxyReported && row.tokens_in == 0 {
+            row.tokens_out.saturating_mul(crate::PROXY_INPUT_PER_OUTPUT)
+        } else {
+            row.tokens_in
+        };
+        let table = if custom { prices } else { &builtin };
+        let estimate = table.estimate(
+            model,
+            input,
+            row.tokens_out,
+            row.tokens_cached_read,
+            row.tokens_cached_creation,
+        );
+        row.cost_micros = estimate.cost_micros;
+        row.cost_source = estimate.source;
+        row.price_table = estimate.price_table;
     }
 }
 
@@ -599,7 +794,7 @@ mod tests {
                 let turn = meter.finish(
                     at(start + 10),
                     rein_protocol::TurnStatus::Completed,
-                    hub.prices(),
+                    &hub.prices(),
                     "claude-sonnet-5",
                 );
                 let mut context = context.clone();
@@ -647,5 +842,276 @@ mod tests {
         assert_eq!(limits.policy, AutoResumePolicy::default());
         let resets = hub.resets().await.expect("resets");
         assert_eq!(resets.history.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_custom_price_reprices_past_rows_and_survives_a_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("meter.db");
+        let hub = MeterHub::open(&path).await.expect("hub");
+        let mut meter = crate::TurnMeter::new(at(0));
+        meter.add_usage(&rein_protocol::Usage {
+            input_tokens: 1_000_000,
+            output_tokens: 100_000,
+            cached_input_tokens: 400_000,
+            // The harness reported its own cost.
+            cost_micros: 9_000_000,
+            ..rein_protocol::Usage::default()
+        });
+        let turn = meter.finish(
+            at(10),
+            rein_protocol::TurnStatus::Completed,
+            &hub.prices(),
+            "claude-sonnet-5-5",
+        );
+        hub.record_turn(
+            TurnContext {
+                model: Some("claude-sonnet-5-5".into()),
+                harness: Some("claude-code".into()),
+                ..TurnContext::default()
+            },
+            &turn,
+        )
+        .await
+        .expect("record");
+        let before = hub
+            .global_report(UsageGroupBy::Model)
+            .await
+            .expect("report");
+        assert_eq!(
+            before.totals.cost_micros, 9_000_000,
+            "the reported cost first"
+        );
+
+        let mut changes = BTreeMap::new();
+        changes.insert(
+            " claude-sonnet-5-5 ".to_owned(),
+            Some(ModelPriceOverride {
+                input_per_million: 2_000_000,
+                output_per_million: 10_000_000,
+                cache_read_per_million: Some(500_000),
+                cache_write_per_million: None,
+            }),
+        );
+        let saved = hub.set_usage_prices(changes).await.expect("save");
+        assert!(
+            saved.overrides.contains_key("claude-sonnet-5-5"),
+            "the id is trimmed"
+        );
+        assert!(
+            saved
+                .models
+                .iter()
+                .any(|model| model.model == "claude-sonnet-5-5" && model.builtin.is_some()),
+            "the editor sees the built-in price as a hint"
+        );
+        // 600k plain * $2/M + 100k out * $10/M + 400k read * $0.50/M = 1.2 + 1 + 0.2.
+        let after = hub
+            .global_report(UsageGroupBy::Model)
+            .await
+            .expect("report");
+        assert_eq!(after.totals.cost_micros, 2_400_000, "the custom price wins");
+
+        let reopened = MeterHub::open(&path).await.expect("reopen");
+        assert!(
+            reopened
+                .prices()
+                .custom_price("claude-sonnet-5-5")
+                .is_some()
+        );
+        let mut clear = BTreeMap::new();
+        clear.insert("claude-sonnet-5-5".to_owned(), None);
+        let cleared = reopened.set_usage_prices(clear).await.expect("clear");
+        assert!(cleared.overrides.is_empty());
+        let restored = reopened
+            .global_report(UsageGroupBy::Model)
+            .await
+            .expect("report");
+        assert_eq!(
+            restored.totals.cost_micros, 9_000_000,
+            "the stored cost again"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_price_out_of_range_saves_nothing() {
+        let hub = MeterHub::in_memory().await.expect("hub");
+        let mut changes = BTreeMap::new();
+        changes.insert(
+            "a".to_owned(),
+            Some(ModelPriceOverride {
+                input_per_million: 1,
+                output_per_million: 1,
+                ..ModelPriceOverride::default()
+            }),
+        );
+        changes.insert(
+            "b".to_owned(),
+            Some(ModelPriceOverride {
+                input_per_million: MAX_PRICE_PER_MILLION + 1,
+                output_per_million: 1,
+                ..ModelPriceOverride::default()
+            }),
+        );
+        assert!(matches!(
+            hub.set_usage_prices(changes).await,
+            Err(PriceError::Invalid(_))
+        ));
+        let mut blank = BTreeMap::new();
+        blank.insert("  ".to_owned(), None);
+        assert!(matches!(
+            hub.set_usage_prices(blank).await,
+            Err(PriceError::Invalid(_))
+        ));
+        assert!(
+            hub.usage_prices(true)
+                .await
+                .expect("prices")
+                .overrides
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_recorded_under_a_custom_price_gets_its_own_cost_back_on_reset() {
+        let hub = MeterHub::in_memory().await.expect("hub");
+        let mut free = BTreeMap::new();
+        free.insert(
+            "claude-sonnet-5-5".to_owned(),
+            Some(ModelPriceOverride::default()),
+        );
+        hub.set_usage_prices(free).await.expect("save");
+        let mut meter = crate::TurnMeter::new(at(0));
+        meter.add_usage(&rein_protocol::Usage {
+            input_tokens: 1_000,
+            output_tokens: 100,
+            cost_micros: 7_000,
+            ..rein_protocol::Usage::default()
+        });
+        let turn = meter.finish(
+            at(10),
+            rein_protocol::TurnStatus::Completed,
+            &hub.prices(),
+            "claude-sonnet-5-5",
+        );
+        assert_eq!(
+            turn.cost_micros, 0,
+            "the custom price is what the thread shows"
+        );
+        assert_eq!(
+            turn.baseline.cost_micros, 7_000,
+            "the harness's figure is kept"
+        );
+        hub.record_turn(
+            TurnContext {
+                model: Some("claude-sonnet-5-5".into()),
+                ..TurnContext::default()
+            },
+            &turn,
+        )
+        .await
+        .expect("record");
+        let priced = hub
+            .global_report(UsageGroupBy::Model)
+            .await
+            .expect("report");
+        assert_eq!(priced.totals.cost_micros, 0);
+
+        let mut reset = BTreeMap::new();
+        reset.insert("claude-sonnet-5-5".to_owned(), None);
+        hub.set_usage_prices(reset).await.expect("reset");
+        let restored = hub
+            .global_report(UsageGroupBy::Model)
+            .await
+            .expect("report");
+        assert_eq!(restored.totals.cost_micros, 7_000);
+    }
+
+    fn sample_proxy_row() -> UsageRow {
+        UsageRow {
+            row_id: "proxy_sample".into(),
+            thread_id: None,
+            parent_thread_id: None,
+            run_id: None,
+            workspace: None,
+            machine: Some("atlas".into()),
+            account: None,
+            harness: None,
+            model: None,
+            provider: None,
+            credential: None,
+            source: UsageProvenance::ProxyReported,
+            correlation_id: Some("call_1".into()),
+            tokens_in: 0,
+            tokens_out: 0,
+            tokens_cached_read: 0,
+            tokens_cached_creation: 0,
+            cost_micros: 0,
+            cost_source: rein_protocol::CostSource::Unknown,
+            price_table: None,
+            ttft_ms: None,
+            tps: None,
+            generation_ms: 0,
+            wall_ms: 0,
+            started_at: at(0),
+            completed_at: at(1),
+            ts: at(1),
+            raw: None,
+            deduped: false,
+            synced: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_proxy_row_is_repriced_on_the_input_it_was_stored_with() {
+        let hub = MeterHub::in_memory().await.expect("hub");
+        let mut row = sample_proxy_row();
+        row.model = Some("team/model-x".into());
+        row.tokens_in = 0;
+        row.tokens_out = 1_000_000;
+        hub.record_proxy_row(row).await.expect("row");
+        let mut changes = BTreeMap::new();
+        changes.insert(
+            "team/model-x".to_owned(),
+            Some(ModelPriceOverride {
+                input_per_million: 1_000_000,
+                output_per_million: 0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
+            }),
+        );
+        hub.set_usage_prices(changes).await.expect("save");
+        let report = hub
+            .global_report(UsageGroupBy::Model)
+            .await
+            .expect("report");
+        // Three input tokens per output token, at $1 per million input.
+        assert_eq!(report.totals.cost_micros, 3_000_000);
+        assert_eq!(report.totals.input_tokens, 0, "the estimate is not a count");
+    }
+
+    #[test]
+    fn cache_writes_a_harness_reports_are_priced_at_the_write_rate() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "m".to_owned(),
+            ModelPriceOverride {
+                input_per_million: 1_000_000,
+                output_per_million: 0,
+                cache_read_per_million: None,
+                cache_write_per_million: Some(0),
+            },
+        );
+        let prices = PriceTable::builtin().with_custom(&overrides);
+        let mut meter = crate::TurnMeter::new(at(0));
+        meter.add_usage(&rein_protocol::Usage {
+            input_tokens: 10_000,
+            cache_write_tokens: 4_000,
+            ..rein_protocol::Usage::default()
+        });
+        let turn = meter.finish(at(1), rein_protocol::TurnStatus::Completed, &prices, "m");
+        assert_eq!(turn.cached_creation_tokens, 4_000);
+        // Only the 6,000 uncached input tokens cost anything.
+        assert_eq!(turn.cost_micros, 6_000);
     }
 }

@@ -1,11 +1,10 @@
 import { type KeyboardEvent, type PointerEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { UsageBucketPoint, UsageReport } from "@/gen";
-import { harnessLabel } from "@/lib/entities";
 import { formatCost, formatTokens } from "@/lib/format";
 import { formatList } from "@/lib/i18n";
 
-import { axisMoney, bucketLabel, bucketTotal, seriesColor } from "./presentation";
+import { axisMoney, bucketLabel, bucketTotal, groupLabel, seriesColor } from "./presentation";
 import type { ChartMetric } from "./usageStore";
 
 /**
@@ -116,8 +115,7 @@ export function UsageLineChart({ report, metric }: { report: UsageReport; metric
   const [tipAt, setTipAt] = useState<Point>({ x: 0, y: 0 });
 
   const count = report.buckets.length;
-  const name = (key: string) =>
-    report.series_group_by === "harness" ? harnessLabel(key as never) : key;
+  const name = (key: string) => groupLabel(key, report.series_group_by);
   const format = (value: number) =>
     metric === "cost" ? formatCost(value * 1_000_000) : formatTokens(value);
   const series = report.series.map((entry, index) => {

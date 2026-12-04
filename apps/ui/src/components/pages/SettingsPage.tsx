@@ -62,8 +62,10 @@ import { WorktreeSettings } from "@/features/worktrees/WorktreeSettings";
 import {
   setFollowUpBehavior,
   setMultilineEnter,
+  setShowToolCalls,
   useFollowUpBehavior,
   useMultilineEnter,
+  useShowToolCalls,
 } from "@/lib/chatSettings";
 import {
   i18n,
@@ -356,6 +358,7 @@ function ChatForm() {
   const { t } = useTranslation(["settings", "common"]);
   const followUp = useFollowUpBehavior();
   const multiline = useMultilineEnter();
+  const showTools = useShowToolCalls();
   return (
     <div className="q-form">
       <h1>{t("chat.title")}</h1>
@@ -394,6 +397,24 @@ function ChatForm() {
               checked={multiline}
               label={t("chat.enterNewLine")}
               onChange={setMultilineEnter}
+            />
+          </div>
+        </div>
+      </div>
+      <div className="q-group">
+        <h2>{t("chat.toolCalls")}</h2>
+        <div className="q-field">
+          <div className="lab">
+            <div className="t">{t("chat.showToolCalls")}</div>
+            <div className="s">
+              {showTools ? t("chat.showToolCallsOn") : t("chat.showToolCallsOff")}
+            </div>
+          </div>
+          <div className="ctl">
+            <Toggle
+              checked={showTools}
+              label={t("chat.showToolCalls")}
+              onChange={setShowToolCalls}
             />
           </div>
         </div>

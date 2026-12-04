@@ -411,8 +411,177 @@ impl MeterStore {
         // column existed names no grant, so its resume runs as that build's did.
         self.ensure_column("meter_schedules", "grant_json", "TEXT")
             .await?;
+        // Prices the person set, one row per exact model id. Rates are
+        // millionths of a dollar per million tokens; a NULL cache rate costs
+        // what plain input costs.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS meter_price_overrides (
+                model             TEXT PRIMARY KEY,
+                input_per_million INTEGER NOT NULL,
+                output_per_million INTEGER NOT NULL,
+                cache_read_per_million INTEGER,
+                cache_write_per_million INTEGER,
+                updated_at        TEXT NOT NULL
+            )",
+        )
+        .execute(&self.pool)
+        .await?;
+        // Models whose new price the threads' own cost figures have not taken
+        // in yet. Written with the prices, cleared once every thread is done,
+        // so a daemon that stops in between finishes the work when it starts.
+        sqlx::query("CREATE TABLE IF NOT EXISTS meter_price_pending (model TEXT PRIMARY KEY)")
+            .execute(&self.pool)
+            .await?;
 
         Ok(())
+    }
+
+    /// Models whose price changed and whose threads still show the old cost.
+    pub async fn pending_reprice(&self) -> Result<std::collections::BTreeSet<String>, StoreError> {
+        let rows = sqlx::query("SELECT model FROM meter_price_pending")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| row.try_get::<String, _>("model").map_err(StoreError::from))
+            .collect()
+    }
+
+    /// Marks these models' threads as showing the new cost.
+    pub async fn clear_pending_reprice(
+        &self,
+        models: &std::collections::BTreeSet<String>,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        for model in models {
+            sqlx::query("DELETE FROM meter_price_pending WHERE model = ?")
+                .bind(model)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Every custom model price, by model id.
+    pub async fn price_overrides(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, rein_protocol::ModelPriceOverride>, StoreError>
+    {
+        let rows = sqlx::query("SELECT * FROM meter_price_overrides")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut prices = std::collections::BTreeMap::new();
+        for row in rows {
+            let rate = |column: &str| -> Result<u64, StoreError> {
+                let value: i64 = row.try_get(column)?;
+                u64::try_from(value)
+                    .map_err(|_| StoreError::Data(format!("negative price in {column}")))
+            };
+            let optional = |column: &str| -> Result<Option<u64>, StoreError> {
+                let value: Option<i64> = row.try_get(column)?;
+                value
+                    .map(|value| {
+                        u64::try_from(value)
+                            .map_err(|_| StoreError::Data(format!("negative price in {column}")))
+                    })
+                    .transpose()
+            };
+            prices.insert(
+                row.try_get::<String, _>("model")?,
+                rein_protocol::ModelPriceOverride {
+                    input_per_million: rate("input_per_million")?,
+                    output_per_million: rate("output_per_million")?,
+                    cache_read_per_million: optional("cache_read_per_million")?,
+                    cache_write_per_million: optional("cache_write_per_million")?,
+                },
+            );
+        }
+        Ok(prices)
+    }
+
+    /// Sets or clears custom prices in one transaction.
+    pub async fn set_price_overrides(
+        &self,
+        changes: &std::collections::BTreeMap<String, Option<rein_protocol::ModelPriceOverride>>,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let now = Utc::now().to_rfc3339();
+        for (model, price) in changes {
+            sqlx::query("INSERT OR IGNORE INTO meter_price_pending (model) VALUES (?)")
+                .bind(model)
+                .execute(&mut *transaction)
+                .await?;
+            match price {
+                Some(price) => {
+                    let rate = |value: u64| {
+                        i64::try_from(value)
+                            .map_err(|_| StoreError::Data("a price is too large".into()))
+                    };
+                    sqlx::query(
+                        "INSERT INTO meter_price_overrides
+                             (model, input_per_million, output_per_million,
+                              cache_read_per_million, cache_write_per_million, updated_at)
+                         VALUES (?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(model) DO UPDATE SET
+                             input_per_million = excluded.input_per_million,
+                             output_per_million = excluded.output_per_million,
+                             cache_read_per_million = excluded.cache_read_per_million,
+                             cache_write_per_million = excluded.cache_write_per_million,
+                             updated_at = excluded.updated_at",
+                    )
+                    .bind(model)
+                    .bind(rate(price.input_per_million)?)
+                    .bind(rate(price.output_per_million)?)
+                    .bind(price.cache_read_per_million.map(rate).transpose()?)
+                    .bind(price.cache_write_per_million.map(rate).transpose()?)
+                    .bind(&now)
+                    .execute(&mut *transaction)
+                    .await?;
+                }
+                None => {
+                    sqlx::query("DELETE FROM meter_price_overrides WHERE model = ?")
+                        .bind(model)
+                        .execute(&mut *transaction)
+                        .await?;
+                }
+            }
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Threads with at least one row for one of `models`, sorted.
+    pub async fn threads_using_models(
+        &self,
+        models: &std::collections::BTreeSet<String>,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut threads = std::collections::BTreeSet::new();
+        for model in models {
+            let rows = sqlx::query(
+                "SELECT DISTINCT thread_id FROM meter_usage
+                 WHERE model = ? AND thread_id IS NOT NULL",
+            )
+            .bind(model)
+            .fetch_all(&self.pool)
+            .await?;
+            for row in rows {
+                threads.insert(row.try_get::<String, _>("thread_id")?);
+            }
+        }
+        Ok(threads.into_iter().collect())
+    }
+
+    /// Every model id the ledger has a row for, sorted.
+    pub async fn models(&self) -> Result<Vec<String>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT model FROM meter_usage
+             WHERE model IS NOT NULL AND model != '' ORDER BY model",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| row.try_get::<String, _>("model").map_err(StoreError::from))
+            .collect()
     }
 
     /// Inserts a row, ignoring an exact retry by `row_id`.

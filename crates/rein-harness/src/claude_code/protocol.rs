@@ -386,6 +386,38 @@ impl ClaudeStreamParser {
                     && let Some(name) = block.get("name").and_then(Value::as_str)
                 {
                     self.state = state_for_tool(name);
+                    // Announce the call where it starts in the stream: text the
+                    // model writes after it then becomes a message of its own
+                    // below the call. The whole assistant frame fills in its
+                    // input later, as an update to this same call.
+                    if let Some(id) = block.get("id").and_then(Value::as_str)
+                        && !self.tool_calls.contains_key(id)
+                    {
+                        let started_at = Utc::now();
+                        let summary = tool_summary(name, None);
+                        self.tool_calls.insert(
+                            id.to_string(),
+                            ToolMeta {
+                                name: name.to_string(),
+                                summary: summary.clone(),
+                                input: None,
+                                started_at,
+                            },
+                        );
+                        events.push(HarnessEvent::ToolCall {
+                            tool_call: ToolCall {
+                                tool_call_id: id.to_string(),
+                                name: name.to_string(),
+                                status: ToolCallStatus::Running,
+                                summary,
+                                input: None,
+                                output: None,
+                                started_at,
+                                completed_at: None,
+                                stats: None,
+                            },
+                        });
+                    }
                 }
             }
             "content_block_delta" => {
@@ -482,7 +514,11 @@ impl ClaudeStreamParser {
                         .to_string();
                     let input = block.get("input").cloned();
                     let summary = tool_summary(&name, input.as_ref());
-                    let started_at = Utc::now();
+                    // A call the stream already announced keeps when it began.
+                    let started_at = self
+                        .tool_calls
+                        .get(tool_use_id)
+                        .map_or_else(Utc::now, |meta| meta.started_at);
 
                     for path in tool_paths(&name, input.as_ref()) {
                         if !self.touched.contains(&path) {
@@ -761,6 +797,7 @@ fn map_usage(raw: &UsageRaw, total_cost_usd: Option<f64>, duration_ms: u64) -> U
             .saturating_add(cache_creation),
         output_tokens: raw.output_tokens,
         cached_input_tokens: cache_read,
+        cache_write_tokens: cache_creation,
         cost_micros: cost_micros(total_cost_usd),
         duration_ms,
         ..Usage::default()
@@ -949,6 +986,60 @@ struct RateLimitInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_streamed_tool_block_is_announced_before_the_text_after_it() {
+        let mut parser = ClaudeStreamParser::default();
+        let stream = |event: &str| {
+            format!(
+                r#"{{"type":"stream_event","event":{event},"session_id":"s","parent_tool_use_id":null}}"#
+            )
+        };
+        let mut events = Vec::new();
+        events.extend(parser.push_line(&stream(r#"{"type":"message_start"}"#)));
+        events.extend(parser.push_line(&stream(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Looking."}}"#,
+        )));
+        events.extend(parser.push_line(&stream(
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"Read","input":{}}}"#,
+        )));
+        events.extend(parser.push_line(&stream(
+            r#"{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Reading it now."}}"#,
+        )));
+        events.extend(parser.push_line(
+            r#"{"type":"assistant","message":{"model":"claude","content":[{"type":"text","text":"Looking."},{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"/w/a.rs"}},{"type":"text","text":"Reading it now."}]},"session_id":"s","parent_tool_use_id":null}"#,
+        ));
+        let order: Vec<String> = events
+            .iter()
+            .filter_map(|event| match event {
+                HarnessEvent::TextDelta { text } => Some(format!("text {text}")),
+                HarnessEvent::ToolCall { tool_call } => Some(format!(
+                    "tool {} input={}",
+                    tool_call.tool_call_id,
+                    tool_call.input.is_some()
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                "text Looking.",
+                "tool toolu_1 input=false",
+                "text Reading it now.",
+                // The whole frame updates the same call with its input.
+                "tool toolu_1 input=true",
+            ]
+        );
+        let starts: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                HarnessEvent::ToolCall { tool_call } => Some(tool_call.started_at),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts[0], starts[1], "the update keeps when the call began");
+    }
 
     #[test]
     fn maps_tool_names_to_agent_states() {

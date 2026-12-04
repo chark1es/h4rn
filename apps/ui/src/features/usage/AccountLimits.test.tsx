@@ -310,6 +310,92 @@ describe("the Limits view", () => {
     expect(within(local).getByText("No plan limits — billed per use")).toBeTruthy();
   });
 
+  it("shows nothing left in the 5-hour window once the week is used up", async () => {
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...report,
+        sources: [
+          {
+            ...report.sources[0],
+            accounts: [
+              account({
+                id: "claude",
+                harness: "claude_code",
+                label: email("dev"),
+                windows: [
+                  limitWindow("five_hour", { used_percent: 0, window_minutes: 300 }),
+                  limitWindow("seven_day", {
+                    kind: "weekly",
+                    used_percent: 100,
+                    window_minutes: 10_080,
+                    resets_at: at(30 * HOUR),
+                  }),
+                  limitWindow("seven_day:fable", {
+                    kind: "weekly",
+                    label: "Fable",
+                    used_percent: 0,
+                    window_minutes: 10_080,
+                    resets_at: at(30 * HOUR),
+                  }),
+                ],
+              }),
+            ],
+          },
+        ],
+      },
+    };
+    await openLimits();
+    const local = section("This machine");
+    expect(within(local).queryByText("100% left")).toBeNull();
+    expect(within(local).getAllByText("0% left")).toHaveLength(3);
+    // The 5-hour window opens again when the week does, and says why.
+    expect(
+      within(local).getByRole("img", {
+        name: "5-hour: 0% left, resets in 1d 6h Weekly limit reached, so nothing is left until it resets",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("says nothing about a reset it cannot know for a blocked window", async () => {
+    mock.responses.get_account_limits = {
+      type: "account_limits",
+      report: {
+        ...report,
+        sources: [
+          {
+            ...report.sources[0],
+            accounts: [
+              account({
+                id: "claude",
+                harness: "claude_code",
+                label: email("dev"),
+                windows: [
+                  limitWindow("five_hour", {
+                    used_percent: 0,
+                    window_minutes: 300,
+                    resets_at: at(2 * HOUR),
+                  }),
+                  limitWindow("seven_day", {
+                    kind: "weekly",
+                    used_percent: 100,
+                    window_minutes: 10_080,
+                    resets_at: null,
+                  }),
+                ],
+              }),
+            ],
+          },
+        ],
+      },
+    };
+    await openLimits();
+    const local = section("This machine");
+    expect(within(local).getAllByText("0% left")).toHaveLength(2);
+    // The 5-hour window's own reset would promise too early a reopening.
+    expect(within(local).queryByText(/Resets in/)).toBeNull();
+  });
+
   it("names a proxy's cooldowns, passive readings, credits and disabled credentials", async () => {
     await openLimits();
     const home = section("home");

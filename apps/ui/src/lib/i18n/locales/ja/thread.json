@@ -133,7 +133,14 @@
     "passed": "{{passed, number}} 件成功",
     "passedFailed": "{{passed, number}} 件成功 · {{failed, number}} 件失敗",
     "files_other": "{{count, number}} 件のファイル",
-    "matches_other": "{{count, number}} 件一致"
+    "matches_other": "{{count, number}} 件一致",
+    "calls_other": "{{count, number}} 件のツール呼び出し",
+    "failedCount": "{{count, number}} 件失敗",
+    "runningNow": "{{tool}} を実行中",
+    "input": "入力",
+    "output": "出力",
+    "noOutput": "まだ出力はありません。",
+    "took": "所要時間 {{time}}"
   },
   "approval": {
     "label": "承認リクエスト",

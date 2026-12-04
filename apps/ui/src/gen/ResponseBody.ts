@@ -114,6 +114,7 @@ import type { TrackedWorktree } from "./TrackedWorktree";
 import type { TurnId } from "./TurnId";
 import type { UploadState } from "./UploadState";
 import type { UploadTicket } from "./UploadTicket";
+import type { UsagePrices } from "./UsagePrices";
 import type { UsageReport } from "./UsageReport";
 import type { WorktreeSettings } from "./WorktreeSettings";
 
@@ -187,7 +188,14 @@ thread_lifecycle?: number,
  * those requests and answers them with an error the client cannot
  * match to the request, so a client checks this before asking.
  */
-account_limits?: boolean, } | { "type": "hosts", 
+account_limits?: boolean, 
+/**
+ * Whether the daemon answers `GetUsagePrices` and `SetUsagePrices`.
+ *
+ * Omitted (`false`) by a daemon that predates custom prices, for the
+ * same reason as `account_limits`.
+ */
+usage_prices?: boolean, } | { "type": "hosts", 
 /**
  * Reachable hosts.
  */
@@ -760,7 +768,11 @@ settings: AccountLimitsSettings,
  * Whether this connection may change them (it holds `admin`
  * scope). An older daemon omits it.
  */
-editable?: boolean, } | { "type": "resets", 
+editable?: boolean, } | { "type": "usage_prices", 
+/**
+ * Prices and the models they can apply to.
+ */
+prices: UsagePrices, } | { "type": "resets", 
 /**
  * Schedules and history.
  */

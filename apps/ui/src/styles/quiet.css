@@ -1783,21 +1783,75 @@
   opacity: 1;
   transform: rotate(90deg);
 }
-.q-tool-out {
-  display: none;
-  margin: 2px 0 8px 26px;
+/* A fold's chevron always shows: it is the line's whole affordance. */
+.q-tool.q-tool-group .chev {
+  opacity: 1;
+}
+/* A folded run of calls: the count, then what kinds ran, in the quieter
+   text colour so the agent's own words stay the loudest thing in the turn. */
+.q-tool-group .cnt {
+  flex: none;
+  color: var(--fg-2);
+}
+.q-tool-group .tgt.kinds {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+/* The open fold hangs under its summary on a hairline, so the calls read as
+   that line's contents rather than as more of the turn. */
+.q-tool-list {
+  margin: 2px 0 4px 7px;
+  padding-left: 11px;
+  border-left: 1px solid var(--line);
+}
+.q-tool-list .q-tool {
+  margin: 0 -8px 0 -4px;
+  padding: 0 8px 0 4px;
+  width: calc(100% + 12px);
+}
+.q-tool-dlg-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.q-tool-dlg-title .st {
+  display: grid;
+  place-items: center;
+  color: var(--fg-3);
+  flex: none;
+}
+.q-tool-dlg-summary {
+  margin: 0;
+  font: 12px / 18px var(--mono);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.q-tool-dlg-sec h3 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-3);
+}
+.q-tool-dlg-sec p {
+  margin: 0;
+  font-size: 13px;
+}
+.q-tool-dlg-pre {
+  margin: 0;
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--bg-sunk);
   box-shadow: inset 0 0 0 1px var(--line);
   font: 12px / 18px var(--mono);
   color: var(--fg-2);
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 50dvh;
   overflow: auto;
-  max-height: 240px;
-}
-.q-tool[aria-expanded="true"] + .q-tool-out {
-  display: block;
 }
 
 .q-changes {
@@ -3197,6 +3251,215 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+/* Usage breakdown. The name column takes the room the numbers leave, so the
+   figures sit together on the right instead of spreading across the page;
+   each row carries a hairline share bar in the chart's series colour. */
+@media (min-width: 721px) {
+  .q-usage-tbl > tbody > tr {
+    height: 48px;
+  }
+  .q-usage-tbl th:not(:first-child),
+  .q-usage-tbl td:not(:first-child) {
+    width: 1%;
+    padding-left: 28px;
+  }
+}
+.q-usage-tbl td.num {
+  color: var(--fg);
+}
+/* Throughput, first token, runs and active time support the two figures
+   that matter (tokens and cost), so they sit a step quieter. */
+.q-usage-tbl td.sub {
+  color: var(--fg-2);
+}
+.q-usage-name {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.q-usage-key {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.q-usage-key.q-mono {
+  font-size: 12px;
+}
+.q-usage-tag {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+.q-usage-share {
+  display: block;
+  height: 2px;
+  max-width: 240px;
+  border-radius: 1px;
+  background: var(--fill);
+  overflow: hidden;
+}
+.q-usage-name .q-usage-share i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+/* A model's cost opens the price editor for it; it reads as the figure
+   until pointed at. */
+.q-usage-cost {
+  font: inherit;
+  color: inherit;
+  border-radius: 4px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  text-decoration: underline dotted transparent;
+  text-underline-offset: 3px;
+}
+.q-usage-cost:hover {
+  text-decoration-color: var(--fg-3);
+}
+.q-usage-cost:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+/* On a phone each group is a card: the name and its share on top, then
+   tokens, cost and runs, each under its column name. */
+@media (max-width: 720px) {
+  .q-usage-tbl .opt {
+    display: none;
+  }
+  .q-usage-tbl .q-usage-share {
+    max-width: none;
+  }
+}
+.q-usage-foot-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 16px 0 0;
+  font-size: 12px;
+  line-height: 17px;
+}
+.q-usage-foot-note .q-icon {
+  margin-top: 0.5px;
+}
+/* The price editor: a row per model, the four rates right-aligned like
+   figures. On a phone each row stacks: the model on top, rates two by two. */
+.q-price-grid {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border-collapse: collapse;
+}
+.q-price-grid > thead,
+.q-price-grid > tbody {
+  display: contents;
+}
+.q-price-grid :where(th, td) {
+  padding: 0;
+  text-align: left;
+  font-weight: inherit;
+}
+.q-price-row {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1.6fr) repeat(4, minmax(4.5rem, 1fr)) 28px;
+  gap: 8px;
+  align-items: start;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.q-price-head {
+  padding: 0 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-3);
+}
+.q-price-grid .q-price-rate {
+  text-align: right;
+}
+.q-price-model {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.q-price-id {
+  font-size: 12px;
+  line-height: 28px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.q-price-row.is-removed .q-price-id {
+  color: var(--fg-3);
+  text-decoration: line-through;
+}
+.q-price-removed {
+  grid-column: span 4;
+  font-size: 12px;
+  line-height: 28px;
+  color: var(--fg-3);
+}
+.q-price-error {
+  font-size: 12px;
+  color: var(--danger);
+}
+.q-price-cell-label {
+  display: none;
+}
+.q-price-grid .q-price-empty {
+  display: block;
+  margin: 0;
+  padding: 20px 0;
+  font-size: 13px;
+  color: var(--fg-3);
+  text-align: center;
+  border-bottom: 1px solid var(--line);
+}
+@media (max-width: 720px) {
+  .q-price-grid .q-price-head {
+    display: none;
+  }
+  /* Model and its action on the first line, then the rates two by two. */
+  .q-price-row {
+    grid-template-columns: 1fr 1fr 44px;
+    row-gap: 10px;
+  }
+  .q-price-model {
+    grid-column: 1 / 3;
+    grid-row: 1;
+  }
+  .q-price-act {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .q-price-row > .q-price-removed {
+    grid-column: 1 / 3;
+    grid-row: 2;
+  }
+  .q-price-row > .q-price-cell:nth-child(2) {
+    grid-area: 2 / 1;
+  }
+  .q-price-row > .q-price-cell:nth-child(3) {
+    grid-area: 2 / 2;
+  }
+  .q-price-row > .q-price-cell:nth-child(4) {
+    grid-area: 3 / 1;
+  }
+  .q-price-row > .q-price-cell:nth-child(5) {
+    grid-area: 3 / 2;
+  }
+  .q-price-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .q-price-cell-label {
+    display: block;
+    font-size: 12px;
+    color: var(--fg-3);
+  }
 }
 /* A WSL distribution's row, indented under its machine. */
 .q-cell-sub {

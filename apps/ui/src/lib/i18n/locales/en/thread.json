@@ -135,7 +135,15 @@
     "files_one": "{{count, number}} file",
     "files_other": "{{count, number}} files",
     "matches_one": "{{count, number}} match",
-    "matches_other": "{{count, number}} matches"
+    "matches_other": "{{count, number}} matches",
+    "calls_one": "{{count, number}} tool call",
+    "calls_other": "{{count, number}} tool calls",
+    "failedCount": "{{count, number}} failed",
+    "runningNow": "running {{tool}}",
+    "input": "Input",
+    "output": "Output",
+    "noOutput": "No output yet.",
+    "took": "took {{time}}"
   },
   "approval": {
     "label": "Approval request",

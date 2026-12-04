@@ -137,7 +137,16 @@
     "files_other": "{{count, number}} archivos",
     "matches_one": "{{count, number}} coincidencia",
     "matches_many": "{{count, number}} coincidencias",
-    "matches_other": "{{count, number}} coincidencias"
+    "matches_other": "{{count, number}} coincidencias",
+    "calls_one": "{{count, number}} llamada a herramienta",
+    "calls_many": "{{count, number}} llamadas a herramientas",
+    "calls_other": "{{count, number}} llamadas a herramientas",
+    "failedCount": "{{count, number}} fallidas",
+    "runningNow": "ejecutando {{tool}}",
+    "input": "Entrada",
+    "output": "Salida",
+    "noOutput": "Aún no hay salida.",
+    "took": "tardó {{time}}"
   },
   "approval": {
     "label": "Solicitud de aprobación",

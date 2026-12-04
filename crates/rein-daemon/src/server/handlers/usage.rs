@@ -22,6 +22,8 @@ pub(super) fn matches(request: &ClientRequest) -> bool {
             | ClientRequest::ListFailoverOptions { .. }
             | ClientRequest::FailOver { .. }
             | ClientRequest::SetAutoResumePolicy { .. }
+            | ClientRequest::GetUsagePrices
+            | ClientRequest::SetUsagePrices { .. }
     )
 }
 
@@ -113,6 +115,29 @@ pub(super) async fn handle(
             conn.state.manager.set_auto_resume_policy(policy);
             Ok(ResponseBody::Ack)
         }
+        ClientRequest::GetUsagePrices => {
+            // The same check the save goes through, so a view-only device can
+            // show the prices without offering to change them.
+            let editable = crate::remote::authorize_scope(
+                &conn.state.devices,
+                &conn.origin,
+                rein_protocol::PairScope::Admin,
+            )
+            .is_ok();
+            conn.state
+                .manager
+                .usage_prices(editable)
+                .await
+                .map(|prices| ResponseBody::UsagePrices { prices })
+                .map_err(crate::threads::ManagerError::into_proto)
+        }
+        ClientRequest::SetUsagePrices { changes } => conn
+            .state
+            .manager
+            .set_usage_prices(changes)
+            .await
+            .map(|prices| ResponseBody::UsagePrices { prices })
+            .map_err(crate::threads::ManagerError::into_proto),
         other => Err(crate::server::not_implemented(&other)),
     }
 }

@@ -547,6 +547,12 @@ pub struct Usage {
     /// Input tokens served from cache.
     #[ts(type = "number")]
     pub cached_input_tokens: u64,
+    /// Input tokens written to the provider's cache, already counted in
+    /// `input_tokens`. Providers bill them at their own rate. Omitted (zero)
+    /// by a harness that does not report them and by older peers.
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub cache_write_tokens: u64,
     /// Cost in millionths of a US dollar, to avoid floating-point drift.
     #[ts(type = "number")]
     pub cost_micros: u64,
@@ -598,6 +604,9 @@ impl Usage {
         self.cached_input_tokens = self
             .cached_input_tokens
             .saturating_add(other.cached_input_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(other.cache_write_tokens);
         self.cost_micros = self.cost_micros.saturating_add(other.cost_micros);
         self.duration_ms = self.duration_ms.saturating_add(other.duration_ms);
         self.generation_ms = self.generation_ms.saturating_add(other.generation_ms);

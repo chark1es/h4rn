@@ -23,6 +23,7 @@ import type { IssueScope } from "./IssueScope";
 import type { LinearProjectTeam } from "./LinearProjectTeam";
 import type { McpRequest } from "./McpRequest";
 import type { McpServerInput } from "./McpServerInput";
+import type { ModelPriceOverride } from "./ModelPriceOverride";
 import type { PairScope } from "./PairScope";
 import type { ProjectSource } from "./ProjectSource";
 import type { ProxyFailoverPolicy } from "./ProxyFailoverPolicy";
@@ -1053,7 +1054,11 @@ refresh: boolean, } | { "type": "get_account_limits_settings" } | { "type": "set
 /**
  * The new settings.
  */
-settings: AccountLimitsSettings, } | { "type": "list_resets" } | { "type": "cancel_resume", 
+settings: AccountLimitsSettings, } | { "type": "get_usage_prices" } | { "type": "set_usage_prices", 
+/**
+ * Model id to its new price, or `None` to remove it.
+ */
+changes: { [key in string]?: ModelPriceOverride | null }, } | { "type": "list_resets" } | { "type": "cancel_resume", 
 /**
  * Thread whose schedule is cleared.
  */

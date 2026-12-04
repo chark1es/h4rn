@@ -1811,6 +1811,7 @@ fn usage_from_acp(usage: &AcpUsage, duration_ms: u64) -> Usage {
             .saturating_add(usage.cached_write_tokens),
         output_tokens: usage.output_tokens,
         cached_input_tokens: usage.cached_read_tokens,
+        cache_write_tokens: usage.cached_write_tokens,
         cost_micros: 0,
         duration_ms,
         ..Usage::default()
