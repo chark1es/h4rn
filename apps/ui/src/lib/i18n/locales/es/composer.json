@@ -178,5 +178,19 @@
       "send": "No se pudo enviar el mensaje en cola.",
       "steer": "No se pudo dirigir el mensaje en cola."
     }
+  },
+  "picker": {
+    "providers": "Harnesses",
+    "favorites": "Favoritos",
+    "searchFavorites": "Buscar modelos favoritos",
+    "searchProvider": "Buscar modelos de {{provider}}",
+    "noFavorites": "Marca un modelo con una estrella para tenerlo aquí. Los nueve primeros tienen atajo.",
+    "reasoning": "Razonamiento",
+    "noReasoning": "Este modelo no tiene niveles de razonamiento.",
+    "standard": "Estándar",
+    "star": "Añadir {{model}} a favoritos",
+    "unstar": "Quitar {{model}} de favoritos",
+    "starShort": "Añadir a favoritos",
+    "unstarShort": "Quitar de favoritos"
   }
 }

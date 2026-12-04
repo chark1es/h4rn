@@ -98,10 +98,6 @@
     "changeProjectNamed": "Cambiar de proyecto ({{name}})",
     "chooseProject": "Elige un proyecto",
     "chooseFirst": "Elige primero un proyecto.",
-    "chooseLede": "Elige el proyecto en el que empezar.",
-    "chatHeading": "Empieza un chat",
-    "chatLede": "Sin proyecto. El agente trabaja en una carpeta nueva y vacía para él solo.",
-    "lede": "Trabaja en {{path}} en {{host}}.",
     "chatPlaceholder": "Pregunta lo que quieras. También puedes pegar o soltar imágenes.",
     "composer": "Mensaje del nuevo hilo",
     "fetching": "Obteniendo el remoto…",
@@ -134,6 +130,11 @@
       "current": "Actual",
       "onHost": "{{path}} en {{host}}",
       "choose": "Elegir"
+    },
+    "hero": {
+      "chat": "¿En qué trabajamos?",
+      "project": "¿Qué construimos en <project>{{name}}</project>?",
+      "withoutProject": "o empieza sin proyecto"
     }
   },
   "git": {

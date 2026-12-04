@@ -12,10 +12,6 @@
     "dismiss": "关闭"
   },
   "start": {
-    "title": "开始对话",
-    "lead": "选择一个项目开始草稿，或开始一个不属于任何项目的聊天。你可以在任何已配对的设备上监督它。",
-    "choices": "从哪里开始",
-    "allProjects": "新对话…",
     "noHostYet": "还没有主机？<pair>配对设备</pair>，或在那台机器上运行 <code>{{command}}</code>。",
     "failed": "无法在 {{host}} 上开始对话。",
     "nothingRunning": "没有任何任务在运行。",

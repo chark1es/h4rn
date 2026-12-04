@@ -74,7 +74,16 @@ export function useModelChoice(
   agentId: string | null,
   target: string,
   inherited?: string | null,
-): { model: string; picked: boolean; pick: (model: string) => void } {
+): {
+  model: string;
+  picked: boolean;
+  /**
+   * Chooses `model`. With `forTarget` the choice is held for that target
+   * instead (a harness picked together with its model), so the reset the new
+   * target brings does not throw the pick away.
+   */
+  pick: (model: string, forTarget?: string) => void;
+} {
   const models = useHarnessModels(harness, agentId);
   const [held, setHeld] = useState(() => ({
     target,
@@ -93,6 +102,6 @@ export function useModelChoice(
   return {
     model: current.choice.model,
     picked: current.choice.picked,
-    pick: (model) => setHeld({ target, choice: pickModel(model) }),
+    pick: (model, forTarget) => setHeld({ target: forTarget ?? target, choice: pickModel(model) }),
   };
 }

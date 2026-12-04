@@ -12,10 +12,6 @@
     "dismiss": "Descartar"
   },
   "start": {
-    "title": "Iniciar un hilo",
-    "lead": "Elige un proyecto para empezar un borrador, o inicia un chat sin proyecto. Puedes supervisarlo desde cualquier dispositivo vinculado.",
-    "choices": "Dónde empezar",
-    "allProjects": "Nuevo hilo…",
     "noHostYet": "¿Aún no tienes un host? <pair>Vincula un dispositivo</pair> o ejecuta <code>{{command}}</code> en la máquina.",
     "failed": "No se pudo iniciar el hilo en {{host}}.",
     "nothingRunning": "No hay nada en ejecución.",

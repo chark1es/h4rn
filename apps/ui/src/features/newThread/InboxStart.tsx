@@ -1,42 +1,54 @@
-import {
-  FolderGit2Icon,
-  FolderIcon,
-  FolderPlusIcon,
-  MessageSquareDashedIcon,
-  SquarePenIcon,
-} from "lucide-react";
-import type { ReactNode } from "react";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { Trans, useTranslation } from "react-i18next";
 
-import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
-import { shortPath, useProjects } from "@/features/projects/store";
+import { useProjects } from "@/features/projects/store";
+import type { HostId, Project } from "@/gen";
 import { hostEnabled } from "@/lib/host-switch";
-import { bindingFor, chordText, useKeybindingsVersion } from "@/lib/keybindings";
-import { navigate, openAddProject, openNewThread, useApp } from "@/lib/store/appStore";
+import { type NewThreadTarget, navigate, openNewThread, useApp } from "@/lib/store/appStore";
 import { defaultThreadHostId } from "@/lib/thread-hosts";
-import { chooserProjects } from "./chooser";
-import { beginAddThenThread } from "./continueAfterAdd";
+import { type HomeTarget, readHomeTarget } from "./prefs";
 
-/** How many recent projects the start screen lists before "New thread…". */
-const RECENT = 4;
+/** A path with one separator style and no trailing separators, for comparison. */
+function folderKey(path: string): string {
+  return path.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+}
 
 /**
- * The inbox's empty detail pane: a way into the one new-thread flow, not a
- * second composer. Like T3 Code's empty state it routes into the draft: the
- * most recent projects start a draft there in one click, "No project" starts
- * a chat, "Add project…" continues into a draft once the project is added,
- * and "New thread…" opens the full project chooser.
+ * Where the start screen's draft opens: the project this device last drafted
+ * in, while it is still a registered project on the host, else a chat with
+ * no project. `null` while the project list it needs is still loading.
+ */
+export function homeDraftTarget(
+  saved: HomeTarget | null,
+  host: HostId,
+  projects: readonly Project[],
+  projectsLoaded: boolean,
+): NewThreadTarget | null {
+  if (saved && "workspace" in saved) {
+    if (!projectsLoaded) return null;
+    const project = projects.find(
+      (candidate) =>
+        candidate.host === host && folderKey(candidate.path) === folderKey(saved.workspace),
+    );
+    if (project) return { host, workspace: project.path };
+  }
+  return { host, chat: true };
+}
+
+/**
+ * The empty main view is T3 Code's home draft: with a host to start on, it
+ * opens the new-thread draft straight away (on the last project drafted in,
+ * or a chat), so the view reads "What should we work on?" over a composer.
+ * Until a host is online it shows that question with the way to pair one.
  */
 export function InboxStart() {
   const { t } = useTranslation(["shell", "dialogs"]);
-  useKeybindingsVersion();
   const hosts = useApp((state) => state.hosts);
   const localHostId = useApp((state) => state.localHostId);
-  const threads = useApp((state) => state.threads);
+  const drafting = useApp((state) => state.ui.newThreadOpen);
+  const choosing = useApp((state) => state.ui.newThreadChooserOpen);
   const projects = useProjects((state) => state.projects);
-  const home = useProjects((state) => state.home);
+  const projectsLoaded = useProjects((state) => state.loaded);
 
   // New threads start on this daemon's own host for now, as the chooser and
   // the draft enforce; a host switched off in Connect offers nothing.
@@ -48,76 +60,29 @@ export function InboxStart() {
     [hosts, localHostId],
   );
   const startHost = defaultThreadHostId(startHosts, localHostId);
-  const recent = useMemo(
-    () =>
-      chooserProjects({
-        projects,
-        threads: Object.values(threads),
-        hosts: new Set(startHosts.map((host) => host.host_id)),
-        current: null,
-      }).slice(0, RECENT),
-    [projects, threads, startHosts],
-  );
-  const manyHosts = new Set(recent.map((entry) => entry.host)).size > 1;
-  const ready = startHost !== null;
+
+  useEffect(() => {
+    // The chooser, once open, decides where the draft goes.
+    if (!startHost || drafting || choosing) return;
+    const target = homeDraftTarget(readHomeTarget(), startHost, projects, projectsLoaded);
+    if (target) openNewThread(target);
+  }, [startHost, drafting, choosing, projects, projectsLoaded]);
 
   return (
     <main className="q-main">
       <div className="q-center-empty">
-        <section className="q-start" aria-labelledby="inbox-start-title">
-          <h2 id="inbox-start-title" className="q-start-title">
-            {t("start.title")}
-          </h2>
-          <p className="q-start-lead">{t("start.lead")}</p>
-
-          <ul className="q-start-list" aria-label={t("start.choices")}>
-            {recent.map((project) => (
-              <StartRow
-                key={project.key}
-                icon={project.git ? <FolderGit2Icon aria-hidden /> : <FolderIcon aria-hidden />}
-                label={project.name}
-                detail={
-                  manyHosts
-                    ? t("dialogs:newThread.chooser.onHost", {
-                        path: shortPath(project.path, home),
-                        host: hosts[project.host]?.name ?? project.host,
-                      })
-                    : shortPath(project.path, home)
-                }
-                mono
-                onClick={() => openNewThread({ host: project.host, workspace: project.path })}
-              />
-            ))}
-            <StartRow
-              icon={<MessageSquareDashedIcon aria-hidden />}
-              label={t("dialogs:newThread.chooser.noProject")}
-              detail={t("dialogs:newThread.chooser.noProjectHint")}
-              disabled={!ready}
-              onClick={() => {
-                if (startHost) openNewThread({ host: startHost, chat: true });
-              }}
-            />
-            <StartRow
-              icon={<FolderPlusIcon aria-hidden />}
-              label={t("dialogs:newThread.chooser.addProject")}
-              detail={t("dialogs:newThread.chooser.addProjectHint")}
-              onClick={() => {
-                beginAddThenThread();
-                openAddProject();
-              }}
-            />
-          </ul>
-
-          <div className="q-start-foot">
-            <Button variant="outline" size="sm" disabled={!ready} onClick={() => openNewThread()}>
-              <SquarePenIcon aria-hidden />
-              {t("start.allProjects")}
-              <Kbd className="phone:hidden">{chordText(bindingFor("thread.new"))}</Kbd>
-            </Button>
-          </div>
-
-          {ready ? null : (
-            <p className="q-start-hint">
+        {startHost ? null : (
+          <section
+            className="flex flex-col items-center gap-3 pb-[12vh] text-center"
+            aria-labelledby="inbox-start-title"
+          >
+            <h2
+              id="inbox-start-title"
+              className="m-0 text-2xl font-normal tracking-[-0.02em] text-fg sm:text-3xl"
+            >
+              {t("dialogs:newThread.hero.chat")}
+            </h2>
+            <p className="q-hero-hint">
               <Trans
                 t={t}
                 i18nKey="start.noHostYet"
@@ -140,35 +105,9 @@ export function InboxStart() {
                 }}
               />
             </p>
-          )}
-        </section>
+          </section>
+        )}
       </div>
     </main>
-  );
-}
-
-function StartRow({
-  icon,
-  label,
-  detail,
-  mono = false,
-  disabled = false,
-  onClick,
-}: {
-  icon: ReactNode;
-  label: string;
-  detail: string;
-  mono?: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <li className="q-start-item">
-      <button type="button" className="q-start-row" disabled={disabled} onClick={onClick}>
-        <span className="q-start-icon">{icon}</span>
-        <span className="q-start-label">{label}</span>
-        <span className={mono ? "q-start-detail q-mono" : "q-start-detail"}>{detail}</span>
-      </button>
-    </li>
   );
 }

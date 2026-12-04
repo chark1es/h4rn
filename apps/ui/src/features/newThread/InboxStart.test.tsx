@@ -2,36 +2,34 @@
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostSummary, Project, ThreadSummary } from "@/gen";
+import type { HostSummary, Project } from "@/gen";
 
 const mock = vi.hoisted(() => ({
   state: {
     hosts: {} as Record<string, HostSummary>,
     localHostId: "host_local" as string | null,
-    threads: {} as Record<string, ThreadSummary>,
+    ui: { newThreadOpen: false, newThreadChooserOpen: false },
   },
   projects: [] as Project[],
+  projectsLoaded: true,
   openNewThread: vi.fn(),
-  openAddProject: vi.fn(),
   navigate: vi.fn(),
 }));
 
 vi.mock("@/lib/store/appStore", () => ({
   useApp: (selector: (state: unknown) => unknown) => selector(mock.state),
   openNewThread: mock.openNewThread,
-  openAddProject: mock.openAddProject,
   navigate: mock.navigate,
 }));
 
-vi.mock("@/features/projects/store", async (importOriginal) => ({
-  shortPath: (await importOriginal<typeof import("@/features/projects/store")>()).shortPath,
+vi.mock("@/features/projects/store", () => ({
   useProjects: (selector: (value: unknown) => unknown) =>
-    selector({ projects: mock.projects, home: "/home/me" }),
+    selector({ projects: mock.projects, loaded: mock.projectsLoaded }),
 }));
 
 import { setLocalePreference } from "@/lib/i18n";
-import { clearPendingAdd, pendingAdd } from "./continueAfterAdd";
-import { InboxStart } from "./InboxStart";
+import { homeDraftTarget, InboxStart } from "./InboxStart";
+import { writeHomeTarget } from "./prefs";
 
 function host(hostId: string, name: string, online = true): HostSummary {
   return {
@@ -47,91 +45,92 @@ function host(hostId: string, name: string, online = true): HostSummary {
   };
 }
 
-function project(id: string, path: string, created: string): Project {
+function project(id: string, path: string): Project {
   return {
     id,
     host: "host_local",
     path,
     name: path.split("/").at(-1) ?? path,
-    created_at: created,
+    created_at: "2026-11-01T00:00:00Z",
     git: true,
   };
 }
 
-const rows = () =>
-  screen
-    .getAllByRole("listitem")
-    .map((item) => item.querySelector(".q-start-label")?.textContent ?? "");
-
 beforeEach(() => {
+  window.localStorage.clear();
   mock.state.hosts = { host_local: host("host_local", "atlas") };
   mock.state.localHostId = "host_local";
-  mock.state.threads = {};
-  mock.projects = [
-    project("p_api", "/home/me/code/api", "2026-11-01T00:00:00Z"),
-    project("p_web", "/home/me/code/web", "2026-11-20T00:00:00Z"),
-  ];
+  mock.state.ui = { newThreadOpen: false, newThreadChooserOpen: false };
+  mock.projects = [project("p_api", "/home/me/code/api")];
+  mock.projectsLoaded = true;
   mock.openNewThread.mockReset();
-  mock.openAddProject.mockReset();
   mock.navigate.mockReset();
-  clearPendingAdd();
 });
 
 afterEach(async () => {
   cleanup();
-  clearPendingAdd();
   await act(() => setLocalePreference("system"));
 });
 
+describe("home draft target", () => {
+  it("opens a chat when nothing was saved", () => {
+    expect(homeDraftTarget(null, "host_local", [], true)).toEqual({
+      host: "host_local",
+      chat: true,
+    });
+  });
+
+  it("reopens the last project while it is still registered on the host", () => {
+    const projects = [project("p_api", "/home/me/code/api")];
+    expect(
+      homeDraftTarget({ workspace: "/home/me/code/api/" }, "host_local", projects, true),
+    ).toEqual({ host: "host_local", workspace: "/home/me/code/api" });
+    // A removed project, or one on another host, falls back to a chat.
+    expect(
+      homeDraftTarget({ workspace: "/home/me/code/gone" }, "host_local", projects, true),
+    ).toEqual({ host: "host_local", chat: true });
+    expect(
+      homeDraftTarget({ workspace: "/home/me/code/api" }, "host_other", projects, true),
+    ).toEqual({ host: "host_other", chat: true });
+  });
+
+  it("waits for the project list before choosing a saved project", () => {
+    expect(homeDraftTarget({ workspace: "/home/me/code/api" }, "host_local", [], false)).toBeNull();
+    expect(homeDraftTarget({ chat: true }, "host_local", [], false)).toEqual({
+      host: "host_local",
+      chat: true,
+    });
+  });
+});
+
 describe("inbox start screen", () => {
-  it("lists recent projects first, then No project and Add project", () => {
+  it("opens the draft straight away, as T3 Code's home does", () => {
     render(<InboxStart />);
-    expect(screen.getByRole("heading", { name: "Start a thread" })).toBeTruthy();
-    // The newer project leads: the same order as the New thread chooser.
-    expect(rows()).toEqual(["web", "api", "No project", "Add project…"]);
-    expect(screen.getByText("~/code/web")).toBeTruthy();
-    // Nothing here starts a thread by itself: no second composer.
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(mock.openNewThread).toHaveBeenCalledWith({ host: "host_local", chat: true });
+    // Nothing of its own: the draft is the view.
+    expect(screen.queryByRole("heading")).toBeNull();
   });
 
-  it("lists at most four projects; New thread… opens the full chooser", () => {
-    mock.projects = ["a", "b", "c", "d", "e"].map((name, index) =>
-      project(`p_${name}`, `/home/me/code/${name}`, `2026-11-0${index + 1}T00:00:00Z`),
-    );
+  it("reopens the project last drafted in", () => {
+    writeHomeTarget({ workspace: "/home/me/code/api" });
     render(<InboxStart />);
-    expect(rows()).toEqual(["e", "d", "c", "b", "No project", "Add project…"]);
-    fireEvent.click(screen.getByRole("button", { name: /New thread…/ }));
-    expect(mock.openNewThread).toHaveBeenCalledWith();
-  });
-
-  it("opens the draft for a project, or a chat, in one click", () => {
-    render(<InboxStart />);
-    fireEvent.click(screen.getByRole("button", { name: /^api/ }));
-    expect(mock.openNewThread).toHaveBeenLastCalledWith({
+    expect(mock.openNewThread).toHaveBeenCalledWith({
       host: "host_local",
       workspace: "/home/me/code/api",
     });
-    fireEvent.click(screen.getByRole("button", { name: /^No project/ }));
-    expect(mock.openNewThread).toHaveBeenLastCalledWith({ host: "host_local", chat: true });
   });
 
-  it("continues Add project into a new thread", () => {
+  it("leaves an open chooser or draft alone", () => {
+    mock.state.ui = { newThreadOpen: false, newThreadChooserOpen: true };
     render(<InboxStart />);
-    fireEvent.click(screen.getByRole("button", { name: /^Add project…/ }));
-    expect(mock.openAddProject).toHaveBeenCalled();
-    // The chooser (always mounted) finishes the wait once a project is added.
-    expect(pendingAdd()).toEqual({ added: null });
+    expect(mock.openNewThread).not.toHaveBeenCalled();
   });
 
-  it("offers nothing to start and says how to pair when no host is online", () => {
+  it("asks the question and says how to pair when no host is online", () => {
     mock.state.hosts = { host_local: host("host_local", "atlas", false) };
     render(<InboxStart />);
-    expect(
-      (screen.getByRole("button", { name: /^No project/ }) as HTMLButtonElement).disabled,
-    ).toBe(true);
-    expect(
-      (screen.getByRole("button", { name: /New thread…/ }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect(mock.openNewThread).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "What should we work on?" })).toBeTruthy();
     expect(screen.getByText("rein host").className).toContain("q-mono");
     fireEvent.click(screen.getByRole("button", { name: "Pair a device" }));
     expect(mock.navigate).toHaveBeenCalledWith({
@@ -142,11 +141,11 @@ describe("inbox start screen", () => {
   });
 
   it("switches language in place", async () => {
+    mock.state.hosts = {};
     render(<InboxStart />);
     await act(() => setLocalePreference("es"));
-    expect(screen.getByRole("heading", { name: "Iniciar un hilo" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "¿En qué trabajamos?" })).toBeTruthy();
     await act(() => setLocalePreference("ja"));
-    expect(screen.getByRole("heading", { name: "スレッドを開始" })).toBeTruthy();
-    expect(screen.queryByText("Start a thread")).toBeNull();
+    expect(screen.getByRole("heading", { name: "何に取り組みましょうか？" })).toBeTruthy();
   });
 });

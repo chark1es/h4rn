@@ -5,7 +5,7 @@ import {
   Command as CommandPrimitive,
 } from "@ui-sdk/react/command";
 import { CheckIcon, ChevronDownIcon, SearchIcon, TextCursorInputIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, type Ref, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { CommandEmpty, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
@@ -14,7 +14,14 @@ import type { HarnessModel } from "@/gen";
 import { cn } from "@/lib/utils";
 
 /** One choice in a {@link ModelPicker}: an id and the name its harness gave it. */
-export type ModelPickerOption = { id: string; label?: string | null };
+export type ModelPickerOption = {
+  id: string;
+  label?: string | null;
+  /** A quiet word after the name: the provider, in the Favorites tab. */
+  hint?: string | null;
+  /** Shown before the name: the provider's logo, in the Favorites tab. */
+  icon?: ReactNode;
+};
 
 /** The models one provider offers, under its name. */
 export type ModelPickerGroup = {
@@ -63,6 +70,9 @@ export function ModelPickerList({
   label,
   allowCustom = true,
   className,
+  extra,
+  hideIds = false,
+  inputRef,
 }: {
   groups: readonly ModelPickerGroup[];
   /** The chosen model id; "" when none. */
@@ -76,6 +86,11 @@ export function ModelPickerList({
   /** Offer what was typed as a model id when nothing matches it exactly. */
   allowCustom?: boolean;
   className?: string;
+  /** Controls at the end of a row, before its check: a star, a shortcut. */
+  extra?: (option: ModelPickerOption, group: ModelPickerGroup) => ReactNode;
+  /** Leave out the raw id next to a named model. */
+  hideIds?: boolean;
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   const { t } = useTranslation("common");
   const [query, setQuery] = useState("");
@@ -102,6 +117,7 @@ export function ModelPickerList({
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2.5 phone:h-11">
         <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <CommandInputPrimitive
+          ref={inputRef}
           aria-label={label}
           placeholder={allowCustom ? t("models.searchOrType") : t("models.search")}
           className="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none placeholder:text-fg-3 phone:text-base"
@@ -116,14 +132,16 @@ export function ModelPickerList({
               key={group.key}
               className={cn(index > 0 && "-mx-1 mt-1 border-t border-border px-1 pt-1")}
             >
-              <CommandGroupLabel className="flex h-6 items-center truncate px-2 text-xs font-medium text-muted-foreground phone:h-8">
-                {group.label}
-              </CommandGroupLabel>
+              {group.label ? (
+                <CommandGroupLabel className="flex h-6 items-center truncate px-2 text-xs font-medium text-muted-foreground phone:h-8">
+                  {group.label}
+                </CommandGroupLabel>
+              ) : null}
               {group.options.map((option) => {
                 const selected =
                   option.id === value &&
                   (selectedGroup === undefined || selectedGroup === group.key);
-                const named = option.label && option.label !== option.id;
+                const named = !hideIds && option.label && option.label !== option.id;
                 return (
                   <CommandItem
                     key={option.id}
@@ -131,9 +149,11 @@ export function ModelPickerList({
                     label={option.label ?? option.id}
                     keywords={[option.id, group.label]}
                     data-current={selected ? "" : undefined}
-                    className="h-7 gap-2 rounded-sm px-2"
+                    className="group/row h-7 gap-2 rounded-sm px-2"
+                    icon={option.icon}
                     trailing={
                       <span className="inline-flex items-center gap-1.5">
+                        {extra?.(option, group)}
                         {named ? (
                           <span className="max-w-28 truncate font-mono text-[11px]">
                             {option.id}
@@ -149,6 +169,9 @@ export function ModelPickerList({
                     <span className={cn(!option.label && "font-mono text-[13px]")}>
                       {option.label ?? option.id}
                     </span>
+                    {option.hint ? (
+                      <span className="ms-2 text-xs text-muted-foreground">{option.hint}</span>
+                    ) : null}
                     {selected ? <span className="sr-only">{t("models.current")}</span> : null}
                   </CommandItem>
                 );

@@ -12,10 +12,6 @@
     "dismiss": "Dismiss"
   },
   "start": {
-    "title": "Start a thread",
-    "lead": "Pick a project to start a draft in, or start a chat with no project. You can supervise it from any paired device.",
-    "choices": "Where to start",
-    "allProjects": "New thread…",
     "noHostYet": "No host yet? <pair>Pair a device</pair> or run <code>{{command}}</code> on the machine.",
     "failed": "Couldn't start the thread on {{host}}.",
     "nothingRunning": "Nothing is running.",

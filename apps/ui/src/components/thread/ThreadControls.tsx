@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useHarnesses } from "@/features/harnesses/harnessStore";
-import { EffortPicker } from "@/features/models/EffortPicker";
 import { ModelStatus } from "@/features/models/ModelField";
-import { ModelPicker, type ModelPickerGroup, modelOptions } from "@/features/models/ModelPicker";
+import { type ModelPickerGroup, modelOptions } from "@/features/models/ModelPicker";
+import { ModelSelector } from "@/features/models/ModelSelector";
 import { detectedModel, useHarnessModels } from "@/features/models/modelStore";
 import { proxyModelsFor, useProxyCatalog } from "@/features/proxy/proxyStore";
 import { useThreadSettings } from "@/features/threads/settings";
@@ -29,10 +29,11 @@ import {
 import { PermissionPicker } from "./PermissionPicker";
 
 /**
- * The thread's controls in the composer footer, one small trigger each, like
- * a toolbar: the model, the thinking level and speed, and the permission mode.
- * Each opens a short menu of what the harness really offers; a change applies
- * to the next turn.
+ * The thread's controls in the composer footer: the model picker (T3 Code's
+ * panel, with the model, its reasoning level and the speed tier) and the
+ * permission mode. Each offers only what the harness really does; a change
+ * applies to the next turn. The harness itself changes from the header's
+ * switch, so the picker's rail holds only the thread's own.
  *
  * A harness without a real effort control or fast tier shows no control for
  * it, an ACP agent shows only the modes it advertised, and Fast follows the
@@ -95,31 +96,38 @@ export function ThreadControls({ summary }: { summary: ThreadSummary }) {
     groups.push({ key: "proxy", label: t("controls.viaProxy"), options: modelOptions(routed, []) });
   }
   const mode = summary.runtime_mode ?? "approval_required";
+  const providerKey = summary.harness === "acp" ? `acp:${summary.agent_id ?? ""}` : summary.harness;
 
   return (
     <div className="q-tctrls">
-      <ModelPicker
+      <ModelSelector
         label={t("controls.model")}
-        groups={groups}
+        providers={[
+          {
+            key: providerKey,
+            harness: summary.harness,
+            label: harnessName,
+            groups,
+            status: (
+              <ModelStatus
+                harness={summary.harness}
+                agentId={summary.agent_id ?? null}
+                name={harnessName}
+                value={summary.model}
+              />
+            ),
+          },
+        ]}
+        provider={providerKey}
         value={summary.model}
-        onPick={(model) => {
+        onPick={(_provider, model) => {
           const next = model.trim();
           if (next && next !== summary.model) void setThreadModel(summary.thread_id, next);
         }}
-        footer={
-          <ModelStatus
-            harness={summary.harness}
-            agentId={summary.agent_id ?? null}
-            name={harnessName}
-            value={summary.model}
-          />
-        }
-      />
-      <EffortPicker
         efforts={efforts}
-        value={summary.reasoning_effort ?? null}
+        effort={summary.reasoning_effort ?? null}
         defaultHint={t("controls.harnessDefaultHint")}
-        onChange={(effort) => void setThreadReasoningEffort(summary.thread_id, effort)}
+        onEffort={(effort) => void setThreadReasoningEffort(summary.thread_id, effort)}
         fast={{
           offered: fastOffered,
           value: summary.fast ?? false,
