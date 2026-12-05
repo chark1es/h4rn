@@ -48,8 +48,9 @@ import { describe, expect, it } from "vitest";
  * path that no longer exists fails the suite, so the list cannot go stale.
  */
 const EXCLUDED: Record<string, string> = {
-  // Demo mode (`?mock=1`) only. Its threads, hosts and forge data are sample
-  // content standing in for what a daemon or forge would send.
+  // The mock daemon (`?mock=1`, and demo mode, ADR-069) only. Its threads,
+  // hosts and forge data are sample content standing in for what a daemon or
+  // forge would send.
   "src/lib/client/mock.ts": "the demo daemon's sample threads, hosts and replies",
   "src/lib/client/mockForge.ts": "the demo forge's sample pull requests and issues",
   "src/features/ide/mockFs.ts": "the demo workspace's sample files",

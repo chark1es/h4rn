@@ -20,6 +20,7 @@ import { Sidebar, SidebarRail } from "@/components/shell/Sidebar";
 import { HarnessSwitchCommand } from "@/components/thread/HarnessSwitch";
 import { ThreadPane } from "@/components/thread/ThreadPane";
 import { Toaster } from "@/components/ui/sonner";
+import { DemoBanner } from "@/features/demo/DemoBanner";
 import { LinkPullRequestDialog } from "@/features/forge/LinkPullRequestDialog";
 import { GuestShareDialog } from "@/features/guest/GuestShareDialog";
 import { IdePane } from "@/features/ide/IdePane";
@@ -155,6 +156,7 @@ function ShellLayout() {
   if (isPhone) {
     return (
       <div className="q-app q-ph" style={{ flexDirection: "column", height: "100%", minHeight: 0 }}>
+        <DemoBanner />
         {surface ? <OfflineBanner /> : null}
         <AppUpdateRestartDialog />
         <McpApprovalCard />
@@ -227,6 +229,7 @@ function ShellLayout() {
         label={t("sidebar:resize")}
         onWidth={setSidebarWidth}
       >
+        <DemoBanner />
         {surface ? <OfflineBanner /> : null}
         <AppUpdateRestartDialog />
         <McpApprovalCard />

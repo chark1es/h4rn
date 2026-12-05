@@ -350,5 +350,11 @@
     "undone_unpinned_many": "Se volvieron a fijar {{count, number}} hilos",
     "undone_unpinned_other": "Se volvieron a fijar {{count, number}} hilos",
     "action": "Deshacer"
+  },
+  "demo": {
+    "title": "Modo de demostración",
+    "detail": "Datos de ejemplo en este dispositivo. No se envía nada a ninguna parte.",
+    "exit": "Salir de la demostración",
+    "unavailable": "No disponible en el modo de demostración."
   }
 }

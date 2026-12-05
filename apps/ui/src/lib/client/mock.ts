@@ -8,6 +8,7 @@ import {
   DEMO_LOG_NAME,
 } from "@/features/attachments/demo";
 import { BinaryKind, decodeFrame, encodeFrame } from "@/features/attachments/frames";
+import { DEMO_SCENARIO } from "@/features/demo/demoMode";
 import { createMockFs } from "@/features/ide/mockFs";
 import type {
   AccountLimit,
@@ -945,17 +946,36 @@ function buildThreads(scenario: string): Map<string, MockThread> {
     }),
   ];
 
-  for (const thread of seeds) {
+  // Demo mode (ADR-069) shows one computer and one project with a handful of
+  // threads: one waiting for approval, one finished and unread, a few settled.
+  const shown =
+    scenario === DEMO_SCENARIO
+      ? seeds
+          .filter((thread) => DEMO_THREAD_IDS.has(thread.thread_id))
+          .map((thread) => ({ ...thread, workspace_path: DEMO_PROJECT.path }))
+      : seeds;
+  for (const thread of shown) {
     map.set(thread.thread_id, { summary: thread, events: historyFor(thread), wire: [] });
   }
   return map;
 }
 
+const DEMO_THREAD_IDS = new Set(["thr_a", "thr_h", "thr_j", "thr_l", "thr_p"]);
+const DEMO_PROJECT: Project = {
+  id: "prj_demo",
+  host: "atlas",
+  path: "/home/you/code/demo-app",
+  name: "demo-app",
+  created_at: new Date(Date.now() - 7 * 86_400_000).toISOString(),
+  git: true,
+};
+
 function buildHosts(scenario: string): HostSummary[] {
   if (scenario === "nohosts") return [];
   // A fresh install: this machine and nothing else, so the sidebar footer
-  // reads "atlas" the way the empty-state design does.
-  const only = scenario === "empty" ? ["atlas"] : null;
+  // reads "atlas" the way the empty-state design does. Demo mode has one
+  // computer too.
+  const only = scenario === "empty" || scenario === DEMO_SCENARIO ? ["atlas"] : null;
   return allMockHosts().filter((host) => only === null || only.includes(host.host_id));
 }
 
@@ -1588,7 +1608,7 @@ function makeSubagent(
 /** A realistic delegation tree for the mock inbox. */
 function buildSubagents(scenario: string): Map<string, SubagentView> {
   const map = new Map<string, SubagentView>();
-  if (scenario === "empty" || scenario === "nohosts") return map;
+  if (scenario === "empty" || scenario === "nohosts" || scenario === DEMO_SCENARIO) return map;
   const seeds: SubagentView[] = [
     makeSubagent({
       subagent_id: "sa_bisect",
@@ -2155,6 +2175,10 @@ class MockDaemon {
     this.skillInventory = buildSkillInventory();
     this.skillConflicts = buildSkillConflicts();
     this.subagents = buildSubagents(scenario);
+    if (scenario === DEMO_SCENARIO) {
+      this.projects = [DEMO_PROJECT];
+      this.folders.set(DEMO_PROJECT.path, { git: true });
+    }
     // The error scenario renders the cached inbox, then fails the reload so
     // the partial-host banner and the thread error state are both visible.
     this.failLists = scenario === "error" && this.attempt > 0;

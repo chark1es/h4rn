@@ -1,4 +1,6 @@
-// First: carry 1.x `h4rn.*` settings over before any module reads one.
+// First: finish entering or leaving demo mode, which swaps this origin's
+// storage, then carry 1.x `h4rn.*` settings over before any module reads one.
+import "./features/demo/boot";
 import "./lib/legacyStorage";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";

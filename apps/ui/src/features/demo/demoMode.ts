@@ -1,0 +1,228 @@
+/**
+ * Demo mode (ADR-069): the whole app runs on this device against the mock
+ * daemon and a mock Connect account, so an app reviewer can try rein without
+ * a computer running `reind`. Nothing goes over the network for app data.
+ *
+ * The switch is the relay URL: `demo.example.com` (`example.com` is reserved
+ * by IANA, so it can never be a real rein-connect deployment).
+ *
+ * This module is read synchronously while the app boots, before any store
+ * exists, so it keeps no state of its own beyond one `localStorage` record and
+ * imports nothing that reads storage when it loads.
+ *
+ * Demo state never reaches a real session: entering takes a snapshot of this
+ * origin's `localStorage` on the next start, and exiting puts that snapshot
+ * back on the start after, so whatever the demo wrote (drafts, layout,
+ * thread choices) is gone. Both happen at start-up, after the previous page
+ * has flushed its own writes on `pagehide`.
+ */
+
+import {
+  readSessionState,
+  removeSessionState,
+  writeSessionState,
+} from "@/lib/platform/sessionState";
+
+export const DEMO_HOST = "demo.example.com";
+export const DEMO_CONNECT_URL = `https://${DEMO_HOST}`;
+/** The mock daemon's scenario for demo mode: one computer, one project. */
+export const DEMO_SCENARIO = "demo";
+
+const DEMO_KEY = "rein.demo";
+/** The relay URL to show again after the demo, for one start in this tab. */
+const RETURN_URL_KEY = "rein.demo.return-connect-url";
+
+type DemoPhase = "entering" | "active" | "exiting";
+
+type DemoRecord = {
+  phase: DemoPhase;
+  /** The relay URL in the field before the demo URL replaced it. */
+  previousConnectUrl: string | null;
+  /** This origin's `localStorage` from before the demo, keys and values. */
+  snapshot?: Record<string, string>;
+};
+
+/**
+ * Whether a typed relay URL is the demo switch.
+ *
+ * Accepts `demo.example.com` with or without `https://` (or `http://`) and
+ * trailing slashes, in any case. Any other host, path or port is not the demo.
+ */
+export function isDemoConnectUrl(raw: string | null | undefined): boolean {
+  if (typeof raw !== "string") return false;
+  const value = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/+$/, "");
+  return value === DEMO_HOST;
+}
+
+function storage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readRecord(): DemoRecord | null {
+  const raw = (() => {
+    try {
+      return storage()?.getItem(DEMO_KEY) ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<DemoRecord>;
+    if (parsed.phase !== "entering" && parsed.phase !== "active" && parsed.phase !== "exiting") {
+      return null;
+    }
+    return {
+      phase: parsed.phase,
+      previousConnectUrl:
+        typeof parsed.previousConnectUrl === "string" ? parsed.previousConnectUrl : null,
+      ...(parsed.snapshot && typeof parsed.snapshot === "object"
+        ? { snapshot: parsed.snapshot }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeRecord(record: DemoRecord): boolean {
+  try {
+    const store = storage();
+    if (!store) return false;
+    store.setItem(DEMO_KEY, JSON.stringify(record));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function removeRecord(): void {
+  try {
+    storage()?.removeItem(DEMO_KEY);
+  } catch {
+    // Nothing stored, nothing to remove.
+  }
+}
+
+/** Whether this start runs the demo. Cheap enough to ask on every call. */
+export function isDemoMode(): boolean {
+  return readRecord()?.phase === "active";
+}
+
+/**
+ * Finishes a demo switch at start-up; `features/demo/boot.ts` runs it before
+ * any other module reads storage.
+ *
+ * Entering: remember the real session's `localStorage` and turn the demo on.
+ * If the snapshot cannot be stored (a full or locked storage), the demo stays
+ * off rather than risk writing over the real session.
+ *
+ * Exiting: put the snapshot back exactly, which also removes the demo record,
+ * and leave the earlier relay URL for the sign-in form to show.
+ */
+export function settleDemoStorage(): void {
+  const record = readRecord();
+  if (!record || record.phase === "active") return;
+  const store = storage();
+  if (!store) return;
+  if (record.phase === "entering") {
+    const snapshot: Record<string, string> = {};
+    try {
+      for (let index = 0; index < store.length; index += 1) {
+        const key = store.key(index);
+        if (key === null || key === DEMO_KEY) continue;
+        const value = store.getItem(key);
+        if (value !== null) snapshot[key] = value;
+      }
+    } catch {
+      removeRecord();
+      return;
+    }
+    if (
+      !writeRecord({ phase: "active", previousConnectUrl: record.previousConnectUrl, snapshot })
+    ) {
+      removeRecord();
+    }
+    return;
+  }
+  restoreSnapshot(record);
+}
+
+/** Puts the real session's storage back, which also drops the demo record. */
+function restoreSnapshot(record: DemoRecord): void {
+  const store = storage();
+  try {
+    if (store && record.snapshot) {
+      store.clear();
+      for (const [key, value] of Object.entries(record.snapshot)) store.setItem(key, value);
+    } else {
+      removeRecord();
+    }
+  } catch {
+    removeRecord();
+  }
+  if (record.previousConnectUrl && !isDemoConnectUrl(record.previousConnectUrl)) {
+    writeSessionState(RETURN_URL_KEY, record.previousConnectUrl);
+  }
+}
+
+/** The relay URL from before the demo, once, right after leaving it. */
+export function takeDemoReturnUrl(): string | null {
+  const url = readSessionState(RETURN_URL_KEY);
+  if (url !== null) removeSessionState(RETURN_URL_KEY);
+  return url;
+}
+
+/**
+ * How the app restarts into or out of the demo. A full start, so nothing that
+ * was running against the real session (or the demo) carries over. Tests
+ * replace `restart`.
+ */
+export const demoNavigation = {
+  restart(): void {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    url.pathname = "/";
+    url.hash = "";
+    // A `?connect=demo.example.com` boot link would only enter the demo again.
+    if (isDemoConnectUrl(url.searchParams.get("connect"))) url.searchParams.delete("connect");
+    window.location.replace(url.toString());
+  },
+};
+
+/**
+ * Turns the demo on and restarts the app into it.
+ *
+ * `previousConnectUrl` is the relay URL to show again on exit. Resolves
+ * whether the switch was recorded; the restart follows when it was.
+ */
+export function enterDemoMode(previousConnectUrl: string | null): boolean {
+  if (isDemoMode()) return true;
+  const previous =
+    previousConnectUrl && !isDemoConnectUrl(previousConnectUrl) ? previousConnectUrl : null;
+  if (!writeRecord({ phase: "entering", previousConnectUrl: previous })) return false;
+  demoNavigation.restart();
+  return true;
+}
+
+/** Leaves the demo: the next start restores the real session's storage. */
+export function exitDemoMode(): void {
+  const record = readRecord();
+  if (!record) return;
+  if (record.phase === "entering") {
+    // Never started: there is nothing of the demo to wipe.
+    removeRecord();
+  } else if (!writeRecord({ ...record, phase: "exiting" })) {
+    // Storage refused the marker: restore now rather than keep demo data.
+    restoreSnapshot(record);
+  }
+  demoNavigation.restart();
+}

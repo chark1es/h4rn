@@ -21,10 +21,11 @@
  * shell, build pipeline and native integrations. A later UI pass replaces it.
  */
 
+import { isDemoMode } from "@/features/demo/demoMode";
 import { i18n } from "@/lib/i18n";
 import { joinSentences } from "@/lib/i18n/sentences";
 import { isAppProtocol } from "@/lib/legacy";
-import { openThread } from "@/lib/store/appStore";
+import { navigate, openThread } from "@/lib/store/appStore";
 import { parsePairingUrl as classifyPairingUrl, isDirectPairingUrl } from "./pairingUrl";
 import { rememberConnectPair, rememberOidcCallback } from "./pending";
 import { nativeTakePendingPushLink } from "./push";
@@ -422,8 +423,22 @@ export function renderConnect(initialMessage?: string): void {
     "margin:0;color:var(--rein-pair-faint);font-size:12px;max-width:34rem",
   );
 
+  // No computer to point at yet: sign in through a rein-connect server
+  // instead. Its relay field is also where `demo.example.com` starts the demo
+  // (ADR-069), so an app reviewer gets there from this first screen.
+  const useConnect = el(
+    "button",
+    i18n.t("pairing:phoneShell.useConnect"),
+    "appearance:none;align-self:flex-start;border:0;padding:4px 0;background:none;color:var(--rein-pair-accent);font:600 14px/1.3 system-ui, sans-serif;text-decoration:underline;text-underline-offset:3px;cursor:pointer",
+  );
+  useConnect.type = "button";
+  useConnect.addEventListener("click", () => {
+    overlay.remove();
+    navigate({ kind: "placeholder", surface: "settings", path: "/settings/account" });
+  });
+
   form.append(daemonLabel, tokenLabel, actions, status);
-  overlay.append(mark, title, intro, form, hint);
+  overlay.append(mark, title, intro, form, useConnect, hint);
   document.body.append(overlay);
   tokenInput.focus({ preventScroll: true });
 
@@ -527,6 +542,10 @@ async function boot(languageReady: Promise<unknown>): Promise<void> {
   await coldStartThread();
   await openPendingPushTap();
 
+  // Demo mode (ADR-069) runs on sample data: no pairing is read, stored or
+  // asked for, so nothing from it can reach the real session.
+  if (isDemoMode()) return;
+
   // 1. A warm link or a cold-start intent wins over stored state: the person
   //    just chose to pair with a specific daemon.
   const linked = (await coldStartPairing()) ?? currentQueryPairing();
@@ -584,6 +603,8 @@ function watchDeepLinks(): void {
           openThreadLink(thread);
           return;
         }
+        // The demo stores no pairing; leaving it is the way to pair for real.
+        if (isDemoMode()) continue;
         const pairing = parsePairingUrl(raw);
         if (pairing) {
           void commitPairing(pairing).catch((error: unknown) => {

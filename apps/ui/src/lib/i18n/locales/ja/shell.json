@@ -336,5 +336,11 @@
     "undone_snoozed_other": "{{count, number}} 件のスレッドのスヌーズを元に戻しました",
     "undone_unpinned_other": "{{count, number}} 件のスレッドのピン留めを戻しました",
     "action": "元に戻す"
+  },
+  "demo": {
+    "title": "デモモード",
+    "detail": "このデバイス上のサンプルデータです。どこにも送信されません。",
+    "exit": "デモを終了",
+    "unavailable": "デモモードでは利用できません。"
   }
 }

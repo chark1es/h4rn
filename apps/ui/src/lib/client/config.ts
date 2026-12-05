@@ -1,11 +1,11 @@
+import { DEMO_SCENARIO, isDemoMode } from "@/features/demo/demoMode";
 import { readActiveRemote } from "@/features/remote/active";
 import { createRemoteTransportFactory } from "@/features/remote/remoteTransport";
 import { peekSecret } from "@/lib/platform/secrets";
-
 import { ReinClient } from "./client";
-import { createMockTransport } from "./mock";
+import { clientProto, ReinRequestError } from "./errors";
 import { createSecureTransportFactory, hasStoredSecurity } from "./secure";
-import type { ClientOptions, TransportFactory } from "./types";
+import type { ClientOptions, Transport, TransportFactory } from "./types";
 
 export const DEFAULT_WS_URL = "ws://127.0.0.1:47800/ws";
 const TOKEN_KEY = "rein.token";
@@ -32,8 +32,9 @@ export type BootConfig = {
 /**
  * The mock daemon (`?mock=1`) exists for `bun run dev`, tests and screenshots.
  * Both operands are build-time constants, so a production build folds this to
- * `false` and drops the mock modules unless it opts in with
- * `VITE_REIN_MOCK=1`.
+ * `false` unless it opts in with `VITE_REIN_MOCK=1`. The mock daemon itself
+ * still ships, in its own chunk, for demo mode (ADR-069), which every build
+ * allows.
  */
 export const MOCK_ALLOWED = import.meta.env.DEV || import.meta.env.VITE_REIN_MOCK === "1";
 
@@ -55,6 +56,24 @@ export function readBootConfig(): BootConfig {
 
   const params = new URLSearchParams(window.location.search);
   const queryTheme = params.get("theme");
+  if (isDemoMode()) {
+    // Demo mode (ADR-069) ignores every saved daemon, pairing and machine.
+    return {
+      mock: false,
+      scenario: DEMO_SCENARIO,
+      token: null,
+      daemonUrl: null,
+      theme:
+        queryTheme === "light" || queryTheme === "dark" || queryTheme === "system"
+          ? queryTheme
+          : null,
+      secure: false,
+      pairing: null,
+      relay: null,
+      connectUrl: null,
+      remote: false,
+    };
+  }
   const pairing = params.get("pair") ?? peekSecret(PAIRING_URI_KEY);
   const active = readActiveRemote();
   return {
@@ -97,12 +116,63 @@ function readDaemonUrl(value: string | null): string | null {
   return null;
 }
 
+/**
+ * The mock daemon, loaded when the first connection starts.
+ *
+ * A dynamic import keeps the sample data out of the main bundle; it ships in
+ * every build because demo mode (ADR-069) runs it in release apps. The chunk
+ * is part of the app's own assets, so loading it is not a network request on
+ * the phone or desktop apps.
+ */
+function lazyMockTransport(scenario: string, attempt: number): Transport {
+  let inner: Transport | null = null;
+  let closed = false;
+  return {
+    kind: "mock",
+    connect(handlers) {
+      void import("./mock").then(
+        ({ createMockTransport }) => {
+          if (closed) return;
+          inner = createMockTransport(scenario, attempt);
+          inner.connect(handlers);
+        },
+        () => {
+          if (closed) return;
+          handlers.onError({ kind: "noAnswer" });
+          handlers.onClose({ code: 1006, reason: "", wasClean: false });
+        },
+      );
+    },
+    send(data) {
+      if (!inner) throw new ReinRequestError(clientProto("internal", "socketClosed"));
+      inner.send(data);
+    },
+    close() {
+      closed = true;
+      inner?.close();
+    },
+  };
+}
+
 export function createClientFromEnv(): ReinClient {
   const config = readBootConfig();
 
+  // Demo mode wins over every saved pairing or machine: nothing in it may
+  // reach a daemon or a relay.
+  if (isDemoMode()) {
+    return new ReinClient({
+      url: DEFAULT_WS_URL,
+      token: "mock",
+      transportLabel: "mock",
+      transportFactory: (context) => lazyMockTransport(DEMO_SCENARIO, context.attempt),
+      requestTimeoutMs: 10_000,
+      reconnect: { baseMs: 300, maxMs: 4_000, jitter: 0.2, maxAttempts: 8 },
+    });
+  }
+
   if (MOCK_ALLOWED && config.mock) {
     const transportFactory: TransportFactory = (context) =>
-      createMockTransport(config.scenario, context.attempt);
+      lazyMockTransport(config.scenario, context.attempt);
     const options: ClientOptions = {
       url: config.daemonUrl ?? DEFAULT_WS_URL,
       token: "mock",

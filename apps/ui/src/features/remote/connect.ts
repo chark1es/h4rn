@@ -7,6 +7,7 @@
  * `localStorage` (ADR-010, ADR-011).
  */
 
+import { isDemoMode } from "@/features/demo/demoMode";
 import type {
   AccountDeleteRequest,
   ConnectDevice,
@@ -264,11 +265,17 @@ export function clearCredentials(): Promise<void> {
   return withCredentialsLock(() => deleteSecret(CREDENTIALS_KEY));
 }
 
+/** Demo mode (ADR-069) never reaches a relay, whatever asks. */
+function refuseInDemo(): void {
+  if (isDemoMode()) throw new RemoteFailure({ kind: "demoMode" });
+}
+
 async function publicJson<T>(
   baseUrl: string,
   path: string,
   init: { method?: string; body?: unknown } = {},
 ): Promise<T> {
+  refuseInDemo();
   const response = await fetch(join(baseUrl, path), {
     method: init.method ?? "GET",
     headers: { "content-type": "application/json" },
@@ -456,6 +463,7 @@ export class ConnectClient {
     body?: unknown,
     retried = false,
   ): Promise<Response> {
+    refuseInDemo();
     if (Date.now() >= this.credentials.expires_at) {
       try {
         await this.refresh();
@@ -675,6 +683,7 @@ export class ConnectClient {
    * credentials in parallel, and a token refresh here could write them back.
    */
   async revokeSession(timeoutMs = CONNECT_REQUEST_TIMEOUT_MS): Promise<void> {
+    refuseInDemo();
     const proof = await this.proof("POST", "/v1/auth/logout");
     await fetch(join(this.connectUrl, "/v1/auth/logout"), {
       method: "POST",

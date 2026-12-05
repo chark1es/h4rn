@@ -336,5 +336,11 @@
     "undone_snoozed_other": "已撤消 {{count, number}} 个对话的稍后提醒",
     "undone_unpinned_other": "已撤消取消置顶 {{count, number}} 个对话",
     "action": "撤消"
+  },
+  "demo": {
+    "title": "演示模式",
+    "detail": "示例数据仅在本设备上，不会发送到任何地方。",
+    "exit": "退出演示",
+    "unavailable": "演示模式下不可用。"
   }
 }

@@ -86,6 +86,7 @@
     "openingCamera": "正在打开相机…",
     "typeInstead": "你仍然可以手动输入 URL 和 token。",
     "enterUrl": "请输入守护进程 URL。",
-    "badScheme": "守护进程 URL 必须是 ws:// 或 wss://（http/https 也可以）。"
+    "badScheme": "守护进程 URL 必须是 ws:// 或 wss://（http/https 也可以）。",
+    "useConnect": "使用 rein-connect 服务器"
   }
 }
