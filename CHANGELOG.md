@@ -3,6 +3,53 @@
 All notable changes to rein are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## 2.2.0 — 2026-12-04
+
+The phone apps go to the stores. The iPhone app goes to TestFlight and the Android app to a Google
+Play closed track, both under the new id `dev.spwnd.rein`, with a privacy policy, in-app account
+deletion and a demo mode for reviewers. Computers signed in to the hosted relay come online again,
+the Mac app is signed and notarised, and Android release builds can receive alerts. The daemon
+protocol version is still 1, so 2.0 and 2.1 apps and daemons keep working with 2.2 ones; account
+deletion needs a 2.2 relay.
+
+### Added
+
+- **Delete your rein account.** Settings → Account & relay → Delete account removes the account
+  and everything rein-connect keeps for it (devices, pairings, alert registrations, usage, synced
+  skills and the security log) once you type `DELETE`, and signs out every device. Your computers'
+  own data and your OrbitID login are kept (ADR-068).
+- **Demo mode.** Set the rein-connect server to `demo.example.com` (on a phone: Connect this phone
+  → Use a rein-connect server) and the app runs on sample data, entirely on the device. Exit demo,
+  Sign out or Delete account leaves it without a trace (ADR-069).
+- **A privacy policy** at `PRIVACY.md`, written from what the code stores and sends.
+
+### Changed
+
+- **The phone app is `dev.spwnd.rein`.** It used to be `dev.rein.app`, which never shipped to a
+  store. If you sideloaded a 2.0 or 2.1 Android APK, install the new app and pair again: Android
+  treats a new id as a different app (ADR-067).
+- **Releases publish the phone apps to the stores.** Repository variables decide where each build
+  goes: a Google Play track (`REIN_PLAY_TRACK`), and the TestFlight groups plus whether to submit
+  to Beta App Review (`REIN_TESTFLIGHT_GROUPS`, `REIN_TESTFLIGHT_EXTERNAL`). See
+  `docs/release.md`.
+- **The iPhone app asks for the camera and local network with a reason**, and ships a privacy
+  manifest.
+
+### Fixed
+
+- **Computers signed in to an `https` relay come online.** `reind` linked two TLS crypto providers
+  and rustls refused to choose, so the relay connection panicked seconds after start and the
+  computer never appeared online on rein.spwnd.dev. It now picks one at start-up.
+- **macOS no longer calls the downloaded app damaged.** The Mac app is signed with a Developer ID
+  certificate and notarised for both Apple silicon and Intel. A release that would sign without
+  notarising now stops instead of shipping an app Gatekeeper refuses.
+- **Android release builds can receive alerts.** They now include the Firebase config. Before
+  this, every released Android app reported alerts as unavailable.
+- **The App Store Connect key reaches Tauri and fastlane in the form each one reads**, so
+  notarisation, iOS provisioning and TestFlight uploads work from CI.
+- **Android builds no longer fail when Maven Central rate-limits CI**: Gradle resolves through
+  Google's mirror of Maven Central first.
+
 ## 2.1.0 — 2026-12-04
 
 A release for reading threads and tracking spend. Tool calls fold under one line between the
