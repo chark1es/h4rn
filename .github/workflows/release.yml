@@ -504,30 +504,9 @@ jobs:
           elif [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             echo "::warning::ANDROID_GOOGLE_SERVICES_JSON is unset: this Android build cannot receive alerts."
           fi
-      # Maven Central answers GitHub's runners with 429 often enough to fail
-      # this job, even with retries. Google's mirror of Maven Central is
-      # tried first for plugins (buildSrc included) and dependencies; the
-      # usual repositories stay as fallbacks, and Gradle still retries.
+      # Maven Central rate-limits hosted runners (429); see the script.
       - name: Resolve Maven Central through Google's mirror
-        run: |
-          mkdir -p ~/.gradle/init.d
-          cat > ~/.gradle/init.d/rein-maven-mirror.gradle <<'GRADLE'
-          def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
-          beforeSettings { settings ->
-              settings.pluginManagement.repositories {
-                  maven { url = mirror }
-                  gradlePluginPortal()
-              }
-          }
-          allprojects {
-              buildscript.repositories { maven { url = mirror } }
-              repositories { maven { url = mirror } }
-          }
-          GRADLE
-          {
-            echo "systemProp.org.gradle.internal.repository.max.tentatives=6"
-            echo "systemProp.org.gradle.internal.repository.initial.backoff=2000"
-          } >> ~/.gradle/gradle.properties
+        run: scripts/gradle-maven-mirror.sh
       - name: Write the version code overlay
         run: |
           printf '{"bundle":{"android":{"versionCode":%s}}}\n' "${GITHUB_RUN_NUMBER}" \

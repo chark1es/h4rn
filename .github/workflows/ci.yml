@@ -111,6 +111,7 @@ jobs:
               - *js
               - 'apps/mobile/**'
               - 'scripts/mobile-android.sh'
+              - 'scripts/gradle-maven-mirror.sh'
               - 'rust-toolchain.toml'
               - '.cargo/**'
             ios:
@@ -399,6 +400,9 @@ jobs:
       # builds one debug APK per ABI (x86_64 emulator + aarch64 devices).
       # It also compiles the checked-in release signing configuration, so a
       # broken Gradle overlay fails on the PR rather than at release time.
+      # Maven Central rate-limits hosted runners (429); see the script.
+      - name: Resolve Maven Central through Google's mirror
+        run: scripts/gradle-maven-mirror.sh
       - run: scripts/mobile-android.sh build
       # The app's JVM unit tests: the alert wording, and PushResourcesTest,
       # which fails when a language misses an alert string, a plural quantity
