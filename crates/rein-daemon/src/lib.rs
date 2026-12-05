@@ -22,6 +22,19 @@
 
 #![deny(missing_docs)]
 
+/// Chooses the process-wide TLS crypto provider.
+///
+/// The daemon links rustls with two providers: reqwest builds it with
+/// aws-lc-rs and sqlx with ring. With both compiled in, rustls will not choose
+/// one itself, so the first client that builds its TLS config from the process
+/// default panics. That client is tokio-tungstenite opening the `wss://` relay
+/// link, so a daemon signed in to an `https://` relay never came online.
+/// Call this before anything opens a TLS connection; a second call is a no-op.
+pub fn install_tls_crypto_provider() {
+    // An error only means a provider is already installed, which is the goal.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 pub mod account_limits;
 pub mod acp_agents;
 pub mod alerts;
