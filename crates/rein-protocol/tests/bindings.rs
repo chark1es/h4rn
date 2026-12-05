@@ -8,13 +8,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rein_protocol::connect::{
-    AuditEntry, AuditPage, ConnectDevice, ConnectErrorBody, ConnectMeResponse,
-    ConnectSessionTokens, ConnectUser, DeviceGrantPollResponse, DeviceGrantStartResponse,
-    DeviceRenameRequest, LoginCompleteRequest, LoginCompleteResponse, LoginStartRequest,
-    LoginStartResponse, LogoutRequest, MachineHost, MachineHostEnabledUpdate, MachineHostInput,
-    MachineHostsUpdate, MachineSummary, PairingClaimRequest, PairingClaimResponse,
-    PairingCreateRequest, PairingCreateResponse, PairingInfo, PairingPayload, PresenceUpdate,
-    ProviderInfo, PushDeviceRegistration, RefreshRequest, RelayFrame, RelayServerEvent, UsageEvent,
+    AccountDeleteRequest, AuditEntry, AuditPage, ConnectDevice, ConnectErrorBody,
+    ConnectMeResponse, ConnectSessionTokens, ConnectUser, DeviceGrantPollResponse,
+    DeviceGrantStartResponse, DeviceRenameRequest, LoginCompleteRequest, LoginCompleteResponse,
+    LoginStartRequest, LoginStartResponse, LogoutRequest, MachineHost, MachineHostEnabledUpdate,
+    MachineHostInput, MachineHostsUpdate, MachineSummary, PairingClaimRequest,
+    PairingClaimResponse, PairingCreateRequest, PairingCreateResponse, PairingInfo, PairingPayload,
+    PresenceUpdate, ProviderInfo, PushDeviceRegistration, RefreshRequest, RelayFrame,
+    RelayServerEvent, UsageEvent,
 };
 use rein_protocol::skills::{
     SkillSyncAck, SkillSyncConflict, SkillSyncEntry, SkillSyncPull, SkillSyncPullResponse,
@@ -95,6 +96,7 @@ fn export_typescript_bindings() {
     LoginStartRequest::export_all_to(&dir).expect("export login start request");
     LoginStartResponse::export_all_to(&dir).expect("export login start");
     LogoutRequest::export_all_to(&dir).expect("export logout");
+    AccountDeleteRequest::export_all_to(&dir).expect("export account delete");
     MachineHost::export_all_to(&dir).expect("export machine host");
     MachineHostEnabledUpdate::export_all_to(&dir).expect("export machine host enabled update");
     MachineHostInput::export_all_to(&dir).expect("export machine host input");

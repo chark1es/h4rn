@@ -25,8 +25,9 @@ use rein_protocol::skills::{
     SkillSyncPullResponse, SkillSyncPush, SkillSyncPushResponse, SkillVersionVector,
 };
 use rein_protocol::{
-    AuditEntry, AuditIngestRequest, AuditPage, ConnectDevice, ConnectMeResponse, ConnectPushStatus,
-    ConnectSessionTokens, DeviceGrantPollRequest, DeviceGrantPollResponse, DeviceGrantStartRequest,
+    ACCOUNT_DELETE_CONFIRMATION, AccountDeleteRequest, AuditEntry, AuditIngestRequest, AuditPage,
+    ConnectDevice, ConnectMeResponse, ConnectPushStatus, ConnectSessionTokens,
+    DeviceGrantPollRequest, DeviceGrantPollResponse, DeviceGrantStartRequest,
     DeviceGrantStartResponse, DeviceGrantStatus, DeviceRegistration, DeviceRenameRequest,
     GuestHttpRequest, LoginCompleteRequest, LoginCompleteResponse, LoginStartRequest,
     LoginStartResponse, LogoutRequest, MachineAddressesUpdate, MachineHost,
@@ -146,7 +147,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/device/poll", post(device_poll))
         .route("/v1/auth/refresh", post(refresh))
         .route("/v1/auth/logout", post(logout))
-        .route("/v1/me", get(me))
+        .route("/v1/me", get(me).delete(delete_account))
         .route("/v1/devices", get(list_devices))
         .route("/v1/devices/{id}", patch(rename_device))
         .route("/v1/devices/{id}", delete(revoke_device))
@@ -1206,6 +1207,67 @@ async fn me(State(state): State<AppState>, authed: Authed) -> Result<Json<Connec
         user: user_to_wire(&authed.user),
         devices,
     }))
+}
+
+/// `DELETE /v1/me`: deletes the caller's account and everything Connect keeps
+/// for it, then ends every connection it has (ADR-068).
+///
+/// The body must carry the confirmation word, so a stray call cannot wipe an
+/// account. A daemon may not delete its owner's account; any device the
+/// person signed in to may, because the stores require deletion from inside
+/// the phone app, which usually holds only `view`. The sign-in provider's own
+/// account (OrbitID) is not touched; only the refresh token Connect holds for
+/// it is revoked, as on sign-out.
+async fn delete_account(
+    State(state): State<AppState>,
+    client: ClientIp,
+    authed: Authed,
+    Json(request): Json<AccountDeleteRequest>,
+) -> Result<StatusCode> {
+    state.rate.check(
+        "account_delete",
+        &client.0,
+        state.config.rate_limits.auth_per_minute,
+        Duration::from_secs(60),
+    )?;
+    if authed.device.kind == rein_protocol::ConnectDeviceKind::Daemon.as_str() {
+        return Err(AppError::forbidden_hint(
+            "account_delete_forbidden",
+            "a daemon cannot delete the account",
+            "Delete the account from Settings in the rein app.",
+        ));
+    }
+    if request.confirm != ACCOUNT_DELETE_CONFIRMATION {
+        return Err(AppError::bad_request_hint(
+            "confirmation_required",
+            "the account was not deleted: the confirmation does not match",
+            format!("Send {{\"confirm\": \"{ACCOUNT_DELETE_CONFIRMATION}\"}} to delete it."),
+        ));
+    }
+    // Read the provider tokens before the rows that hold them are deleted.
+    let mut provider_tokens = Vec::new();
+    for provider in &state.config.providers {
+        if let Ok(Some(token)) = state
+            .store
+            .get_secret(
+                authed.user.id,
+                "oidc_refresh",
+                &provider.id,
+                &state.envelope,
+            )
+            .await
+        {
+            provider_tokens.push((provider.id.clone(), token));
+        }
+    }
+    state.store.delete_account(authed.user.id).await?;
+    let sockets = state.relay.disconnect_user(authed.user.id).await;
+    for (provider, token) in provider_tokens {
+        state.oidc.revoke_provider_token(&provider, &token).await;
+    }
+    // The account's id is all that is logged: the audit rows went with it.
+    tracing::info!(user_id = %authed.user.id, sockets, "account deleted");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------

@@ -385,6 +385,19 @@ export async function reconcileDeviceDeregistration(): Promise<void> {
 }
 
 /**
+ * Stops alerts after the account was deleted (ADR-068).
+ *
+ * Connect deleted every push registration with the account, so there is
+ * nothing to remove and nothing to retry: a pending removal would only reach
+ * the next account signed in here. The native flag still goes off at once.
+ */
+export function forgetDeviceAlertsOfDeletedAccount(): void {
+  void nativeSetPushEnabled(false);
+  lastRegistered = false;
+  rememberDeregistrationPending(false);
+}
+
+/**
  * Best-effort deregistration before credentials are forgotten at sign-out.
  *
  * Also performed by `POST /v1/auth/logout`; this keeps the removal immediate

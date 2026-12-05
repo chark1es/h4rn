@@ -8,6 +8,7 @@
  */
 
 import type {
+  AccountDeleteRequest,
   ConnectDevice,
   ConnectDeviceKind,
   ConnectErrorBody,
@@ -48,6 +49,13 @@ const CREDENTIALS_KEY = "credentials";
  * poll and keep their own loop semantics.
  */
 export const CONNECT_REQUEST_TIMEOUT_MS = 8_000;
+
+/**
+ * The word Connect needs in `DELETE /v1/me` before it deletes an account, and
+ * the word the person types to confirm. It is the same in every language
+ * (`ACCOUNT_DELETE_CONFIRMATION` in rein-protocol, ADR-068).
+ */
+export const ACCOUNT_DELETE_CONFIRMATION = "DELETE";
 
 /** A signal that aborts one relay request after `ms`. */
 export function requestTimeoutSignal(ms = CONNECT_REQUEST_TIMEOUT_MS): AbortSignal {
@@ -506,6 +514,16 @@ export class ConnectClient {
 
   me(): Promise<ConnectMeResponse> {
     return this.authorizedJson<ConnectMeResponse>("GET", "/v1/me");
+  }
+
+  /**
+   * Deletes this account on Connect, with every device, machine link, alert
+   * registration, usage row and synced skill it holds (ADR-068). The caller
+   * signs out locally afterwards; the credentials stop working at once.
+   */
+  async deleteAccount(): Promise<void> {
+    const body: AccountDeleteRequest = { confirm: ACCOUNT_DELETE_CONFIRMATION };
+    await this.authorized("DELETE", "/v1/me", body);
   }
 
   async machines(options: { linked?: boolean } = {}): Promise<MachineSummary[]> {

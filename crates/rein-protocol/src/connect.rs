@@ -1077,6 +1077,19 @@ pub struct LogoutRequest {
     pub refresh_token: Option<String>,
 }
 
+/// The word `DELETE /v1/me` must be sent, typed by the person, before Connect
+/// deletes an account (ADR-068). It is the same in every language.
+pub const ACCOUNT_DELETE_CONFIRMATION: &str = "DELETE";
+
+/// Body of `DELETE /v1/me`: deletes the caller's account and everything
+/// Connect keeps for it (ADR-068).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AccountDeleteRequest {
+    /// Must be exactly [`ACCOUNT_DELETE_CONFIRMATION`], so a stray or replayed
+    /// call without it can never delete an account.
+    pub confirm: String,
+}
+
 /// A configured OIDC provider, safe to expose before login.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ProviderInfo {
