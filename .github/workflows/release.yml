@@ -504,6 +504,15 @@ jobs:
           elif [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             echo "::warning::ANDROID_GOOGLE_SERVICES_JSON is unset: this Android build cannot receive alerts."
           fi
+      # Maven Central answers a burst of first-time downloads with 429, which
+      # failed this job twice; Gradle retries transient answers with backoff.
+      - name: Let Gradle retry rate-limited downloads
+        run: |
+          mkdir -p ~/.gradle
+          {
+            echo "systemProp.org.gradle.internal.repository.max.tentatives=8"
+            echo "systemProp.org.gradle.internal.repository.initial.backoff=2000"
+          } >> ~/.gradle/gradle.properties
       - name: Write the version code overlay
         run: |
           printf '{"bundle":{"android":{"versionCode":%s}}}\n' "${GITHUB_RUN_NUMBER}" \
