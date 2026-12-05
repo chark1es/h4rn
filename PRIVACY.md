@@ -140,11 +140,29 @@ Android Keystore. App settings stay in the app's own storage on the phone.
   working after 5 minutes.
 - **Everything else** in your account is kept while your account exists.
 
-To delete your account and everything stored with it, email
-cnguyen@spwnd.dev from the address you sign in with. We'll delete your
-rein account, devices, sessions, alerts, usage, skills and security log within
-30 days and confirm by email. We can also delete your OrbitID sign-in account if
-you ask. Data on your own computer stays there until you delete it.
+### Deleting your account
+
+In the rein app (phone, desktop or browser), go to **Settings → Account & relay →
+Delete account** and type `DELETE` to confirm. rein-connect immediately deletes
+your rein account and everything it stores for it, in one step:
+
+- your sign-in record;
+- every device and computer link (each is signed out at once);
+- pairings;
+- phone alert registrations;
+- usage history and account limits;
+- synced skills;
+- your security log.
+
+The relay's database isn't backed up on a schedule; a copy made for maintenance
+is deleted within 30 days. Deleting your rein account doesn't delete your
+OrbitID sign-in account, which you may use elsewhere, and signing in to rein
+again starts a new, empty account. Data on your own computers (threads,
+projects, settings) stays there until you delete it.
+
+If you can't use the app, email cnguyen@spwnd.dev from the address you sign in
+with. We'll delete your rein account within 30 days and confirm by email, and we
+can also delete your OrbitID account if you ask.
 
 ## Children
 
