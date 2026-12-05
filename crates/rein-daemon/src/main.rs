@@ -8,6 +8,7 @@ fn main() -> anyhow::Result<()> {
     // the environment, so it runs before the async runtime starts threads.
     // SAFETY: no other thread exists yet.
     unsafe { rein_daemon::legacy::promote_legacy_env() };
+    rein_daemon::install_tls_crypto_provider();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
