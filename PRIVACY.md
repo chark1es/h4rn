@@ -141,7 +141,7 @@ Android Keystore. App settings stay in the app's own storage on the phone.
 - **Everything else** in your account is kept while your account exists.
 
 To delete your account and everything stored with it, email
-PLACEHOLDER_CONTACT_EMAIL from the address you sign in with. We'll delete your
+cnguyen@spwnd.dev from the address you sign in with. We'll delete your
 rein account, devices, sessions, alerts, usage, skills and security log within
 30 days and confirm by email. We can also delete your OrbitID sign-in account if
 you ask. Data on your own computer stays there until you delete it.
@@ -168,4 +168,4 @@ before it takes effect.
 ## Contact
 
 Questions, requests to see or delete your data, or concerns:
-PLACEHOLDER_CONTACT_EMAIL.
+cnguyen@spwnd.dev.
