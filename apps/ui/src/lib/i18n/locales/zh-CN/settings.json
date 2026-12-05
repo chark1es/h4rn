@@ -666,7 +666,28 @@
     "signedIn": "已登录",
     "thisDevice": "此设备",
     "unknownDevice": "未知设备",
-    "manageDevices": "管理设备"
+    "manageDevices": "管理设备",
+    "delete": {
+      "label": "删除账户",
+      "hint": "永久删除你的 rein 账户，以及 rein-connect 为它保存的一切数据。",
+      "title": "删除你的 rein 账户？",
+      "intro": "此操作无法撤销。rein-connect 将删除：",
+      "items": {
+        "account": "你的 rein 账户及其登录记录",
+        "devices": "所有已登录的设备和已配对的电脑连接，它们都会退出登录",
+        "alerts": "手机提醒的注册信息",
+        "usage": "用量历史和账户限额",
+        "skills": "已同步的技能",
+        "log": "安全日志"
+      },
+      "kept": "你的电脑会保留各自的对话、项目和设置。你的 OrbitID 登录不会被删除，在别处仍可使用；再次登录 rein 会创建一个新的空账户。",
+      "typeLabel": "输入 <code>{{word}}</code> 以确认",
+      "confirm": "删除账户",
+      "deleting": "正在删除…",
+      "failed": "你的账户未被删除。",
+      "done": "你的 rein 账户已删除。",
+      "signedOut": "此设备未登录。请重新登录后再删除账户。"
+    }
   },
   "connect": {
     "relayHint": "自托管；只有你配对的机器才能访问。",

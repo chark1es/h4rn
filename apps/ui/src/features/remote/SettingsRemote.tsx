@@ -35,6 +35,7 @@ import { getClient, navigate, pushToast, useApp } from "@/lib/store/appStore";
 import { cn } from "@/lib/utils";
 
 import { ConnectSignIn, SignOutButton } from "./ConnectSignIn";
+import { DeleteAccountButton } from "./DeleteAccount";
 import { UseThisMachineButton } from "./LocalMachineAction";
 import { NetworkAccessSettings } from "./NetworkAccess";
 import {
@@ -1296,6 +1297,19 @@ export function LiveAccountForm() {
                 >
                   {t("account.manageDevices")}
                 </button>
+              </div>
+            </div>
+            <div className="q-field">
+              <div className="lab">
+                <div className="t">{t("account.delete.label")}</div>
+                <div className="s">{t("account.delete.hint")}</div>
+              </div>
+              <div className="ctl">
+                <DeleteAccountButton
+                  onDone={() =>
+                    navigate({ kind: "placeholder", surface: "settings", path: "/settings/hosts" })
+                  }
+                />
               </div>
             </div>
           </div>

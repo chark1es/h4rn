@@ -676,7 +676,28 @@
     "signedIn": "Signed in",
     "thisDevice": "This device",
     "unknownDevice": "Unknown device",
-    "manageDevices": "Manage devices"
+    "manageDevices": "Manage devices",
+    "delete": {
+      "label": "Delete account",
+      "hint": "Permanently removes your rein account and everything rein-connect keeps for it.",
+      "title": "Delete your rein account?",
+      "intro": "This can't be undone. rein-connect deletes:",
+      "items": {
+        "account": "Your rein account and its sign-in record",
+        "devices": "Every signed-in device and paired computer link; each one is signed out",
+        "alerts": "Phone alert registrations",
+        "usage": "Usage history and account limits",
+        "skills": "Synced skills",
+        "log": "The security log"
+      },
+      "kept": "Your computers keep their own threads, projects and settings. Your OrbitID login is not deleted and still works elsewhere; signing in to rein again starts a new, empty account.",
+      "typeLabel": "Type <code>{{word}}</code> to confirm",
+      "confirm": "Delete account",
+      "deleting": "Deleting…",
+      "failed": "Your account was not deleted.",
+      "done": "Your rein account was deleted.",
+      "signedOut": "This device is not signed in. Sign in again to delete your account."
+    }
   },
   "connect": {
     "relayHint": "Self-hosted; only machines you pair are reachable.",

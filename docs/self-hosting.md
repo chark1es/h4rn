@@ -291,6 +291,21 @@ still return the JSON error envelope.
   Without one in self-hosted mode, sessions end on restart (deliberate warning at boot).
 - **Revocation:** `DELETE /v1/devices/{id}` revokes the device's sessions and tells the relay
   peer to disconnect; it does not require the daemon to be online.
+- **Account deletion:** `DELETE /v1/me` with `{"confirm": "DELETE"}` deletes the caller's
+  account in one transaction (ADR-068): identities, machines, devices and keys, sessions,
+  pairings, presence, the provider refresh token, usage, account-limit snapshots, skill sync,
+  push registrations and thread states, and the account's audit-log rows, device grants and
+  pending sign-ins. It then closes the account's relay sockets and revokes the provider
+  refresh token. A daemon may not call it (`403 account_delete_forbidden`); a missing or wrong
+  word answers `400 confirmation_required`. It is rate limited per IP like the auth endpoints.
+  The sign-in provider's own account (OrbitID) is not touched. People reach it from
+  Settings → Account & relay → Delete account. To delete an account by hand (a request by
+  email), run the same statements as `Store::delete_account` in one transaction, with
+  `$1` the user's id: delete from `audit_log` where `user_id = $1` or the actor is one of the
+  user's devices, from `device_authorizations` and `auth_flows` started by the user's devices
+  or their keys, then `DELETE FROM users WHERE id = $1`; everything else cascades. Done by
+  hand, the account's open relay sockets stay up until they drop or the relay restarts, but
+  nothing can sign in or refresh with them again.
 - **Audit:** `/v1/audit` is metadata-only and cursor-paged (`before_id`, `limit`). Pairing,
   device, host and logout events are recorded; payloads and secrets never are. A signed-in
   daemon also mirrors remote-action records (`thread.created`, `terminal.opened`,

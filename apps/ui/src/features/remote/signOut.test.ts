@@ -16,7 +16,7 @@ vi.mock("@/lib/store/appStore", () => ({
 import { readBootConfig } from "@/lib/client/config";
 
 import { type ActiveRemote, readActiveRemote, writeActiveRemote } from "./active";
-import { getRemoteState, signOut } from "./remoteStore";
+import { deleteAccount, getRemoteState, signOut } from "./remoteStore";
 import { setConnectClient } from "./session";
 
 const ACTIVE: ActiveRemote = {
@@ -82,5 +82,55 @@ describe("signOut", () => {
     expect(getRemoteState().phase).toBe("signed_out");
     expect(host.restarts).toBe(1);
     expect(readBootConfig().remote).toBe(false);
+  });
+});
+
+describe("deleteAccount", () => {
+  it("signs out here only after Connect deleted the account", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", () => {
+      calls.push("fetch");
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    setConnectClient({
+      device: { id: "device-1" },
+      deleteAccount: async () => {
+        calls.push("delete");
+        // Nothing local changed yet: a failure must leave the person here.
+        expect(readActiveRemote()).not.toBeNull();
+      },
+      revokeSession: async () => {
+        calls.push("revoke");
+      },
+      deregisterPushDevice: async () => {
+        calls.push("deregister");
+      },
+    } as never);
+
+    await expect(deleteAccount()).resolves.toEqual({ ok: true });
+
+    // The session is already gone on Connect: nothing is revoked or
+    // deregistered after the delete.
+    expect(calls).toEqual(["delete"]);
+    expect(readActiveRemote()).toBeNull();
+    expect(getRemoteState().phase).toBe("signed_out");
+    expect(host.restarts).toBe(1);
+  });
+
+  it("keeps the session and returns the reason when Connect refuses", async () => {
+    setConnectClient({
+      device: { id: "device-1" },
+      deleteAccount: async () => {
+        throw { status: 429, code: "rate_limited", message: "Slow down.", hint: null };
+      },
+      revokeSession: async () => undefined,
+    } as never);
+
+    await expect(deleteAccount()).resolves.toEqual({
+      ok: false,
+      error: { kind: "sent", text: "Slow down." },
+    });
+    expect(readActiveRemote()).toEqual(ACTIVE);
+    expect(host.restarts).toBe(0);
   });
 });

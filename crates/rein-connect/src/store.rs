@@ -532,6 +532,63 @@ impl Store {
         .ok_or_else(|| AppError::not_found("user_not_found", "user does not exist"))
     }
 
+    /// Deletes an account and everything Connect keeps for it (ADR-068).
+    ///
+    /// One transaction. The user row is locked first, so a refresh, usage
+    /// upload or push registration racing this call waits on its foreign key
+    /// and then fails instead of writing a row for an account that is gone.
+    ///
+    /// Most rows go by `ON DELETE CASCADE` from `users`: identities, machines
+    /// (and their hosts, addresses, host switches, device links, pairings and
+    /// limit snapshots), devices, sessions, presence, encrypted secrets, usage,
+    /// skill sync, push devices and push thread states. Three tables only
+    /// `SET NULL` or have no user column, so their rows are deleted here
+    /// first: `audit_log` (its metadata names devices), `device_authorizations`
+    /// (device and machine names, a sealed refresh token) and the `auth_flows`
+    /// started with one of the account's device keys.
+    pub async fn delete_account(&self, user_id: Uuid) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let found: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if found.is_none() {
+            tx.rollback().await.ok();
+            return Err(AppError::not_found("user_not_found", "user does not exist"));
+        }
+        sqlx::query(
+            "DELETE FROM audit_log
+             WHERE user_id = $1
+                OR actor_device_id IN (SELECT id FROM devices WHERE user_id = $1)",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM device_authorizations
+             WHERE user_id = $1
+                OR device_id IN (SELECT id FROM devices WHERE user_id = $1)
+                OR proof_public_key IN (SELECT proof_public_key FROM devices WHERE user_id = $1)",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM auth_flows
+             WHERE proof_public_key IN (SELECT proof_public_key FROM devices WHERE user_id = $1)",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Upserts the identity and device for a successful login.
     #[allow(clippy::too_many_arguments)]
     pub async fn complete_login(

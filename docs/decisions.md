@@ -3796,3 +3796,69 @@ Nothing in production ever registered as `dev.rein.app`, so no compatibility is 
 it: it is no longer a default APNs topic and the Firebase project does not need to list it. A
 phone that sideloaded a 2.0 or 2.1 APK installs the new app and pairs again; Android treats a
 new id as a different app with its own storage.
+
+## ADR-068: A signed-in person deletes their rein account from Settings
+
+**Status:** Accepted (2.2.0)
+
+The App Store (guideline 5.1.1(v)) and Google Play both require that anyone who can sign in
+can delete their account and its data from inside the app. Connect could revoke a device,
+sign one out and remove a push registration, but nothing deleted a user, so ADR-051's "deleting
+the account removes them all" had no code path behind it.
+
+Connect now answers `DELETE /v1/me` with the body `{"confirm": "DELETE"}`
+(`AccountDeleteRequest`; the word is `ACCOUNT_DELETE_CONFIRMATION` and is the same in every
+language). Without the word it answers `400 confirmation_required` and deletes nothing, so a
+stray or replayed call cannot wipe an account. A daemon may not call it (`403
+account_delete_forbidden`): deletion is the person's act, from an app they signed in to. Any
+other signed-in device may, whatever its pairing scopes, because the phone usually holds only
+`view` and the stores require deletion from inside the phone app. It is rate limited per IP
+like the auth endpoints (`REIN_CONNECT_RATE_AUTH_PER_MINUTE`) and answers `204`.
+
+In one transaction Connect locks the user row and deletes:
+
+- the `audit_log` rows of the account or of any of its devices, because `audit_log.user_id`
+  is `ON DELETE SET NULL` and the rows would otherwise survive with device ids and names;
+- `device_authorizations` issued to the account, to one of its devices or started with one of
+  its device keys (they hold device and machine names and a sealed refresh token);
+- `auth_flows` started with one of its device keys;
+- the `users` row, which cascades to identities, machines (hosts, addresses, host switches,
+  device links, pairings, account-limit snapshots), devices and their keys, sessions and
+  refresh tokens, presence, encrypted secrets (the provider refresh token), usage, skill sync
+  (entries, conflicts, clock), push devices and push thread states.
+
+Locking the user row first makes a refresh, usage upload or push registration that races the
+delete wait on its foreign key and then fail, instead of writing a row for an account that is
+gone. After the commit Connect drops every relay socket of the account
+(`RelayHub::disconnect_user`): removing a peer drops the hub's only sender for that socket, its
+writer sends a close and its read loop stops with it, and the socket's own cleanup finds the
+peer gone and writes nothing. (A socket a reconnect replaced now closes the same way, rather
+than staying open with nothing able to reach it.) The OIDC refresh token Connect held is then
+revoked at the provider, as on sign-out. Every other signed-in device learns at its next
+request: its session no longer exists, and its refresh token matches nothing.
+
+What is left, on purpose:
+
+- **The OrbitID account.** OrbitID is the sign-in provider, not part of rein-connect, and the
+  same login may be used elsewhere. Only Connect's copy of the provider refresh token goes.
+  Signing in to rein again with the same login creates a new, empty account.
+- **Each computer's own data.** Threads, projects, settings and the local audit copy live on
+  the person's machines; Connect never had them. A signed-in daemon is signed out by the
+  deletion and keeps running locally.
+- **Sign-ins Connect cannot attribute.** A browser sign-in or device grant started with a key
+  the account never registered names no account until it completes; it expires within
+  minutes.
+- **The device key.** A revoked device's row is deleted with the account, so its key is no
+  longer refused at sign-in. That is intended: there is nothing left for it to reach, and a
+  new sign-in with it starts a new account.
+- **Operator logs.** Connect logs the deleted account's id and how many sockets it dropped,
+  nothing else. Database backups age out on the operator's own schedule.
+
+In the app, **Settings → Account & relay → Account → Delete account** opens a dialog that
+lists what is deleted and what is kept, and enables its destructive button only once the
+person types `DELETE`. Nothing local changes until Connect confirms; a failure keeps the dialog
+open with the reason. On success the app signs out without revoking anything (the session is
+already gone), turns this device's alerts off and clears any pending push removal, because
+Connect deleted every registration and a pending removal would otherwise reach the next
+account signed in here. It then returns to the signed-out screen. The same UI runs on the
+desktop, the phones and the browser.

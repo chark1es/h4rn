@@ -392,6 +392,42 @@ impl RelayHub {
         }
     }
 
+    /// Drops every connection and session of one account (ADR-068).
+    ///
+    /// Used after the account is deleted. Removing a peer drops the hub's only
+    /// sender for its socket, so the socket's writer ends, sends a close and
+    /// the socket's read loop stops. Its own cleanup then finds the peer gone
+    /// and writes no presence or audit row for the deleted account. Returns
+    /// how many sockets were dropped.
+    pub async fn disconnect_user(&self, user_id: Uuid) -> usize {
+        let dropped: Vec<Peer> = {
+            let mut peers = self.peers.write().await;
+            let ids: Vec<Uuid> = peers
+                .values()
+                .filter(|peer| peer.user_id == user_id)
+                .map(|peer| peer.device_id)
+                .collect();
+            ids.iter().filter_map(|id| peers.remove(id)).collect()
+        };
+        {
+            let mut features = self.features.write().await;
+            for peer in &dropped {
+                if features
+                    .get(&peer.device_id)
+                    .is_some_and(|hello| hello.connection == peer.connection_id)
+                {
+                    features.remove(&peer.device_id);
+                }
+            }
+        }
+        self.greeted_now.notify_waiters();
+        self.sessions
+            .write()
+            .await
+            .retain(|_, session| session.user_id != user_id);
+        dropped.len()
+    }
+
     /// Whether a daemon is connected.
     pub async fn online(&self, device_id: Uuid) -> bool {
         self.peers.read().await.contains_key(&device_id)
@@ -1155,20 +1191,30 @@ async fn handle_socket(state: AppState, socket: WebSocket, authed: Authed, annou
             .ok();
     }
 
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
             let Ok(text) = serde_json::to_string(&event) else {
                 continue;
             };
             if sink.send(Message::Text(text.into())).await.is_err() {
-                break;
+                return;
             }
         }
+        // The hub dropped this socket's sender: a reconnect replaced it, or the
+        // account was deleted. Nothing can reach it any more, so it closes.
+        let _ = sink.send(Message::Close(None)).await;
     });
 
     let state_for_loop = state.clone();
     let device_for_loop = authed.clone();
-    while let Some(message) = stream.next().await {
+    loop {
+        // A writer that ended means the hub let this socket go (or it broke);
+        // the read loop stops with it instead of acting for a peer that is gone.
+        let message = tokio::select! {
+            message = stream.next() => message,
+            _ = &mut writer => break,
+        };
+        let Some(message) = message else { break };
         match message {
             Ok(Message::Text(text)) => match serde_json::from_str::<RelayFrame>(&text) {
                 Ok(frame) => {
@@ -2121,6 +2167,70 @@ mod tests {
         })
         .await;
         connection
+    }
+
+    #[tokio::test]
+    async fn a_deleted_accounts_sockets_and_sessions_are_dropped_and_no_one_elses() {
+        let hub = RelayHub::new();
+        let (deleted, kept) = (Uuid::now_v7(), Uuid::now_v7());
+        let mut queues = Vec::new();
+        let mut peer = |user_id: Uuid, kind: &str| {
+            let (tx, rx) = mpsc::channel(4);
+            queues.push(rx);
+            Peer {
+                device_id: Uuid::now_v7(),
+                connection_id: Uuid::now_v7(),
+                announces_hello: false,
+                user_id,
+                machine_id: (kind == "daemon").then(Uuid::now_v7),
+                kind: kind.to_owned(),
+                tx,
+            }
+        };
+        let (daemon, phone, other) = (
+            peer(deleted, "daemon"),
+            peer(deleted, "mobile"),
+            peer(kept, "daemon"),
+        );
+        for registered in [&daemon, &phone, &other] {
+            hub.register(registered.clone()).await;
+        }
+        let session = |conn_id: &str, client: &Peer, daemon: &Peer| Session {
+            conn_id: conn_id.to_owned(),
+            client_device_id: client.device_id,
+            daemon_device_id: daemon.device_id,
+            machine_id: daemon.machine_id.unwrap(),
+            user_id: client.user_id,
+            client_connection: client.connection_id,
+            daemon_connection: daemon.connection_id,
+        };
+        hub.sessions
+            .write()
+            .await
+            .insert("gone".into(), session("gone", &phone, &daemon));
+        hub.sessions
+            .write()
+            .await
+            .insert("kept".into(), session("kept", &other, &other));
+        // Only the hub may hold a socket's sender, as in `handle_socket`.
+        let (daemon_id, phone_id, other_id) = (daemon.device_id, phone.device_id, other.device_id);
+        drop((daemon, phone, other));
+
+        assert_eq!(hub.disconnect_user(deleted).await, 2);
+
+        assert!(!hub.online(daemon_id).await);
+        assert!(!hub.online(phone_id).await);
+        assert!(hub.online(other_id).await);
+        let sessions = hub.sessions.read().await;
+        assert!(!sessions.contains_key("gone"));
+        assert!(sessions.contains_key("kept"));
+        drop(sessions);
+        // The hub held the only sender of each dropped socket, so its writer
+        // sees the queue close and shuts the socket.
+        assert!(queues[0].recv().await.is_none());
+        assert!(queues[1].recv().await.is_none());
+        assert!(queues[2].try_recv().is_err());
+        assert!(!queues[2].is_closed());
     }
 
     /// The link one registered daemon socket represents.

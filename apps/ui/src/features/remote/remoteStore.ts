@@ -7,7 +7,10 @@
  */
 
 import { useSyncExternalStore } from "react";
-import { deregisterDeviceAlertsOnSignOut } from "@/features/notifications/devicePush";
+import {
+  deregisterDeviceAlertsOnSignOut,
+  forgetDeviceAlertsOfDeletedAccount,
+} from "@/features/notifications/devicePush";
 import type {
   ConnectDevice,
   ConnectDeviceKind,
@@ -1295,6 +1298,17 @@ export async function signOut(): Promise<void> {
   const client = currentConnectClient();
   // Stop phone alerts before the tokens that authorise the removal are gone.
   deregisterDeviceAlertsOnSignOut();
+  endLocalSession();
+  if (client) {
+    // Best effort: revoke the session on the relay with a short deadline, but
+    // never await it. Rejections are irrelevant since the local session is gone.
+    void client.revokeSession(SIGN_OUT_REVOKE_TIMEOUT_MS).catch(() => undefined);
+  }
+  await clearCredentials();
+}
+
+/** Forgets the connect session and the active machine, and returns to local. */
+function endLocalSession(): void {
   resetConnectSession();
   clearActiveRemote();
   resetSwitchGate();
@@ -1304,12 +1318,34 @@ export async function signOut(): Promise<void> {
     connectUrl: remoteStore.getState().connectUrl,
   });
   restartConnection();
-  if (client) {
-    // Best effort: revoke the session on the relay with a short deadline, but
-    // never await it. Rejections are irrelevant since the local session is gone.
-    void client.revokeSession(SIGN_OUT_REVOKE_TIMEOUT_MS).catch(() => undefined);
+}
+
+/** What deleting the account came to: done, or why it was not. */
+export type AccountDeletion = { ok: true } | { ok: false; error: RemoteError };
+
+/**
+ * Deletes the signed-in account on Connect, then signs out here (ADR-068).
+ *
+ * Nothing local changes until Connect confirms: a failure leaves the person
+ * signed in with the reason, so they can try again. After it, the session is
+ * already gone on Connect, so there is nothing to revoke and no push row to
+ * remove; this device's key stays, because Connect no longer knows it.
+ */
+export async function deleteAccount(): Promise<AccountDeletion> {
+  if (!mockFixtures) {
+    const client = await loadConnectClient();
+    if (!client) return { ok: false, error: { kind: "deleteSignedOut" } };
+    try {
+      await client.deleteAccount();
+    } catch (error) {
+      return { ok: false, error: toRemoteError(error) };
+    }
   }
+  forgetDeviceAlertsOfDeletedAccount();
+  endLocalSession();
   await clearCredentials();
+  pushToast({ variant: "success", title: i18n.t("settings:account.delete.done") });
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------

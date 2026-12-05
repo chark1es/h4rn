@@ -686,7 +686,28 @@
     "signedIn": "Sesión iniciada",
     "thisDevice": "Este dispositivo",
     "unknownDevice": "Dispositivo desconocido",
-    "manageDevices": "Gestionar dispositivos"
+    "manageDevices": "Gestionar dispositivos",
+    "delete": {
+      "label": "Eliminar cuenta",
+      "hint": "Elimina para siempre tu cuenta de rein y todo lo que rein-connect guarda de ella.",
+      "title": "¿Eliminar tu cuenta de rein?",
+      "intro": "No se puede deshacer. rein-connect elimina:",
+      "items": {
+        "account": "Tu cuenta de rein y su registro de inicio de sesión",
+        "devices": "Todos los dispositivos con sesión iniciada y los enlaces con tus ordenadores emparejados; en todos se cierra la sesión",
+        "alerts": "Los registros de avisos en el teléfono",
+        "usage": "El historial de uso y los límites de las cuentas",
+        "skills": "Las Skills sincronizadas",
+        "log": "El registro de seguridad"
+      },
+      "kept": "Tus ordenadores conservan sus propios hilos, proyectos y ajustes. Tu inicio de sesión de OrbitID no se elimina y sigue funcionando en otros sitios; si vuelves a iniciar sesión en rein, empiezas con una cuenta nueva y vacía.",
+      "typeLabel": "Escribe <code>{{word}}</code> para confirmar",
+      "confirm": "Eliminar cuenta",
+      "deleting": "Eliminando…",
+      "failed": "Tu cuenta no se eliminó.",
+      "done": "Tu cuenta de rein se eliminó.",
+      "signedOut": "Este dispositivo no tiene la sesión iniciada. Vuelve a iniciar sesión para eliminar tu cuenta."
+    }
   },
   "connect": {
     "relayHint": "Autoalojado; solo se puede acceder a las máquinas que vincules.",

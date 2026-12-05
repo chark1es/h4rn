@@ -4516,3 +4516,460 @@ async fn a_switched_off_machine_takes_no_relay_sessions_and_sends_no_alerts() {
 
     server.abort();
 }
+
+/// Everything Connect keeps for one account, by table, with the machines'
+/// rows counted through the account's machines. `marker` names the pending
+/// sign-ins a test started with the account's device keys.
+async fn account_rows(
+    state: &AppState,
+    user_id: Uuid,
+    devices: &[Uuid],
+    machines: &[Uuid],
+    marker: &str,
+) -> Vec<(&'static str, i64)> {
+    let pool = state.store.pool();
+    let mut rows = Vec::new();
+    for table in [
+        "identities",
+        "machines",
+        "devices",
+        "sessions",
+        "presence",
+        "encrypted_secrets",
+        "usage_events",
+        "skill_sync_entries",
+        "skill_sync_conflicts",
+        "skill_sync_clock",
+        "push_devices",
+        "push_thread_states",
+        "account_limit_snapshots",
+    ] {
+        let count: i64 =
+            sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE user_id = $1"))
+                .bind(user_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        rows.push((table, count));
+    }
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    rows.push(("users", users));
+    for table in [
+        "machine_hosts",
+        "machine_addresses",
+        "machine_devices",
+        "machine_host_settings",
+        "pairings",
+    ] {
+        let count: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM {table} WHERE machine_id = ANY($1)"
+        ))
+        .bind(machines)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        rows.push((table, count));
+    }
+    let audit: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE user_id = $1 OR actor_device_id = ANY($2)",
+    )
+    .bind(user_id)
+    .bind(devices)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    rows.push(("audit_log", audit));
+    let grants: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM device_authorizations
+         WHERE user_id = $1 OR device_id = ANY($2) OR device_name = $3",
+    )
+    .bind(user_id)
+    .bind(devices)
+    .bind(marker)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    rows.push(("device_authorizations", grants));
+    let flows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_flows WHERE device_name = $1")
+        .bind(marker)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    rows.push(("auth_flows", flows));
+    rows
+}
+
+/// Gives an account a row in every table Connect keeps for it.
+async fn fill_account(state: &AppState, daemon: &Actor, phone: &Actor, marker: &str) {
+    let pool = state.store.pool();
+    let user = daemon.user.id;
+    let machine_id = daemon.device.machine_id.expect("daemon machine");
+    report_hosts(
+        state,
+        daemon,
+        serde_json::json!([{"name": "atlas", "kind": "host", "distro": null}]),
+    )
+    .await;
+    let (status, body) = send(
+        state,
+        request(
+            Method::PUT,
+            &format!("/v1/machines/{machine_id}/addresses"),
+            Some(daemon),
+            Some(serde_json::json!({"addresses": ["192.168.1.2:47800"]})),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let (status, body) = send(
+        state,
+        request(
+            Method::POST,
+            "/v1/usage",
+            Some(daemon),
+            Some(serde_json::json!({
+                "rows": [usage_row(&format!("del_{marker}"), "2026-12-04T12:00:00Z", 10, false)]
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        state,
+        request(
+            Method::PUT,
+            "/v1/account-limits",
+            Some(daemon),
+            Some(limits_snapshot("openai:email:abc", 10.0)),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = send(
+        state,
+        request(
+            Method::POST,
+            "/v1/pairings",
+            Some(daemon),
+            Some(serde_json::json!({"machine_id": machine_id.to_string()})),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    sqlx::query("INSERT INTO machine_devices (machine_id, device_id) VALUES ($1, $2)")
+        .bind(machine_id)
+        .bind(phone.device.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO machine_host_settings (machine_id, name, enabled) VALUES ($1, 'atlas', false)",
+    )
+    .bind(machine_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    state
+        .store
+        .set_presence(daemon.device.id, user, Some(machine_id), true)
+        .await
+        .unwrap();
+    state
+        .store
+        .register_push_device(
+            user,
+            &phone.device.id.to_string(),
+            &format!("push-token-{marker}"),
+            "android",
+            Some("dev.spwnd.rein"),
+            Some("2.1.0"),
+        )
+        .await
+        .unwrap();
+    state
+        .store
+        .claim_push_thread_state(user, "th_deleted", "completed", "t1")
+        .await
+        .unwrap();
+    state
+        .store
+        .put_secret(
+            user,
+            "oidc_refresh",
+            "test",
+            "provider-refresh",
+            &state.envelope,
+        )
+        .await
+        .unwrap();
+    // One row names the account; one names only a device, and its metadata a
+    // device's name, as a rename's does.
+    state
+        .store
+        .audit(
+            Some(user),
+            Some(phone.device.id),
+            "device.renamed",
+            Some("device"),
+            Some(&phone.device.id.to_string()),
+            serde_json::json!({"name": "Alice's phone"}),
+        )
+        .await
+        .unwrap();
+    state
+        .store
+        .audit(
+            None,
+            Some(daemon.device.id),
+            "relay.connected",
+            Some("device"),
+            Some(&daemon.device.id.to_string()),
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO skill_sync_clock (user_id, last_seq) VALUES ($1, 1)")
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO skill_sync_entries
+         (user_id, skill_id, name, description, version, vector_json, etag, dek_nonce,
+          wrapped_dek, nonce, ciphertext, updated_at, sync_seq)
+         VALUES ($1, 'skl_1', 'skill', 'a skill', '1', '{}', 'etag', '\\x00', '\\x00', '\\x00',
+                 '\\x00', now(), 1)",
+    )
+    .bind(user)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO skill_sync_conflicts (user_id, skill_id, remote_version, reason)
+         VALUES ($1, 'skl_1', '2', 'diverged')",
+    )
+    .bind(user)
+    .execute(pool)
+    .await
+    .unwrap();
+    // A finished device grant for this account, plus a pending grant and a
+    // browser sign-in started with the phone's key, which name no account.
+    sqlx::query(
+        "INSERT INTO device_authorizations
+         (id, provider_id, device_code, user_code, verification_uri, expires_at, status,
+          device_kind, device_name, proof_public_key, user_id, device_id)
+         VALUES ($1, 'test', 'code', 'USER-CODE', 'https://idp.test',
+                 now() + interval '5 minutes', 'approved', 'daemon', 'grant', $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(daemon.device.proof_public_key.clone())
+    .bind(user)
+    .bind(daemon.device.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO device_authorizations
+         (id, provider_id, device_code, user_code, verification_uri, expires_at, device_kind,
+          device_name, proof_public_key)
+         VALUES ($1, 'test', 'code', 'USER-CODE', 'https://idp.test',
+                 now() + interval '5 minutes', 'mobile', $2, $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(marker)
+    .bind(phone.device.proof_public_key.clone())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO auth_flows
+         (id, provider_id, state, nonce, pkce_verifier, redirect_uri, device_kind, device_name,
+          proof_public_key, expires_at)
+         VALUES ($1, 'test', $2, 'nonce', 'verifier', 'https://app.test', 'mobile', $3, $4,
+                 now() + interval '5 minutes')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(format!("state-{}", Uuid::now_v7()))
+    .bind(marker)
+    .bind(phone.device.proof_public_key.clone())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn delete_account_request(actor: &Actor, confirm: &str) -> Request<Body> {
+    request(
+        Method::DELETE,
+        "/v1/me",
+        Some(actor),
+        Some(serde_json::json!({ "confirm": confirm })),
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires REIN_TEST_DATABASE_URL (use ./scripts/test-connect.sh)"]
+async fn deleting_the_account_removes_every_row_and_ends_every_session() {
+    use futures::StreamExt as _;
+
+    let state = test_state().await;
+    let subject = Uuid::now_v7().to_string();
+    let daemon = actor_with_subject(
+        &state,
+        ConnectDeviceKind::Daemon,
+        Some("delete-box"),
+        &subject,
+    )
+    .await;
+    let phone = actor_with_subject(&state, ConnectDeviceKind::Mobile, None, &subject).await;
+    let desktop = actor_with_subject(&state, ConnectDeviceKind::Desktop, None, &subject).await;
+    let marker = format!("deleted-{}", Uuid::now_v7());
+    fill_account(&state, &daemon, &phone, &marker).await;
+
+    // Someone else's account must come through untouched.
+    let other_subject = Uuid::now_v7().to_string();
+    let other_daemon = actor_with_subject(
+        &state,
+        ConnectDeviceKind::Daemon,
+        Some("bystander-box"),
+        &other_subject,
+    )
+    .await;
+    let other_phone =
+        actor_with_subject(&state, ConnectDeviceKind::Mobile, None, &other_subject).await;
+    let other_marker = format!("kept-{}", Uuid::now_v7());
+    fill_account(&state, &other_daemon, &other_phone, &other_marker).await;
+
+    let devices = [daemon.device.id, phone.device.id, desktop.device.id];
+    let machines = [daemon.device.machine_id.unwrap()];
+    let other_devices = [other_daemon.device.id, other_phone.device.id];
+    let other_machines = [other_daemon.device.machine_id.unwrap()];
+    for (table, count) in account_rows(&state, daemon.user.id, &devices, &machines, &marker).await {
+        assert!(count > 0, "the test left {table} empty for the account");
+    }
+    let other_before = account_rows(
+        &state,
+        other_daemon.user.id,
+        &other_devices,
+        &other_machines,
+        &other_marker,
+    )
+    .await;
+
+    // The daemon has a live relay socket, which must be closed.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server_state = state.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router(server_state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .ok();
+    });
+    let mut socket = relay_socket(&format!("ws://{address}"), &daemon).await;
+    next_event(&mut socket, |event| {
+        matches!(event, rein_protocol::RelayServerEvent::Snapshot { .. })
+    })
+    .await;
+
+    // Without the confirmation word nothing is deleted.
+    let (status, body) = send(&state, delete_account_request(&desktop, "delete")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "confirmation_required");
+    // A daemon may not delete its owner's account.
+    let (status, body) = send(&state, delete_account_request(&daemon, "DELETE")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "account_delete_forbidden");
+    // Nor may a caller without a token.
+    let (status, _) = send(
+        &state,
+        request(
+            Method::DELETE,
+            "/v1/me",
+            None,
+            Some(serde_json::json!({"confirm": "DELETE"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        state.store.user(daemon.user.id).await.is_ok(),
+        "a refused request deleted the account"
+    );
+
+    // The phone deletes the account: it usually holds only `view`, and the
+    // stores require deletion from inside the phone app.
+    let (status, body) = send(&state, delete_account_request(&phone, "DELETE")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    for (table, count) in account_rows(&state, daemon.user.id, &devices, &machines, &marker).await {
+        assert_eq!(count, 0, "deleting the account left rows in {table}");
+    }
+    assert_eq!(
+        account_rows(
+            &state,
+            other_daemon.user.id,
+            &other_devices,
+            &other_machines,
+            &other_marker,
+        )
+        .await,
+        other_before,
+        "deleting one account touched another"
+    );
+
+    // The daemon's relay socket is closed.
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match socket.next().await {
+                None
+                | Some(Err(_))
+                | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "the deleted account's relay socket stayed open"
+    );
+    assert!(!state.relay.online(daemon.device.id).await);
+
+    // Every signed-in device is signed out: the deleted account's access and
+    // refresh tokens no longer work.
+    for actor in [&desktop, &phone] {
+        let (status, _) = send(&state, request(Method::GET, "/v1/me", Some(actor), None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = send(
+            &state,
+            request(
+                Method::POST,
+                "/v1/auth/refresh",
+                None,
+                Some(serde_json::json!({"refresh_token": actor.refresh})),
+            ),
+        )
+        .await;
+        assert!(
+            status.is_client_error(),
+            "a refresh token outlived its account"
+        );
+    }
+    let (status, _) = send(&state, delete_account_request(&desktop, "DELETE")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Signing in again with the same provider identity starts an empty account.
+    let again = actor_with_subject(&state, ConnectDeviceKind::Desktop, None, &subject).await;
+    assert_ne!(again.user.id, daemon.user.id);
+    let (status, body) = send(&state, request(Method::GET, "/v1/me", Some(&again), None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["devices"].as_array().unwrap().len(), 1);
+
+    server.abort();
+}

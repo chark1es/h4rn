@@ -198,6 +198,47 @@ describe("signed request path", () => {
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe("https://relay.test/v1/machines?linked=true");
   });
 
+  it("deletes the account with a signed DELETE /v1/me carrying the confirmation", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+        new Response(null, { status: 204 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new ConnectClient(credentials());
+    await client.deleteAccount();
+
+    expect(signed).toEqual([{ method: "DELETE", path: "/v1/me" }]);
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(String(url)).toBe("https://relay.test/v1/me");
+    expect(init?.method).toBe("DELETE");
+    expect(JSON.parse(String(init?.body))).toEqual({ confirm: "DELETE" });
+    expect((init?.headers as Record<string, string> | undefined)?.authorization).toBe(
+      "Bearer access",
+    );
+  });
+
+  it("hands back the relay's reason when the account is not deleted", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({
+            code: "confirmation_required",
+            message: "the account was not deleted: the confirmation does not match",
+            hint: null,
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        ),
+    );
+    const client = new ConnectClient(credentials());
+    const failure = await client.deleteAccount().catch((error: unknown) => error);
+    expect(toRemoteError(failure)).toEqual({
+      kind: "sent",
+      text: "the account was not deleted: the confirmation does not match",
+    });
+  });
+
   it("treats a missing filter marker as an older relay", async () => {
     const fetchMock = vi.fn(
       async (_input: RequestInfo | URL): Promise<Response> =>

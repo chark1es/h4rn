@@ -3,6 +3,17 @@
 All notable changes to rein are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## Unreleased
+
+### Added
+
+- **Delete your rein account from Settings.** Settings → Account & relay → Delete account asks
+  you to type `DELETE`, then rein-connect deletes the account and everything it keeps for it:
+  every signed-in device (each is signed out) and computer link, pairings, phone alert
+  registrations, usage history and account limits, synced skills and the security log. Your
+  computers keep their own threads, projects and settings, and your OrbitID login is not
+  deleted. The relay's `DELETE /v1/me` needs connect from this release (ADR-068).
+
 ## 2.1.0 — 2026-12-04
 
 A release for reading threads and tracking spend. Tool calls fold under one line between the
