@@ -7,7 +7,7 @@
     },
     "apps/desktop": {
       "name": "@rein/desktop",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "dependencies": {
         "@tauri-apps/api": "2.12.4",
         "@tauri-apps/plugin-deep-link": "2.6.3",
@@ -20,7 +20,7 @@
     },
     "apps/mobile": {
       "name": "@rein/mobile",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "dependencies": {
         "@tauri-apps/api": "2.12.4",
         "@tauri-apps/plugin-barcode-scanner": "2.5.3",
@@ -34,7 +34,7 @@
     },
     "apps/ui": {
       "name": "@rein/ui",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "dependencies": {
         "@blobatar/react": "2.7.0",
         "@codemirror/commands": "^6.11.1",
@@ -95,7 +95,7 @@
     },
     "apps/web": {
       "name": "@rein/web",
-      "version": "2.1.0",
+      "version": "2.2.0",
     },
   },
   "packages": {
@@ -257,14 +257,6 @@
 
     "@fontsource-variable/geist-mono": ["@fontsource-variable/geist-mono@5.3.0", "", {}, "sha512-vBbuwDEo9AkrqADMXOrlAR3DFcJi4/JxeuU43FoiQERnNwsfXNnvxvReZG02cQKmyk4DZkZdBZX3oTDvy2zBAw=="],
 
-    "@rein/desktop": ["@rein/desktop@workspace:apps/desktop"],
-
-    "@rein/mobile": ["@rein/mobile@workspace:apps/mobile"],
-
-    "@rein/ui": ["@rein/ui@workspace:apps/ui"],
-
-    "@rein/web": ["@rein/web@workspace:apps/web"],
-
     "@jridgewell/gen-mapping": ["@jridgewell/gen-mapping@0.3.13", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.0", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA=="],
 
     "@jridgewell/remapping": ["@jridgewell/remapping@2.3.5", "", { "dependencies": { "@jridgewell/gen-mapping": "^0.3.5", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-LI9u/+laYG4Ds1TDKSJW2YPrIlcVYOwi2fUC6xB43lueCjgxV4lffOCZCtYFiH6TNOX+tQKXx97T4IKHbhyHEQ=="],
@@ -316,6 +308,14 @@
     "@noble/hashes": ["@noble/hashes@2.4.0", "", {}, "sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA=="],
 
     "@oxc-project/types": ["@oxc-project/types@0.156.0", "", {}, "sha512-1Duyg48TdJNdyhEB8Xn1L36bT9Pv6GUtlKjHxOys8xkaF/rQq3XJE+bAurSK/AgIz5mGFsb77cn9Pb20+WCScw=="],
+
+    "@rein/desktop": ["@rein/desktop@workspace:apps/desktop"],
+
+    "@rein/mobile": ["@rein/mobile@workspace:apps/mobile"],
+
+    "@rein/ui": ["@rein/ui@workspace:apps/ui"],
+
+    "@rein/web": ["@rein/web@workspace:apps/web"],
 
     "@rolldown/binding-android-arm-eabi": ["@rolldown/binding-android-arm-eabi@1.2.19", "", { "os": "android", "cpu": "arm" }, "sha512-e+Ebe0WT+9tbXmNKPIiC8YrWAHYwug3m6i4p3rZGGulfZri1jtI4HslT+OZnFf/OIHowWF71DTlHwXBP2SiA7A=="],
 
