@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Add rein's Notification Service Extension to the generated iOS project.
+# Add rein's Notification Service Extension and privacy manifest to the
+# generated iOS project.
 #
 # `tauri ios init` writes apps/mobile/src-tauri/gen/apple from Tauri's own
 # XcodeGen template, and the tree is git-ignored and recreated by every init.
@@ -37,6 +38,8 @@ TARGET="ReinNotifications"
 # From gen/apple to apps/mobile/native/ios-notifications; XcodeGen resolves
 # an included spec's paths against the directory it lives in.
 SOURCES="../../../native/ios-notifications"
+# The app's privacy manifest (App Store uploads are refused without one).
+PRIVACY_MANIFEST="../../../native/ios-privacy/PrivacyInfo.xcprivacy"
 
 die() {
   printf 'error: %s\n' "$*" >&2
@@ -91,6 +94,9 @@ targets:
   ${app_target}:
     dependencies:
       - target: ${TARGET}
+    sources:
+      - path: ${PRIVACY_MANIFEST}
+        buildPhase: resources
   ${TARGET}:
     type: app-extension
     platform: iOS
@@ -138,6 +144,8 @@ pbxproj="$(find "${GEN_DIR}" -maxdepth 2 -path '*.xcodeproj/project.pbxproj' | h
 [[ -n "${pbxproj}" ]] || die "XcodeGen wrote no project.pbxproj"
 grep -q "${TARGET}.appex in " "${pbxproj}" ||
   die "${app_target} does not embed ${TARGET}.appex; check ${GEN_DIR}/${FRAGMENT}"
+grep -q "PrivacyInfo.xcprivacy in Resources" "${pbxproj}" ||
+  die "${app_target} does not bundle PrivacyInfo.xcprivacy; check ${GEN_DIR}/${FRAGMENT}"
 grep -q 'com.apple.usernotifications.service' "${GEN_DIR}/${TARGET}/Info.plist" ||
   die "${TARGET}/Info.plist does not declare a notification service"
 

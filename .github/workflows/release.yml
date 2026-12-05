@@ -504,6 +504,9 @@ jobs:
           elif [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             echo "::warning::ANDROID_GOOGLE_SERVICES_JSON is unset: this Android build cannot receive alerts."
           fi
+      # Maven Central rate-limits hosted runners (429); see the script.
+      - name: Resolve Maven Central through Google's mirror
+        run: scripts/gradle-maven-mirror.sh
       - name: Write the version code overlay
         run: |
           printf '{"bundle":{"android":{"versionCode":%s}}}\n' "${GITHUB_RUN_NUMBER}" \
@@ -530,11 +533,14 @@ jobs:
           name: android
           path: dist/android/*
           if-no-files-found: error
-      - name: Upload to the Play internal track
+      # The track is the repository variable REIN_PLAY_TRACK (`internal` when
+      # unset; `alpha` is Play's default closed track). A completed release on
+      # a reviewed track is sent for review when the edit is committed.
+      - name: Upload to Google Play
         if: github.event_name == 'push' && env.PLAY_STORE_JSON_KEY != ''
         env:
           REIN_AAB_PATH: ${{ github.workspace }}/dist/android/app-release.aab
-          REIN_PLAY_TRACK: internal
+          REIN_PLAY_TRACK: ${{ vars.REIN_PLAY_TRACK || 'internal' }}
           # Play accepts only `draft` releases until the app's first review is
           # done; set the repository variable to `draft` until then.
           REIN_PLAY_RELEASE_STATUS: ${{ vars.REIN_PLAY_RELEASE_STATUS || 'completed' }}
@@ -551,7 +557,7 @@ jobs:
     # tag can use; a dry run takes no environment and sees no secret.
     environment: ${{ github.event_name == 'push' && 'release' || '' }}
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -635,11 +641,18 @@ jobs:
           name: ios
           path: dist/ios/*
           if-no-files-found: error
+      # REIN_TESTFLIGHT_GROUPS (repository variable, comma-separated) names
+      # the beta groups. With REIN_TESTFLIGHT_EXTERNAL=true the build waits for
+      # processing, goes to those external groups and is submitted to Beta App
+      # Review; otherwise it is only uploaded, for internal testers.
       - name: Upload to TestFlight
         if: github.event_name == 'push' && env.REIN_HAS_APPLE_SIGNING == 'true'
         env:
           REIN_IPA_PATH: ${{ github.workspace }}/dist/ios/rein-${{ github.run_number }}.ipa
-          REIN_TESTFLIGHT_CHANGELOG: ${{ github.ref_name }}
+          REIN_TESTFLIGHT_CHANGELOG: rein ${{ needs.prepare.outputs.version }}. Full notes at https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+          REIN_TESTFLIGHT_GROUPS: ${{ vars.REIN_TESTFLIGHT_GROUPS }}
+          REIN_TESTFLIGHT_EXTERNAL: ${{ vars.REIN_TESTFLIGHT_EXTERNAL }}
+          REIN_IOS_USES_NON_EXEMPT_ENCRYPTION: ${{ vars.REIN_IOS_USES_NON_EXEMPT_ENCRYPTION }}
         working-directory: packaging/fastlane/ios
         run: |
           gem install bundler --no-document

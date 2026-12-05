@@ -1,0 +1,189 @@
+# rein privacy policy
+
+Effective: 4 December 2026
+
+rein is built and run by one independent developer (the owner of the
+`chark1es/rein` project on GitHub). This page explains what the rein apps and
+the hosted rein service handle, and why. It covers the phone app
+(`dev.spwnd.rein`), the desktop app, the `reind` daemon, and the hosted relay at
+https://rein.spwnd.dev with sign-in through https://orbit.spwnd.dev.
+
+## What rein is
+
+rein lets you run and watch coding agents on your own computer and follow them
+from your phone. The agents, your projects, your prompts and their replies live
+on your computer, in the rein daemon. The phone app is a remote view of that
+daemon.
+
+Your phone can reach your computer directly (on your local network or a
+Tailscale network), or through the hosted relay. You only need a rein account
+to use the relay, phone alerts, and syncing between machines. Pairing over your
+own network works without one.
+
+## What we collect and why
+
+If you only pair your phone with your computer over your own network, we
+collect nothing: the phone and the computer talk to each other directly.
+
+If you sign in to the rein service, the relay keeps the following:
+
+- **Your account.** From the sign-in service we receive and store your email
+  address, whether it is verified, your display name, a profile picture link if
+  your sign-in profile has one, and an account identifier. We use these to
+  recognise you and to show you which account you are signed in to.
+- **Your devices and computers.** Each phone, desktop or daemon you sign in
+  gets a record with its name (your computer's hostname by default, which you
+  can rename), its type and platform (for example "android" or "macos"), public
+  keys that prove it is yours, and when it was last seen. For each computer we
+  also keep the list of its hosts (such as WSL distributions) and the network
+  addresses your phone can try to reach it on (for example its local network or
+  Tailscale address). We use this to connect your phone to the right computer.
+- **Pairings.** When you pair a device, we keep a record of the pairing, which
+  devices it links, what it is allowed to do, and a hashed copy of the one-time
+  pairing code. We never keep the code itself.
+- **Sign-in sessions.** For each signed-in device we keep its session records.
+  When a device renews its session we record the IP address the request came
+  from and its user agent. We use these to keep your account secure and to spot
+  misuse. We also keep a security log of account events, such as sign-ins,
+  sign-outs, device renames and revocations, and remote actions your devices
+  take on your computers (for example "a thread was created"). The log holds
+  identifiers and counts, not your prompts, files or terminal output.
+- **Phone alerts (only if you turn them on).** If you turn on Device
+  notifications on your phone and turn on alerts on your computer, we store your
+  phone's push token, its platform, the app's package name and version. When an
+  agent finishes, fails, needs approval, asks a question, or (on Android)
+  starts working, your computer sends us a short record: the thread's title, the
+  project's folder name, the state, and an id. We pass the title, project name
+  and state to Apple or Google to show the alert, and keep only the thread id and
+  its latest state, so the same event never alerts twice.
+- **Usage and cost reports.** When your computer is signed in, it uploads a
+  record of each agent turn: the thread and run ids, the project folder path,
+  the agent tool and model used, the provider, token counts, estimated cost and
+  timings. We use these to show your usage across all your computers.
+- **Account limits.** If you use the limits view, your computers upload a
+  snapshot of your AI provider allowances (account labels, hashed account ids
+  and usage windows, never keys or tokens) so your other computers can show them.
+- **Skills you sync.** If you sync skills between computers, we store each
+  skill's name, description and version, and its contents encrypted at rest.
+  Your computer scans skills for secrets and refuses to upload any it finds.
+- **Sign-in tokens.** We keep the refresh token from the sign-in service,
+  encrypted at rest, so we can sign you out of it when you sign out of rein.
+
+Every server also briefly holds the IP address of each connection in memory,
+to rate-limit abuse.
+
+## What we don't collect
+
+- Your prompts, the agents' replies, their reasoning, tool output, diffs, file
+  contents or terminal output, when they travel between your phone and your
+  computer. Those are end-to-end encrypted (see Encryption), so the relay can't
+  read them.
+- Your AI provider API keys or passwords. These stay on your computer.
+- Your location, contacts or photos. The phone app uses the camera only to
+  scan a pairing QR code. The image is read on your phone and never uploaded.
+- Analytics, advertising identifiers or crash reports. rein has no analytics,
+  ads or tracking, and does not sell or share your data for advertising.
+
+## Where it goes
+
+- **The rein server.** The relay and its database run on a server the
+  developer rents and operates. Your account data is stored there.
+- **OrbitID (orbit.spwnd.dev).** Signing in goes through the developer's own
+  OrbitID sign-in service. It holds the account you sign in with (such as your
+  email address) and passes your identity to rein.
+- **Apple Push Notification service** (iPhone) and **Google Firebase Cloud
+  Messaging** (Android), only if you turn on phone alerts. They receive your
+  phone's push token and the alert text: a thread title, a project folder name
+  and a state such as "Needs approval". Apple and Google handle this under their
+  own privacy policies.
+- **Google ML Kit** (Android only). The Android QR scanner uses Google's
+  on-device barcode reader. The image stays on your phone, but Google's library
+  may send Google basic diagnostics about the scanner, such as your device
+  model, app version and error codes.
+- **GitHub.** The desktop app and daemon download updates and release
+  information from GitHub. The daemon also asks the public npm registry which
+  versions of agent tools are available.
+
+We don't sell your data, and we don't share it with anyone else, except where
+the law requires it.
+
+## Encryption
+
+Everything between your phone and your computer, including prompts, replies,
+files and terminal sessions, is end-to-end encrypted with the Noise protocol.
+The keys are set up when you pair, and the relay never has them. The relay only
+sees which devices are connected, when, and roughly how much data they send.
+Connections to the rein server use HTTPS or secure WebSockets.
+
+Two features are exceptions, and the server can read what they carry:
+
+- **Guest links** (a desktop Labs feature). When you share a thread with a
+  guest through the relay, the thread is passed through the server to the
+  guest's browser over HTTPS. It is not stored there, but it is not end-to-end
+  encrypted.
+- **Skill sync.** Synced skills are encrypted in the database with a server
+  key, so a copy of the database alone doesn't reveal them, but the server can
+  decrypt them.
+
+On your phone, sign-in and pairing secrets are kept in the iOS Keychain or the
+Android Keystore. App settings stay in the app's own storage on the phone.
+
+## Retention and deletion
+
+- **Signing out** of the phone app ends that device's session and removes its
+  push registration.
+- **Turning off Device notifications** removes your phone's push
+  registration.
+- **Revoking a device** (Settings → Connect) ends its sessions, removes its
+  pairings and push registration, and cuts it off from your computers.
+- **Account limit snapshots** are deleted after 24 hours. Pairing codes stop
+  working after 5 minutes.
+- **Everything else** in your account is kept while your account exists.
+
+### Deleting your account
+
+In the rein app (phone, desktop or browser), go to **Settings → Account & relay →
+Delete account** and type `DELETE` to confirm. rein-connect immediately deletes
+your rein account and everything it stores for it, in one step:
+
+- your sign-in record;
+- every device and computer link (each is signed out at once);
+- pairings;
+- phone alert registrations;
+- usage history and account limits;
+- synced skills;
+- your security log.
+
+The relay's database isn't backed up on a schedule; a copy made for maintenance
+is deleted within 30 days. Deleting your rein account doesn't delete your
+OrbitID sign-in account, which you may use elsewhere, and signing in to rein
+again starts a new, empty account. Data on your own computers (threads,
+projects, settings) stays there until you delete it.
+
+If you can't use the app, email cnguyen@spwnd.dev from the address you sign in
+with. We'll delete your rein account within 30 days and confirm by email, and we
+can also delete your OrbitID account if you ask.
+
+## Children
+
+rein is a developer tool and isn't meant for children. Don't use it if you are
+under 13 (or under 16 where your local law sets a higher age). If you think a
+child has given us data, contact us and we'll delete it.
+
+## Running your own relay
+
+rein is open source, and anyone can run their own relay and sign-in service.
+If you connect the apps to someone else's relay, that relay's operator, not us,
+decides what happens to the data described here. This policy covers only the
+service at rein.spwnd.dev.
+
+## Changes
+
+If this policy changes, we'll update this page and its effective date. If a
+change affects how your existing data is used, we'll say so in the release notes
+before it takes effect.
+
+## Contact
+
+Questions, requests to see or delete your data, or concerns:
+cnguyen@spwnd.dev.
