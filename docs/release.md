@@ -386,13 +386,22 @@ unsigned desktop bundles and compiles the iOS simulator app.
 | `ANDROID_KEYSTORE_PASSWORD` | Android | Keystore password. |
 | `ANDROID_KEY_ALIAS` | Android | Upload key alias. |
 | `ANDROID_KEY_PASSWORD` | Android | Key password. |
-| `PLAY_STORE_JSON_KEY` | Android | Play service-account JSON, used by the fastlane internal-track lane. |
+| `PLAY_STORE_JSON_KEY` | Android | Play service-account JSON for the upload. The Google Cloud project that owns it must have the Google Play Android Developer API enabled. |
 
-Optional non-secret release environment values, set inline in the workflow when
-needed: `REIN_PLAY_TRACK` (default `internal`), `REIN_PLAY_RELEASE_STATUS`
-(the repository variable of that name; default `completed`, and it must be
-`draft` until Play has reviewed the app once), `REIN_TESTFLIGHT_GROUPS` (comma-separated beta groups) and
-`REIN_TESTFLIGHT_CHANGELOG`.
+Where the store builds go is set by **repository variables** (Settings → Secrets and
+variables → Actions → Variables), not secrets:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `REIN_PLAY_TRACK` | `internal` | Play track the AAB goes to. `alpha` is Play's default closed track. A `completed` release on a reviewed track is sent for review when the upload commits (unless managed publishing is on in Play Console). |
+| `REIN_PLAY_RELEASE_STATUS` | `completed` | Must be `draft` while the app has never been rolled out on any track; Play refuses anything else then. |
+| `REIN_TESTFLIGHT_GROUPS` | unset | Comma-separated TestFlight beta groups. |
+| `REIN_TESTFLIGHT_EXTERNAL` | unset | `true` waits for processing, adds the build to those (external) groups and submits it to Beta App Review. Otherwise the build is only uploaded, for internal testers. |
+| `REIN_IOS_USES_NON_EXEMPT_ENCRYPTION` | unset | The build's export-compliance answer (`true`/`false`). Unset leaves the question open in App Store Connect, and an external build cannot be submitted until it is answered. |
+
+The "What to Test" text links to the GitHub release. Beta App Review also needs the
+app's test information (description, feedback email, review contact and sign-in
+details) filled in once in App Store Connect.
 
 `scripts/mobile-android.sh build-release` reads `ANDROID_KEYSTORE_PATH` (not
 `..._BASE64`), so local builds export the decoded file path. CI decodes the

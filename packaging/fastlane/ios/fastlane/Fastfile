@@ -6,14 +6,28 @@ platform :ios do
     ipa = ENV["REIN_IPA_PATH"]
     UI.user_error!("set REIN_IPA_PATH to the signed .ipa") if ipa.nil? || !File.exist?(ipa)
 
+    # External groups need Beta App Review, which needs a processed build, so
+    # an external release waits for processing and then submits; an internal
+    # one only uploads.
+    external = ENV["REIN_TESTFLIGHT_EXTERNAL"] == "true"
+    groups = ENV["REIN_TESTFLIGHT_GROUPS"].to_s.split(",").map(&:strip).reject(&:empty?)
+    UI.user_error!("REIN_TESTFLIGHT_EXTERNAL=true needs REIN_TESTFLIGHT_GROUPS") if external && groups.empty?
+
     options = {
       ipa: ipa,
-      skip_waiting_for_build_processing: true,
-      skip_submission: true,
-      notify_external_testers: false,
+      skip_waiting_for_build_processing: !external,
+      skip_submission: !external,
+      distribute_external: external,
+      submit_beta_review: external,
+      notify_external_testers: external,
+      wait_processing_timeout_duration: 5400,
     }
-    options[:groups] = ENV["REIN_TESTFLIGHT_GROUPS"].split(",") if ENV["REIN_TESTFLIGHT_GROUPS"]
+    options[:groups] = groups unless groups.empty?
     options[:changelog] = ENV["REIN_TESTFLIGHT_CHANGELOG"] if ENV["REIN_TESTFLIGHT_CHANGELOG"]
+    # The export-compliance answer for each build. It is the operator's legal
+    # call, so it is a repository variable rather than a value in the tree.
+    encryption = ENV["REIN_IOS_USES_NON_EXEMPT_ENCRYPTION"].to_s
+    options[:uses_non_exempt_encryption] = (encryption == "true") unless encryption.empty?
 
     if ENV["APPLE_API_KEY_PATH"] && !ENV["APPLE_API_KEY_PATH"].empty?
       # fastlane's own `api_key_path` option wants a JSON file, not the .p8,

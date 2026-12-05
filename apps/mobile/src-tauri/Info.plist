@@ -18,6 +18,12 @@
 -->
 <plist version="1.0">
 <dict>
+    <!-- The pairing screen scans the QR code a computer shows; frames stay on the phone. -->
+    <key>NSCameraUsageDescription</key>
+    <string>rein uses the camera to scan the pairing code your computer shows.</string>
+    <!-- A paired computer on the same network is reached directly, without the relay. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>rein connects directly to your paired computers on this network.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>
