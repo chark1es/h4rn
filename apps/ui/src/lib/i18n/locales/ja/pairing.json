@@ -86,6 +86,7 @@
     "openingCamera": "カメラを開いています…",
     "typeInstead": "URL とトークンを入力することもできます。",
     "enterUrl": "デーモンの URL を入力してください。",
-    "badScheme": "デーモンの URL は ws:// または wss:// にしてください（http/https も使えます）。"
+    "badScheme": "デーモンの URL は ws:// または wss:// にしてください（http/https も使えます）。",
+    "useConnect": "rein-connect サーバーを使う"
   }
 }

@@ -8,6 +8,14 @@
 
 import { useSyncExternalStore } from "react";
 import {
+  DEMO_CONNECT_URL,
+  enterDemoMode,
+  exitDemoMode,
+  isDemoConnectUrl,
+  isDemoMode,
+  takeDemoReturnUrl,
+} from "@/features/demo/demoMode";
+import {
   deregisterDeviceAlertsOnSignOut,
   forgetDeviceAlertsOfDeletedAccount,
 } from "@/features/notifications/devicePush";
@@ -205,8 +213,19 @@ function tauriInvoke<T>(command: string, args?: Record<string, unknown>): Promis
   return internals.invoke<T>(command, args);
 }
 
+/** The relay URL from before a demo that just ended, read once per start. */
+const demoReturnUrl = takeDemoReturnUrl();
+
 function initialConnectUrl(): string {
-  return readBootConfig().connectUrl ?? readActiveRemote()?.connectUrl ?? DEFAULT_CONNECT_URL;
+  if (isDemoMode()) return DEMO_CONNECT_URL;
+  const url =
+    readBootConfig().connectUrl ??
+    demoReturnUrl ??
+    readActiveRemote()?.connectUrl ??
+    DEFAULT_CONNECT_URL;
+  // The demo URL is a switch, never a relay: the sign-in form must not probe
+  // it before `initializeRemote` turns a `?connect=` link into the demo.
+  return isDemoConnectUrl(url) ? DEFAULT_CONNECT_URL : url;
 }
 
 function createInitialState(): RemoteState {
@@ -314,7 +333,10 @@ let booted = false;
 let mockFixtures = false;
 
 const MOCK_MACHINE_ID = "mock-machine-atlas";
-const MOCK_CONNECT_URL = DEFAULT_CONNECT_URL;
+/** The relay the mock account says it is on; demo mode names the demo URL. */
+function mockConnectUrl(): string {
+  return isDemoMode() ? DEMO_CONNECT_URL : DEFAULT_CONNECT_URL;
+}
 
 function mockMachine(
   id: string,
@@ -350,14 +372,14 @@ function mockMachines(scenario = "default"): MachineSummary[] {
           enabled: true,
         },
       ],
-      ["192.168.1.24:47800", `relay:${MOCK_CONNECT_URL}`],
+      ["192.168.1.24:47800", `relay:${mockConnectUrl()}`],
     ),
     mockMachine(
       "mock-machine-orion",
       "orion",
       true,
       [{ id: "mock-host-orion", name: "orion", kind: "host", distro: null, enabled: true }],
-      [`relay:${MOCK_CONNECT_URL}`],
+      [`relay:${mockConnectUrl()}`],
     ),
     mockMachine(
       "mock-machine-buildbox",
@@ -400,6 +422,38 @@ export function initializeRemote(): void {
   booted = true;
 
   const config = readBootConfig();
+  if (isDemoMode()) {
+    // Demo mode (ADR-069): a signed-in sample account with one computer, all
+    // on this device. No credentials are read and no relay is asked.
+    mockFixtures = true;
+    const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+    const device: ConnectDevice = {
+      ...mockDevice("demo-this-device", defaultDeviceName(), deviceKind()),
+      platform: /iPhone|iPad|iPod/.test(ua) ? "ios" : /Android/.test(ua) ? "android" : "web",
+    };
+    remoteStore.setState({
+      ...remoteStore.getState(),
+      phase: "signed_in",
+      connectUrl: DEMO_CONNECT_URL,
+      user: {
+        id: "demo-user",
+        email: "demo@example.com",
+        display_name: "Demo reviewer",
+        avatar_url: null,
+      },
+      device,
+      devices: [mockDevice("demo-daemon", "atlas", "daemon"), device],
+      machines: mockMachines("empty"),
+      linkedMachines: mockMachines("empty"),
+      linkedSupported: true,
+      pairings: [],
+      activeMachineId: MOCK_MACHINE_ID,
+      lastSyncAt: Date.now(),
+    });
+    noteMachines(remoteStore.getState().machines);
+    noteReadSettled();
+    return;
+  }
   if (MOCK_ALLOWED && config.mock) {
     mockFixtures = true;
     const user: ConnectUser = {
@@ -411,7 +465,7 @@ export function initializeRemote(): void {
     remoteStore.setState({
       ...remoteStore.getState(),
       phase: "signed_in",
-      connectUrl: MOCK_CONNECT_URL,
+      connectUrl: mockConnectUrl(),
       user,
       device: mockDevice("mock-web", "rein web", "web"),
       devices: [
@@ -429,9 +483,15 @@ export function initializeRemote(): void {
     noteMachines(remoteStore.getState().machines);
     // Mock mode mirrors a phone that just opened a pairing link, so the
     // confirmation screen (scopes, expiry, claim) is reachable in a browser.
-    pendingPairingRaw = `rein://pair?c=${MOCK_CONNECT_URL}&m=mock-machine-orion&k=bW9jay1ub2lzZQ&p=view,approve&e=${Math.floor(
+    pendingPairingRaw = `rein://pair?c=${mockConnectUrl()}&m=mock-machine-orion&k=bW9jay1ub2lzZQ&p=view,approve&e=${Math.floor(
       (Date.now() + 10 * 60_000) / 1_000,
     )}`;
+    return;
+  }
+  // A `?connect=demo.example.com` link is the demo switch too; never probe it.
+  if (isDemoConnectUrl(config.connectUrl)) {
+    patch({ phase: "signed_out" });
+    enterDemoMode(null);
     return;
   }
 
@@ -1263,9 +1323,15 @@ const RELAY_LOCKED: ReadonlySet<RemoteBusy["kind"]> = new Set([
 
 /** Targets a different connect deployment before sign-in. */
 export function setConnectUrl(url: string): void {
+  const now = remoteStore.getState();
+  // `demo.example.com` is the demo switch (ADR-069), never a relay to ask.
+  if (isDemoConnectUrl(url)) {
+    if (now.busy && RELAY_LOCKED.has(now.busy.kind)) return;
+    if (!isDemoMode()) enterDemoMode(now.connectUrl);
+    return;
+  }
   const trimmed = url.replace(/\/+$/, "");
   const next = trimmed || DEFAULT_CONNECT_URL;
-  const now = remoteStore.getState();
   // The same relay again (Enter in an unchanged field) changes nothing, and a
   // sign-in that is starting or finishing keeps the relay it started on.
   if (next === now.connectUrl) return;
@@ -1293,6 +1359,11 @@ const SIGN_OUT_REVOKE_TIMEOUT_MS = 3_000;
 
 /** Signs out, forgets the active machine and returns to a local session. */
 export async function signOut(): Promise<void> {
+  // Signing out of the demo account leaves the demo (ADR-069).
+  if (isDemoMode()) {
+    exitDemoMode();
+    return;
+  }
   // Local cleanup happens first and synchronously: a relay that hangs must
   // never keep the person signed in or stuck on a spinning button.
   const client = currentConnectClient();
@@ -1332,6 +1403,14 @@ export type AccountDeletion = { ok: true } | { ok: false; error: RemoteError };
  * remove; this device's key stays, because Connect no longer knows it.
  */
 export async function deleteAccount(): Promise<AccountDeletion> {
+  // The demo account (ADR-069) has nothing on a relay to delete: the flow
+  // confirms as a real deletion does and leaves the demo, which drops every
+  // trace of it, so a reviewer can see the whole path.
+  if (isDemoMode()) {
+    pushToast({ variant: "success", title: i18n.t("settings:account.delete.done") });
+    exitDemoMode();
+    return { ok: true };
+  }
   if (!mockFixtures) {
     const client = await loadConnectClient();
     if (!client) return { ok: false, error: { kind: "deleteSignedOut" } };
@@ -1492,6 +1571,12 @@ export async function pairMachine(raw: string): Promise<boolean> {
     patch({ error: { kind: "pairingExpired" } });
     return false;
   }
+  // A link naming the demo relay is the demo switch, not a relay to sign in to.
+  if (!mockFixtures && isDemoConnectUrl(payload.connectUrl)) {
+    pendingPairingRaw = null;
+    enterDemoMode(remoteStore.getState().connectUrl);
+    return false;
+  }
   if (mockFixtures) {
     const active: ActiveRemote = {
       connectUrl: payload.connectUrl,
@@ -1580,7 +1665,7 @@ export async function createPairing(
   ttlMs = 5 * 60_000,
 ): Promise<void> {
   if (mockFixtures) {
-    patch({ pairing: mockOffer(machineId, MOCK_CONNECT_URL, scopes, ttlMs) });
+    patch({ pairing: mockOffer(machineId, mockConnectUrl(), scopes, ttlMs) });
     return;
   }
   const client = await loadConnectClient();
@@ -1617,7 +1702,7 @@ export async function pairByCode(code: string): Promise<boolean> {
     const machine = machines[0] ?? mockMachines()[0];
     if (!machine) return false;
     const active: ActiveRemote = {
-      connectUrl: MOCK_CONNECT_URL,
+      connectUrl: mockConnectUrl(),
       machineId: machine.id,
       machineName: machine.name,
       daemonNoiseKey: "00".repeat(32),
@@ -1742,6 +1827,10 @@ async function waitForHostApproval(): Promise<boolean> {
  * cannot be used, and sign out.
  */
 export async function rejectPairingSas(): Promise<void> {
+  if (mockFixtures) {
+    patch({ sasConfirm: null, error: { kind: "codesDiffer" } });
+    return;
+  }
   const client = await loadConnectClient();
   patch({ sasConfirm: null });
   let revoked = false;

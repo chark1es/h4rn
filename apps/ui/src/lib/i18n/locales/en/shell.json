@@ -343,5 +343,11 @@
     "undone_unpinned_one": "Undid unpin of {{count, number}} thread",
     "undone_unpinned_other": "Undid unpin of {{count, number}} threads",
     "action": "Undo"
+  },
+  "demo": {
+    "title": "Demo mode",
+    "detail": "Sample data on this device. Nothing is sent anywhere.",
+    "exit": "Exit demo",
+    "unavailable": "Not available in demo mode."
   }
 }

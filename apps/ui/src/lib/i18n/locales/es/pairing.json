@@ -88,6 +88,7 @@
     "openingCamera": "Abriendo la cámara…",
     "typeInstead": "Aún puedes escribir la URL y el token.",
     "enterUrl": "Escribe la URL del daemon.",
-    "badScheme": "La URL del daemon debe ser ws:// o wss:// (http/https también sirven)."
+    "badScheme": "La URL del daemon debe ser ws:// o wss:// (http/https también sirven).",
+    "useConnect": "Usar un servidor rein-connect"
   }
 }

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { HARNESS_LABELS, threadHarnessLabel } from "@/lib/entities";
 import { setLocalePreference } from "@/lib/i18n";
+import { getState } from "@/lib/store/appStore";
 
 import { normaliseDaemon, renderConnect } from "./mobile";
 import { parsePairingUrl } from "./pairingUrl";
@@ -45,7 +46,7 @@ describe("the phone shell's own words", () => {
       "64 文字の 16 進トークン",
     );
     const buttons = [...overlay.querySelectorAll("button")].map((button) => button.textContent);
-    expect(buttons).toEqual(["接続", "QR をスキャン"]);
+    expect(buttons).toEqual(["接続", "QR をスキャン", "rein-connect サーバーを使う"]);
 
     // A half pairing link pasted into the URL field says what to do next.
     const daemon = overlay.querySelector<HTMLInputElement>("input[type=text]");
@@ -57,6 +58,23 @@ describe("the phone shell's own words", () => {
         "このペアリングリンクにはデーモンのアドレスまたはトークンがありません。ホストからリンク全体をもう一度コピーしてください。",
       ),
     );
+  });
+});
+
+describe("the first-launch connect form", () => {
+  it("leads to the rein-connect relay field, where the demo starts", () => {
+    renderConnect();
+    const button = [...document.querySelectorAll<HTMLButtonElement>("#rein-connect button")].find(
+      (candidate) => candidate.textContent === "Use a rein-connect server",
+    );
+    if (!button) throw new Error("the rein-connect button was not drawn");
+    button.click();
+    expect(document.getElementById("rein-connect")).toBeNull();
+    expect(getState().ui.route).toMatchObject({
+      kind: "placeholder",
+      surface: "settings",
+      path: "/settings/account",
+    });
   });
 });
 

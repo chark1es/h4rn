@@ -182,6 +182,36 @@ rein://connect?daemon=ws%3A%2F%2F10.0.2.2%3A47800%2Fws&token=<token>
 The scanner accepts QR codes only and repopulates the same form, so a scanned link is never
 trusted differently from a typed one.
 
+## Demo mode (app review)
+
+App Store and Google Play reviewers have no computer running `reind`, so the app has a demo
+mode that runs entirely on the phone against the same mock daemon `?mock=1` uses in
+development (ADR-069). Nothing in it goes over the network: no relay, no daemon, no push
+registration.
+
+To enter it from a fresh install:
+
+1. On **Connect this phone**, tap **Use a rein-connect server**. The **Account & relay**
+   settings page opens.
+2. In the **Relay** field, replace the URL with `demo.example.com` and tap **Use**.
+
+The app restarts signed in as **Demo reviewer** (`demo@example.com`) with one online computer
+(`atlas`), one project (`demo-app`) and five sample threads. Sending a message gets a streamed
+sample reply. Any spelling of the URL works (`https://demo.example.com/`, any case);
+`example.com` is reserved by IANA, so it can never be a real relay. A `rein://pair` link that
+names that relay, or `?connect=demo.example.com` in a browser, starts the demo too.
+
+A **Demo mode** strip stays at the top of every screen. **Exit demo** (or **Sign out** in
+Settings → Account & relay) restarts the app where it was before: the relay URL that was in
+the field, and the first-run **Connect this phone** screen on a fresh install. Entering the
+demo saves a copy of the app's local storage, and leaving it puts that copy back, so drafts,
+layout and anything else the demo wrote are gone. The demo never reads or writes the secret
+store. Device notifications say "Not available in demo mode." and their switch is off;
+relay calls refuse with the same words.
+
+The same works in the desktop app and the browser: Settings → Account & relay (or Settings →
+Hosts) → Relay → `demo.example.com` → Use.
+
 ## Native notes
 
 - **Keystore.** `SecretStorePlugin` generates a non-exportable AES-256 key in the Android

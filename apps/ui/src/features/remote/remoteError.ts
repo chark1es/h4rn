@@ -29,7 +29,9 @@ export type RemoteError =
   | { kind: "codesDiffer" }
   /** Account deletion started with no signed-in session on this device. */
   | { kind: "deleteSignedOut" }
-  | { kind: "connectStatus"; params: { status: number } };
+  | { kind: "connectStatus"; params: { status: number } }
+  /** Demo mode (ADR-069) never reaches a relay. */
+  | { kind: "demoMode" };
 
 /** The error in the active language; `sent` text is returned as is. */
 export function remoteErrorText(error: RemoteError): string {
@@ -72,6 +74,8 @@ export function remoteErrorText(error: RemoteError): string {
     case "connectStatus":
       // An HTTP status is a code, not an amount: no digit grouping.
       return i18n.t("settings:connect.errors.status", { status: String(error.params.status) });
+    case "demoMode":
+      return i18n.t("shell:demo.unavailable");
   }
 }
 

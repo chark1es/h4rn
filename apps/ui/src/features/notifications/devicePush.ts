@@ -11,6 +11,7 @@
  * relay instead of a cached one staying there forever.
  */
 
+import { isDemoMode } from "@/features/demo/demoMode";
 import { remoteStore } from "@/features/remote/remoteStore";
 import { currentConnectClient } from "@/features/remote/session";
 import type { ThreadSummary } from "@/gen";
@@ -56,6 +57,8 @@ let lastRegistered = false;
 
 /** One sentence about the phone's real notification state. */
 export function deviceStatusLine(device: DeviceAlertsState | null, signedIn: boolean): string {
+  // The demo account (ADR-069) has no relay to register this phone with.
+  if (isDemoMode()) return i18n.t("shell:demo.unavailable");
   if (!signedIn) return i18n.t("settings:notifications.device.signIn");
   if (device === null) return i18n.t("common:checking");
   if (device.available === false) return i18n.t("settings:notifications.device.unavailable");
@@ -97,7 +100,7 @@ export function deviceToggleUsable(
   signedIn: boolean,
   busy: boolean,
 ): boolean {
-  if (!signedIn || device === null || busy) return false;
+  if (isDemoMode() || !signedIn || device === null || busy) return false;
   return device.available !== false && device.permission !== "denied";
 }
 
@@ -281,6 +284,7 @@ export async function readDeviceAlerts(): Promise<DeviceAlertsState> {
 
 /** Registers this install with Connect, rotating any old token. */
 export async function registerDeviceAlerts(): Promise<void> {
+  if (isDemoMode()) throw new Error(i18n.t("shell:demo.unavailable"));
   const client = currentConnectClient();
   if (!client) throw new Error(i18n.t("settings:notifications.device.signIn"));
   const result = await nativePushStatus();
@@ -429,7 +433,8 @@ export function deregisterDeviceAlertsOnSignOut(): void {
  * FCM token that Google replaced while the app was closed.
  */
 export function startDevicePush(): void {
-  if (started || !deviceAlertsShell()) return;
+  // Demo mode (ADR-069) registers nothing and arms no alerts.
+  if (started || !deviceAlertsShell() || isDemoMode()) return;
   started = true;
 
   let currentThread: string | null = null;

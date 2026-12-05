@@ -3862,3 +3862,47 @@ already gone), turns this device's alerts off and clears any pending push remova
 Connect deleted every registration and a pending removal would otherwise reach the next
 account signed in here. It then returns to the signed-out screen. The same UI runs on the
 desktop, the phones and the browser.
+
+## ADR-069: Demo mode for app review runs on the mock daemon, switched on by the relay URL
+
+**Status:** Accepted (2.2.0)
+
+App Store and Google Play review need to try the phone app without a computer running
+`reind` and without an account. The app already has a complete fake daemon
+(`apps/ui/src/lib/client/mock.ts`, `?mock=1`) and a fake Connect account in
+`remoteStore`, but both were for development only: `?mock=1` is honoured only in dev builds
+or with `VITE_REIN_MOCK=1`, and a phone has no address bar.
+
+Demo mode reuses both. The switch is the rein-connect URL: typing `demo.example.com` into the
+relay field (with or without `https://`, any case, trailing slashes) enters it.
+`example.com` is reserved by IANA (RFC 2606), so no real relay can have that name, and the
+relay field is reachable without an account: the phone's first-run **Connect this phone**
+screen gained a **Use a rein-connect server** link to Settings → Account & relay. The same
+switch works in the desktop app and the browser. Detection lives in
+`apps/ui/src/features/demo/demoMode.ts` (`isDemoConnectUrl`); `setConnectUrl`, a `rein://pair`
+link naming that relay and a `?connect=` boot link all route to it, and none of them ever
+probes the URL.
+
+- **On-device only.** In demo mode `createClientFromEnv` always builds the mock transport
+  (scenario `demo`: one computer, one project, five sample threads), ignoring any saved daemon,
+  pairing or machine; `initializeRemote` installs a signed-in "Demo reviewer" account without
+  reading credentials; every relay call in `connect.ts` refuses before `fetch`; device
+  notifications neither register nor arm the native flag and say "Not available in demo
+  mode." A test spies on `fetch` and `WebSocket` through a whole demo session.
+- **The mock ships in release builds**, loaded as a separate chunk with a dynamic import, so
+  the main bundle does not grow and the chunk is part of the app's own assets. `?mock=1` stays
+  dev-only.
+- **No leaks into a real session.** Entering writes a `rein.demo` record and restarts the app;
+  the next start, before any module reads storage (`features/demo/boot.ts`, first import of
+  `main.tsx`), copies the origin's `localStorage` into that record. Exiting (the **Exit demo**
+  action on the persistent **Demo mode** strip, or Sign out) marks it, restarts, and the next
+  start puts the copy back exactly, dropping everything the demo wrote. Doing both at start-up
+  means the page being left has already flushed its own writes. Demo mode never touches the
+  secret store, and the phone's first-run screen skips every stored or linked pairing while it
+  is on. The relay URL in the field before the demo comes back once after it.
+
+Rejected: a "Try the demo" button (the owner wanted the switch to be the relay URL, which is
+easy to describe in review notes and invisible to everyone else); a hidden gesture (hard to
+describe, easy to miss); a separate fake written for review (two fakes drift; the mock is
+already exercised by the screenshot and e2e suites); a hosted demo relay (it would need an
+always-on daemon and would send review traffic over the network).
